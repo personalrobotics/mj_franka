@@ -93,11 +93,15 @@ double Controller::limit_use(const mjData *d) {
                    v2 = (prev_[1][j] - prev_[2][j]) / tick;
       const double a0 = (v0 - v1) / tick, a1 = (v1 - v2) / tick;
       const double jerk = (a0 - a1) / tick;
-      use = std::max({use, std::abs(v0) / c_.max_velocity[j],
-                      std::abs(a0) / c_.max_acceleration[j], std::abs(jerk) / c_.max_jerk[j],
-                      std::abs(d->qvel[p_.dadr[j]]) / c_.max_velocity[j],
-                      r_.peak_torque[j] / c_.max_torque[j],
-                      r_.peak_torque_rate[j] / c_.max_torque_rate});
+      u_.reference_velocity[j] = std::abs(v0) / c_.max_velocity[j];
+      u_.reference_acceleration[j] = std::abs(a0) / c_.max_acceleration[j];
+      u_.reference_jerk[j] = std::abs(jerk) / c_.max_jerk[j];
+      u_.measured_velocity[j] = std::abs(d->qvel[p_.dadr[j]]) / c_.max_velocity[j];
+      u_.torque[j] = r_.peak_torque[j] / c_.max_torque[j];
+      u_.torque_rate[j] = r_.peak_torque_rate[j] / c_.max_torque_rate;
+      use = std::max({use, u_.reference_velocity[j], u_.reference_acceleration[j],
+                      u_.reference_jerk[j], u_.measured_velocity[j], u_.torque[j],
+                      u_.torque_rate[j]});
     }
   }
   for (int h = 2; h > 0; --h) std::copy(prev_[h - 1], prev_[h - 1] + 7, prev_[h]);

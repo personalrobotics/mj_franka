@@ -8,7 +8,8 @@ Through mj_franka's Python API on mujoco's own MjModel and MjData:
               reflex-terminated edges stop on the reflex
   controller  the reflex trace, tick by tick on an MjData through Controller.tick and through
               the embedding path (begin_tick, after_step1, after_step2), equals the
-              reference's state at every tick and stops at the reflex's step
+              reference's state at every tick and stops at the reflex's step; each tick's
+              limit use is the largest of the terms last_limits reports
   downstream  with <downstream_trace> (examples/downstream's output on the same model and initial
               <state>), the same hold-and-step through Controller.tick gives the same qpos bytes
               at every tick
@@ -23,6 +24,16 @@ import mujoco
 import numpy as np
 
 import mj_franka
+
+# Controller.last_limits' terms; limit_use is their largest.
+LIMIT_TERMS = (
+    "reference_velocity",
+    "reference_acceleration",
+    "reference_jerk",
+    "torque",
+    "torque_rate",
+    "measured_velocity",
+)
 
 
 def library_block(node, nint):
@@ -89,7 +100,9 @@ def main():
         got = np.zeros(nint)
         for k in range(len(tq)):
             r = tick(controller, data, tq[k])
-            controller.limit_use(data)
+            use, terms = controller.limit_use(data), controller.last_limits
+            if use != max(max(getattr(terms, f)) for f in LIMIT_TERMS):
+                sys.exit(f"FAIL controller ({path}): limit use is not its largest term, tick {k + 1}")
             mujoco.mj_getState(model, data, got, mujoco.mjtState.mjSTATE_INTEGRATION)
             if got.tobytes() != state[k + 1, :nint].tobytes() or r.substeps != substeps[k]:
                 sys.exit(f"FAIL controller ({path}): reflex trace differs at tick {k + 1}")

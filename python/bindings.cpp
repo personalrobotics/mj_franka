@@ -127,6 +127,13 @@ NB_MODULE(_core, m) {
       .def_ro("peak_torque", &TickResult::peak_torque)
       .def_ro("peak_torque_rate", &TickResult::peak_torque_rate)
       .def_ro("load", &TickResult::load);
+  nb::class_<LimitUse>(m, "LimitUse")
+      .def_ro("reference_velocity", &LimitUse::reference_velocity)
+      .def_ro("reference_acceleration", &LimitUse::reference_acceleration)
+      .def_ro("reference_jerk", &LimitUse::reference_jerk)
+      .def_ro("torque", &LimitUse::torque)
+      .def_ro("torque_rate", &LimitUse::torque_rate)
+      .def_ro("measured_velocity", &LimitUse::measured_velocity);
   nb::class_<RunResult>(m, "RunResult")
       .def_ro("stop", &RunResult::stop)
       .def_ro("task_code", &RunResult::task_code)
@@ -166,6 +173,8 @@ NB_MODULE(_core, m) {
       .def_prop_ro("stopped", [](const PyController &c) { return c.controller.stopped(); })
       .def_prop_ro("reflex_time", [](const PyController &c) { return c.controller.reflex_time(); })
       .def_prop_ro("last_tick", [](const PyController &c) { return c.controller.last_tick(); })
+      .def_prop_ro("last_limits",
+                   [](const PyController &c) -> LimitUse { return c.controller.last_limits(); })
       // The embedding path, for a caller that owns the step loop: per tick begin_tick, then per
       // physics step mj_step1, after_step1, mj_step2, and after_step2, which is True if the
       // reflex stopped the robot at that step (end the tick there).

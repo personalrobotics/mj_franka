@@ -56,8 +56,15 @@ mj_franka::Controller c(panda);
 c.reset(q0);                          // or c.restore(block) from a saved node
 const auto &r = c.tick(d, q);         // one tick: substeps physics steps, then mj_forward
 double use = c.limit_use(d);          // once per tick, after it; > 1 exceeds a Panda limit
+const auto &u = c.last_limits();      // its terms per joint: reference, commanded, measured
 if (r.reflex) { /* the robot stopped at step r.substeps of this tick */ }
 ```
+
+`run()` keeps its policy: it stops with `kLimit` when the aggregate `limit_use` exceeds 1,
+whichever term does it, a reference-smoothness term included. That stop is this library's
+policy, not a hardware check. `last_limits()` breaks the aggregate down, so a hardware adapter
+can report which terms apply in libfranka's torque-callback mode (the commanded torque and torque
+rate, and the measured velocity; docs/contract.md, "Limit channels").
 
 - `tick(d, q, forward = true, fresh = false)`:
   - `forward = false` skips the closing `mj_forward`. Contacts and forces are then those of the
@@ -96,7 +103,7 @@ if (r.reflex) { /* the robot stopped at step r.substeps of this tick */ }
 Python mirrors this API on a `mujoco.MjData`: `controller.tick(data, q)`, `controller.run(data,
 targets)`, `controller.limit_use(data)`, `controller.save()`, `controller.restore(block)`, and the
 embedding path `begin_tick(data, q)`, `after_step1(data)`, `after_step2(data)`, with
-`last_tick` and `reflex_time`. The Python `run` never assumes `fresh`.
+`last_tick`, `last_limits` and `reflex_time`. The Python `run` never assumes `fresh`.
 
 ## Batches
 
