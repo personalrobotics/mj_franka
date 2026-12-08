@@ -1,0 +1,107 @@
+// Batched rollouts on a persistent pool of workers (docs/api.md).
+//
+// Each worker owns one mjData and one Controller over the shared, read-only model; the pool is
+// built once and reused for every batch, so a batch allocates nothing. An item restores its
+// parent (the world as docs/contract.md composes it, then the controller block), runs its targets
+// to the first failing tick, and writes its child and result into caller-provided buffers. Items
+// are independent: the result of an item does not depend on the worker that ran it, the batch's
+// other items, or their order.
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "mj_franka/controller.hpp"
+
+namespace mj_franka {
+
+// One batch. Strides are in doubles between consecutive items; a stride of 0 shares one parent
+// across all items (the siblings of an expansion). Output pointers may be null.
+struct Batch {
+  int size = 0;
+  const double *parent_world = nullptr;  // mjSTATE_INTEGRATION, state_size() each
+  size_t parent_world_stride = 0;
+  const double *parent_controller = nullptr;  // kStateSize each
+  size_t parent_controller_stride = 0;
+  const double *targets = nullptr;  // up to max_ticks x 7 each
+  size_t targets_stride = 0;
+  const int *ticks = nullptr;  // each item's number of target rows
+  double *child_world = nullptr;       // size x state_size()
+  double *child_controller = nullptr;  // size x kStateSize
+  RunResult *results = nullptr;        // size
+  bool forward = true;                 // each tick's closing mj_forward (see Controller::run)
+};
+
+class Pool {
+ public:
+  // workers >= 1. The calling thread is worker 0 during rollout(); workers - 1 threads wait.
+  Pool(const PandaModel &panda, int workers);
+  ~Pool();
+  Pool(const Pool &) = delete;
+  Pool &operator=(const Pool &) = delete;
+
+  int workers() const { return static_cast<int>(workers_.size()); }
+  // The world state size of one item: mj_stateSize(model, mjSTATE_INTEGRATION).
+  int state_size() const { return nint_; }
+
+  // Run a batch with no task judgement (the controller's reflex and limits only).
+  void rollout(const Batch &b) {
+    rollout(b, [](const mjData *) { return 0; });
+  }
+  // Run a batch with judge, any callable int(const mjData*) that is safe to call concurrently
+  // from several workers (0 = the tick passes). It is inlined into each worker's tick loop.
+  template <class Judge>
+  void rollout(const Batch &b, const Judge &judge) {
+    struct Context {
+      Pool *pool;
+      const Batch *b;
+      const Judge *judge;
+    } ctx{this, &b, &judge};
+    run_items(b, &ctx, [](void *p, int i, Worker &w) {
+      const auto &c = *static_cast<Context *>(p);
+      const Batch &b = *c.b;
+      c.pool->restore_item(b, i, w);
+      const RunResult r = w.controller.run(w.data, b.targets + i * b.targets_stride, b.ticks[i],
+                                           *c.judge, b.forward);
+      c.pool->save_item(b, i, w, r);
+    });
+  }
+
+ private:
+  struct Worker {
+    Worker(const PandaModel &p);
+    ~Worker();
+    mjData *data;
+    Controller controller;
+  };
+  void restore_item(const Batch &b, int i, Worker &w) const;
+  void save_item(const Batch &b, int i, Worker &w, const RunResult &r) const;
+  // Run item(context, i, worker) for every item; a plain function pointer, so that starting a
+  // batch allocates nothing.
+  using Item = void (*)(void *, int, Worker &);
+  void run_items(const Batch &b, void *context, Item item);
+  void work(int worker);
+
+  const PandaModel &p_;
+  int nint_;
+  std::vector<std::unique_ptr<Worker>> workers_;
+  std::vector<std::thread> threads_;
+  // The batch in flight: items are claimed by an atomic counter (dynamic schedule).
+  std::mutex lock_;
+  std::condition_variable start_, done_;
+  long generation_ = 0;
+  int busy_ = 0;
+  bool stop_ = false;
+  int batch_size_ = 0;
+  Item item_ = nullptr;
+  void *context_ = nullptr;
+  std::atomic<int> next_{0};
+  std::vector<std::exception_ptr> errors_;
+};
+
+}  // namespace mj_franka

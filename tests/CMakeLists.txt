@@ -1,0 +1,26 @@
+# MJF_REFERENCE_DIR: a regenerated reference (reference/out/<label>, with scene/ and reference/),
+# or MJF_SCENE_DIR plus MJF_REFERENCE_DATA (e.g. reference/data/siddh) for the committed one.
+set(MJF_REFERENCE_DIR "" CACHE PATH "reference/out/<label> from reference/regenerate.sh")
+set(MJF_SCENE_DIR "${MJF_REFERENCE_DIR}/scene" CACHE PATH "assembly.mjb and assembly.scene")
+set(MJF_REFERENCE_DATA "${MJF_REFERENCE_DIR}/reference" CACHE PATH "corpus and traces")
+
+add_executable(equivalence equivalence.cpp)
+target_link_libraries(equivalence PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(equivalence PRIVATE -ffp-contract=off)
+set_target_properties(equivalence PROPERTIES BUILD_RPATH "${MJF_MUJOCO_RPATH}")
+if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
+  add_test(NAME equivalence COMMAND equivalence ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA})
+endif()
+
+add_executable(core_bench ${PROJECT_SOURCE_DIR}/bench/core_bench.cpp)
+target_link_libraries(core_bench PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(core_bench PRIVATE -ffp-contract=off)
+set_target_properties(core_bench PROPERTIES BUILD_RPATH "${MJF_MUJOCO_RPATH}")
+
+add_executable(alloc alloc.cpp)
+target_link_libraries(alloc PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(alloc PRIVATE -ffp-contract=off)
+set_target_properties(alloc PROPERTIES BUILD_RPATH "${MJF_MUJOCO_RPATH}")
+if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
+  add_test(NAME alloc COMMAND alloc ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA})
+endif()
