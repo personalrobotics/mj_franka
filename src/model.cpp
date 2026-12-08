@@ -89,9 +89,13 @@ PandaModel::PandaModel(const mjModel *model, PandaConfig config) : m_(model), c_
   for (int i = 0; i < 2; ++i)
     fingers[i] = hand ? id(m_, mjOBJ_ACTUATOR, c_.fingers[i], "finger actuator") : -1;
   if (c_.reflex) reflex_site = id(m_, mjOBJ_SITE, c_.reflex_site, "reflex site");
-  model_id_ = hash_model(m_);
   config_id_ = hash_config(c_);
   nint_ = mj_stateSize(m_, mjSTATE_INTEGRATION);
+}
+
+std::uint64_t PandaModel::model_id() const {
+  std::call_once(model_id_once_, [this] { model_id_ = hash_model(m_); });
+  return model_id_;
 }
 
 }  // namespace mj_franka

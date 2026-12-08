@@ -159,8 +159,9 @@ out = pool.rollout(cp, targets, ticks)   # out["children"]: Checkpoints; stop, t
   any worker, in any order, as often as wanted. `tests/branching` checks this and writes a
   deterministic artifact.
 - **Compatibility.** A checkpoint records `model_id`, an FNV-1a hash of the compiled model's
-  `mj_saveModel` bytes, and `config_id`, a hash of every `PandaConfig` field. Both are fixed
-  when the `PandaModel` is built. `restore`, `capture_into` and the pool refuse a checkpoint
+  `mj_saveModel` bytes, and `config_id`, a hash of every `PandaConfig` field. `config_id` is
+  fixed when the `PandaModel` is built; `model_id`, which hashes the whole model, at its first
+  use (normally the first checkpoint), so a `PandaModel` that never checkpoints never pays for it. `restore`, `capture_into` and the pool refuse a checkpoint
   whose ids or sizes differ, throwing `std::invalid_argument` (`ValueError` in Python) that names
   what differs.
 - **Not detected:** changes made to an `mjModel` after its `PandaModel` was built. Build the

@@ -1,11 +1,13 @@
 // A Panda in a caller's MuJoCo model: its configuration with every model id resolved once.
-// Immutable after construction, so one PandaModel serves any number of workers.
+// Immutable after construction (its model identity is computed once, on first use, thread-safely),
+// so one PandaModel serves any number of workers.
 #pragma once
 
 #include <mujoco/mujoco.h>
 
 #include <array>
 #include <cstdint>
+#include <mutex>
 
 #include "mj_franka/config.hpp"
 
@@ -20,10 +22,12 @@ class PandaModel {
   const mjModel *model() const { return m_; }
   const PandaConfig &config() const { return c_; }
 
-  // Identity, fixed at construction (docs/api.md, checkpoints): FNV-1a 64 over the compiled
-  // model's mj_saveModel bytes, and over every PandaConfig field. A checkpoint restores only where
-  // both match. Changes made to the model after this object is built are not seen: build it last.
-  std::uint64_t model_id() const { return model_id_; }
+  // Identity (docs/api.md, checkpoints): FNV-1a 64 over the compiled model's mj_saveModel bytes,
+  // and over every PandaConfig field. A checkpoint restores only where both match. model_id hashes
+  // the whole model (tens of ms with meshes), so it is computed at its first use, normally the
+  // first checkpoint, and fixed from then on; config_id is fixed at construction. Changes made to
+  // the model after this object is built are not detected: build it last.
+  std::uint64_t model_id() const;
   std::uint64_t config_id() const { return config_id_; }
   // mj_stateSize(model, mjSTATE_INTEGRATION): the world part of a checkpoint.
   int state_size() const { return nint_; }
@@ -39,7 +43,9 @@ class PandaModel {
  private:
   const mjModel *m_;
   PandaConfig c_;
-  std::uint64_t model_id_ = 0, config_id_ = 0;
+  mutable std::once_flag model_id_once_;
+  mutable std::uint64_t model_id_ = 0;
+  std::uint64_t config_id_ = 0;
   int nint_ = 0;
 };
 
