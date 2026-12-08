@@ -1,6 +1,7 @@
 #include "mj_franka/model.hpp"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -73,18 +74,28 @@ PandaModel::PandaModel(const mjModel *model, PandaConfig config) : m_(model), c_
     bias0[j] = m_->actuator_biasprm[a * mjNBIAS];
     bias1[j] = m_->actuator_biasprm[a * mjNBIAS + 1];
     gear[j] = m_->actuator_gear[6 * a];
-    ctrl_lo[j] = m_->actuator_ctrlrange[2 * a];
-    ctrl_hi[j] = m_->actuator_ctrlrange[2 * a + 1];
-    joint_lo[j] = m_->jnt_range[2 * jnt];
-    joint_hi[j] = m_->jnt_range[2 * jnt + 1];
+    // An unlimited joint or control has no bound; its range fields are then meaningless.
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    const bool ctrl_limited = m_->actuator_ctrllimited[a];
+    ctrl_lo[j] = ctrl_limited ? m_->actuator_ctrlrange[2 * a] : -inf;
+    ctrl_hi[j] = ctrl_limited ? m_->actuator_ctrlrange[2 * a + 1] : inf;
+    joint_lo[j] = m_->jnt_limited[jnt] ? m_->jnt_range[2 * jnt] : -inf;
+    joint_hi[j] = m_->jnt_limited[jnt] ? m_->jnt_range[2 * jnt + 1] : inf;
+    if (c_.mapping == TargetMapping::kAffine && !(gain[j] != 0.0))
+      throw std::invalid_argument("actuator '" + c_.actuators[j] +
+                                  "' has zero gain, which the affine target mapping divides by");
   }
   const bool hand = !c_.fingers[0].empty() || !c_.fingers[1].empty();
   for (int i = 0; i < 2; ++i)
     fingers[i] = hand ? id(m_, mjOBJ_ACTUATOR, c_.fingers[i], "finger actuator") : -1;
   if (c_.reflex) reflex_site = id(m_, mjOBJ_SITE, c_.reflex_site, "reflex site");
-  model_id_ = hash_model(m_);
   config_id_ = hash_config(c_);
   nint_ = mj_stateSize(m_, mjSTATE_INTEGRATION);
+}
+
+std::uint64_t PandaModel::model_id() const {
+  std::call_once(model_id_once_, [this] { model_id_ = hash_model(m_); });
+  return model_id_;
 }
 
 }  // namespace mj_franka

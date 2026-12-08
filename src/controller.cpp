@@ -94,6 +94,7 @@ void Controller::external(const mjData *d, std::array<double, 13> &out) {
   for (int j = 0; j < 7; ++j) t[j] = d->qfrc_constraint[p_.dadr[j]];
   const int first = d->ne + d->nf;  // rows: equality, friction, limit, contact
   for (int r = first; r < first + d->nl; ++r) {
+    if (d->efc_type[r] != mjCNSTR_LIMIT_JOINT) continue;  // tendon limits name no joint
     const int j = dof_arm_[m_->jnt_dofadr[d->efc_id[r]]];
     if (j >= 0) t[j] -= d->efc_force[r];
   }

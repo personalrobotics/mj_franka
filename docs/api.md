@@ -34,7 +34,8 @@ out-of-tree program.
 - **`PandaConfig`** names the joints, actuators, finger motors and reflex site. It also sets:
   - the tick and the number of substeps;
   - the target mapping: `kDirect` gives ctrl = q (assembly); `kAffine` is the general affine
-    servo used by Push-T;
+    servo used by Push-T, which leaves an unlimited joint or control unclamped and refuses a
+    zero gain;
   - switches for the feedforward, the reflex and the limits, with their thresholds.
 
   `PandaConfig::assembly_m1()` is mj_assembly's controller. The model owns the servo gains: the
@@ -91,8 +92,9 @@ if (r.reflex) { /* the robot stopped at step r.substeps of this tick */ }
   `mj_resetData`, `mj_setState`, `mj_forward`, then `restore`.
 
 Python mirrors this API on a `mujoco.MjData`: `controller.tick(data, q)`, `controller.run(data,
-targets)`, `controller.limit_use(data)`, `controller.save()`, `controller.restore(block)`. The
-Python `run` never assumes `fresh`.
+targets)`, `controller.limit_use(data)`, `controller.save()`, `controller.restore(block)`, and the
+embedding path `begin_tick(data, q)`, `after_step1(data)`, `after_step2(data)`, with
+`last_tick` and `reflex_time`. The Python `run` never assumes `fresh`.
 
 ## Batches
 
@@ -157,8 +159,9 @@ out = pool.rollout(cp, targets, ticks)   # out["children"]: Checkpoints; stop, t
   any worker, in any order, as often as wanted. `tests/branching` checks this and writes a
   deterministic artifact.
 - **Compatibility.** A checkpoint records `model_id`, an FNV-1a hash of the compiled model's
-  `mj_saveModel` bytes, and `config_id`, a hash of every `PandaConfig` field. Both are fixed
-  when the `PandaModel` is built. `restore`, `capture_into` and the pool refuse a checkpoint
+  `mj_saveModel` bytes, and `config_id`, a hash of every `PandaConfig` field. `config_id` is
+  fixed when the `PandaModel` is built; `model_id`, which hashes the whole model, at its first
+  use (normally the first checkpoint), so a `PandaModel` that never checkpoints never pays for it. `restore`, `capture_into` and the pool refuse a checkpoint
   whose ids or sizes differ, throwing `std::invalid_argument` (`ValueError` in Python) that names
   what differs.
 - **Not detected:** changes made to an `mjModel` after its `PandaModel` was built. Build the

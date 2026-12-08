@@ -163,6 +163,30 @@ NB_MODULE(_core, m) {
                                           c.controller.command_q()[6]};
            })
       .def_prop_ro("stopped", [](const PyController &c) { return c.controller.stopped(); })
+      .def_prop_ro("reflex_time", [](const PyController &c) { return c.controller.reflex_time(); })
+      .def_prop_ro("last_tick", [](const PyController &c) { return c.controller.last_tick(); })
+      // The embedding path, for a caller that owns the step loop: per tick begin_tick, then per
+      // physics step mj_step1, after_step1, mj_step2, and after_step2, which is True if the
+      // reflex stopped the robot at that step (end the tick there).
+      .def(
+          "begin_tick",
+          [](PyController &c, nb::object data, In q) {
+            check_shape(q, {7}, "q");
+            c.controller.begin_tick(address_of<mjData>(data, "MjData"), q.data());
+          },
+          "data"_a, "q"_a)
+      .def(
+          "after_step1",
+          [](PyController &c, nb::object data) {
+            c.controller.after_step1(address_of<mjData>(data, "MjData"));
+          },
+          "data"_a)
+      .def(
+          "after_step2",
+          [](PyController &c, nb::object data) {
+            return c.controller.after_step2(address_of<mjData>(data, "MjData"));
+          },
+          "data"_a)
       .def(
           "tick",
           [](PyController &c, nb::object data, In q, bool forward) {
