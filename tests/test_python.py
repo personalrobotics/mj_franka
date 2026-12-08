@@ -6,8 +6,9 @@ Through mj_franka's Python API on mujoco's own MjModel and MjData:
   pool        every corpus edge in one Pool.rollout call (4 workers, per-item parents) returns
               each child's world and controller state bitwise, and the reference's ticks; the
               reflex-terminated edges stop on the reflex
-  controller  the reflex trace, tick by tick through Controller.tick on an MjData, equals the
-              reference's state at every tick
+  controller  the reflex trace, tick by tick on an MjData through Controller.tick and through
+              the embedding path (begin_tick, after_step1, after_step2), equals the
+              reference's state at every tick and stops at the reflex's step
   downstream  with <downstream_trace> (examples/downstream's output on the same model and initial
               <state>), the same hold-and-step through Controller.tick gives the same qpos bytes
               at every tick
@@ -66,24 +67,80 @@ def main():
     trace = ref / "traces" / "reflex"
     state, tq = np.load(trace / "state.npy"), np.load(trace / "q.npy")
     substeps = np.load(trace / "substeps.npy")
-    data = mujoco.MjData(model)
-    mujoco.mj_setState(model, data, state[0, :nint], mujoco.mjtState.mjSTATE_INTEGRATION)
-    mujoco.mj_forward(model, data)
-    controller = mj_franka.Controller(panda)
-    controller.restore(library_block(state[0], nint))
-    got = np.zeros(nint)
-    for k in range(len(tq)):
-        r = controller.tick(data, tq[k])
-        controller.limit_use(data)
-        mujoco.mj_getState(model, data, got, mujoco.mjtState.mjSTATE_INTEGRATION)
-        if got.tobytes() != state[k + 1, :nint].tobytes() or r.substeps != substeps[k]:
-            sys.exit(f"FAIL controller: reflex trace differs at tick {k + 1}")
-        if controller.save().tobytes() != library_block(state[k + 1], nint).tobytes():
-            sys.exit(f"FAIL controller: controller state differs at tick {k + 1}")
-    if not (r.reflex and controller.stopped):
-        sys.exit("FAIL controller: the reflex trace did not end on the reflex")
-    print(f"controller: reflex trace, {len(tq)} ticks equal bitwise, stopped after "
-          f"{r.substeps} of 5 physics steps")
+
+    def embedded(controller, data, q):
+        """One tick through the embedding path, with the caller owning the step loop."""
+        controller.begin_tick(data, q)
+        for _ in range(5):
+            mujoco.mj_step1(model, data)
+            controller.after_step1(data)
+            mujoco.mj_step2(model, data)
+            if controller.after_step2(data):
+                break
+        mujoco.mj_forward(model, data)
+        return controller.last_tick
+
+    for path, tick in (("tick", lambda c, d, q: c.tick(d, q)), ("embedding path", embedded)):
+        data = mujoco.MjData(model)
+        mujoco.mj_setState(model, data, state[0, :nint], mujoco.mjtState.mjSTATE_INTEGRATION)
+        mujoco.mj_forward(model, data)
+        controller = mj_franka.Controller(panda)
+        controller.restore(library_block(state[0], nint))
+        got = np.zeros(nint)
+        for k in range(len(tq)):
+            r = tick(controller, data, tq[k])
+            controller.limit_use(data)
+            mujoco.mj_getState(model, data, got, mujoco.mjtState.mjSTATE_INTEGRATION)
+            if got.tobytes() != state[k + 1, :nint].tobytes() or r.substeps != substeps[k]:
+                sys.exit(f"FAIL controller ({path}): reflex trace differs at tick {k + 1}")
+            if controller.save().tobytes() != library_block(state[k + 1], nint).tobytes():
+                sys.exit(f"FAIL controller ({path}): controller state differs at tick {k + 1}")
+        if not (r.reflex and controller.stopped and controller.reflex_time == data.time):
+            sys.exit(f"FAIL controller ({path}): the reflex trace did not end on the reflex")
+        print(f"controller ({path}): reflex trace, {len(tq)} ticks equal bitwise, stopped after "
+              f"{r.substeps} of 5 physics steps")
+    # ---- the affine mapping on unlimited joints and controls ----
+    # A position servo with gain kp and bias (0, -kp, 0) holds ctrl = q, so the affine mapping
+    # must give back the target. Unlimited ranges are [0, 0] in the model and must not clamp.
+    def chain(joint_range, ctrl_range, kp):
+        bodies = "".join(
+            f'<body pos="0 0 .1"><joint name="j{i}" axis="0 0 1" {joint_range}/>'
+            f'<geom size=".02" mass="1"/>' for i in range(7)) + "</body>" * 7
+        acts = "".join(
+            f'<general name="a{i}" joint="j{i}" gainprm="{kp}" biasprm="0 -{kp} 0" {ctrl_range}/>'
+            for i in range(7))
+        return mujoco.MjModel.from_xml_string(
+            f'<mujoco><compiler angle="radian"/><option timestep="0.002"/>'
+            f'<worldbody>{bodies}</worldbody>'
+            f'<actuator>{acts}</actuator></mujoco>')
+
+    cfg = mj_franka.Config()
+    cfg.joints = [f"j{i}" for i in range(7)]
+    cfg.actuators = [f"a{i}" for i in range(7)]
+    cfg.fingers = ["", ""]
+    cfg.reflex = False
+    cfg.mapping = mj_franka.TargetMapping.AFFINE
+    qa = np.array([-4.0, -2.5, -1.0, 0.5, 1.5, 3.0, 5.0])
+    for joint_range, ctrl_range in (
+        ('limited="false"', 'ctrllimited="false"'),
+        ('range="-6 6"', 'ctrllimited="false"'),
+        ('limited="false"', 'ctrlrange="-6 6"'),
+    ):
+        m = chain(joint_range, ctrl_range, 100)
+        d = mujoco.MjData(m)
+        c = mj_franka.Controller(mj_franka.Panda(m, cfg))
+        c.reset(qa)
+        c.begin_tick(d, qa)
+        if not np.allclose(d.ctrl, qa, rtol=1e-15, atol=0):
+            sys.exit(f"FAIL mapping ({joint_range}, {ctrl_range}): ctrl {d.ctrl} for targets {qa}")
+    try:
+        mj_franka.Panda(chain('limited="false"', 'ctrllimited="false"', 0), cfg)
+        sys.exit("FAIL mapping: a zero-gain servo was accepted for the affine mapping")
+    except ValueError:
+        pass
+    print("mapping: affine targets pass unclamped through unlimited joints and controls; "
+          "a zero gain is refused")
+
     # ---- checkpoints: split mid-run and resume on another MjData; branch through the pool ----
     cases = dict(line.split(maxsplit=1) for line in (ref / "bench_cases.txt").read_text().splitlines())
     e = int(cases["contact_edge"].split()[0])

@@ -13,7 +13,8 @@ enum class TargetMapping {
   // joint target itself; MuJoCo clamps it to ctrlrange. mj_assembly's controller.
   kDirect,
   // ctrl = clamp((-bias1 * gear * clamp(q, joint range) - bias0) / gain, ctrlrange): the general
-  // affine servo of ssrobot, as mj_pusht maps its targets.
+  // affine servo of ssrobot, as mj_pusht maps its targets. An unlimited joint or control is not
+  // clamped; a zero gain is refused.
   kAffine,
 };
 

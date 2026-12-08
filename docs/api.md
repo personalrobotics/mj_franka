@@ -34,7 +34,8 @@ out-of-tree program.
 - **`PandaConfig`** names the joints, actuators, finger motors and reflex site. It also sets:
   - the tick and the number of substeps;
   - the target mapping: `kDirect` gives ctrl = q (assembly); `kAffine` is the general affine
-    servo used by Push-T;
+    servo used by Push-T, which leaves an unlimited joint or control unclamped and refuses a
+    zero gain;
   - switches for the feedforward, the reflex and the limits, with their thresholds.
 
   `PandaConfig::assembly_m1()` is mj_assembly's controller. The model owns the servo gains: the
@@ -91,8 +92,9 @@ if (r.reflex) { /* the robot stopped at step r.substeps of this tick */ }
   `mj_resetData`, `mj_setState`, `mj_forward`, then `restore`.
 
 Python mirrors this API on a `mujoco.MjData`: `controller.tick(data, q)`, `controller.run(data,
-targets)`, `controller.limit_use(data)`, `controller.save()`, `controller.restore(block)`. The
-Python `run` never assumes `fresh`.
+targets)`, `controller.limit_use(data)`, `controller.save()`, `controller.restore(block)`, and the
+embedding path `begin_tick(data, q)`, `after_step1(data)`, `after_step2(data)`, with
+`last_tick` and `reflex_time`. The Python `run` never assumes `fresh`.
 
 ## Batches
 
