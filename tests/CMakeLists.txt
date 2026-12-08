@@ -24,3 +24,8 @@ mjf_link_mujoco(alloc)
 if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
   add_test(NAME alloc COMMAND alloc ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA})
 endif()
+
+add_executable(profile ${PROJECT_SOURCE_DIR}/bench/profile.cpp)
+target_link_libraries(profile PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(profile PRIVATE -ffp-contract=off)
+mjf_link_mujoco(profile)
