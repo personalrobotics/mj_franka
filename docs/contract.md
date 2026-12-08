@@ -74,8 +74,23 @@ taken after each physics step.
 | Quantity | Treatment |
 |---|---|
 | Collision reflex | **Enforced.** After each physics step, the external load is computed (13 values): τ_ext from `qfrc_constraint` with the joint-limit rows removed (7), then the wrench at the grasp site, pinv(Jᵀ) τ_ext (6). If any component's \|value\| / 20 > 1, the robot stops: the tick ends **at that physics step**, without its remaining steps, and `reflex` holds the world time. A stopped robot refuses further ticks. |
-| Joint velocity, acceleration and jerk of the targets; measured velocity; torque; torque rate | **Monitored.** The largest fraction of a Panda limit over the tick (`limit_use`) becomes the verdict `limit` above 1. Nothing is clamped or slowed. |
+| Joint velocity, acceleration and jerk of the targets; measured velocity; torque; torque rate | **Monitored.** The largest fraction of a Panda limit over the tick (`limit_use`) becomes the verdict `limit` above 1. Nothing is clamped or slowed. `last_limits()` reports each term per joint (see "Limit channels"). |
 | Peg–fixture penetration, net fixture force, robot–fixture contact, grasp slip | Task judgements (assembly's `judge`). They are not part of the controller, and #2 separates them from it. |
+
+### Limit channels
+
+`limit_use` is the largest of six terms per joint, each a fraction of its Panda limit.
+`last_limits()` reports them after each `limit_use`, in three groups that differ in what the
+hardware checks:
+
+| Group | Terms | What it measures |
+|---|---|---|
+| Reference | `reference_velocity`, `reference_acceleration`, `reference_jerk` | Finite differences of the last four joint targets over the 10 ms tick. **Reference smoothness.** In the external torque mode (direct mapping with the Coriolis feedforward: libfranka's torque callback), libfranka checks none of them: its joint acceleration and jerk limits apply to motion-generator commands, not to a reference the callback tracks. A target reversal at an action boundary reads high here while the commanded torque stays smooth. |
+| Commanded | `torque`, `torque_rate` | Peak joint torque and torque rate over the tick's physics steps: the actuator force plus the feedforward, which is the torque the callback returns. libfranka rate-limits this torque (999.999 N·m/s). |
+| Measured | `measured_velocity` | The joint velocity at the end of the tick. The robot stops on a joint velocity violation. |
+
+The verdict `limit` still uses their maximum, so `run` stops exactly as before. Reading the
+groups separately is diagnostic only: it changes no command, reflex or verdict.
 
 Every tick is judged after the tick's closing `mj_forward`. An edge ends at the first tick
 whose verdict is not `ok`. The verdicts, in the order `judge` tests them, are:

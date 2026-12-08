@@ -47,6 +47,22 @@ struct TickResult {
   std::array<double, 13> load{};  // external load at the tick's last step: tau_ext (7), wrench
 };
 
+// The limit monitor's terms for one tick, per joint, each a fraction of its Panda limit
+// (PandaConfig::max_*). limit_use is the largest of them all. They fall in three groups, which
+// differ in what the hardware checks (docs/contract.md, "Limit channels"):
+// - reference: the joint targets' velocity, acceleration and jerk, by finite differences of the
+//   last four targets over the 10 ms tick. Reference smoothness: in the external torque mode
+//   (direct mapping and the Coriolis feedforward, libfranka's torque callback) libfranka checks
+//   none of them; its joint acceleration and jerk limits apply to motion-generator commands.
+// - commanded: the peak joint torque and torque rate over the tick's physics steps, the torque
+//   the torque callback returns (actuator force plus the feedforward).
+// - measured: the joint velocity at the end of the tick.
+struct LimitUse {
+  std::array<double, 7> reference_velocity{}, reference_acceleration{}, reference_jerk{};
+  std::array<double, 7> torque{}, torque_rate{};
+  std::array<double, 7> measured_velocity{};
+};
+
 // What a run (a contiguous sequence of targets) did.
 struct RunResult {
   Stop stop = Stop::kNone;
@@ -108,8 +124,10 @@ class Controller {
   const TickResult &tick(mjData *d, const double *q, bool forward = true, bool fresh = false);
 
   // The largest fraction of a monitored Panda limit the tick just run used, and advance the
-  // monitor's history (once per tick, after the tick). Zero with limits off.
+  // monitor's history (once per tick, after the tick). Zero with limits off. last_limits() then
+  // holds its terms (all zero with limits off).
   double limit_use(const mjData *d);
+  const LimitUse &last_limits() const { return u_; }
 
   // Run n ticks of targets (n x 7, row-major), judging every tick after it, and stop at the
   // first that fails. Per tick, in mj_assembly's order: the limit monitor advances; a reflex
@@ -166,6 +184,7 @@ class Controller {
          prev_[3][7] = {};
   double from_[7] = {};  // the previous target, where an interpolated tick starts (not state)
   TickResult r_;
+  LimitUse u_;  // the last limit_use's terms (not state)
 };
 
 }  // namespace mj_franka
