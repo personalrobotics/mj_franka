@@ -3,6 +3,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace mj_franka {
 
@@ -11,6 +12,45 @@ int id(const mjModel *m, mjtObj type, const std::string &name, const char *what)
   const int i = mj_name2id(m, type, name.c_str());
   if (i < 0) throw std::invalid_argument(std::string("no ") + what + " named '" + name + "'");
   return i;
+}
+
+struct Fnv {
+  std::uint64_t h = 1469598103934665603ull;
+  void bytes(const void *p, size_t n) {
+    const auto *c = static_cast<const unsigned char *>(p);
+    for (size_t i = 0; i < n; ++i) h = (h ^ c[i]) * 1099511628211ull;
+  }
+  template <class T>
+  void value(const T &v) { bytes(&v, sizeof v); }
+  void text(const std::string &s) {
+    value(s.size());
+    bytes(s.data(), s.size());
+  }
+  template <class T, size_t N>
+  void array(const std::array<T, N> &a) {
+    for (const auto &v : a) {
+      if constexpr (std::is_same_v<T, std::string>) text(v);
+      else value(v);
+    }
+  }
+};
+
+std::uint64_t hash_model(const mjModel *m) {
+  std::vector<unsigned char> buf(mj_sizeModel(m));
+  mj_saveModel(m, nullptr, buf.data(), static_cast<int>(buf.size()));
+  Fnv f;
+  f.bytes(buf.data(), buf.size());
+  return f.h;
+}
+
+std::uint64_t hash_config(const PandaConfig &c) {
+  Fnv f;
+  f.array(c.joints), f.array(c.actuators), f.array(c.fingers), f.value(c.grasp_force);
+  f.value(c.tick), f.value(c.substeps), f.value(c.mapping), f.value(c.feedforward);
+  f.value(c.reflex), f.text(c.reflex_site), f.array(c.reflex_thresholds), f.value(c.limits);
+  f.array(c.max_velocity), f.array(c.max_acceleration), f.array(c.max_jerk);
+  f.array(c.max_torque), f.value(c.max_torque_rate);
+  return f.h;
 }
 }  // namespace
 
@@ -42,6 +82,9 @@ PandaModel::PandaModel(const mjModel *model, PandaConfig config) : m_(model), c_
   for (int i = 0; i < 2; ++i)
     fingers[i] = hand ? id(m_, mjOBJ_ACTUATOR, c_.fingers[i], "finger actuator") : -1;
   if (c_.reflex) reflex_site = id(m_, mjOBJ_SITE, c_.reflex_site, "reflex site");
+  model_id_ = hash_model(m_);
+  config_id_ = hash_config(c_);
+  nint_ = mj_stateSize(m_, mjSTATE_INTEGRATION);
 }
 
 }  // namespace mj_franka

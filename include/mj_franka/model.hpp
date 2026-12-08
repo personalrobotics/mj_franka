@@ -5,6 +5,7 @@
 #include <mujoco/mujoco.h>
 
 #include <array>
+#include <cstdint>
 
 #include "mj_franka/config.hpp"
 
@@ -19,6 +20,14 @@ class PandaModel {
   const mjModel *model() const { return m_; }
   const PandaConfig &config() const { return c_; }
 
+  // Identity, fixed at construction (docs/api.md, checkpoints): FNV-1a 64 over the compiled
+  // model's mj_saveModel bytes, and over every PandaConfig field. A checkpoint restores only where
+  // both match. Changes made to the model after this object is built are not seen: build it last.
+  std::uint64_t model_id() const { return model_id_; }
+  std::uint64_t config_id() const { return config_id_; }
+  // mj_stateSize(model, mjSTATE_INTEGRATION): the world part of a checkpoint.
+  int state_size() const { return nint_; }
+
   // Resolved ids.
   std::array<int, 7> qadr, dadr, actuators;
   std::array<int, 2> fingers;  // -1 without a hand
@@ -30,6 +39,8 @@ class PandaModel {
  private:
   const mjModel *m_;
   PandaConfig c_;
+  std::uint64_t model_id_ = 0, config_id_ = 0;
+  int nint_ = 0;
 };
 
 }  // namespace mj_franka

@@ -29,3 +29,12 @@ add_executable(profile ${PROJECT_SOURCE_DIR}/bench/profile.cpp)
 target_link_libraries(profile PRIVATE mj_franka Eigen3::Eigen)
 target_compile_options(profile PRIVATE -ffp-contract=off)
 mjf_link_mujoco(profile)
+
+add_executable(branching branching.cpp)
+target_link_libraries(branching PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(branching PRIVATE -ffp-contract=off)
+mjf_link_mujoco(branching)
+if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
+  add_test(NAME branching COMMAND branching ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA}
+           ${CMAKE_CURRENT_BINARY_DIR}/branching.json)
+endif()

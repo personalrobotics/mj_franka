@@ -50,11 +50,8 @@ Pool::~Pool() {
 // The contract's composition (docs/contract.md): mj_resetData, mj_setState(INTEGRATION),
 // mj_forward, then the controller block.
 void Pool::restore_item(const Batch &b, int i, Worker &w) const {
-  const mjModel *m = p_.model();
-  mj_resetData(m, w.data);
-  mj_setState(m, w.data, b.parent_world + i * b.parent_world_stride, mjSTATE_INTEGRATION);
-  mj_forward(m, w.data);
-  w.controller.restore(b.parent_controller + i * b.parent_controller_stride);
+  restore_state(p_, w.data, w.controller, b.parent_world + i * b.parent_world_stride,
+                b.parent_controller + i * b.parent_controller_stride);
 }
 
 void Pool::save_item(const Batch &b, int i, Worker &w, const RunResult &r) const {
