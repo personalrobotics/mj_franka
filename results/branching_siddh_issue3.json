@@ -1,0 +1,15 @@
+{
+  "model_id": "4887db4f370c8edb",
+  "config_id": "14109df46671d8f7",
+  "split": [
+    {"run": "contact_edge", "ticks": 60, "stop": "ok", "splits": [1, 9, 17, 25, 33, 41, 49, 58], "digest": "d8343251131516ed", "controls": "resumes without the warmstart or the controller history differ", "pass": true},
+    {"run": "reflex_trace", "ticks": 25, "stop": "reflex", "splits": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24], "digest": "6c357d15d750bccd", "controls": "resumes without the warmstart or the controller history differ", "pass": true}
+  ],
+  "aba": {"a": 144, "b": 145, "a_child": "48bea6700d704994", "pass": true},
+  "order": [
+    {"parent": 9, "siblings": 18, "batches": 9, "children": "851c2313e284d9f0", "pass": true},
+    {"parent": 8, "siblings": 18, "batches": 9, "children": "ea3c9bb1550f49da", "pass": true}
+  ],
+  "compat": {"other_config": "refused", "other_model": "refused", "other_pool": "refused", "empty": "refused", "pass": true},
+  "pass": true
+}

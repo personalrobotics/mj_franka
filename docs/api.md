@@ -133,10 +133,48 @@ out = pool.rollout(parent_world, parent_controller, targets, ticks)
   own affinity is never changed.
 - An exception thrown by `judge` is rethrown from `rollout` after the batch drains.
 
+## Checkpoints
+
+A `Checkpoint` is the state at a tick boundary, in one owned buffer:
+`[world: mjSTATE_INTEGRATION, with the solver warmstart | controller: 36 | extra]`. `extra` is
+the caller's own state, such as a command generator's, and the library carries it untouched.
+
+```cpp
+auto cp = mj_franka::Checkpoint::capture(panda, d, controller, extra);  // or from_state(...)
+cp.restore(panda, d2, controller2);   // mj_resetData, mj_setState, mj_forward, controller block
+cp.capture_into(panda, d, controller, extra);  // reuse the buffer: no allocation
+std::vector<mj_franka::Checkpoint> children(18);
+pool.rollout(cp, targets, T * 7, ticks, 18, children, results, judge);  // branch from cp
+```
+
+```python
+cp = mj_franka.Checkpoint.capture(panda, data, controller, extra)
+cp.restore(panda, data2, controller2)
+out = pool.rollout(cp, targets, ticks)   # out["children"]: Checkpoints; stop, ticks, steps
+```
+
+- **Exact resume.** Restoring a checkpoint and continuing is bitwise the uninterrupted run, on
+  any worker, in any order, as often as wanted. `tests/branching` checks this and writes a
+  deterministic artifact.
+- **Compatibility.** A checkpoint records `model_id`, an FNV-1a hash of the compiled model's
+  `mj_saveModel` bytes, and `config_id`, a hash of every `PandaConfig` field. Both are fixed
+  when the `PandaModel` is built. `restore`, `capture_into` and the pool refuse a checkpoint
+  whose ids or sizes differ, throwing `std::invalid_argument` (`ValueError` in Python) that names
+  what differs.
+- **Not detected:** changes made to an `mjModel` after its `PandaModel` was built. Build the
+  `PandaModel` once the model is final.
+- **No cross-platform transfer.** Checkpoints do not travel between platforms or builds, which
+  matches the bitwise scope in [contract.md](contract.md).
+- **Ownership.** A checkpoint owns its bytes. `restore` only reads them, so one parent can be
+  restored by many workers at once, and it stays reusable.
+- **Allocation.** Children passed to the pool are reshaped on first use, then reused without
+  allocating. In Python, `world`, `controller` and `extra` return copies.
+
 ## Threading and ownership
 
 - **Shared:** `mjModel` and `PandaModel`, read-only.
 - **One thread at a time:** each `Controller`, each `mjData` and each `Pool`.
+- **Many readers:** a `Checkpoint`, through `restore` or as a pool's parent.
 - Within `Pool::rollout`, the judge runs on several threads at once.
 
 ## Reproducibility and speed

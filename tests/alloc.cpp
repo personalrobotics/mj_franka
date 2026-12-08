@@ -115,6 +115,54 @@ int main(int argc, char **argv) {
     failures += news != 0 || mallocs != 0;
   }
 
+  // Checkpoints: each expansion from its parent checkpoint into reused child checkpoints, then
+  // capture_into and restore on one worker.
+  {
+    std::vector<Checkpoint> parents_cp;
+    for (int e = 0; e < 2; ++e) {
+      const size_t i = static_cast<size_t>(e) * A;
+      parents_cp.push_back(Checkpoint::from_state(
+          panda, {pw.data() + i * nint, size_t(nint)}, {pc.data() + i * kStateSize, size_t(kStateSize)},
+          {pw.data() + i * nint, 12}));  // any 12 scalars: extra is carried, not read
+    }
+    const int n = static_cast<int>(A);
+    std::vector<Checkpoint> kids(n);
+    std::vector<RunResult> kres(n);
+    Pool pool(panda, 4);
+    auto expansions = [&] {
+      for (int e = 0; e < 2; ++e)
+        pool.rollout(parents_cp[e], q.data() + static_cast<size_t>(e) * A * T * 7, T * 7,
+                     lens.data() + e * A, n, kids, kres.data(), judge);
+    };
+    expansions();  // warmup: shapes the children
+    news = mallocs = 0;
+    counting = true;
+    for (int k = 0; k < 3; ++k) expansions();
+    counting = false;
+    std::printf("checkpoint pool, 4 workers: 2 expansions of %d x 3: %ld C++ and %ld MuJoCo "
+                "allocations\n", n, news.load(), mallocs.load());
+    failures += news != 0 || mallocs != 0;
+
+    mjData *d = mj_makeData(m);
+    Controller c(panda);
+    Checkpoint snap = parents_cp[1];
+    auto edge = [&](int i) {
+      parents_cp[i / n].restore(panda, d, c);
+      c.run(d, q.data() + static_cast<size_t>(i) * T * 7, lens[i], judge, true, true);
+      snap.capture_into(panda, d, c, parents_cp[i / n].extra());
+      snap.restore(panda, d, c);
+    };
+    for (int i = 0; i < B; ++i) edge(i);
+    news = mallocs = 0;
+    counting = true;
+    for (int i = 0; i < B; ++i) edge(i);
+    counting = false;
+    std::printf("checkpoint capture_into and restore: %d edges: %ld C++ and %ld MuJoCo "
+                "allocations\n", B, news.load(), mallocs.load());
+    failures += news != 0 || mallocs != 0;
+    mj_deleteData(d);
+  }
+
   // A bare controller on the caller's mjData, through the embedding path's tick.
   {
     mjData *d = mj_makeData(m);

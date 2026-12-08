@@ -206,3 +206,85 @@ ratio of 1.03 or less passes the gate.
   for the whole batch. #3 profiles it.
 - **Python cold start.** 0.18–0.19 s including the imports, against 0.12–0.14 s native.
 
+
+**Checkpoints and throughput on siddh** (#3):
+- Commit 7254e47, clean. The job is `bench/siddh-job.sh`.
+- Raw data:
+  - `results/parity_siddh_issue3.json`: parity and floor, 30 pairs, CPUs 0–17;
+  - `results/python_siddh_issue3.json`: Python against native, 30 pairs;
+  - `results/sweep_siddh_issue3.json`: the worker sweep;
+  - `results/branching_siddh_issue3.json`: the branching artifact.
+- The load average was 0.7 at the start.
+- Before timing, the same build passed equivalence, the allocation test and the branching test
+  (`ctest`) against `reference/data/siddh`. The branching artifact is byte-identical to the
+  macOS run's (sha256 `2af688c6…`). The wheel test also passed in a fresh environment.
+
+The phases of a complete edge, from `bench/profile.cpp` on one worker pinned to CPU 0. Each is
+the median of 5 runs over the 18 edges of one expansion, and the children equal `run()`'s:
+
+| Phase | batch-contact (ms) | Share | batch-free (ms) | Share |
+|---|---|---|---|---|
+| restore (reset, setState, forward, controller) | 3.47 | 0.4% | 2.27 | 0.3% |
+| physics (the floor's steps) | 746.02 | 80.7% | 534.57 | 79.6% |
+| control and monitor (feedforward, monitor, reflex) | 1.75 | 0.2% | 1.91 | 0.3% |
+| closing `mj_forward` | 173.39 | 18.7% | 132.87 | 19.8% |
+| judge | 0.24 | 0.0% | 0.16 | 0.0% |
+| output (getState, save) | 0.01 | 0.0% | 0.01 | 0.0% |
+| total | 924.88 | | 671.78 | |
+
+- **Physics dominates.** The library's own work (restore, control, monitor, reflex and output)
+  is under 1% of an edge.
+- **The closing forward is the rest.** It is the `mj_forward` each tick ends with, so that the
+  task's judge sees current positions, contacts and forces. Skipping it changes what the judge
+  reads, so it would be a different experiment.
+
+| Case / workers | Library (ms/edge) | Library / baseline [95% CI] | Baseline / floor | Library / floor |
+|---|---|---|---|---|
+| edge-free/w1 | 31.79 | 0.719 [0.717, 0.722] | 1.211 | 0.870 |
+| edge-contact/w1 | 47.03 | 0.746 [0.744, 0.750] | 1.204 | 0.898 |
+| batch-free/w1 | 31.89 | 0.720 [0.718, 0.722] | 1.202 | 0.865 |
+| batch-contact/w1 | 44.20 | 0.751 [0.750, 0.754] | 1.200 | 0.902 |
+| batch-free/w18 | 2.19 | 0.849 [0.845, 0.851] | 1.205 | 1.018 |
+| batch-contact/w18 | 3.26 | 0.877 [0.874, 0.882] | 1.202 | 1.054 |
+
+- **Parity.** Every case passes with equal digests. The ratios repeat #2's to within 0.01, so
+  checkpoints cost nothing on the existing paths.
+
+| Python against native (no task judge) | Python / native [95% CI] |
+|---|---|
+| raw-edge-free/w1 | 1.024 [1.020, 1.027] |
+| raw-edge-contact/w1 | 1.019 [1.018, 1.021] |
+| raw-batch-free/w1 | 1.024 [1.022, 1.027] |
+| raw-batch-contact/w1 | 1.018 [1.016, 1.020] |
+| raw-batch-free/w18 | 1.012 [1.010, 1.014] |
+| raw-batch-contact/w18 | 1.015 [1.012, 1.018] |
+
+- **Python gate.** Every case passes with equal digests.
+- **The 1–2.5% is still unexplained.** The following were ruled out:
+  - the libmujoco binary (an identical sha256);
+  - the `mmap` threshold;
+  - the controller code (0.2% of an edge);
+  - the binding, which releases the GIL for the whole batch.
+
+  `perf` is unavailable on siddh (`perf_event_paranoid` is 4).
+
+**Worker sweep.** `bench/sweep.py` sweeps 10 rounds over CPUs 0–31, with a seeded order per round
+and outputs equal at every point:
+- one expansion (18 edges, batch-contact) over 1–18 workers;
+- the 180-edge corpus over 1–32 workers.
+
+| Workers | 1 | 4 | 8 | 12 | 16 | 18 | 24 | 32 |
+|---|---|---|---|---|---|---|---|---|
+| One expansion (edges/s) | 22.6 | 74.8 | 140.8 | 170.1 | 240.6 | 308.4 | | |
+| Efficiency | 1.00 | 0.83 | 0.78 | 0.63 | 0.67 | 0.76 | | |
+| Corpus (edges/s) | 26.9 | 97.1 | | | | 415.8 | 543.9 | 692.1 |
+| Efficiency | 1.00 | 0.90 | | | | 0.86 | 0.84 | 0.81 |
+
+- **One expansion flattens from 9 to 15 workers.** Its 18 edges then take two rounds on some
+  workers, so the batch waits for its slowest worker: throughput rises only from 155.8 to
+  180.3 edges/s. It reaches
+  13.65× at 18 workers, one edge each.
+- **The corpus scales to all 32 cores**, with efficiency falling slowly from 0.90 to 0.81
+  across the CPU's four L3 domains. The best throughput is 692 edges/s at 32 workers.
+- **Batch planning.** Batches of 18 waste capacity between 9 and 17 workers. A search
+  should use 18 workers per expansion, or batch across expansions as the corpus does.

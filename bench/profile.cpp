@@ -11,7 +11,15 @@
 //   +judge          plus mj_assembly's task judgement: the complete planner-facing edge
 // Only the complete edge is required to equal the reference; the others are partial work, timed
 // on the same targets for attribution.
+//
+// Then the phases of the complete edge, timed inside it (the embedding path, as run() composes
+// it; its children are checked bitwise against run()'s): restore (mj_resetData, mj_setState,
+// mj_forward, controller block), physics (mj_step1, mj_step2), arm control and monitoring
+// (targets, feedforward, torque monitor, reflex load, limit monitor), the closing mj_forward, the
+// task judge, and output (mj_getState, controller save).
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <chrono>
 #include <cstdio>
 
@@ -117,6 +125,85 @@ int main(int argc, char **argv) {
       mj_getState(m, d, child.data(), mjSTATE_INTEGRATION);
     });
     std::printf("%-10s %9.2f ms  %5.3f x floor\n", v.name, s * 1e3, s / floor);
+  }
+
+  // ---- phases of the complete edge ----
+  {
+    using clock = std::chrono::steady_clock;
+    const PandaConfig cfg = PandaConfig::assembly_m1();
+    const PandaModel pm(m, cfg);
+    Controller c(pm);
+    enum { kRestore, kPhysics, kControl, kForward, kJudge, kOutput, kPhases };
+    const char *names[kPhases] = {"restore", "physics", "control+monitor", "closing forward",
+                                  "judge", "output"};
+    std::vector<std::array<double, kPhases>> runs;
+    std::vector<double> want(A * nint), got(A * nint), out_block(kStateSize);
+    for (size_t a = 0; a < A; ++a) {  // run()'s children, for the check
+      restore();
+      c.restore(block);
+      c.run(d, targets.f8.data() + (p * A + a) * T * 7, lens[a], judge, true, true);
+      mj_getState(m, d, want.data() + a * nint, mjSTATE_INTEGRATION);
+    }
+    for (int k = 0; k < reps + 2; ++k) {
+      std::array<double, kPhases> acc{};
+      auto lap = [&](clock::time_point &t0, int phase) {
+        const auto t1 = clock::now();
+        acc[phase] += std::chrono::duration<double>(t1 - t0).count();
+        t0 = t1;
+      };
+      for (size_t a = 0; a < A; ++a) {
+        const double *q = targets.f8.data() + (p * A + a) * T * 7;
+        auto t0 = clock::now();
+        restore();
+        c.restore(block);
+        lap(t0, kRestore);
+        for (int tk = 0; tk < lens[a]; ++tk) {
+          c.begin_tick(d, q + 7 * tk);
+          lap(t0, kControl);
+          bool stop = false;
+          for (int s = 0; s < cfg.substeps && !stop; ++s) {
+            if (s > 0) mj_step1(m, d);  // fresh: the previous forward computed the first
+            lap(t0, kPhysics);
+            c.after_step1(d);
+            lap(t0, kControl);
+            mj_step2(m, d);
+            lap(t0, kPhysics);
+            stop = c.after_step2(d);
+            lap(t0, kControl);
+          }
+          mj_forward(m, d);
+          lap(t0, kForward);
+          const double use = c.limit_use(d);
+          lap(t0, kControl);
+          if (c.last_tick().reflex) break;
+          const int v = judge(static_cast<const mjData *>(d));
+          lap(t0, kJudge);
+          if (v != 0 || use > 1.0) break;
+        }
+        mj_getState(m, d, got.data() + a * nint, mjSTATE_INTEGRATION);
+        c.save(out_block.data());
+        lap(t0, kOutput);
+      }
+      if (k >= 2) runs.push_back(acc);
+    }
+    if (std::memcmp(got.data(), want.data(), got.size() * 8) != 0) {
+      std::fprintf(stderr, "FAIL: the instrumented edge's children differ from run()'s\n");
+      return 1;
+    }
+    double total = 0;
+    std::array<double, kPhases> med{};
+    for (int ph = 0; ph < kPhases; ++ph) {
+      std::vector<double> v;
+      for (const auto &r : runs) v.push_back(r[ph]);
+      std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+      med[ph] = v[v.size() / 2];
+      total += med[ph];
+    }
+    std::printf("phases of the complete edge (median of %d, %zu edges; children equal run()'s):\n",
+                reps, A);
+    for (int ph = 0; ph < kPhases; ++ph)
+      std::printf("  %-16s %9.2f ms  %5.1f%%\n", names[ph], med[ph] * 1e3, 100 * med[ph] / total);
+    std::printf("  %-16s %9.2f ms\n", "total", total * 1e3);
   }
   mj_deleteData(d);
   mj_deleteModel(m);

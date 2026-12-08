@@ -5,10 +5,15 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
+#include <nanobind/stl/optional.h>
 
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <span>
 
+#include "mj_franka/checkpoint.hpp"
 #include "mj_franka/pool.hpp"
 
 namespace nb = nanobind;
@@ -55,6 +60,18 @@ struct PyPool {
   Pool pool;
   int nint;
 };
+
+std::span<const double> span_of(const std::optional<In> &a) {
+  if (!a) return {};
+  if (a->ndim() != 1) throw nb::value_error("expected a 1-D array");
+  return {a->data(), a->shape(0)};
+}
+
+nb::ndarray<nb::numpy, double> copy_of(std::span<const double> s) {
+  auto out = owned<double>({s.size()});
+  std::copy(s.begin(), s.end(), out.data());
+  return out;
+}
 
 void check_shape(const In &a, std::initializer_list<long> shape, const char *name) {
   bool ok = a.ndim() == shape.size();
@@ -173,11 +190,81 @@ NB_MODULE(_core, m) {
           "data"_a, "targets"_a, "forward"_a = true,
           "Run targets (n x 7), one per tick, to the first reflex or limit stop.");
 
+  nb::class_<Checkpoint>(m, "Checkpoint",
+                         "A world + controller + caller state at a tick boundary (docs/api.md).")
+      .def_static(
+          "capture",
+          [](const Panda &p, nb::object data, const PyController &c, std::optional<In> extra) {
+            return Checkpoint::capture(p.panda, address_of<const mjData>(data, "MjData"),
+                                       c.controller, span_of(extra));
+          },
+          "panda"_a, "data"_a, "controller"_a, "extra"_a = nb::none())
+      .def_static(
+          "from_state",
+          [](const Panda &p, In world, In controller, std::optional<In> extra) {
+            check_shape(world, {-1}, "world"), check_shape(controller, {-1}, "controller");
+            return Checkpoint::from_state(p.panda, {world.data(), world.shape(0)},
+                                          {controller.data(), controller.shape(0)},
+                                          span_of(extra));
+          },
+          "panda"_a, "world"_a, "controller"_a, "extra"_a = nb::none())
+      .def(
+          "restore",
+          [](const Checkpoint &c, const Panda &p, nb::object data, PyController &ctl) {
+            c.restore(p.panda, address_of<mjData>(data, "MjData"), ctl.controller);
+          },
+          "panda"_a, "data"_a, "controller"_a,
+          "Restore data and controller; ValueError if panda's model or configuration differ.")
+      .def("compatible", [](const Checkpoint &c, const Panda &p) { return c.compatible(p.panda); })
+      .def_prop_ro("model_id", &Checkpoint::model_id)
+      .def_prop_ro("config_id", &Checkpoint::config_id)
+      .def_prop_ro("world", [](const Checkpoint &c) { return copy_of(c.world()); }, nb::rv_policy::move)
+      .def_prop_ro("controller", [](const Checkpoint &c) { return copy_of(c.controller()); }, nb::rv_policy::move)
+      .def_prop_ro("extra", [](const Checkpoint &c) { return copy_of(c.extra()); }, nb::rv_policy::move)
+      .def("__eq__", [](const Checkpoint &a, const Checkpoint &b) { return a == b; });
+
   nb::class_<PyPool>(m, "Pool")
       .def(nb::init<Panda &, int, bool>(), "panda"_a, "workers"_a, "pin"_a = true,
            nb::keep_alive<1, 2>())
       .def_prop_ro("workers", [](const PyPool &p) { return p.pool.workers(); })
       .def_prop_ro("state_size", [](const PyPool &p) { return p.nint; })
+      .def(
+          "rollout",
+          [](PyPool &p, const Checkpoint &parent, In targets,
+             nb::ndarray<const int, nb::c_contig, nb::device::cpu> ticks, bool forward) {
+            check_shape(targets, {-1, -1, 7}, "targets");
+            const size_t B = targets.shape(0), T = targets.shape(1);
+            if (ticks.ndim() != 1 || ticks.shape(0) != B)
+              throw nb::value_error("ticks must have one entry per item");
+            for (size_t i = 0; i < B; ++i)
+              if (ticks.data()[i] < 0 || static_cast<size_t>(ticks.data()[i]) > T)
+                throw nb::value_error("ticks out of range");
+            std::vector<Checkpoint> children(B);
+            std::vector<RunResult> res(B);
+            {
+              nb::gil_scoped_release release;
+              p.pool.rollout(parent, targets.data(), T * 7, ticks.data(), static_cast<int>(B),
+                             children, res.data(), forward);
+            }
+            auto stop = owned<std::int32_t>({B});
+            auto ran = owned<std::int32_t>({B});
+            auto steps = owned<std::int64_t>({B});
+            auto sub = owned<std::int32_t>({B});
+            for (size_t i = 0; i < B; ++i) {
+              stop.data()[i] = static_cast<std::int32_t>(res[i].stop);
+              ran.data()[i] = res[i].ticks;
+              steps.data()[i] = res[i].steps;
+              sub.data()[i] = res[i].stop_substep;
+            }
+            nb::dict out;
+            out["children"] = std::move(children);
+            out["stop"] = stop, out["ticks"] = ran, out["steps"] = steps, out["stop_substep"] = sub;
+            return out;
+          },
+          "parent"_a, "targets"_a, "ticks"_a, "forward"_a = true,
+          "Branch children from one parent Checkpoint (B x T x 7 targets, ticks[i] rows each): "
+          "returns children (Checkpoints carrying the parent's extra) and results. ValueError if "
+          "the parent is of another model or configuration. Releases the GIL.")
       .def(
           "rollout",
           [](PyPool &p, In parent_world, In parent_controller, In targets,

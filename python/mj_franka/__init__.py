@@ -14,6 +14,7 @@ import mujoco  # noqa: F401  (loads libmujoco before the extension that links it
 
 from ._core import (
     STATE_SIZE,
+    Checkpoint,
     Config,
     Controller,
     Panda,
@@ -26,6 +27,7 @@ from ._core import (
 
 __all__ = [
     "STATE_SIZE",
+    "Checkpoint",
     "Config",
     "Controller",
     "Panda",

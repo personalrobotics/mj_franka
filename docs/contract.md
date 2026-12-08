@@ -137,6 +137,17 @@ The command generator's 12 values are written only when a tick is commanded thro
 Everything else in its child is identical to the IK edge's child: `reference/baseline.cpp`
 checks all 180 corpus edges for this.
 
+**The library's checkpoint** (`mj_franka::Checkpoint`, #3) is this composition:
+- the integration state;
+- the arm's and limit monitor's 36 scalars (`command_q | last_tau | reflex | previous targets`);
+- the command generator's block, carried untouched as `extra`; for assembly, the 12 TCP values.
+
+Restoring it does steps 1–4 above. It also records the identity of the model and controller
+configuration it came from, and refuses any other (`docs/api.md`). `tests/branching` shows
+that a run split at any tick boundary and resumed elsewhere is bitwise the uninterrupted run,
+including inside sustained contact and through the reflex. Resuming without the warmstart, or
+without the controller's history, is detected as different.
+
 ## Scope of bitwise equality
 
 The frozen reference is bitwise only on **one pinned build and platform**, the one named in

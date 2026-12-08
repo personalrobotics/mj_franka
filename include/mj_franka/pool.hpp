@@ -8,14 +8,18 @@
 // other items, or their order.
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <exception>
 #include <memory>
 #include <mutex>
+#include <span>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
+#include "mj_franka/checkpoint.hpp"
 #include "mj_franka/controller.hpp"
 
 namespace mj_franka {
@@ -75,6 +79,55 @@ class Pool {
                                            *c.judge, b.forward, /*fresh=*/true);
       c.pool->save_item(b, i, w, r);
     });
+  }
+
+  // Branch n children from one parent checkpoint: item i runs targets + i * targets_stride
+  // (ticks[i] rows of 7) and writes children[i], a checkpoint carrying the parent's extra, and
+  // results[i] (may be null). Throws std::invalid_argument unless the parent restores into this
+  // pool's model. Children of another shape are reshaped first (that allocates); reusing them
+  // allocates nothing. The parent is only read.
+  template <class Judge>
+  void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
+               const int *ticks, int n, std::span<Checkpoint> children, RunResult *results,
+               const Judge &judge, bool forward = true) {
+    parent.check(p_);
+    if (static_cast<int>(children.size()) < n)
+      throw std::invalid_argument("fewer children than items");
+    for (int i = 0; i < n; ++i) {
+      Checkpoint &c = children[i];
+      if (!c.compatible(p_) || c.extra_size() != parent.extra_size())
+        c = Checkpoint(p_, parent.extra_size());
+      std::copy(parent.extra().begin(), parent.extra().end(), c.extra().begin());
+    }
+    Batch b;
+    b.size = n;
+    b.parent_world = parent.world().data(), b.parent_world_stride = 0;
+    b.parent_controller = parent.controller().data(), b.parent_controller_stride = 0;
+    b.targets = targets, b.targets_stride = targets_stride;
+    b.ticks = ticks;
+    b.results = results;
+    b.forward = forward;
+    struct Context {
+      Pool *pool;
+      const Batch *b;
+      const Judge *judge;
+      Checkpoint *children;
+    } ctx{this, &b, &judge, children.data()};
+    run_items(b, &ctx, [](void *p, int i, Worker &w) {
+      const auto &c = *static_cast<Context *>(p);
+      const Batch &b = *c.b;
+      c.pool->restore_item(b, i, w);
+      const RunResult r = w.controller.run(w.data, b.targets + i * b.targets_stride, b.ticks[i],
+                                           *c.judge, b.forward, /*fresh=*/true);
+      c.children[i].assign_state(c.pool->p_, w.data, w.controller);
+      if (b.results) b.results[i] = r;
+    });
+  }
+  void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
+               const int *ticks, int n, std::span<Checkpoint> children,
+               RunResult *results = nullptr, bool forward = true) {
+    rollout(parent, targets, targets_stride, ticks, n, children, results,
+            [](const mjData *) { return 0; }, forward);
   }
 
  private:

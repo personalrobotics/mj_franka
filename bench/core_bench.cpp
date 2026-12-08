@@ -2,7 +2,7 @@
 // against each other on identical inputs (docs/benchmark.md):
 //
 //   core_bench bench <scene_dir> <ref_dir> <case> <workers> <reps> <warmup>
-//   cases: edge-free edge-contact batch-free batch-contact, and each with the prefix raw- (no
+//   cases: edge-free edge-contact batch-free batch-contact corpus (all edges, own parents), each with the prefix raw- (no
 //          task judgement: the reflex and limits only, as Python's Pool.rollout runs; bench/py_bench.py
 //          is the same benchmark through the Python package)
 //
@@ -52,29 +52,51 @@ int bench(const std::string &scene, const std::string &ref, const std::string &n
   const int nint = pool.state_size();
   if (S != static_cast<size_t>(nint) + 48) throw std::runtime_error("corpus does not match scene");
 
-  int parent, first, n;
+  // corpus: all P x A edges, each from its own parent; otherwise one edge or one expansion.
+  const size_t P = parents.shape[0];
+  int parent = 0, first = 0, n;
+  const bool corpus = kase == "corpus";
   if (kase == "edge-free" || kase == "edge-contact") {
     const int e = static_cast<int>(cases.at(kase == "edge-free" ? "free_edge" : "contact_edge")[0]);
     parent = e / static_cast<int>(A), first = e % static_cast<int>(A), n = 1;
   } else if (kase == "batch-free" || kase == "batch-contact") {
     parent = static_cast<int>(cases.at(kase == "batch-free" ? "free_parent" : "contact_parent")[0]);
     first = 0, n = static_cast<int>(A);
+  } else if (corpus) {
+    n = static_cast<int>(P * A);
   } else {
     throw std::runtime_error("unknown case " + kase);
   }
-  const double *node = parents.f8.data() + parent * S;
-  double block[kStateSize];
-  t::assembly_to_library(node + nint, block);
+  // Item i's parent node.
+  auto node_of = [&](int i) { return parents.f8.data() + (corpus ? i / A : parent) * S; };
+  std::vector<double> blocks(static_cast<size_t>(corpus ? P : 1) * kStateSize);
+  for (size_t k = 0; k < (corpus ? P : 1); ++k)
+    t::assembly_to_library(parents.f8.data() + (corpus ? k : parent) * S + nint,
+                           blocks.data() + k * kStateSize);
   const double *q = targets.f8.data() + (parent * A + first) * T * 7;
   std::vector<int> ticks(n);
   for (int i = 0; i < n; ++i)
     while (ticks[i] < static_cast<int>(T) && !std::isnan(q[i * T * 7 + 7 * ticks[i]])) ++ticks[i];
   std::vector<double> world(static_cast<size_t>(n) * nint), ctrl(static_cast<size_t>(n) * kStateSize);
   std::vector<RunResult> results(n);
+  std::vector<double> pw, pc;  // corpus: per-item parents
   Batch b;
   b.size = n;
-  b.parent_world = node, b.parent_world_stride = 0;
-  b.parent_controller = block, b.parent_controller_stride = 0;
+  if (corpus) {
+    // Per-item parents: each expansion's 18 items share one parent node; a Batch has one stride,
+    // so lay the parents out per item.
+    pw.resize(static_cast<size_t>(n) * nint), pc.resize(static_cast<size_t>(n) * kStateSize);
+    for (int i = 0; i < n; ++i) {
+      std::copy(node_of(i), node_of(i) + nint, pw.begin() + static_cast<size_t>(i) * nint);
+      std::copy(blocks.begin() + (i / A) * kStateSize, blocks.begin() + (i / A + 1) * kStateSize,
+                pc.begin() + static_cast<size_t>(i) * kStateSize);
+    }
+    b.parent_world = pw.data(), b.parent_world_stride = nint;
+    b.parent_controller = pc.data(), b.parent_controller_stride = kStateSize;
+  } else {
+    b.parent_world = node_of(0), b.parent_world_stride = 0;
+    b.parent_controller = blocks.data(), b.parent_controller_stride = 0;
+  }
   b.targets = q, b.targets_stride = T * 7;
   b.ticks = ticks.data();
   b.child_world = world.data(), b.child_controller = ctrl.data(), b.results = results.data();
@@ -101,7 +123,7 @@ int bench(const std::string &scene, const std::string &ref, const std::string &n
     const double *cb = ctrl.data() + static_cast<size_t>(i) * kStateSize;
     mix(world.data() + static_cast<size_t>(i) * nint, nint * sizeof(double));
     mix(cb, 7 * sizeof(double));
-    mix(node + nint + 7, 12 * sizeof(double));
+    mix(node_of(i) + nint + 7, 12 * sizeof(double));
     mix(cb + 7, 29 * sizeof(double));
   }
   std::printf("{\"case\": \"%s\", \"workers\": %d, \"edges\": %d, \"cold_init_s\": %.9g, "

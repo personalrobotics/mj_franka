@@ -84,6 +84,48 @@ def main():
         sys.exit("FAIL controller: the reflex trace did not end on the reflex")
     print(f"controller: reflex trace, {len(tq)} ticks equal bitwise, stopped after "
           f"{r.substeps} of 5 physics steps")
+    # ---- checkpoints: split mid-run and resume on another MjData; branch through the pool ----
+    cases = dict(line.split(maxsplit=1) for line in (ref / "bench_cases.txt").read_text().splitlines())
+    e = int(cases["contact_edge"].split()[0])
+    node, eq = parents[e // A], targets.reshape(P * A, T, 7)[e]
+    n = int((~np.isnan(eq[:, 0])).sum())
+    tcp = node[nint + 7:nint + 19]
+    start = mj_franka.Checkpoint.from_state(panda, node[:nint], library_block(node, nint), tcp)
+
+    def run(cp, data, ctl, qs):
+        cp.restore(panda, data, ctl)
+        out = []
+        for qk in qs:
+            ctl.tick(data, qk)
+            ctl.limit_use(data)
+            out.append(mj_franka.Checkpoint.capture(panda, data, ctl, tcp))
+        return out
+
+    whole = run(start, mujoco.MjData(model), mj_franka.Controller(panda), eq[:n])
+    k = n // 2
+    tail = run(whole[k - 1], mujoco.MjData(model), mj_franka.Controller(panda), eq[k:n])
+    if any(not (a == b) for a, b in zip(whole[k:], tail)):
+        sys.exit("FAIL checkpoint: the resumed run differs from the uninterrupted one")
+    branch = mj_franka.Pool(panda, 4).rollout(start, q[e // A * A:(e // A + 1) * A],
+                                              ticks[e // A * A:(e // A + 1) * A])
+    for i, child in enumerate(branch["children"]):
+        j = e // A * A + i
+        if (child.world.tobytes() != out["world"][j].tobytes()
+                or child.controller.tobytes() != out["controller"][j].tobytes()
+                or child.extra.tobytes() != tcp.tobytes()):
+            sys.exit(f"FAIL checkpoint: pool child {i} differs from the array pool's")
+    other = mj_franka.Panda(model, mj_franka.Config.assembly_m1())
+    other_cfg = mj_franka.Config.assembly_m1()
+    other_cfg.grasp_force = 61.0
+    try:
+        start.restore(mj_franka.Panda(model, other_cfg), mujoco.MjData(model),
+                      mj_franka.Controller(other))
+        sys.exit("FAIL checkpoint: another configuration accepted the checkpoint")
+    except ValueError:
+        pass
+    print(f"checkpoint: contact edge split at tick {k} of {n} resumes bitwise on another MjData; "
+          f"{A} children through the pool equal the array path's; another configuration refuses it")
+
     if len(sys.argv) > 3:
         want = np.fromfile(sys.argv[3]).reshape(-1, model.nq)
         data = mujoco.MjData(model)
