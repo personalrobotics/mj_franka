@@ -104,7 +104,7 @@ int main(int argc, char **argv) {
     int len = 0;
     while (len < static_cast<int>(T) && !std::isnan(q[7 * len])) ++len;
     restore(m, d, c, parents.f8.data() + (i / A) * S, nint);
-    const auto r = c.run(d, q, len, judge);
+    const auto r = c.run(d, q, len, judge, true, /*fresh=*/true);
     // The command generator's verdicts (no_ik, bounds, unfinished) leave the ticks run accepted.
     const std::string want = e.verdict == "no_ik" || e.verdict == "bounds" ||
                                      e.verdict == "unfinished"

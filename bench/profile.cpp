@@ -111,9 +111,9 @@ int main(int argc, char **argv) {
       c.restore(block);
       const double *q = targets.f8.data() + (p * A + a) * T * 7;
       if (v.judge)
-        c.run(d, q, lens[a], judge, v.forward);
+        c.run(d, q, lens[a], judge, v.forward, /*fresh=*/true);
       else
-        c.run(d, q, lens[a], v.forward);
+        c.run(d, q, lens[a], v.forward, /*fresh=*/true);
       mj_getState(m, d, child.data(), mjSTATE_INTEGRATION);
     });
     std::printf("%-10s %9.2f ms  %5.3f x floor\n", v.name, s * 1e3, s / floor);

@@ -102,8 +102,10 @@ class Controller {
   // ---- ticks and runs --------------------------------------------------------------------------
   // Hold q for one tick: substeps physics steps, or fewer if the reflex stops the robot; then,
   // with forward, mj_forward so that positions, contacts and forces are current (it does not
-  // change the integration state).
-  const TickResult &tick(mjData *d, const double *q, bool forward = true);
+  // change the integration state). fresh says d's position and velocity stages are already
+  // current (mj_forward ran and nothing has changed d since): the first physics step then skips
+  // mj_step1, which would recompute them identically. The result is bitwise the same.
+  const TickResult &tick(mjData *d, const double *q, bool forward = true, bool fresh = false);
 
   // The largest fraction of a monitored Panda limit the tick just run used, and advance the
   // monitor's history (once per tick, after the tick). Zero with limits off.
@@ -114,12 +116,14 @@ class Controller {
   // stops the run; then judge(d) (the task's own tests, 0 = ok) is called; then limit use over 1
   // stops it. The judge is any callable int(const mjData*); it runs inline, without a virtual
   // call. forward = false skips each tick's closing mj_forward (the judge then sees the state
-  // the last physics step left).
+  // the last physics step left). fresh says mj_forward ran on d and nothing has changed it since,
+  // as tick's fresh; with forward, every later tick is fresh, since the judge cannot change d.
   template <class Judge>
-  RunResult run(mjData *d, const double *targets, int n, Judge &&judge, bool forward = true) {
+  RunResult run(mjData *d, const double *targets, int n, Judge &&judge, bool forward = true,
+                bool fresh = false) {
     RunResult out;
     for (int k = 0; k < n; ++k) {
-      tick(d, targets + 7 * k, forward);
+      tick(d, targets + 7 * k, forward, k == 0 ? fresh : forward);
       ++out.ticks;
       out.steps += r_.substeps;
       out.stop_substep = r_.substeps;
@@ -140,8 +144,8 @@ class Controller {
     }
     return out;
   }
-  RunResult run(mjData *d, const double *targets, int n, bool forward = true) {
-    return run(d, targets, n, [](const mjData *) { return 0; }, forward);
+  RunResult run(mjData *d, const double *targets, int n, bool forward = true, bool fresh = false) {
+    return run(d, targets, n, [](const mjData *) { return 0; }, forward, fresh);
   }
 
   // The reflex's external load: tau_ext, MuJoCo's constraint force on the arm dofs without the

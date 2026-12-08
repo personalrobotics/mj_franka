@@ -56,10 +56,10 @@ bool Controller::after_step2(mjData *d) {
   return false;
 }
 
-const TickResult &Controller::tick(mjData *d, const double *q, bool forward) {
+const TickResult &Controller::tick(mjData *d, const double *q, bool forward, bool fresh) {
   begin_tick(d, q);
   for (int s = 0; s < c_.substeps; ++s) {
-    mj_step1(m_, d);
+    if (s > 0 || !fresh) mj_step1(m_, d);
     after_step1(d);
     mj_step2(m_, d);
     if (after_step2(d)) break;

@@ -67,7 +67,7 @@ class Pool {
       const Batch &b = *c.b;
       c.pool->restore_item(b, i, w);
       const RunResult r = w.controller.run(w.data, b.targets + i * b.targets_stride, b.ticks[i],
-                                           *c.judge, b.forward);
+                                           *c.judge, b.forward, /*fresh=*/true);
       c.pool->save_item(b, i, w, r);
     });
   }
