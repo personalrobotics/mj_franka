@@ -1,0 +1,4 @@
+free_parent 9
+contact_parent 8
+free_edge 162
+contact_edge 144
