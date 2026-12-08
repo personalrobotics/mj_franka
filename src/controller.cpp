@@ -2,6 +2,8 @@
 // fast-math) whatever the including program's are: see controller.hpp.
 #include "mj_franka/controller.hpp"
 
+#include "ramp.hpp"
+
 #include <Eigen/Dense>
 
 namespace mj_franka {
@@ -39,9 +41,8 @@ void Controller::after_step1(mjData *d) const {
     if (s + 1 >= c_.substeps) {
       write_ctrl(d, q_);
     } else {
-      const double a = static_cast<double>(s + 1) / c_.substeps;
       double q[7];
-      for (int j = 0; j < 7; ++j) q[j] = from_[j] + a * (q_[j] - from_[j]);
+      ramp(from_, q_, s, c_.substeps, q);
       write_ctrl(d, q);
     }
   }
