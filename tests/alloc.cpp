@@ -19,7 +19,8 @@ std::atomic<long> news{0}, mallocs{0};
 std::atomic<bool> counting{false};
 void *count_malloc(size_t n) {
   if (counting) ++mallocs;
-  return std::malloc(n);
+  // MuJoCo's own allocator aligns to 64 bytes, and mjModel's buffer layout relies on it.
+  return std::aligned_alloc(64, (n + 63) / 64 * 64);
 }
 void count_free(void *p) { std::free(p); }
 }  // namespace
