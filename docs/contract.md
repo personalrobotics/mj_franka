@@ -1,0 +1,152 @@
+# The joint-target contract
+
+This is the command interface that mj_franka takes over from mj_assembly (issue #1). It
+describes the controller at
+[`mj_assembly@881f5fa`](https://github.com/personalrobotics/mj_assembly/tree/881f5fa69b7a456831345aa0103e8efa200b898a)
+`planner/arm.hpp` (`assembly::Scene`), as it runs today. The extraction (#2) must reproduce it
+exactly. Any change to it is a new controller, and is versioned as one.
+
+Values below come from the compiled model (`assembly.mjb`, sha256 `258d4eac…` on macOS arm64)
+and the scene constants that `planner/export.py` writes. `reference/regenerate.sh` rebuilds both.
+
+## Ownership
+
+**The caller owns:**
+- the task world: the model, its `mjData`, fixtures, free objects and contacts;
+- the physics clock (`mjData.time`).
+
+**The controller owns:**
+- the arm's joint targets;
+- its torque history and its reflex state;
+- the limit monitor's history.
+
+The controller never creates a world and never steps anything except the caller's `mjData`. A
+rollout advances **the entire world** one physics step at a time: there is no separate arm
+integration.
+
+## Commands
+
+| Item | Value |
+|---|---|
+| Joints | Panda joints 1–7 in that order (`joint1` … `joint7`). Index addresses (`qadr`, `dadr`, actuator ids) are resolved from the model once. |
+| Units | rad |
+| Rate | one 7-vector target per **tick** of 10 ms |
+| Tick | 5 physics steps of 2 ms (`implicitfast`, elliptic cone, `impratio` 10, Newton, 100 iterations, tolerance 1e-8). A model whose `substeps × timestep ≠ tick` is refused. |
+| Timestamp | a target applies from the tick's start time, the world time when the tick begins, for the whole tick. Targets do not interpolate within a tick. |
+| Initial target | the parent node's `command_q`, the last target held. At the start that is the reset's IK solution. |
+| Terminal hold | after the last commanded target, the controller keeps holding it. An assembly edge pads its tail with the final target, and the goal hold repeats it for `hold_ticks` (100). |
+| Grasp | the two finger motors get −60 N each, every tick (`grasp_force`). This is hand actuation, not part of the joint-target command. |
+
+## Control law, per physics step
+
+```
+ctrl[arm]         = q_target                     # clamped by MuJoCo to the joint range
+mj_step1
+qfrc_applied[arm] = qfrc_bias[arm] - qfrc_gravcomp[arm]   # Coriolis feedforward
+mj_step2
+```
+
+**Servo.** The servo is a MuJoCo position actuator with gain K and bias (0, −K, −D):
+τ_servo = K (q_d − q) − D q̇.
+- K = 600, 600, 600, 600, 250, 150, 50
+- D = 50, 50, 50, 50, 30, 25, 15
+
+This is libfranka's joint impedance example.
+
+**Gravity.** `gravcomp = 1` on every robot body (link0–7, hand and fingers), applied as a
+passive force. The held peg is not compensated: its weight reaches the arm through contact.
+
+**Coriolis.** On the arm DOFs, `qfrc_bias − qfrc_gravcomp` is the Coriolis/centrifugal force.
+It is recomputed between `mj_step1` and `mj_step2` of every physics step, at that step's state.
+
+**Saturation.**
+- The servo force is clamped to ±87 N·m (joints 1–4) and ±12 N·m (5–7), through
+  `forcerange`.
+- The Coriolis feedforward and the gravity compensation are **not** clamped.
+- Targets are clamped to the joint range by `ctrlrange`.
+- Nothing rate-limits the targets or the torque.
+
+**Joint torque**, for the monitor: τ = `actuator_force` + `qfrc_applied` on each arm joint,
+taken after each physics step.
+
+## Enforced and monitored
+
+| Quantity | Treatment |
+|---|---|
+| Collision reflex | **Enforced.** After each physics step, the external load is computed (13 values): τ_ext from `qfrc_constraint` with the joint-limit rows removed (7), then the wrench at the grasp site, pinv(Jᵀ) τ_ext (6). If any component's \|value\| / 20 > 1, the robot stops: the tick ends **at that physics step**, without its remaining steps, and `reflex` holds the world time. A stopped robot refuses further ticks. |
+| Joint velocity, acceleration and jerk of the targets; measured velocity; torque; torque rate | **Monitored.** The largest fraction of a Panda limit over the tick (`limit_use`) becomes the verdict `limit` above 1. Nothing is clamped or slowed. |
+| Peg–fixture penetration, net fixture force, robot–fixture contact, grasp slip | Task judgements (assembly's `judge`). They are not part of the controller, and #2 separates them from it. |
+
+Every tick is judged after the tick's closing `mj_forward`. An edge ends at the first tick
+whose verdict is not `ok`. The verdicts, in the order `judge` tests them, are:
+1. `reflex`
+2. `penetration`
+3. `force`
+4. `robot_fixture`
+5. `grasp_lost`
+6. `limit`
+
+The limit monitor's history advances before any of these is tested.
+
+## Node state at a tick boundary
+
+A node is captured after a tick's physics steps and its closing `mj_forward`, before the next
+target is applied. It has two parts.
+
+**The integration state.** `mj_getState(mjSTATE_INTEGRATION)` has 270 values on this model.
+
+| Component | Values |
+|---|---|
+| TIME | 1 |
+| QPOS | 16 |
+| QVEL | 15 |
+| WARMSTART | 15 |
+| CTRL | 9 |
+| QFRC_APPLIED | 15 (the last Coriolis feedforward) |
+| XFRC_APPLIED | 198 |
+| EQ_ACTIVE | 1 |
+| ACT, HISTORY, MOCAP, USERDATA, PLUGIN | 0 |
+
+**The 48 extra scalars,** in `Scene::get_state` order:
+
+| Offset | Size | Field | Owner |
+|---|---|---|---|
+| 0 | 7 | `command_q`: the joint targets held, and the next tick's IK seed | **arm** |
+| 7 | 3 | commanded TCP position (robot base frame) | **command generator** (assembly's IK move) |
+| 10 | 9 | commanded TCP rotation, row-major | **command generator** |
+| 19 | 7 | `last_tau`: the last physics step's joint torque | **arm** (read by the monitor's torque rate) |
+| 26 | 1 | `reflex`: world time of the reflex, NaN while running | **arm** |
+| 27 | 21 | the three previous targets, newest first | **limit monitor** |
+
+**How the parts compose.** Restoring a node does the following, in order:
+1. `mj_resetData`
+2. `mj_setState(INTEGRATION)`
+3. `mj_forward`
+4. assign the 48 scalars.
+
+Nothing else is carried across a tick boundary:
+- SSIK is stateless, and its seed is `command_q`.
+- A move in progress is not part of a node, because assembly edges end at rest. An edge that
+  would still be moving is rejected as `unfinished`.
+
+The three owners' fields do not overlap. Each owner can therefore save and restore its own
+block, as long as the world restores first.
+
+The command generator's 12 values are written only when a tick is commanded through IK
+(`Scene::command`). An edge driven by joint targets alone leaves them at the parent's values.
+Everything else in its child is identical to the IK edge's child: `reference/baseline.cpp`
+checks all 180 corpus edges for this.
+
+## Scope of bitwise equality
+
+The frozen reference is bitwise only on **one pinned build and platform**, the one named in
+the manifest:
+- the host;
+- the compiler and its version;
+- the flags `-O2 -DNDEBUG -ffp-contract=off -std=c++20` (`reference/pin.json`);
+- the MuJoCo 3.14.0 wheel binary;
+- Eigen 3.4.0;
+- ssik 8.2.0.
+
+Another CPU, OS, compiler, flag or library build may differ in the last bits. Such a run is a
+new reference, compared within tolerances, not bitwise.
