@@ -3,12 +3,19 @@
     "url": "https://github.com/personalrobotics/mj_assembly",
     "commit": "881f5fa69b7a456831345aa0103e8efa200b898a",
     "python": "pinned by the commit's pyproject.toml and uv.lock (Python 3.14, mujoco 3.14.0, numpy 2.5.3, ssik 8.2.0)",
-    "assets": "pinned by SHA-256 in the commit's nist_assets.py"
+    "assets": "pinned by SHA-256 in the commit's nist_assets.py",
+    "nist_json_sha256": "7ffe63b1d33090b78c789e214d506475c4a97336d3b871234c9f26d1540d9fbe",
+    "nist_json_note": "assets/nist.json as nist_assets.py derives it at the pinned commit on macOS arm64. On Linux x86_64 the derivation differs and fails its own bolt_m16 fit check, so the derived file is pinned by digest and can be supplied with MJF_NIST_JSON."
   },
   "eigen": {
     "version": "3.4.0",
     "url": "https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz",
     "sha256": "8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72"
   },
-  "flags": ["-O2", "-DNDEBUG", "-ffp-contract=off", "-std=c++20"]
+  "flags": [
+    "-O2",
+    "-DNDEBUG",
+    "-ffp-contract=off",
+    "-std=c++20"
+  ]
 }

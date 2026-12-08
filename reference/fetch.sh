@@ -30,8 +30,25 @@ if [ "$(git -C "$ASM" rev-parse HEAD)" != "$ASM_COMMIT" ] ||
   exit 1
 fi
 (cd "$ASM" && uv sync --quiet --frozen --group assets)
+# The upstream USDs and the Panda are digest-pinned downloads. assets/nist.json is derived from
+# them, and the derivation is platform-dependent (pin.json, nist_json_note): it is pinned by
+# digest, derived here or supplied as MJF_NIST_JSON, and refused on any other digest.
+NIST_SHA=$(pin "['mj_assembly']['nist_json_sha256']")
+sha() { python3 -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$1"; }
 if [ ! -f "$ASM/assets/nist.json" ]; then
-  (cd "$ASM" && uv run --frozen --group assets python nist_assets.py)
+  if [ -n "${MJF_NIST_JSON:-}" ]; then
+    (cd "$ASM" && uv run --frozen --group assets python -c \
+      "import nist_assets as n; n.fetch(); n.fetch_panda()")
+    cp "$MJF_NIST_JSON" "$ASM/assets/nist.json.part"
+    mv "$ASM/assets/nist.json.part" "$ASM/assets/nist.json"
+  else
+    (cd "$ASM" && uv run --frozen --group assets python nist_assets.py)
+  fi
+fi
+got=$(sha "$ASM/assets/nist.json")
+if [ "$got" != "$NIST_SHA" ]; then
+  echo "assets/nist.json digest $got, pinned $NIST_SHA (see reference/pin.json)" >&2
+  exit 1
 fi
 
 EIGEN=$CACHE/eigen-$EIGEN_VERSION
@@ -41,7 +58,7 @@ if [ ! -f "$EIGEN/Eigen/Dense" ]; then
     curl -fsSL -o "$tarball.part" "$EIGEN_URL"
     mv "$tarball.part" "$tarball"
   fi
-  got=$(python3 -c "import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "$tarball")
+  got=$(sha "$tarball")
   if [ "$got" != "$EIGEN_SHA" ]; then
     echo "Eigen tarball digest $got, pinned $EIGEN_SHA" >&2
     exit 1
