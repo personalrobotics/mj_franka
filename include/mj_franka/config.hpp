@@ -33,6 +33,11 @@ struct PandaConfig {
   double tick = 0.01;
   int substeps = 5;
   TargetMapping mapping = TargetMapping::kDirect;
+  // Target interpolation: physics step s (0-based) of a tick drives
+  // q_prev + (s + 1) / substeps * (q - q_prev), where q_prev is the previous tick's target, so
+  // the target ramps to q over the tick and equals q at its last step. Off: q is held the whole
+  // tick (a step at the tick's start). Off is mj_assembly's controller.
+  bool interpolate = false;
 
   // Coriolis feedforward: qfrc_applied = qfrc_bias - qfrc_gravcomp on the arm dofs, written
   // between mj_step1 and mj_step2 of every physics step (libfranka's joint impedance law).

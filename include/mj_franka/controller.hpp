@@ -159,8 +159,12 @@ class Controller {
   const PandaConfig &c_;
   std::vector<int> dof_arm_;
   std::vector<mjtNum> jac_;
+  // The servo command for the joint targets q.
+  void write_ctrl(mjData *d, const double *q) const;
+
   double q_[7] = {}, last_tau_[7] = {}, reflex_ = std::numeric_limits<double>::quiet_NaN(),
          prev_[3][7] = {};
+  double from_[7] = {};  // the previous target, where an interpolated tick starts (not state)
   TickResult r_;
 };
 

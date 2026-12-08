@@ -47,7 +47,8 @@ std::uint64_t hash_model(const mjModel *m) {
 std::uint64_t hash_config(const PandaConfig &c) {
   Fnv f;
   f.array(c.joints), f.array(c.actuators), f.array(c.fingers), f.value(c.grasp_force);
-  f.value(c.tick), f.value(c.substeps), f.value(c.mapping), f.value(c.feedforward);
+  f.value(c.tick), f.value(c.substeps), f.value(c.mapping), f.value(c.interpolate);
+  f.value(c.feedforward);
   f.value(c.reflex), f.text(c.reflex_site), f.array(c.reflex_thresholds), f.value(c.limits);
   f.array(c.max_velocity), f.array(c.max_acceleration), f.array(c.max_jerk);
   f.array(c.max_torque), f.value(c.max_torque_rate);
