@@ -1,0 +1,38 @@
+"""mj_franka: Franka Panda joint-target control and batched rollouts in MuJoCo.
+
+    import mujoco, mj_franka
+    panda = mj_franka.Panda(model, mj_franka.Config.assembly_m1())
+    controller = mj_franka.Controller(panda)
+    controller.tick(data, q)                      # one 10 ms tick on your MjData
+    pool = mj_franka.Pool(panda, workers=8)
+    out = pool.rollout(parent_world, parent_controller, targets, ticks)   # one call per batch
+
+See docs/api.md and docs/contract.md.
+"""
+
+import mujoco  # noqa: F401  (loads libmujoco before the extension that links it)
+
+from ._core import (
+    STATE_SIZE,
+    Config,
+    Controller,
+    Panda,
+    Pool,
+    RunResult,
+    Stop,
+    TargetMapping,
+    TickResult,
+)
+
+__all__ = [
+    "STATE_SIZE",
+    "Config",
+    "Controller",
+    "Panda",
+    "Pool",
+    "RunResult",
+    "Stop",
+    "TargetMapping",
+    "TickResult",
+]
+__version__ = "0.1.0"

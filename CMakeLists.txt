@@ -26,20 +26,23 @@ target_link_libraries(mj_franka PUBLIC Threads::Threads)
 target_compile_options(mj_franka PRIVATE -ffp-contract=off -fno-fast-math)
 set_target_properties(mj_franka PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-include(GNUInstallDirs)
-include(CMakePackageConfigHelpers)
-install(TARGETS mj_franka EXPORT mj_franka-targets)
-install(DIRECTORY include/mj_franka DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(EXPORT mj_franka-targets NAMESPACE mj_franka:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
-configure_package_config_file(cmake/mj_franka-config.cmake.in
-  ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
-  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
-write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
-  COMPATIBILITY SameMinorVersion)
-install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
-  ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
-  cmake/mujoco.cmake
-  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+# The C++ package (headers, library, CMake config); a Python wheel ships only the extension.
+if(NOT SKBUILD)
+  include(GNUInstallDirs)
+  include(CMakePackageConfigHelpers)
+  install(TARGETS mj_franka EXPORT mj_franka-targets)
+  install(DIRECTORY include/mj_franka DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(EXPORT mj_franka-targets NAMESPACE mj_franka:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+  configure_package_config_file(cmake/mj_franka-config.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+  write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
+    COMPATIBILITY SameMinorVersion)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
+    cmake/mujoco.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+endif()
 
 if(MJF_TESTS)
   enable_testing()

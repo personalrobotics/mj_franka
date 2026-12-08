@@ -1,0 +1,22 @@
+[build-system]
+requires = ["scikit-build-core==1.1.2", "nanobind==3.1.0", "mujoco==3.14.0"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "mj-franka"
+version = "0.1.0"
+description = "Franka Panda joint-target control and batched rollouts in MuJoCo"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Siddhartha Srinivasa" }]
+# Exact pin: the extension links this wheel's libmujoco, and bitwise results depend on its build.
+dependencies = ["mujoco==3.14.0", "numpy>=1.24"]
+
+[tool.scikit-build]
+wheel.packages = ["python/mj_franka"]
+cmake.build-type = "Release"
+build-dir = "build/{wheel_tag}"
+
+[tool.scikit-build.cmake.define]
+MJF_PYTHON = "ON"
+MJF_TESTS = "OFF"

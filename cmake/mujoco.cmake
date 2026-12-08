@@ -1,7 +1,10 @@
 # MuJoCo: MUJOCO_INCLUDE_DIR and MUJOCO_LIBRARY, or else the `mujoco` Python wheel of
-# MJF_PYTHON_EXECUTABLE (default: python3 on PATH), which must be the pinned 3.14.0.
+# MJF_PYTHON_EXECUTABLE (default: Python_EXECUTABLE, else python3 on PATH), which must be the pinned 3.14.0.
 if(NOT TARGET mujoco::mujoco)
   if(NOT MUJOCO_INCLUDE_DIR OR NOT MUJOCO_LIBRARY)
+    if(NOT MJF_PYTHON_EXECUTABLE AND Python_EXECUTABLE)  # e.g. scikit-build-core's build env
+      set(MJF_PYTHON_EXECUTABLE ${Python_EXECUTABLE})
+    endif()
     if(NOT MJF_PYTHON_EXECUTABLE)
       find_program(MJF_PYTHON_EXECUTABLE python3 REQUIRED)
     endif()
@@ -24,16 +27,24 @@ if(NOT TARGET mujoco::mujoco)
   set_target_properties(mujoco::mujoco PROPERTIES
     IMPORTED_LOCATION ${MUJOCO_LIBRARY}
     INTERFACE_INCLUDE_DIRECTORIES ${MUJOCO_INCLUDE_DIR})
-  if(APPLE)
-    # The wheel's dylib has the install name @rpath/mujoco.framework/Versions/A/<lib>: link it
-    # through a framework-shaped symlink and put that on the rpath.
-    get_filename_component(_mjf_name ${MUJOCO_LIBRARY} NAME)
-    set(_mjf_fw ${CMAKE_BINARY_DIR}/mujoco-rpath/mujoco.framework/Versions/A)
-    file(MAKE_DIRECTORY ${_mjf_fw})
-    file(CREATE_LINK ${MUJOCO_LIBRARY} ${_mjf_fw}/${_mjf_name} SYMBOLIC)
-    set_target_properties(mujoco::mujoco PROPERTIES IMPORTED_SONAME "@rpath/mujoco.framework/Versions/A/${_mjf_name}")
-    set(MJF_MUJOCO_RPATH ${CMAKE_BINARY_DIR}/mujoco-rpath)
-  else()
-    get_filename_component(MJF_MUJOCO_RPATH ${MUJOCO_LIBRARY} DIRECTORY)
-  endif()
+  get_filename_component(MJF_MUJOCO_RPATH ${MUJOCO_LIBRARY} DIRECTORY)
 endif()
+
+# mjf_link_mujoco(<target> [<rpath>]): give an executable or module that links mujoco::mujoco a
+# runtime path to it (default: the library's directory). On macOS the wheel's dylib carries the
+# install name @rpath/mujoco.framework/...; rewrite the reference to @rpath/<file>, as the wheel's
+# own extension modules have it, so that the binary finds the very file `import mujoco` loads.
+function(mjf_link_mujoco target)
+  set(rpath ${MJF_MUJOCO_RPATH})
+  if(ARGC GREATER 1)
+    set(rpath ${ARGV1})
+  endif()
+  set_target_properties(${target} PROPERTIES BUILD_RPATH "${rpath}" INSTALL_RPATH "${rpath}")
+  if(APPLE)
+    get_filename_component(name ${MUJOCO_LIBRARY} NAME)
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND install_name_tool -change @rpath/mujoco.framework/Versions/A/${name} @rpath/${name}
+              $<TARGET_FILE:${target}>
+      VERBATIM)
+  endif()
+endfunction()
