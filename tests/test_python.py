@@ -1,6 +1,6 @@
 """The Python package against the frozen reference (issue #2), from an installed wheel.
 
-    python tests/test_python.py <scene_dir> <reference_dir>
+    python tests/test_python.py <scene_dir> <reference_dir> [<downstream_trace> [<state>]]
 
 Through mj_franka's Python API on mujoco's own MjModel and MjData:
   pool        every corpus edge in one Pool.rollout call (4 workers, per-item parents) returns
@@ -8,6 +8,9 @@ Through mj_franka's Python API on mujoco's own MjModel and MjData:
               reflex-terminated edges stop on the reflex
   controller  the reflex trace, tick by tick through Controller.tick on an MjData, equals the
               reference's state at every tick
+  downstream  with <downstream_trace> (examples/downstream's output on the same model and initial
+              <state>), the same hold-and-step through Controller.tick gives the same qpos bytes
+              at every tick
 Exits 1 on the first difference.
 """
 
@@ -81,6 +84,25 @@ def main():
         sys.exit("FAIL controller: the reflex trace did not end on the reflex")
     print(f"controller: reflex trace, {len(tq)} ticks equal bitwise, stopped after "
           f"{r.substeps} of 5 physics steps")
+    if len(sys.argv) > 3:
+        want = np.fromfile(sys.argv[3]).reshape(-1, model.nq)
+        data = mujoco.MjData(model)
+        if len(sys.argv) > 4:
+            mujoco.mj_setState(model, data, np.fromfile(sys.argv[4]),
+                               mujoco.mjtState.mjSTATE_INTEGRATION)
+        mujoco.mj_forward(model, data)
+        controller = mj_franka.Controller(panda)
+        arm = [model.joint(f"joint{j}").qposadr[0] for j in range(1, 8)]
+        q = data.qpos[arm].copy()
+        controller.reset(q)
+        for k in range(len(want)):
+            if k == 50:
+                q[6] += 0.1
+            controller.tick(data, q)
+            controller.limit_use(data)
+            if data.qpos.tobytes() != want[k].tobytes():
+                sys.exit(f"FAIL downstream: qpos differs at tick {k + 1}")
+        print(f"downstream: the C++ example's {len(want)}-tick trace reproduced bitwise")
     print("PASS")
 
 
