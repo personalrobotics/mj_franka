@@ -1,0 +1,53 @@
+cmake_minimum_required(VERSION 3.24)
+project(mj_franka VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+option(MJF_TESTS "Build the tests and benchmarks" ON)
+option(MJF_PYTHON "Build the Python extension" OFF)
+
+include(cmake/mujoco.cmake)  # mujoco::mujoco
+include(cmake/eigen.cmake)   # Eigen3::Eigen (build only)
+
+add_library(mj_franka src/model.cpp src/controller.cpp src/pool.cpp)
+add_library(mj_franka::mj_franka ALIAS mj_franka)
+target_include_directories(mj_franka PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_link_libraries(mj_franka PUBLIC mujoco::mujoco PRIVATE $<BUILD_INTERFACE:Eigen3::Eigen>)
+find_package(Threads REQUIRED)
+target_link_libraries(mj_franka PUBLIC Threads::Threads)
+# Bitwise reproducibility of the controller's arithmetic (docs/contract.md): never contract a*b+c
+# into a fused multiply-add, never reassociate. Private: it governs this library's own code.
+target_compile_options(mj_franka PRIVATE -ffp-contract=off -fno-fast-math)
+set_target_properties(mj_franka PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# The C++ package (headers, library, CMake config); a Python wheel ships only the extension.
+if(NOT SKBUILD)
+  include(GNUInstallDirs)
+  include(CMakePackageConfigHelpers)
+  install(TARGETS mj_franka EXPORT mj_franka-targets)
+  install(DIRECTORY include/mj_franka DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(EXPORT mj_franka-targets NAMESPACE mj_franka:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+  configure_package_config_file(cmake/mj_franka-config.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+  write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
+    COMPATIBILITY SameMinorVersion)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
+    cmake/mujoco.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+endif()
+
+if(MJF_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
+if(MJF_PYTHON)
+  add_subdirectory(python)
+endif()

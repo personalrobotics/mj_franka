@@ -1,0 +1,153 @@
+# mj_franka API
+
+mj_franka drives a Franka Panda in MuJoCo the way the real robot is driven. It sends one
+7-joint target per 10 ms tick to joint impedance servos, with libfranka's Coriolis feedforward,
+the collision reflex and the Panda limit monitor. It also runs batches of such rollouts on a
+persistent worker pool.
+
+[contract.md](contract.md) defines what a tick does. This page covers how to call the library.
+
+## Building and installing
+
+**C++.** The library links the `libmujoco` of the pinned `mujoco==3.14.0` wheel:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=<prefix>
+cmake --build build -j && cmake --install build
+```
+
+A downstream project uses `find_package(mj_franka 0.1 REQUIRED)`, then
+`target_link_libraries(<t> PRIVATE mj_franka::mj_franka)` and `mjf_link_mujoco(<t>)`, which
+sets the rpath to MuJoCo. [examples/downstream/](../examples/downstream/) is a complete
+out-of-tree program.
+
+**Python.** Run `pip install .`. The only runtime dependencies are `mujoco==3.14.0` and `numpy`.
+
+## The three layers
+
+| Layer | C++ | Python | Owns | Shared across threads |
+|---|---|---|---|---|
+| Model | `PandaModel(const mjModel*, PandaConfig)` | `Panda(MjModel, Config)` | resolved ids, config | yes (read-only) |
+| Controller | `Controller(const PandaModel&)` | `Controller(panda)` | 36 controller scalars, scratch | no: one per thread |
+| Pool | `Pool(const PandaModel&, workers, pin = true)` | `Pool(panda, workers, pin=True)` | one `mjData` + `Controller` per worker | no: one caller at a time |
+
+- **`PandaConfig`** names the joints, actuators, finger motors and reflex site. It also sets:
+  - the tick and the number of substeps;
+  - the target mapping: `kDirect` gives ctrl = q (assembly); `kAffine` is the general affine
+    servo used by Push-T;
+  - switches for the feedforward, the reflex and the limits, with their thresholds.
+
+  `PandaConfig::assembly_m1()` is mj_assembly's controller. The model owns the servo gains: the
+  library reads them and never sets them.
+- The **model** must outlive every object built from it. Construction throws if a named
+  element is missing, an actuator does not drive its joint, or `tick != substeps * timestep`.
+
+## Stepping one world
+
+A `Controller` never owns an `mjData`. The caller passes one to every call, and a tick advances
+the whole world.
+
+```cpp
+mj_franka::PandaModel panda(m, mj_franka::PandaConfig::assembly_m1());
+mj_franka::Controller c(panda);
+c.reset(q0);                          // or c.restore(block) from a saved node
+const auto &r = c.tick(d, q);         // one tick: substeps physics steps, then mj_forward
+double use = c.limit_use(d);          // once per tick, after it; > 1 exceeds a Panda limit
+if (r.reflex) { /* the robot stopped at step r.substeps of this tick */ }
+```
+
+- `tick(d, q, forward = true, fresh = false)`:
+  - `forward = false` skips the closing `mj_forward`. Contacts and forces are then those of the
+    last physics step.
+  - `fresh = true` promises that `mj_forward` ran on `d` and nothing has changed `d` since. The
+    first physics step then skips the `mj_step1` that would recompute the same stages. The
+    result is bitwise identical, and the call is faster. Do not pass it if you edited `d` after
+    the forward.
+- `run(d, targets, n, judge, forward = true, fresh = false)` runs `n` ticks of `targets`
+  (`n × 7`, row-major) and stops at the first tick that fails. After each tick, in this order:
+  1. the limit monitor advances;
+  2. a reflex stops the run;
+  3. `judge(const mjData*)` runs, and a nonzero result is a task stop with that code;
+  4. a limit use over 1 stops the run.
+
+  `judge` is any callable, and it is inlined. With `forward`, every tick after the first is
+  fresh automatically.
+- **Embedding path**, for a caller that owns its step loop:
+
+  ```cpp
+  c.begin_tick(d, q);
+  for (int s = 0; s < substeps; ++s) {
+    mj_step1(m, d);
+    c.after_step1(d);
+    mj_step2(m, d);
+    if (c.after_step2(d)) break;
+  }
+  ```
+
+  `tick()` is exactly these calls.
+- **Controller state.** `save(double*)` and `restore(const double*)` copy the 36-scalar block
+  `[command_q 7 | last_tau 7 | reflex 1 | three previous targets 21]`. The world's state is
+  `mj_getState(..., mjSTATE_INTEGRATION)`. To restore a node, follow the contract's composition:
+  `mj_resetData`, `mj_setState`, `mj_forward`, then `restore`.
+
+Python mirrors this API on a `mujoco.MjData`: `controller.tick(data, q)`, `controller.run(data,
+targets)`, `controller.limit_use(data)`, `controller.save()`, `controller.restore(block)`. The
+Python `run` never assumes `fresh`.
+
+## Batches
+
+```cpp
+mj_franka::Pool pool(panda, workers);
+mj_franka::Batch b;
+b.size = 18;
+b.parent_world = world;      b.parent_world_stride = 0;       // stride 0: one shared parent
+b.parent_controller = block; b.parent_controller_stride = 0;
+b.targets = targets;         b.targets_stride = T * 7;        // up to T rows per item
+b.ticks = ticks;                                              // rows each item runs
+b.child_world = out_world; b.child_controller = out_block; b.results = results;
+pool.rollout(b, judge);      // judge must be safe to call from several threads at once
+```
+
+```python
+out = pool.rollout(parent_world, parent_controller, targets, ticks)
+# parent_*: 1-D shared or 2-D per item; targets: B x T x 7 float64; ticks: B int32
+# out: world (B x state_size), controller (B x 36), stop, ticks, steps, stop_substep
+```
+
+- Each item does the following:
+  1. restores its parent by the contract's composition;
+  2. runs its targets, fresh;
+  3. writes its child and result.
+
+  Items are independent. A result does not depend on the worker that ran it, the other items
+  or their order.
+- The pool is built once. Each worker holds one `mjData` from `mj_makeData`. A batch allocates
+  nothing (`tests/alloc.cpp` checks both `operator new` and MuJoCo's allocator).
+- With one worker, the calling thread runs every item. With more, the pool starts that many
+  threads, which wait between batches, and the caller waits during a batch. Python's `rollout`
+  releases the GIL for the whole batch.
+- `pin` (Linux) binds thread i to the i-th CPU the process may run on. This matters: unpinned,
+  an 18-worker batch on siddh ran 1.35× slower, because threads migrated between the CPU's four
+  cache domains. Restrict the CPUs with `taskset` or `sched_setaffinity` before building the
+  pool. Pass `pin = false` when several pools or other busy threads share those CPUs. The caller's
+  own affinity is never changed.
+- An exception thrown by `judge` is rethrown from `rollout` after the batch drains.
+
+## Threading and ownership
+
+- **Shared:** `mjModel` and `PandaModel`, read-only.
+- **One thread at a time:** each `Controller`, each `mjData` and each `Pool`.
+- Within `Pool::rollout`, the judge runs on several threads at once.
+
+## Reproducibility and speed
+
+- The library is compiled with `-ffp-contract=off` and without fast-math, whatever flags the
+  including program uses. A rollout is bitwise equal to the frozen reference on the same
+  platform and build. The scope of that claim is in [contract.md](contract.md).
+- The controller's cost over the bare physics, measured on the assembly batch on the Mac with
+  `bench/profile.cpp`:
+  - 1.07× the physics floor in contact;
+  - 1.03× in free space.
+
+  The remaining cost is the closing `mj_forward`'s constraint solve, which the task judge needs.
+  The cost is measured with [benchmark.md](benchmark.md)'s procedure.

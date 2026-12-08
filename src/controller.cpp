@@ -1,0 +1,110 @@
+// The controller's arithmetic, compiled with this library's flags (-ffp-contract=off, no
+// fast-math) whatever the including program's are: see controller.hpp.
+#include "mj_franka/controller.hpp"
+
+#include <Eigen/Dense>
+
+namespace mj_franka {
+
+void Controller::begin_tick(mjData *d, const double *q) {
+  if (stopped()) throw std::runtime_error("the robot stopped on a collision reflex");
+  std::copy(q, q + 7, q_);
+  if (c_.mapping == TargetMapping::kDirect) {
+    for (int j = 0; j < 7; ++j) d->ctrl[p_.actuators[j]] = q_[j];
+  } else {
+    for (int j = 0; j < 7; ++j) {
+      const double v = std::min(std::max(q_[j], p_.joint_lo[j]), p_.joint_hi[j]);
+      const double u = (-p_.bias1[j] * p_.gear[j] * v - p_.bias0[j]) / p_.gain[j];
+      d->ctrl[p_.actuators[j]] = std::min(std::max(u, p_.ctrl_lo[j]), p_.ctrl_hi[j]);
+    }
+  }
+  if (p_.fingers[0] >= 0) {
+    d->ctrl[p_.fingers[0]] = -c_.grasp_force;
+    d->ctrl[p_.fingers[1]] = -c_.grasp_force;
+  }
+  r_.peak_torque.fill(0.0), r_.peak_torque_rate.fill(0.0);
+  r_.reflex_use = 0.0;
+  r_.reflex = false;
+  r_.substeps = 0;
+}
+
+void Controller::after_step1(mjData *d) const {
+  if (!c_.feedforward) return;
+  for (int j = 0; j < 7; ++j)
+    d->qfrc_applied[p_.dadr[j]] = d->qfrc_bias[p_.dadr[j]] - d->qfrc_gravcomp[p_.dadr[j]];
+}
+
+bool Controller::after_step2(mjData *d) {
+  ++r_.substeps;
+  for (int j = 0; j < 7; ++j) {
+    const double tau = d->actuator_force[p_.actuators[j]] + d->qfrc_applied[p_.dadr[j]];
+    r_.peak_torque[j] = std::max(r_.peak_torque[j], std::abs(tau));
+    r_.peak_torque_rate[j] =
+        std::max(r_.peak_torque_rate[j], std::abs(tau - last_tau_[j]) / m_->opt.timestep);
+    last_tau_[j] = tau;
+  }
+  if (!c_.reflex) return false;
+  external(d, r_.load);
+  double use = 0.0;
+  for (int i = 0; i < 13; ++i) use = std::max(use, std::abs(r_.load[i]) / c_.reflex_thresholds[i]);
+  r_.reflex_use = std::max(r_.reflex_use, use);
+  if (use > 1.0) {
+    reflex_ = d->time;
+    r_.reflex = true;
+    return true;
+  }
+  return false;
+}
+
+const TickResult &Controller::tick(mjData *d, const double *q, bool forward, bool fresh) {
+  begin_tick(d, q);
+  for (int s = 0; s < c_.substeps; ++s) {
+    if (s > 0 || !fresh) mj_step1(m_, d);
+    after_step1(d);
+    mj_step2(m_, d);
+    if (after_step2(d)) break;
+  }
+  if (forward) mj_forward(m_, d);
+  return r_;
+}
+
+double Controller::limit_use(const mjData *d) {
+  double use = 0.0;
+  if (c_.limits) {
+    const double tick = c_.tick;
+    for (int j = 0; j < 7; ++j) {
+      const double v0 = (q_[j] - prev_[0][j]) / tick, v1 = (prev_[0][j] - prev_[1][j]) / tick,
+                   v2 = (prev_[1][j] - prev_[2][j]) / tick;
+      const double a0 = (v0 - v1) / tick, a1 = (v1 - v2) / tick;
+      const double jerk = (a0 - a1) / tick;
+      use = std::max({use, std::abs(v0) / c_.max_velocity[j],
+                      std::abs(a0) / c_.max_acceleration[j], std::abs(jerk) / c_.max_jerk[j],
+                      std::abs(d->qvel[p_.dadr[j]]) / c_.max_velocity[j],
+                      r_.peak_torque[j] / c_.max_torque[j],
+                      r_.peak_torque_rate[j] / c_.max_torque_rate});
+    }
+  }
+  for (int h = 2; h > 0; --h) std::copy(prev_[h - 1], prev_[h - 1] + 7, prev_[h]);
+  std::copy(q_, q_ + 7, prev_[0]);
+  return use;
+}
+
+void Controller::external(const mjData *d, std::array<double, 13> &out) {
+  Eigen::Matrix<double, 7, 1> t;
+  for (int j = 0; j < 7; ++j) t[j] = d->qfrc_constraint[p_.dadr[j]];
+  const int first = d->ne + d->nf;  // rows: equality, friction, limit, contact
+  for (int r = first; r < first + d->nl; ++r) {
+    const int j = dof_arm_[m_->jnt_dofadr[d->efc_id[r]]];
+    if (j >= 0) t[j] -= d->efc_force[r];
+  }
+  mj_jacSite(m_, d, jac_.data(), jac_.data() + 3 * m_->nv, p_.reflex_site);
+  Eigen::Matrix<double, 6, 7> J;
+  for (int r = 0; r < 6; ++r)
+    for (int j = 0; j < 7; ++j) J(r, j) = jac_[r * m_->nv + p_.dadr[j]];
+  const Eigen::Matrix<double, 6, 6> A = J * J.transpose();
+  const Eigen::Matrix<double, 6, 1> w = A.partialPivLu().solve(J * t);
+  for (int j = 0; j < 7; ++j) out[j] = t[j];
+  for (int i = 0; i < 6; ++i) out[7 + i] = w[i];
+}
+
+}  // namespace mj_franka
