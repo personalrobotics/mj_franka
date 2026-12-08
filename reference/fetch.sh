@@ -7,7 +7,9 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CACHE=${MJF_CACHE:-$ROOT/.cache}
 pin() { python3 -c "import json,sys;d=json.load(open('$ROOT/reference/pin.json'));print(d$1)"; }
-ASM_URL=$(pin "['mj_assembly']['url']")
+# MJF_ASSEMBLY_URL overrides the clone source (e.g. a git bundle on a host without GitHub
+# access); the pinned commit is still required.
+ASM_URL=${MJF_ASSEMBLY_URL:-$(pin "['mj_assembly']['url']")}
 ASM_COMMIT=$(pin "['mj_assembly']['commit']")
 EIGEN_URL=$(pin "['eigen']['url']")
 EIGEN_SHA=$(pin "['eigen']['sha256']")
