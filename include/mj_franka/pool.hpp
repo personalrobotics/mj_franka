@@ -39,8 +39,13 @@ struct Batch {
 
 class Pool {
  public:
-  // workers >= 1. The calling thread is worker 0 during rollout(); workers - 1 threads wait.
-  Pool(const PandaModel &panda, int workers);
+  // workers >= 1. One worker runs every item on the calling thread. More start that many threads,
+  // which wait between batches while the caller waits during one. With pin (Linux), thread i is
+  // bound to the i-th CPU the process may run on (wrapping around): unbound threads migrate
+  // between the CPU's cache domains, and on a 32-core Threadripper that made an 18-worker batch
+  // 1.35x slower. Pass pin = false when several pools or other busy threads share those CPUs.
+  // The calling thread's own affinity is never changed.
+  Pool(const PandaModel &panda, int workers, bool pin = true);
   ~Pool();
   Pool(const Pool &) = delete;
   Pool &operator=(const Pool &) = delete;

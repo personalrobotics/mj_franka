@@ -1,6 +1,10 @@
 #include "mj_franka/pool.hpp"
 
 #include <stdexcept>
+#ifdef __linux__
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 namespace mj_franka {
 
@@ -9,11 +13,29 @@ Pool::Worker::Worker(const PandaModel &p) : data(mj_makeData(p.model())), contro
 }
 Pool::Worker::~Worker() { mj_deleteData(data); }
 
-Pool::Pool(const PandaModel &panda, int workers)
+Pool::Pool(const PandaModel &panda, int workers, bool pin)
     : p_(panda), nint_(mj_stateSize(panda.model(), mjSTATE_INTEGRATION)) {
   if (workers < 1) throw std::invalid_argument("a pool needs at least one worker");
   for (int i = 0; i < workers; ++i) workers_.push_back(std::make_unique<Worker>(panda));
-  for (int i = 1; i < workers; ++i) threads_.emplace_back(&Pool::work, this, i);
+  if (workers == 1) return;  // the caller runs every item itself
+  std::vector<int> cpus;
+#ifdef __linux__
+  cpu_set_t allowed;
+  if (pin && sched_getaffinity(0, sizeof(allowed), &allowed) == 0)
+    for (int c = 0; c < CPU_SETSIZE; ++c)
+      if (CPU_ISSET(c, &allowed)) cpus.push_back(c);
+#endif
+  for (int i = 0; i < workers; ++i) {
+    threads_.emplace_back(&Pool::work, this, i);
+#ifdef __linux__
+    if (!cpus.empty()) {
+      cpu_set_t one;
+      CPU_ZERO(&one);
+      CPU_SET(cpus[i % cpus.size()], &one);
+      pthread_setaffinity_np(threads_.back().native_handle(), sizeof(one), &one);
+    }
+#endif
+  }
 }
 
 Pool::~Pool() {
@@ -67,7 +89,6 @@ void Pool::run_items(const Batch &b, void *context, Item item) {
       ++generation_;
     }
     start_.notify_all();
-    work(0);
     std::unique_lock<std::mutex> hold(lock_);
     done_.wait(hold, [this] { return busy_ == 0; });
     item_ = nullptr;
@@ -77,11 +98,11 @@ void Pool::run_items(const Batch &b, void *context, Item item) {
     if (e) std::rethrow_exception(e);
 }
 
-// Worker 0 is the caller during run_items; the others loop here for the pool's lifetime.
+// Each pool thread loops here for the pool's lifetime; the caller waits in run_items.
 void Pool::work(int worker) {
   long seen = 0;
   for (;;) {
-    if (worker != 0) {
+    {
       std::unique_lock<std::mutex> hold(lock_);
       start_.wait(hold, [&] { return stop_ || generation_ != seen; });
       if (stop_) return;
@@ -98,7 +119,6 @@ void Pool::work(int worker) {
       std::lock_guard<std::mutex> hold(lock_);
       if (--busy_ == 0) done_.notify_one();
     }
-    if (worker == 0) return;
   }
 }
 

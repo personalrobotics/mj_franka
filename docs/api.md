@@ -29,7 +29,7 @@ out-of-tree program.
 |---|---|---|---|---|
 | Model | `PandaModel(const mjModel*, PandaConfig)` | `Panda(MjModel, Config)` | resolved ids, config | yes (read-only) |
 | Controller | `Controller(const PandaModel&)` | `Controller(panda)` | 36 controller scalars, scratch | no: one per thread |
-| Pool | `Pool(const PandaModel&, workers)` | `Pool(panda, workers)` | one `mjData` + `Controller` per worker | no: one caller at a time |
+| Pool | `Pool(const PandaModel&, workers, pin = true)` | `Pool(panda, workers, pin=True)` | one `mjData` + `Controller` per worker | no: one caller at a time |
 
 - **`PandaConfig`** names the joints, actuators, finger motors and reflex site. It also sets:
   - the tick and the number of substeps;
@@ -123,8 +123,14 @@ out = pool.rollout(parent_world, parent_controller, targets, ticks)
   or their order.
 - The pool is built once. Each worker holds one `mjData` from `mj_makeData`. A batch allocates
   nothing (`tests/alloc.cpp` checks both `operator new` and MuJoCo's allocator).
-- The calling thread works as worker 0, and the other `workers − 1` threads wait between
-  batches. Python's `rollout` releases the GIL for the whole batch.
+- With one worker, the calling thread runs every item. With more, the pool starts that many
+  threads, which wait between batches, and the caller waits during a batch. Python's `rollout`
+  releases the GIL for the whole batch.
+- `pin` (Linux) binds thread i to the i-th CPU the process may run on. This matters: unpinned,
+  an 18-worker batch on siddh ran 1.35× slower, because threads migrated between the CPU's four
+  cache domains. Restrict the CPUs with `taskset` or `sched_setaffinity` before building the
+  pool. Pass `pin = false` when several pools or other busy threads share those CPUs. The caller's
+  own affinity is never changed.
 - An exception thrown by `judge` is rethrown from `rollout` after the batch drains.
 
 ## Threading and ownership

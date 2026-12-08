@@ -51,7 +51,7 @@ struct PyController {
 };
 
 struct PyPool {
-  PyPool(Panda &p, int workers) : pool(p.panda, workers), nint(pool.state_size()) {}
+  PyPool(Panda &p, int workers, bool pin) : pool(p.panda, workers, pin), nint(pool.state_size()) {}
   Pool pool;
   int nint;
 };
@@ -174,7 +174,8 @@ NB_MODULE(_core, m) {
           "Run targets (n x 7), one per tick, to the first reflex or limit stop.");
 
   nb::class_<PyPool>(m, "Pool")
-      .def(nb::init<Panda &, int>(), "panda"_a, "workers"_a, nb::keep_alive<1, 2>())
+      .def(nb::init<Panda &, int, bool>(), "panda"_a, "workers"_a, "pin"_a = true,
+           nb::keep_alive<1, 2>())
       .def_prop_ro("workers", [](const PyPool &p) { return p.pool.workers(); })
       .def_prop_ro("state_size", [](const PyPool &p) { return p.nint; })
       .def(
