@@ -50,6 +50,11 @@ It skips the external-load estimate, the closing `mj_forward` and the judging. I
 integration state must equal the edge child's bit for bit, which the harness checks. So it is
 the same physics, and what it leaves out is the controller's own cost.
 
+The floor still runs every step's `mj_step1` in full. After a closing `mj_forward`, the
+library skips the first of these, which would only recompute the same stages bit for bit. That
+step is about 1/5 of a tick's position and velocity work, so the library can come in under the
+floor. The floor is therefore a fixed yardstick, not a lower bound.
+
 ## Speed target
 
 The 1.05 parity gate is a regression floor, not the goal. The extracted core must also meet
@@ -57,7 +62,7 @@ these targets on siddh:
 
 | Target | Requirement |
 |---|---|
-| Controller overhead | Time over the physics floor is **≤ 10%**, on both primary single-worker batches. The pre-extraction code spends about 20% there, mostly in the reflex's load estimate. |
+| Controller overhead | Time over the physics floor is **≤ 10%**, on both primary single-worker batches. The pre-extraction code spends about 20% there. Nearly all of it goes to each tick's closing `mj_forward` (`bench/profile.cpp`); the reflex's load estimate costs under 1%. |
 | Scaling | Completed edges/s is reported from 1 worker up to 32, the physical core count. The report also says where scaling flattens and why. |
 | Python | A batch through the Python binding is ≤ 1.05× the same native batch (#3). |
 
@@ -150,3 +155,54 @@ ratio of 1.03 or less passes the gate.
   contact.
 - **Cold initialization.** Loading the model and starting the workers takes 0.13–0.14 s per
   process.
+
+**The library on siddh** (#2):
+- Commit f832552, clean, against the rebuilt baseline binary (sha256 `6c568f59…`, with the floor
+  mode). 30 pairs, pinned to CPUs 0–17.
+- Load average was 2.5 at the start.
+- Raw data: `results/core_siddh.json` (parity and floor) and `results/python_siddh.json`
+  (Python against native). Bench command:
+  ```
+  reference/bench.py --baseline <baseline> --candidate <core_bench> --floor --pairs 30 --cpus 0-17
+  ```
+  The Python run swaps in `--raw`, `--baseline <core_bench>` and
+  `--candidate <a launcher of bench/py_bench.py>`.
+- Before timing, the same build passed:
+  - equivalence against `reference/data/siddh`, bitwise on all 180 edges, a 4-worker pool batch
+    and all 5 traces;
+  - the allocation test;
+  - the wheel test in a fresh environment.
+
+| Case / workers | Baseline (ms/edge) | Library (ms/edge) | Library / baseline [95% CI] | Baseline / floor | Library / floor [95% CI] |
+|---|---|---|---|---|---|
+| edge-free/w1 | 44.38 | 31.79 | 0.720 [0.716, 0.731] | 1.205 | 0.865 [0.862, 0.879] |
+| edge-contact/w1 | 63.09 | 47.05 | 0.746 [0.745, 0.748] | 1.202 | 0.896 [0.894, 0.901] |
+| batch-free/w1 | 44.37 | 31.91 | 0.719 [0.718, 0.720] | 1.203 | 0.865 [0.864, 0.866] |
+| batch-contact/w1 | 58.92 | 44.19 | 0.750 [0.748, 0.751] | 1.197 | 0.898 [0.897, 0.899] |
+| batch-free/w18 | 2.59 | 2.19 | 0.844 [0.839, 0.849] | 1.209 | 1.016 [1.012, 1.022] |
+| batch-contact/w18 | 3.73 | 3.30 | 0.884 [0.877, 0.891] | 1.199 | 1.063 [1.052, 1.070] |
+
+- **Parity.** Every case passes, and every output digest is equal.
+- **Speed target.** The overhead target is met: the library is under the floor with one worker
+  and at most 1.07× it with 18.
+- **Throughput with 18 workers.** 456 edges/s in free space (baseline 386) and 303 edges/s in
+  contact (baseline 268).
+- **Cold initialization.** 0.12–0.14 s, against the baseline's 0.13–0.14 s.
+- **Thread pinning.** The pool pins its threads (`docs/api.md`). Without pinning, the
+  18-worker cases ran 1.25× and 1.39× the baseline. The threads migrated between the CPU's four
+  L3 domains, whereas OpenMP binds the baseline's threads.
+
+| Python against native (no task judge) | Native (ms/edge) | Python (ms/edge) | Python / native [95% CI] |
+|---|---|---|---|
+| raw-edge-free/w1 | 31.82 | 32.66 | 1.025 [1.019, 1.030] |
+| raw-edge-contact/w1 | 47.04 | 47.90 | 1.019 [1.016, 1.022] |
+| raw-batch-free/w1 | 31.95 | 32.77 | 1.026 [1.024, 1.029] |
+| raw-batch-contact/w1 | 44.23 | 45.03 | 1.019 [1.017, 1.020] |
+| raw-batch-free/w18 | 2.20 | 2.23 | 1.013 [1.011, 1.016] |
+| raw-batch-contact/w18 | 3.25 | 3.33 | 1.024 [1.017, 1.030] |
+
+- **Python gate.** Every case passes, with equal digests. The extra cost is a steady 2–3% of the
+  run, not a fixed amount per call. It does not come from the binding, because the GIL is released
+  for the whole batch. #3 profiles it.
+- **Python cold start.** 0.18–0.19 s including the imports, against 0.12–0.14 s native.
+
