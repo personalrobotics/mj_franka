@@ -121,4 +121,32 @@ ratio of 1.03 or less passes the gate.
 
 ## Results
 
-_Pending: the siddh pilot and baseline._
+**Pilot and baseline on siddh** (`results/reference_siddh.json`, the A/A pilot):
+- 30 pairs of the baseline against itself, at commit 3ea94d8, clean.
+- Baseline binary sha256 `c43e29a7a927a78d…`.
+- Pinned to CPUs 0–17, with 3 warmup repetitions and 10 timed ones.
+- Load average was 0.84 at the start and 1.32 at the end.
+- Every case's outputs were equal across all 60 processes.
+- A fresh clone regenerated `reference/data/siddh` and matched all 45 files.
+
+| Case / workers | Trial median (ms) | Per edge (ms) | Edges/s | Trial p95 (ms) | Trial CV | A/A ratio [95% CI] | Half-width |
+|---|---|---|---|---|---|---|---|
+| edge-free/w1 | 44.4 | 44.42 | 22.5 | 48.2 | 4.0% | 0.9962 [0.9935, 1.0001] | 0.33% |
+| edge-contact/w1 | 63.1 | 63.11 | 15.8 | 66.6 | 1.9% | 0.9985 [0.9959, 1.0030] | 0.36% |
+| batch-free/w1 | 798.9 | 44.38 | 22.5 | 845.0 | 1.8% | 0.9996 [0.9982, 1.0013] | 0.15% |
+| batch-contact/w1 | 1061.4 | 58.97 | 17.0 | 1113.2 | 2.8% | 1.0012 [0.9994, 1.0026] | 0.16% |
+| batch-free/w18 | 46.7 | 2.60 | 385.1 | 50.6 | 3.7% | 0.9971 [0.9904, 1.0040] | 0.68% |
+| batch-contact/w18 | 67.1 | 3.73 | 268.4 | 71.3 | 1.1% | 1.0056 [0.9962, 1.0084] | 0.61% |
+| ik-edge-free/w1 | 45.3 | 45.33 | 22.1 | 46.5 | 0.7% | 0.9970 [0.9936, 1.0044] | 0.54% |
+| ik-edge-contact/w1 | 64.2 | 64.18 | 15.6 | 67.6 | 2.0% | 0.9992 [0.9977, 1.0025] | 0.24% |
+| ik-batch-free/w1 | 817.8 | 45.43 | 22.0 | 829.0 | 1.0% | 0.9985 [0.9965, 1.0036] | 0.35% |
+| ik-batch-contact/w1 | 1079.9 | 60.00 | 16.7 | 1091.2 | 1.3% | 0.9998 [0.9975, 1.0009] | 0.17% |
+| ik-batch-free/w18 | 48.0 | 2.67 | 375.1 | 56.3 | 4.7% | 1.0006 [0.9968, 1.0047] | 0.40% |
+| ik-batch-contact/w18 | 68.4 | 3.80 | 263.2 | 74.4 | 3.1% | 0.9998 [0.9883, 1.0054] | 0.85% |
+
+- **Pair count.** Over the primary cases w = 0.68% (batch-free/w18), so
+  N = max(30, ⌈30 · 0.34²⌉) = **30**.
+- **Scaling.** 18 workers give 17.1× the one-worker batch throughput in free space and 15.8× in
+  contact.
+- **Cold initialization.** Loading the model and starting the workers takes 0.13–0.14 s per
+  process.
