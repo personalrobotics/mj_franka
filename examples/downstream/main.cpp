@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
       break;
     }
   }
-  std::printf("wrote 100 ticks of qpos (nq %d) to %s\n", m->nq, argv[2]);
+  std::printf("wrote 100 ticks of qpos (nq %lld) to %s\n", static_cast<long long>(m->nq), argv[2]);
   mj_deleteData(d);
   mj_deleteModel(m);
   return 0;
