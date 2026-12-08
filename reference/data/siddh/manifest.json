@@ -1,0 +1,139 @@
+{
+  "mj_franka_commit": "964463e71f379d8f4b4a13741f85646ccd846ee9",
+  "mj_franka_dirty": false,
+  "host": "siddh",
+  "pin": {
+    "mj_assembly": {
+      "url": "https://github.com/personalrobotics/mj_assembly",
+      "commit": "881f5fa69b7a456831345aa0103e8efa200b898a",
+      "python": "pinned by the commit's pyproject.toml and uv.lock (Python 3.14, mujoco 3.14.0, numpy 2.5.3, ssik 8.2.0)",
+      "assets": "pinned by SHA-256 in the commit's nist_assets.py",
+      "nist_json_sha256": "7ffe63b1d33090b78c789e214d506475c4a97336d3b871234c9f26d1540d9fbe",
+      "nist_json_note": "assets/nist.json as nist_assets.py derives it at the pinned commit on macOS arm64. On Linux x86_64 the derivation differs and fails its own bolt_m16 fit check, so the derived file is pinned by digest and can be supplied with MJF_NIST_JSON."
+    },
+    "eigen": {
+      "version": "3.4.0",
+      "url": "https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz",
+      "sha256": "8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72"
+    },
+    "flags": [
+      "-O2",
+      "-DNDEBUG",
+      "-ffp-contract=off",
+      "-std=c++20"
+    ]
+  },
+  "scene": {
+    "mj_assembly_commit": "881f5fa69b7a456831345aa0103e8efa200b898a",
+    "mj_assembly_dirty": false,
+    "python": "3.14.8",
+    "mujoco": "3.14.0",
+    "numpy": "2.5.3",
+    "ssik": "8.2.0",
+    "platform": "Linux-7.0.0-38-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "model_sha256": "e0973349a2ec66d306fbd2ccf363452bd6ca1dd07674079b998d417fe66b3def",
+    "scene_sha256": "c096f01a5f8b501ceeacd96a683839bd00c0f82baf64c4ac36e35ba708f60168",
+    "start_sha256": "34e520d26e6889c5993bb4ea700e6c5c9f30db1362824fa88330e5b1aef55a51",
+    "ssik_version": "8.2.0",
+    "state_size": 318,
+    "rim_json_sha256": "7161c116e95e9f027c6cf547ed1ba6b70cab8fa3afe5e143ea1cc6ddf661e927",
+    "action_names": [
+      "+x fine",
+      "-x fine",
+      "+y fine",
+      "-y fine",
+      "+z fine",
+      "-z fine",
+      "+x",
+      "-x",
+      "+y",
+      "-y",
+      "+z",
+      "-z",
+      "+rx",
+      "-rx",
+      "+ry",
+      "-ry",
+      "+rz",
+      "-rz"
+    ],
+    "plan_actions": [
+      "+y",
+      "+rx",
+      "+y fine",
+      "-z",
+      "-z",
+      "-z",
+      "-z"
+    ],
+    "plan_platform": "Darwin arm64 26.6.2",
+    "start_equals_plan_start": false
+  },
+  "build": {
+    "compiler": "c++ (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0",
+    "flags": [
+      "-O2",
+      "-DNDEBUG",
+      "-ffp-contract=off",
+      "-std=c++20"
+    ],
+    "openmp": true,
+    "baseline_sha256": "c43e29a7a927a78d968433cf1dcd2e62ab20f206d05448a3177f7942e1613d65"
+  },
+  "plan_rollout": {
+    "plan_platform": "Darwin arm64 26.6.2",
+    "bitwise_equal": false,
+    "first_difference": {
+      "field": "peg",
+      "tick": 1
+    }
+  },
+  "files": {
+    "bench_cases.txt": "43aa7af66fa5b52bb49d7a089d39acb040dc69e479a01ceee148fb452621450a",
+    "children.npy": "efef75a85cf5a93faf1edd0fdd409bb33477908249e2322ed4c84ffbdeeb2da2",
+    "corpus.json": "4153f6381d2a3cee97beb5ffec1c8debe10f7c48c03669f7b242394393a083db",
+    "parents.npy": "676a58190501d805e61403b7acea24c6dfde84bad001b8d26845ebc5e1dbf681",
+    "targets.npy": "b1ffd94000e577866734928d99bdd87795862174bb8c07c76e6f235b1f108d8e",
+    "traces/free/contacts.npy": "f5bf8b22df1682164f66b6b06d7353ef296ce3a1397e6bc89786ea844084c23f",
+    "traces/free/external_load.npy": "80f865b812e1187365e4b0cf3164cfe0375d02fa0b1f4dce472544f4a667e8f0",
+    "traces/free/peg.npy": "57ad27fd37f2ff0e863773cc9be4cab83e92a05f8a29ed4817615ea15d4fd23c",
+    "traces/free/q.npy": "3ef58f381e0cb4c26306377adeb079bbcc1fadb8e86693494cfb6f02d4da3f12",
+    "traces/free/state.npy": "b1b93a24182e4fb8ba7493a27c0db292c19b9d94ac53271db6df7a462879c122",
+    "traces/free/substeps.npy": "6287ad87e35912243112bf432a339727ae7c45acc867aea23f4dfbf997e6c149",
+    "traces/free/tick_start_time.npy": "d744ec0fe52601035b6494ede2ff1e20056e08ea56594b6bee3715af9d62a8a5",
+    "traces/free/verdict.npy": "4942da0ad39e33c8e8db0d57fcaa146f177fdea5bea49ec2bd9a5099c747b52a",
+    "traces/reflex/contacts.npy": "d41c50344a927e3ba9cd6b44791c77e9875d0d1c35dcdebfe1e53f52688bd2c3",
+    "traces/reflex/external_load.npy": "5e5cf339acb45e248cf68bdf293a57f1ac0b8866f5fa31dd270e0ade87df1736",
+    "traces/reflex/peg.npy": "58dec592be12cbe030390188e162c6ad61b694fd12a31e55332ba99c29acaa17",
+    "traces/reflex/q.npy": "4cb2a3a0b2cfe6b0b7611f3c2b8a898e12297a04c85e21fb0d004f6ef6a82229",
+    "traces/reflex/state.npy": "a1c631d0d022d3f161fce5bb802744ed17205847cc1caacaad3dec844dbf042f",
+    "traces/reflex/substeps.npy": "333ad6134b37bbdddd4f8f71b443a24c79ee4b9f1896fdd7328221a00b11d5a5",
+    "traces/reflex/tick_start_time.npy": "87118ce45d05e31de2eb2aa0d20b30fa2219fcf3428f7be689da185b702d180d",
+    "traces/reflex/verdict.npy": "395be481cd854d0a6445de38a956c4f31d930b5b900018b01708100698a792ad",
+    "traces/rim_child_+rx/contacts.npy": "e7d0adb5b4d3fc33559710f6136406ccfc0444d70751a0549c8a6e225e3f5c5a",
+    "traces/rim_child_+rx/external_load.npy": "cb55788f2cca33dc1b84e9f50a73c1d561ba07a029330863ad6c6619fd86e2a1",
+    "traces/rim_child_+rx/peg.npy": "4c894c8839846ccbbc0b9b42c8a8a6670aa09d433e0d555293e70596431ff51d",
+    "traces/rim_child_+rx/q.npy": "d6e83f4fb5d1baf82c9e275aa6d48fa8639a3e465e9955c9fb04449e52d4a21a",
+    "traces/rim_child_+rx/state.npy": "30b2b5e8abe40a2d9be66b6094fef92786506bb38928fde8ebebfc80f320cf10",
+    "traces/rim_child_+rx/substeps.npy": "6287ad87e35912243112bf432a339727ae7c45acc867aea23f4dfbf997e6c149",
+    "traces/rim_child_+rx/tick_start_time.npy": "d744ec0fe52601035b6494ede2ff1e20056e08ea56594b6bee3715af9d62a8a5",
+    "traces/rim_child_+rx/verdict.npy": "4942da0ad39e33c8e8db0d57fcaa146f177fdea5bea49ec2bd9a5099c747b52a",
+    "traces/rim_child_+y/contacts.npy": "96dd2bf527d46ee802663dc2322b8e14a197bda68faf5b07926a380f0f98a399",
+    "traces/rim_child_+y/external_load.npy": "a18a3fb420af50e8b26ccb9f0c15f0e8f2f8830e81e9020b6b9d0dc3305db707",
+    "traces/rim_child_+y/peg.npy": "36535fb218ee80f0184b51b2f1b5cef3810430177a659bedd088a5b7936e31b1",
+    "traces/rim_child_+y/q.npy": "f0b196af0ed634066a18984999bc7580e0f090f78352dcaa537bbaa3c7abb3ca",
+    "traces/rim_child_+y/state.npy": "60c10cdd4603c67e08988b4e911784b5e149c861ba80e40dd4f1c6c6f9c58365",
+    "traces/rim_child_+y/substeps.npy": "6287ad87e35912243112bf432a339727ae7c45acc867aea23f4dfbf997e6c149",
+    "traces/rim_child_+y/tick_start_time.npy": "d744ec0fe52601035b6494ede2ff1e20056e08ea56594b6bee3715af9d62a8a5",
+    "traces/rim_child_+y/verdict.npy": "4942da0ad39e33c8e8db0d57fcaa146f177fdea5bea49ec2bd9a5099c747b52a",
+    "traces/rim_child_-z_fine/contacts.npy": "f3c836ccae442999ed06d188ff862d239c793748ae37602765ce5e3c1230c5c9",
+    "traces/rim_child_-z_fine/external_load.npy": "251c5c8807de2e9095d25e99aa2446b6c4544bf0406b17c09496e11f0b104a93",
+    "traces/rim_child_-z_fine/peg.npy": "9f1d17c37f1ae03ef21f7c08a61e8584f29cfd73f92016d0bd2cb9fa2c165305",
+    "traces/rim_child_-z_fine/q.npy": "795c468884418f1a1e2f16212370c92a2e6080257552ff9f5f351f733a90ae5f",
+    "traces/rim_child_-z_fine/state.npy": "5e74523b75f5a2f6d26bd54a1f04ce9effe6efd90fe5886c8bca4850108cc1d8",
+    "traces/rim_child_-z_fine/substeps.npy": "6287ad87e35912243112bf432a339727ae7c45acc867aea23f4dfbf997e6c149",
+    "traces/rim_child_-z_fine/tick_start_time.npy": "d744ec0fe52601035b6494ede2ff1e20056e08ea56594b6bee3715af9d62a8a5",
+    "traces/rim_child_-z_fine/verdict.npy": "4942da0ad39e33c8e8db0d57fcaa146f177fdea5bea49ec2bd9a5099c747b52a"
+  }
+}

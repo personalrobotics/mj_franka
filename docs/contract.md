@@ -150,3 +150,15 @@ the manifest:
 
 Another CPU, OS, compiler, flag or library build may differ in the last bits. Such a run is a
 new reference, compared within tolerances, not bitwise.
+
+The difference starts before any step. From the identical pinned `nist.json` and Panda files,
+MuJoCo 3.14.0 compiles a different model on siddh (Linux x86_64, sha256 `e0973349…`) than on
+macOS arm64 (`258d4eac…`).
+- 33 of 513 model arrays differ: mesh vertices, faces and polygons, mesh frames, and the body
+  inertias, geom sizes and BVHs derived from them.
+- On siddh, mj_assembly's committed plan (made on macOS) still completes and succeeds after its
+  hold, but its peg pose differs from tick 1.
+
+The committed reference is therefore siddh's (`reference/data/siddh/`). On macOS, the same
+harness reproduces mj_assembly's committed plan bit for bit, which is the evidence that it runs
+the original code path.
