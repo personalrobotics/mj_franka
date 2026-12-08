@@ -46,6 +46,7 @@ PRIMARY = [
     ("batch-contact", 18),
 ]
 SECONDARY = [(f"ik-{c}", w) for c, w in PRIMARY]
+FLOOR = [(f"floor-{c}", w) for c, w in PRIMARY]
 
 
 def sha256(path):
@@ -125,6 +126,7 @@ def main():
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--threshold", type=float, default=1.05)
     ap.add_argument("--secondary", action="store_true", help="also time the IK edge cases")
+    ap.add_argument("--floor", action="store_true", help="also time the physics floor cases")
     ap.add_argument("--cpus", default="", help="taskset CPU list, e.g. 0-17 (Linux)")
     ap.add_argument("--max-workers", type=int, default=0,
                     help="skip cases with more workers (e.g. 1 where OpenMP is absent)")
@@ -133,7 +135,7 @@ def main():
     out = Path(args.out)
     if out.exists():
         sys.exit(f"{out} exists; runs are never overwritten")
-    cases = PRIMARY + (SECONDARY if args.secondary else [])
+    cases = PRIMARY + (SECONDARY if args.secondary else []) + (FLOOR if args.floor else [])
     if args.max_workers:
         cases = [c for c in cases if c[1] <= args.max_workers]
     doc = {

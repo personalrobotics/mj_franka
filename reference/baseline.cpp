@@ -168,6 +168,46 @@ int target_edge(Scene &s, const double *parent, const double *q, int n, double *
   return v;
 }
 
+// The physics floor of a target edge: the same restore, targets, grasp command and per-step
+// Coriolis write, for exactly the physics steps the edge executed, with no external-load
+// estimate, no closing mj_forward and no judgement. Its integration state ends equal to the
+// edge child's (bench mode checks this), so it is the same physics minus the controller's checks.
+struct FloorConstants {
+  std::vector<int> acts, dadr, fingers;
+  int substeps = 0;
+  double grasp_force = 0;
+};
+FloorConstants floor_constants(const std::string &scene_dir) {
+  std::string u1, u2;
+  const auto k = assembly::read_lines(scene_file(scene_dir), u1, u2);
+  FloorConstants f;
+  for (double v : k.at("actuators")) f.acts.push_back(static_cast<int>(v));
+  for (double v : k.at("dadr")) f.dadr.push_back(static_cast<int>(v));
+  for (double v : k.at("fingers")) f.fingers.push_back(static_cast<int>(v));
+  f.substeps = static_cast<int>(k.at("substeps")[0]);
+  f.grasp_force = k.at("grasp_force")[0];
+  return f;
+}
+void floor_edge(Scene &s, const FloorConstants &f, const double *parent, const double *q,
+                long long steps, double *integration) {
+  s.set_state(parent);
+  const mjModel *m = s.model();
+  mjData *d = s.data();
+  long long done = 0;
+  for (int k = 0; done < steps; ++k) {
+    for (int j = 0; j < 7; ++j) d->ctrl[f.acts[j]] = q[7 * k + j];
+    d->ctrl[f.fingers[0]] = -f.grasp_force;
+    d->ctrl[f.fingers[1]] = -f.grasp_force;
+    for (int sub = 0; sub < f.substeps && done < steps; ++sub, ++done) {
+      mj_step1(m, d);
+      for (int j = 0; j < 7; ++j)
+        d->qfrc_applied[f.dadr[j]] = d->qfrc_bias[f.dadr[j]] - d->qfrc_gravcomp[f.dadr[j]];
+      mj_step2(m, d);
+    }
+  }
+  mj_getState(m, d, integration, mjSTATE_INTEGRATION);
+}
+
 // One tick of the target edge, instrumented. tick(q, true) is tick(q, false) then mj_forward;
 // external() between them only reads, and returns the load of the tick's last physics step, as
 // the reflex saw it.
@@ -434,8 +474,8 @@ int bench(const std::string &scene_dir, const std::string &ref, const std::strin
   if (S != static_cast<size_t>(main_scene.state_size()))
     throw std::runtime_error("corpus state size does not match the scene");
 
-  const bool ik = kase.rfind("ik-", 0) == 0;
-  const std::string base = ik ? kase.substr(3) : kase;
+  const bool ik = kase.rfind("ik-", 0) == 0, fl = kase.rfind("floor-", 0) == 0;
+  const std::string base = ik ? kase.substr(3) : fl ? kase.substr(6) : kase;
   int parent;
   std::vector<int> actions;
   if (base == "edge-free" || base == "edge-contact") {
@@ -458,6 +498,28 @@ int bench(const std::string &scene_dir, const std::string &ref, const std::strin
   std::vector<std::vector<double>> child(n, std::vector<double>(S));
   std::vector<int> verdict(n), ticks(n);
   std::vector<std::string> errors(n);
+  auto targets_of = [&](int i, int *len) {
+    const double *q = targets.data() + (parent * A + actions[i]) * T * 7;
+    *len = 0;
+    while (*len < static_cast<int>(T) && !std::isnan(q[7 * *len])) ++*len;
+    return q;
+  };
+  // The floor runs each edge's executed physics steps; the target edge supplies them and the
+  // integration state the floor must reach.
+  const FloorConstants fc = fl ? floor_constants(scene_dir) : FloorConstants{};
+  const size_t nint = S - 48;
+  std::vector<long long> steps(n);
+  std::vector<std::vector<double>> expect(n);
+  if (fl)
+    for (int i = 0; i < n; ++i) {
+      int len = 0;
+      const double *q = targets_of(i, &len);
+      main_scene.set_state(pp);
+      const double t0 = main_scene.data()->time;
+      verdict[i] = target_edge(main_scene, pp, q, len, child[i].data(), &ticks[i]);
+      steps[i] = steps_between(main_scene, t0, main_scene.data()->time);
+      expect[i].assign(child[i].begin(), child[i].begin() + nint);
+    }
 
   auto run_once = [&]() {
 #pragma omp parallel for schedule(dynamic) num_threads(workers)
@@ -470,10 +532,12 @@ int bench(const std::string &scene_dir, const std::string &ref, const std::strin
           verdict[i] = s.edge(r.deltas[actions[i]].data(), r.lo, r.hi, r.max_rotation, r.radius,
                               r.ticks, poses.data());
           s.get_state(child[i].data());
-        } else {
-          const double *q = targets.data() + (parent * A + actions[i]) * T * 7;
+        } else if (fl) {
           int len = 0;
-          while (len < static_cast<int>(T) && !std::isnan(q[7 * len])) ++len;
+          floor_edge(s, fc, pp, targets_of(i, &len), steps[i], child[i].data());
+        } else {
+          int len = 0;
+          const double *q = targets_of(i, &len);
           verdict[i] = target_edge(s, pp, q, len, child[i].data(), &ticks[i]);
         }
       } catch (const std::exception &e) {
@@ -490,6 +554,10 @@ int bench(const std::string &scene_dir, const std::string &ref, const std::strin
     run_once();
     seconds[k] = std::chrono::duration<double>(clock::now() - t0).count();
   }
+  if (fl)
+    for (int i = 0; i < n; ++i)
+      if (std::memcmp(child[i].data(), expect[i].data(), nint * sizeof(double)) != 0)
+        throw std::runtime_error("the floor's integration state differs from its edge's");
   // A digest of the outputs, so that two implementations can be shown to agree.
   std::uint64_t h = 1469598103934665603ull;
   auto mix = [&h](const void *p, size_t len) {
@@ -498,7 +566,7 @@ int bench(const std::string &scene_dir, const std::string &ref, const std::strin
   };
   for (int i = 0; i < n; ++i) {
     mix(&verdict[i], sizeof(int));
-    mix(child[i].data(), S * sizeof(double));
+    mix(child[i].data(), (fl ? nint : S) * sizeof(double));
   }
   std::printf("{\"case\": \"%s\", \"workers\": %d, \"edges\": %d, \"cold_init_s\": %.9g, "
               "\"output_fnv1a\": \"%016" PRIx64 "\", \"seconds\": [",
@@ -522,7 +590,8 @@ int main(int argc, char **argv) {
                  "usage: baseline rollout <scene_dir> <out_dir>\n"
                  "       baseline reference <scene_dir> <out_dir>\n"
                  "       baseline bench <scene_dir> <ref_dir> <case> <workers> <reps> <warmup>\n"
-                 "cases: edge-free edge-contact batch-free batch-contact (ik- prefix: IK edge)\n");
+                 "cases: edge-free edge-contact batch-free batch-contact\n"
+                 "       (ik- prefix: assembly's IK edge; floor- prefix: physics floor)\n");
     return 2;
   } catch (const std::exception &e) {
     std::fprintf(stderr, "error: %s\n", e.what());

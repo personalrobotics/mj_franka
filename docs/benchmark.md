@@ -40,6 +40,27 @@ Cold initialization (loading the model and creating the first worker) is reporte
 **Secondary cases (`ik-*`).** The same edges through assembly's `Scene::edge`, with seeded SSIK
 on every moving tick. This is the baseline for #4's gate on the migrated native successor.
 
+**Physics floor (`floor-*`).** The same edges with only what any controller must do:
+- restore the parent;
+- write the targets and the grasp command;
+- apply the per-step Coriolis feedforward;
+- run exactly the physics steps the edge executed.
+
+It skips the external-load estimate, the closing `mj_forward` and the judging. Its final
+integration state must equal the edge child's bit for bit, which the harness checks. So it is
+the same physics, and what it leaves out is the controller's own cost.
+
+## Speed target
+
+The 1.05 parity gate is a regression floor, not the goal. The extracted core must also meet
+these targets on siddh:
+
+| Target | Requirement |
+|---|---|
+| Controller overhead | Time over the physics floor is **≤ 10%**, on both primary single-worker batches. The pre-extraction code spends about 20% there, mostly in the reflex's load estimate. |
+| Scaling | Completed edges/s is reported from 1 worker up to 32, the physical core count. The report also says where scaling flattens and why. |
+| Python | A batch through the Python binding is ≤ 1.05× the same native batch (#3). |
+
 ## Corpus
 
 `baseline reference` builds the corpus with fixed rules, so that it is the same on every run
