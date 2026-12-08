@@ -23,6 +23,10 @@ physics steps without the controller's checks) is timed once per pair, and each 
 time over it is reported as a median paired ratio with its interval (docs/benchmark.md, speed
 target).
 
+With --raw, the cases are the primary ones without task judgement (raw-<case>), which only the
+library's harnesses run: --baseline core_bench --candidate <a launcher of bench/py_bench.py>
+times the Python batch against native (the speed target's Python row).
+
 With --candidate equal to --baseline this is the A/A noise pilot that fixes the pair count.
 The JSON is rewritten atomically after every pair, with "complete": false until the last one.
 Progress goes to stdout, one flushed line per pair.
@@ -148,6 +152,9 @@ def main():
     ap.add_argument("--floor", action="store_true",
                     help="also time each primary case's physics floor (the baseline binary's "
                          "floor-<case>) once per pair, and report both implementations over it")
+    ap.add_argument("--raw", action="store_true",
+                    help="time the primary cases without task judgement (raw-<case>): "
+                         "core_bench against bench/py_bench.py, the Python batch against native")
     ap.add_argument("--cpus", default="", help="taskset CPU list, e.g. 0-17 (Linux)")
     ap.add_argument("--max-workers", type=int, default=0,
                     help="skip cases with more workers (e.g. 1 where OpenMP is absent)")
@@ -157,6 +164,10 @@ def main():
     if out.exists():
         sys.exit(f"{out} exists; runs are never overwritten")
     cases = PRIMARY + (SECONDARY if args.secondary else [])
+    if args.raw:
+        if args.floor or args.secondary:
+            sys.exit("--raw times the raw- cases only")
+        cases = [(f"raw-{c}", w) for c, w in PRIMARY]
     if args.max_workers:
         cases = [c for c in cases if c[1] <= args.max_workers]
     doc = {

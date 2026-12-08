@@ -2,7 +2,9 @@
 // against each other on identical inputs (docs/benchmark.md):
 //
 //   core_bench bench <scene_dir> <ref_dir> <case> <workers> <reps> <warmup>
-//   cases: edge-free edge-contact batch-free batch-contact
+//   cases: edge-free edge-contact batch-free batch-contact, and each with the prefix raw- (no
+//          task judgement: the reflex and limits only, as Python's Pool.rollout runs; bench/py_bench.py
+//          is the same benchmark through the Python package)
 //
 // A repetition is one Pool::rollout of the case's edges from their shared parent with mj_assembly's
 // task judgement: restore, run, judge every tick, and write each child's world and controller
@@ -30,9 +32,11 @@ int verdict_of(const RunResult &r) {
   return -1;
 }
 
-int bench(const std::string &scene, const std::string &ref, const std::string &kase, int workers,
+int bench(const std::string &scene, const std::string &ref, const std::string &name, int workers,
           int reps, int warmup) {
   using clock = std::chrono::steady_clock;
+  const bool raw = name.rfind("raw-", 0) == 0;
+  const std::string kase = raw ? name.substr(4) : name;
   const auto c0 = clock::now();
   mjModel *m = mj_loadModel((scene + "/assembly.mjb").c_str(), nullptr);
   if (!m) throw std::runtime_error("cannot load the model");
@@ -75,11 +79,12 @@ int bench(const std::string &scene, const std::string &ref, const std::string &k
   b.ticks = ticks.data();
   b.child_world = world.data(), b.child_controller = ctrl.data(), b.results = results.data();
 
-  for (int w = 0; w < warmup; ++w) pool.rollout(b, judge);
+  auto rollout = [&] { raw ? pool.rollout(b) : pool.rollout(b, judge); };
+  for (int w = 0; w < warmup; ++w) rollout();
   std::vector<double> seconds(reps);
   for (int k = 0; k < reps; ++k) {
     const auto t0 = clock::now();
-    pool.rollout(b, judge);
+    rollout();
     seconds[k] = std::chrono::duration<double>(clock::now() - t0).count();
   }
 
@@ -101,7 +106,7 @@ int bench(const std::string &scene, const std::string &ref, const std::string &k
   }
   std::printf("{\"case\": \"%s\", \"workers\": %d, \"edges\": %d, \"cold_init_s\": %.9g, "
               "\"output_fnv1a\": \"%016" PRIx64 "\", \"seconds\": [",
-              kase.c_str(), workers, n, cold, h);
+              name.c_str(), workers, n, cold, h);
   for (int k = 0; k < reps; ++k) std::printf("%s%.9g", k ? ", " : "", seconds[k]);
   std::printf("]}\n");
   mj_deleteModel(m);
