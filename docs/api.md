@@ -60,6 +60,12 @@ const auto &u = c.last_limits();      // its terms per joint: reference, command
 if (r.reflex) { /* the robot stopped at step r.substeps of this tick */ }
 ```
 
+`run()` keeps its policy: it stops with `kLimit` when the aggregate `limit_use` exceeds 1,
+whichever term does it, a reference-smoothness term included. That stop is this library's
+policy, not a hardware check. `last_limits()` breaks the aggregate down, so a hardware adapter
+can report which terms apply in libfranka's torque-callback mode (the commanded torque and torque
+rate, and the measured velocity; docs/contract.md, "Limit channels").
+
 - `tick(d, q, forward = true, fresh = false)`:
   - `forward = false` skips the closing `mj_forward`. Contacts and forces are then those of the
     last physics step.
