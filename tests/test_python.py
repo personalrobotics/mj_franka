@@ -149,7 +149,7 @@ def main():
     tcp = node[nint + 7:nint + 19]
     start = mj_franka.Checkpoint.from_state(panda, node[:nint], library_block(node, nint), tcp)
 
-    def run(cp, data, ctl, qs):
+    def run(cp, data, ctl, qs, panda=panda):
         cp.restore(panda, data, ctl)
         out = []
         for qk in qs:
@@ -182,6 +182,47 @@ def main():
         pass
     print(f"checkpoint: contact edge split at tick {k} of {n} resumes bitwise on another MjData; "
           f"{A} children through the pool equal the array path's; another configuration refuses it")
+
+    # ---- target interpolation (#6): the ramp, and a resume that must not need its start ----
+    icfg = mj_franka.Config.assembly_m1()
+    icfg.interpolate = True
+    ipanda = mj_franka.Panda(model, icfg)
+    acts = [model.actuator(f"actuator{j}").id for j in range(1, 8)]
+    data = mujoco.MjData(model)
+    ctl = mj_franka.Controller(ipanda)
+    istart = mj_franka.Checkpoint.from_state(ipanda, node[:nint], library_block(node, nint), tcp)
+    istart.restore(ipanda, data, ctl)
+    prev = np.array(ctl.command_q)
+    for qk in eq[:n]:
+        ctl.begin_tick(data, qk)
+        for s in range(5):
+            mujoco.mj_step1(model, data)
+            ctl.after_step1(data)
+            ramp = qk if s == 4 else prev + (s + 1) / 5 * (qk - prev)
+            if data.ctrl[acts].tobytes() != np.asarray(ramp, dtype=float).tobytes():
+                sys.exit(f"FAIL interpolation: step {s} ctrl {data.ctrl[acts]}, ramp {ramp}")
+            mujoco.mj_step2(model, data)
+            if ctl.after_step2(data):
+                break
+        mujoco.mj_forward(model, data)
+        ctl.limit_use(data)
+        prev = qk
+    hold = [mujoco.MjData(model) for _ in range(2)]
+    for p, d in zip((ipanda, panda), hold):
+        c = mj_franka.Controller(p)
+        mj_franka.Checkpoint.from_state(p, node[:nint], library_block(node, nint), tcp).restore(
+            p, d, c)
+        c.tick(d, np.array(c.command_q))
+    if hold[0].qpos.tobytes() != hold[1].qpos.tobytes():
+        sys.exit("FAIL interpolation: holding the current command differs from no interpolation")
+    iwhole = run(istart, mujoco.MjData(model), mj_franka.Controller(ipanda), eq[:n], ipanda)
+    itail = run(iwhole[k - 1], mujoco.MjData(model), mj_franka.Controller(ipanda), eq[k:n], ipanda)
+    if any(not (a == b) for a, b in zip(iwhole[k:], itail)):
+        sys.exit("FAIL interpolation: the resumed run differs from the uninterrupted one")
+    if all(a.world.tobytes() == b.world.tobytes() for a, b in zip(iwhole, whole)):
+        sys.exit("FAIL interpolation: the interpolated run equals the stepped one")
+    print(f"interpolation: every step's ctrl is the ramp from the last command, ending on the "
+          f"target; a hold is unchanged; split at tick {k} of {n} resumes bitwise")
 
     if len(sys.argv) > 3:
         want = np.fromfile(sys.argv[3]).reshape(-1, model.nq)

@@ -6,18 +6,23 @@
 
 namespace mj_franka {
 
-void Controller::begin_tick(mjData *d, const double *q) {
-  if (stopped()) throw std::runtime_error("the robot stopped on a collision reflex");
-  std::copy(q, q + 7, q_);
+void Controller::write_ctrl(mjData *d, const double *q) const {
   if (c_.mapping == TargetMapping::kDirect) {
-    for (int j = 0; j < 7; ++j) d->ctrl[p_.actuators[j]] = q_[j];
+    for (int j = 0; j < 7; ++j) d->ctrl[p_.actuators[j]] = q[j];
   } else {
     for (int j = 0; j < 7; ++j) {
-      const double v = std::min(std::max(q_[j], p_.joint_lo[j]), p_.joint_hi[j]);
+      const double v = std::min(std::max(q[j], p_.joint_lo[j]), p_.joint_hi[j]);
       const double u = (-p_.bias1[j] * p_.gear[j] * v - p_.bias0[j]) / p_.gain[j];
       d->ctrl[p_.actuators[j]] = std::min(std::max(u, p_.ctrl_lo[j]), p_.ctrl_hi[j]);
     }
   }
+}
+
+void Controller::begin_tick(mjData *d, const double *q) {
+  if (stopped()) throw std::runtime_error("the robot stopped on a collision reflex");
+  std::copy(q_, q_ + 7, from_);
+  std::copy(q, q + 7, q_);
+  if (!c_.interpolate) write_ctrl(d, q_);
   if (p_.fingers[0] >= 0) {
     d->ctrl[p_.fingers[0]] = -c_.grasp_force;
     d->ctrl[p_.fingers[1]] = -c_.grasp_force;
@@ -29,6 +34,17 @@ void Controller::begin_tick(mjData *d, const double *q) {
 }
 
 void Controller::after_step1(mjData *d) const {
+  if (c_.interpolate) {  // r_.substeps counts the steps already taken this tick
+    const int s = r_.substeps;
+    if (s + 1 >= c_.substeps) {
+      write_ctrl(d, q_);
+    } else {
+      const double a = static_cast<double>(s + 1) / c_.substeps;
+      double q[7];
+      for (int j = 0; j < 7; ++j) q[j] = from_[j] + a * (q_[j] - from_[j]);
+      write_ctrl(d, q);
+    }
+  }
   if (!c_.feedforward) return;
   for (int j = 0; j < 7; ++j)
     d->qfrc_applied[p_.dadr[j]] = d->qfrc_bias[p_.dadr[j]] - d->qfrc_gravcomp[p_.dadr[j]];

@@ -36,6 +36,8 @@ out-of-tree program.
   - the target mapping: `kDirect` gives ctrl = q (assembly); `kAffine` is the general affine
     servo used by Push-T, which leaves an unlimited joint or control unclamped and refuses a
     zero gain;
+  - `interpolate`: ramp each tick's target linearly from the previous one, reaching it at the
+    tick's last physics step, instead of stepping to it at the tick's start (off by default);
   - switches for the feedforward, the reflex and the limits, with their thresholds.
 
   `PandaConfig::assembly_m1()` is mj_assembly's controller. The model owns the servo gains: the

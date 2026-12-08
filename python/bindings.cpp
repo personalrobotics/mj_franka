@@ -108,6 +108,7 @@ NB_MODULE(_core, m) {
       .def_rw("tick", &PandaConfig::tick)
       .def_rw("substeps", &PandaConfig::substeps)
       .def_rw("mapping", &PandaConfig::mapping)
+      .def_rw("interpolate", &PandaConfig::interpolate)
       .def_rw("feedforward", &PandaConfig::feedforward)
       .def_rw("reflex", &PandaConfig::reflex)
       .def_rw("reflex_site", &PandaConfig::reflex_site)
