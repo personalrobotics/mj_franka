@@ -1,0 +1,235 @@
+"""Write the packaged headless Panda model (python/mj_franka/models/panda/).
+
+    python tools/make_panda_model.py [--check]
+
+Source: MuJoCo Menagerie's franka_emika_panda at a pinned commit, fetched and checked against
+its digest. The edits are mj_assembly's (franka.py, panda_spec(), and scene.py, at commit
+881f5fa69b7a456831345aa0103e8efa200b898a, the pin in reference/pin.json), so the packaged arm is
+the controller's reference arm:
+  - the arm's position servos actuator1..7 with libfranka's joint impedance K and D, Isaac Lab
+    NIST's armature, no joint damping, and the Panda's torque limits as forcerange
+  - the fingers' force motors finger1, finger2, armature 0.1, no damping
+  - gravity compensation on every body (the robot compensates its own weight)
+  - robot geoms collide with the scene but not with each other (contype 2, conaffinity 1), with
+    the scene's contact parameters
+  - the grasp site, 107 mm along the hand
+Then, for a headless model: visual geoms and the meshes, materials and textures only they use are
+removed with the light (collision geometry is kept), a floor is added, the scene's options are
+set (implicitfast, elliptic cone, impratio 10) with a 1 ms timestep, the real robot's control
+period and PandaConfig::panda()'s, and the keyframe "home" is Menagerie's. The
+XML is edited as elements, not regenerated, so every number Menagerie states is kept as written.
+
+--check writes to a temporary directory and exits 1 unless the result equals the committed files
+byte for byte. Needs mujoco==3.14.0, the version the model is checked with.
+"""
+
+import argparse
+import hashlib
+import re
+import shutil
+import sys
+import tempfile
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import mujoco
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "python" / "mj_franka" / "models" / "panda"
+CACHE = ROOT / ".cache" / "menagerie-panda"
+MUJOCO = "3.14.0"
+
+# mj_assembly nist_assets.py: Menagerie's Panda with hand, panda.xml, its LICENSE and the 67 mesh
+# files it names, and the SHA-256 of the lines "<path> <sha256>\n" over them.
+MENAGERIE_COMMIT = "feadf76d42f8a2162426f7d226a3b539556b3bf5"
+MENAGERIE_RAW = (
+    f"https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/{MENAGERIE_COMMIT}"
+    "/franka_emika_panda"
+)
+PANDA_DIGEST = "750a61ea427dc31948e54af2e28b0ba752713e5bb21d9f0041e99518b8ff8c3d"
+
+# mj_assembly franka.py.
+JOINTS = [f"joint{i}" for i in range(1, 8)]
+ARM_KP = (600.0, 600.0, 600.0, 600.0, 250.0, 150.0, 50.0)
+ARM_KD = (50.0, 50.0, 50.0, 50.0, 30.0, 25.0, 15.0)
+ARM_ARMATURE = (0.6057, 0.6057, 0.4625, 0.4625, 0.2055, 0.2055, 0.2055)
+ARM_EFFORT = (87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0)
+GRASP_FORCE = 60.0
+FINGER_ARMATURE = 0.1
+GRASP_OFFSET = 0.107
+# mj_assembly scene.py.
+CONTACT_SOLREF = (0.004, 1.0)
+CONTACT_SOLIMP = (0.99, 0.999, 0.0005, 0.5, 2.0)
+CONTACT_FRICTION = (0.75, 0.005, 0.0001)
+# Menagerie's keyframe "home" (arm, then fingers).
+HOME = (0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853, 0.04, 0.04)
+
+NOTICE = f"""\
+This directory is derived from MuJoCo Menagerie's franka_emika_panda
+(https://github.com/google-deepmind/mujoco_menagerie, commit {MENAGERIE_COMMIT}),
+licensed under the Apache License, Version 2.0 (LICENSE in this directory).
+
+Modified by mj_franka (tools/make_panda_model.py): the visual geometry and the meshes,
+materials and textures only it uses are removed; the actuators, tendons and keyframes are
+replaced by joint position servos (actuator1-7), finger force motors (finger1, finger2) and a
+keyframe "home"; joint armature and damping, gravity compensation, contact filtering and contact
+parameters are set; a site "grasp", a floor and simulation options are added. The remaining mesh
+files are unmodified copies.
+"""
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def panda_files(xml):
+    names = set(re.findall(r'file="([^"]+)"', xml))
+    return ["panda.xml", "LICENSE", *sorted(f"assets/{n}" for n in names)]
+
+
+def fetch():
+    """The pinned Menagerie Panda in CACHE, fetched once and refused unless its digest matches."""
+    def digest(d):
+        files = panda_files((d / "panda.xml").read_text())
+        return sha256("".join(f"{f} {sha256((d / f).read_bytes())}\n" for f in files).encode())
+
+    if (CACHE / "panda.xml").exists() and digest(CACHE) == PANDA_DIGEST:
+        return CACHE
+    part = CACHE.with_name(CACHE.name + ".part")
+    shutil.rmtree(part, ignore_errors=True)
+
+    def get(rel):
+        print(f"fetching {MENAGERIE_RAW}/{rel}", file=sys.stderr)
+        with urllib.request.urlopen(f"{MENAGERIE_RAW}/{rel}", timeout=120) as response:
+            data = response.read()
+        (part / rel).parent.mkdir(parents=True, exist_ok=True)
+        (part / rel).write_bytes(data)
+        return data
+
+    for rel in panda_files(get("panda.xml").decode())[1:]:
+        get(rel)
+    if digest(part) != PANDA_DIGEST:
+        raise SystemExit(f"Menagerie Panda digest {digest(part)} does not match {PANDA_DIGEST}")
+    shutil.rmtree(CACHE, ignore_errors=True)
+    part.replace(CACHE)
+    return CACHE
+
+
+def numbers(values):
+    return " ".join(repr(float(v)) for v in values)
+
+
+def build(src):
+    """Edit Menagerie's XML as text elements, so every number it states is kept as written."""
+    text = (src / "panda.xml").read_text()
+    root = ET.fromstring(text)
+    spec = mujoco.MjSpec.from_string(text)  # the joints' ranges, as parsed (not compiled)
+    ranges = {name: list(spec.joint(name).range) for name in JOINTS}
+
+    # Headless: drop the visual geoms (Menagerie's class "visual") and the light.
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for geom in [g for g in root.iter("geom") if g.get("class") == "visual"]:
+        parents[geom].remove(geom)
+    used = {g.get("mesh") for g in root.iter("geom") if g.get("mesh")}
+    asset = root.find("asset")
+    for element in list(asset):
+        name = element.get("name") or Path(element.get("file", "")).stem
+        if element.tag != "mesh" or name not in used:
+            asset.remove(element)
+    world = root.find("worldbody")
+    world.remove(world.find("light"))
+    for tag in ("tendon", "actuator", "keyframe"):
+        root.remove(root.find(tag))
+    root.find("compiler").set("autolimits", "true")
+
+    # mj_assembly panda_spec(): joint armature and damping, gravcomp, contact, the grasp site.
+    joints = {j.get("name"): j for j in root.iter("joint") if j.get("name")}
+    for i, name in enumerate(JOINTS):
+        joints[name].set("armature", repr(ARM_ARMATURE[i]))
+        joints[name].set("damping", "0")
+    for name in ("finger_joint1", "finger_joint2"):
+        joints[name].set("armature", repr(FINGER_ARMATURE))
+        joints[name].set("damping", "0")
+    for body in root.iter("body"):
+        body.set("gravcomp", "1")
+    collision = next(d for d in root.iter("default") if d.get("class") == "collision")
+    g = collision.find("geom")
+    g.set("contype", "2"), g.set("conaffinity", "1")
+    g.set("friction", numbers(CONTACT_FRICTION))
+    g.set("solref", numbers(CONTACT_SOLREF)), g.set("solimp", numbers(CONTACT_SOLIMP))
+    hand = next(b for b in root.iter("body") if b.get("name") == "hand")
+    site = ET.Element("site", name="grasp", pos=numbers((0, 0, GRASP_OFFSET)),
+                      quat=numbers((0, 0, 1, 0)), size="0.002")
+    hand.insert(list(hand).index(hand.find("body")), site)
+
+    # The scene: mj_assembly scene.py OPTION but a 1 ms timestep (the robot's 1 kHz control loop,
+    # PandaConfig::panda()), and a floor.
+    option = root.find("option")
+    option.attrib.clear()
+    option.attrib.update(timestep="0.001", integrator="implicitfast", cone="elliptic",
+                         impratio="10")
+    world.insert(0, ET.Element(
+        "geom", name="floor", type="plane", size="0 0 0.05", friction=numbers(CONTACT_FRICTION),
+        solref=numbers(CONTACT_SOLREF), solimp=numbers(CONTACT_SOLIMP)))
+
+    actuator = ET.SubElement(root, "actuator")
+    for i, name in enumerate(JOINTS):
+        ET.SubElement(
+            actuator, "general", name=f"actuator{i + 1}", joint=name, gaintype="fixed",
+            biastype="affine", gainprm=repr(ARM_KP[i]),
+            biasprm=numbers((0.0, -ARM_KP[i], -ARM_KD[i])), ctrlrange=numbers(ranges[name]),
+            forcerange=numbers((-ARM_EFFORT[i], ARM_EFFORT[i])))
+    for i, name in enumerate(("finger_joint1", "finger_joint2")):
+        ET.SubElement(actuator, "general", name=f"finger{i + 1}", joint=name, gaintype="fixed",
+                      biastype="none", gainprm="1", ctrlrange=numbers((-GRASP_FORCE, GRASP_FORCE)))
+    keyframe = ET.SubElement(root, "keyframe")
+    ET.SubElement(keyframe, "key", name="home", qpos=numbers(HOME),
+                  ctrl=numbers((*HOME[:7], 0.0, 0.0)))
+
+    ET.indent(root, "  ")
+    xml = ET.tostring(root, encoding="unicode") + "\n"
+    files = sorted(m.get("file") for m in root.find("asset"))
+    return xml, files
+
+
+def write(out, src):
+    xml, files = build(src)
+    out.mkdir(parents=True)
+    (out / "assets").mkdir()
+    (out / "panda.xml").write_text(xml)
+    for f in files:
+        shutil.copyfile(src / "assets" / f, out / "assets" / f)
+    shutil.copyfile(src / "LICENSE", out / "LICENSE")
+    (out / "NOTICE").write_text(NOTICE)
+
+
+def tree(d):
+    files = sorted(p for p in d.rglob("*") if p.is_file())
+    return {p.relative_to(d).as_posix(): p.read_bytes() for p in files}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true", help="compare with the committed model")
+    args = ap.parse_args()
+    if mujoco.__version__ != MUJOCO:
+        raise SystemExit(f"needs mujoco=={MUJOCO}, found {mujoco.__version__}")
+    src = fetch()
+    with tempfile.TemporaryDirectory() as tmp:
+        new = Path(tmp) / "panda"
+        write(new, src)
+        if args.check:
+            want, got = tree(OUT), tree(new)
+            if want != got:
+                diff = sorted(k for k in want.keys() | got.keys() if want.get(k) != got.get(k))
+                raise SystemExit(f"FAIL: the committed model differs in {diff}")
+            print(f"model reproduced byte for byte: {len(got)} files")
+            return
+        shutil.rmtree(OUT, ignore_errors=True)
+        shutil.copytree(new, OUT)
+    print(f"wrote {OUT.relative_to(ROOT)}: {len(tree(OUT))} files")
+
+
+if __name__ == "__main__":
+    main()

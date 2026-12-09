@@ -3,6 +3,9 @@
     python tests/test_python.py <scene_dir> <reference_dir> [<downstream_trace> [<state>]]
 
 Through mj_franka's Python API on mujoco's own MjModel and MjData:
+  models      the packaged Panda (mj_franka.models) has the reference scene's arm: joints,
+              actuators, bodies, collision geoms and grasp site bitwise; its profile runs 10
+              interpolated 1 ms steps per tick
   pool        every corpus edge in one Pool.rollout call (4 workers, per-item parents) returns
               each child's world and controller state bitwise, and the reference's ticks; the
               reflex-terminated edges stop on the reflex
@@ -116,6 +119,50 @@ def main():
             sys.exit(f"FAIL controller ({path}): the reflex trace did not end on the reflex")
         print(f"controller ({path}): reflex trace, {len(tq)} ticks equal bitwise, stopped after "
               f"{r.substeps} of 5 physics steps")
+    # ---- the packaged model (#13): the reference scene's arm, bitwise ----
+    packaged = mj_franka.models.load("panda")
+    differ = []
+
+    def raw(view, field):
+        return np.asarray(getattr(view, field)).tobytes()
+
+    def same(kind, names, fields):
+        for name in names:
+            a, b = getattr(packaged, kind)(name), getattr(model, kind)(name)
+            differ.extend(f"{kind} {name} {f}" for f in fields if raw(a, f) != raw(b, f))
+
+    joints = [f"joint{j}" for j in range(1, 8)] + ["finger_joint1", "finger_joint2"]
+    same("joint", joints, ["type", "range", "armature", "damping", "frictionloss", "pos", "axis"])
+    same("actuator", [f"actuator{j}" for j in range(1, 8)] + ["finger1", "finger2"],
+         ["trntype", "gaintype", "biastype", "gainprm", "biasprm", "forcerange", "ctrlrange",
+          "gear"])
+    bodies = [packaged.body(i).name for i in range(1, packaged.nbody)]
+    same("body", bodies, ["mass", "inertia", "ipos", "iquat", "pos", "quat"])
+    same("site", ["grasp"], ["pos", "quat"])
+    for name in bodies:
+        pid, rid = packaged.body(name).id, model.body(name).id
+        if packaged.body_gravcomp[pid] != model.body_gravcomp[rid]:
+            differ.append(f"body {name} gravcomp")
+
+    def collision(m, name):
+        b = m.body(name).id
+        fields = ("type", "size", "pos", "quat", "contype", "conaffinity", "friction", "solref",
+                  "solimp")
+        return [tuple(raw(m.geom(g), f) for f in fields)
+                for g in range(m.ngeom) if m.geom_bodyid[g] == b and m.geom_contype[g]]
+
+    differ.extend(f"body {n} collision geoms" for n in bodies
+                  if collision(packaged, n) != collision(model, n))
+    if differ:
+        sys.exit(f"FAIL models: the packaged Panda differs from the reference arm: {differ}")
+    profile = mj_franka.models.config("panda")
+    if (packaged.opt.timestep != 0.001 or profile.substeps != 10 or not profile.interpolate
+            or profile.tick != 0.01):
+        sys.exit("FAIL models: the panda profile is not 10 interpolated 1 ms steps per 10 ms tick")
+    print(f"models: the packaged Panda's {len(joints)} joints, 9 actuators, {len(bodies)} bodies, "
+          f"collision geoms and grasp site equal the reference arm bitwise; its profile is 10 "
+          f"interpolated 1 ms steps per tick")
+
     # ---- the affine mapping on unlimited joints and controls ----
     # A position servo with gain kp and bias (0, -kp, 0) holds ctrl = q, so the affine mapping
     # must give back the target. Unlimited ranges are [0, 0] in the model and must not clamp.

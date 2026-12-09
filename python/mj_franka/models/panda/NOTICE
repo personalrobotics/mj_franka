@@ -1,0 +1,10 @@
+This directory is derived from MuJoCo Menagerie's franka_emika_panda
+(https://github.com/google-deepmind/mujoco_menagerie, commit feadf76d42f8a2162426f7d226a3b539556b3bf5),
+licensed under the Apache License, Version 2.0 (LICENSE in this directory).
+
+Modified by mj_franka (tools/make_panda_model.py): the visual geometry and the meshes,
+materials and textures only it uses are removed; the actuators, tendons and keyframes are
+replaced by joint position servos (actuator1-7), finger force motors (finger1, finger2) and a
+keyframe "home"; joint armature and damping, gravity compensation, contact filtering and contact
+parameters are set; a site "grasp", a floor and simulation options are added. The remaining mesh
+files are unmodified copies.
