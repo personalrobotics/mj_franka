@@ -5,7 +5,14 @@ you still have to decide how a target becomes a torque, how often to update it, 
 contact should stop a motion. If planning and replay implement those decisions separately,
 the same sequence of joint targets can produce two different pushes.
 
-`mj_franka` packages the Panda model and its joint impedance controller for Python and C++.
+`mj_franka` implements **joint-space impedance control** for the seven Panda arm joints,
+following the [libfranka joint impedance example](https://github.com/frankarobotics/libfranka/blob/0.9.2/examples/joint_impedance_control.cpp).
+Each joint acts like a damped spring about its target angle. At each control update the
+controller clamps the spring and damping torque, then adds Coriolis feedforward. MuJoCo
+handles gravity compensation separately. The optional C++ hardware adapter runs the same
+law as an external torque callback. It has been build-tested with libfranka 0.9.2.
+Physical validation is pending ([control law and test evidence](docs/hardware.md)).
+
 After installation, run `python -m mj_franka.quickstart` to move a joint and compare its
 commanded and measured positions. In your own MuJoCo scene, pass seven joint angles to
 `controller.tick(data, target)`. The controller interpolates the target, computes the arm
