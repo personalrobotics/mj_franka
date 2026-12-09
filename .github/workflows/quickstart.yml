@@ -30,7 +30,8 @@ jobs:
           version: "0.13.0"
 
       - name: Build the wheel
-        run: uv build --wheel --out-dir "$RUNNER_TEMP/wheel" .
+        # For the Python the venv below uses, not whichever the runner has installed.
+        run: uv build --wheel --python 3.12 --python-preference only-managed --out-dir "$RUNNER_TEMP/wheel" .
 
       - name: Install it into a fresh venv
         run: |
