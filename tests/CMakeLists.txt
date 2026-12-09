@@ -38,3 +38,12 @@ if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
   add_test(NAME branching COMMAND branching ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA}
            ${CMAKE_CURRENT_BINARY_DIR}/branching.json)
 endif()
+
+add_executable(hardware hardware.cpp)
+target_link_libraries(hardware PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(hardware PRIVATE -ffp-contract=off)
+mjf_link_mujoco(hardware)
+if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
+  add_test(NAME hardware COMMAND hardware ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA}
+           ${CMAKE_CURRENT_BINARY_DIR}/hardware.json)
+endif()
