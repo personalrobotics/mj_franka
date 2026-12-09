@@ -20,6 +20,13 @@ one native batch call, then restore the checkpoint and replay the one you choose
 build, the [branching test](docs/benchmark.md) checks that continuation against uninterrupted
 execution bit for bit. The [embedding guide](docs/guide.md) shows the calls.
 
+The same rollout interface supports **model predictive control (MPC)**. At each update,
+initialize the simulated arm and task from the latest state estimate, roll out several short
+sequences of joint targets, and score their predicted outcomes. Execute the first few targets
+of the best sequence, observe again, and repeat. Your application defines the candidates and
+cost. In [Push-T's tracking experiment](https://github.com/personalrobotics/mj_pusht/blob/main/docs/execution.md#tracking-mpc-under-physics-mismatch),
+this feedback recovered two of four open-loop misses under friction mismatch in simulation.
+
 This serves a different workflow from [franky](https://github.com/TimSchneider42/franky),
 which provides high-level joint and Cartesian motions, and
 [franky-sim](https://github.com/TimSchneider42/franky-sim), which lets an existing libfranka
