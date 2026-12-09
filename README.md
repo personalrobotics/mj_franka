@@ -1,9 +1,14 @@
 # mj_franka
 
-Franka Panda control for MuJoCo, as the real robot runs it: one 7-joint target per 10 ms tick,
-joint impedance servos with libfranka's Coriolis feedforward, its collision reflex and a Panda limit
-monitor. It is a C++ library with Python bindings. A tick runs natively on your own `MjData`, and
-whole batches of rollouts run in one call.
+A Franka Panda holds a peg against the rim of a hole. Would a small sideways move let the peg
+drop in? In MuJoCo you can pause at that instant, save the scene and controller together, and
+try the move. Restore the same checkpoint and try a different direction. Both motions begin
+with the same load on the gripper and the same command history in the arm.
+
+`mj_franka` puts that Panda controller in your own MuJoCo scene. Give it seven joint targets
+from Python or C++ and advance the whole scene one tick. For a planner, one call can run a
+batch of candidate motions in C++. For a first look, move one joint and watch how its measured
+position follows the command. Then [try two actions from the same contact](docs/guide.md).
 
 ## Install
 
