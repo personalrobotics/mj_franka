@@ -6,6 +6,7 @@ the collision reflex and the Panda limit monitor. It also runs batches of such r
 persistent worker pool.
 
 [contract.md](contract.md) defines what a tick does. This page covers how to call the library.
+[hardware.md](hardware.md) covers the real robot's side: the torque session, its trace and how it ends.
 
 ## Building and installing
 

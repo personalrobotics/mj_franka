@@ -10,6 +10,10 @@ Through mj_franka's Python API on mujoco's own MjModel and MjData:
               the embedding path (begin_tick, after_step1, after_step2), equals the
               reference's state at every tick and stops at the reflex's step; each tick's
               limit use is the largest of the terms last_limits reports
+  hardware    a 1 ms interpolated run of the contact edge, recorded per physics step, replayed
+              through mj_franka.hardware: the issued reference equals the simulated ctrl
+              bitwise and the torque the simulated torque within 1e-12 N*m; the session
+              finishes after its hold with a complete trace; a misaligned start is refused
   downstream  with <downstream_trace> (examples/downstream's output on the same model and initial
               <state>), the same hold-and-step through Controller.tick gives the same qpos bytes
               at every tick
@@ -236,6 +240,75 @@ def main():
         sys.exit("FAIL interpolation: the interpolated run equals the stepped one")
     print(f"interpolation: every step's ctrl is the ramp from the last command, ending on the "
           f"target; a hold is unchanged; split at tick {k} of {n} resumes bitwise")
+
+    # ---- the hardware session (#6): recorded 1 ms observations through mj_franka.hardware ----
+    from mj_franka import hardware
+    hmodel = mujoco.MjModel.from_binary_path(str(scene / "assembly.mjb"))
+    hmodel.opt.timestep = 0.001
+    hcfg = mj_franka.Config.assembly_m1()
+    hcfg.substeps, hcfg.interpolate, hcfg.reflex = 10, True, False
+    hpanda = mj_franka.Panda(hmodel, hcfg)
+    qadr = [hmodel.joint(f"joint{j}").qposadr[0] for j in range(1, 8)]
+    dadr = [hmodel.joint(f"joint{j}").dofadr[0] for j in range(1, 8)]
+    hacts = [hmodel.actuator(f"actuator{j}").id for j in range(1, 8)]
+    hold = 20
+    data = mujoco.MjData(hmodel)
+    mujoco.mj_setState(hmodel, data, node[:nint], mujoco.mjtState.mjSTATE_INTEGRATION)
+    mujoco.mj_forward(hmodel, data)
+    ctl = mj_franka.Controller(hpanda)
+    q0 = data.qpos[qadr].copy()
+    ctl.reset(q0)
+    obs = {k: [] for k in ("q", "dq", "coriolis")}
+    sim_ref, sim_tau = [], []
+    for k in range(n + hold + 1):
+        ctl.begin_tick(data, eq[min(k, n - 1)])
+        for _ in range(10):
+            mujoco.mj_step1(hmodel, data)
+            obs["q"].append(data.qpos[qadr].copy())
+            obs["dq"].append(data.qvel[dadr].copy())
+            obs["coriolis"].append(data.qfrc_bias[dadr] - data.qfrc_gravcomp[dadr])
+            ctl.after_step1(data)
+            sim_ref.append(data.ctrl[hacts].copy())
+            mujoco.mj_step2(hmodel, data)
+            ctl.after_step2(data)
+            sim_tau.append(data.actuator_force[hacts] + data.qfrc_applied[dadr])
+        ctl.limit_use(data)
+        mujoco.mj_forward(hmodel, data)
+    obs = {k: np.array(v) for k, v in obs.items()}
+    session = hardware.Session(hardware.Config())
+    if not session.submit(np.ascontiguousarray(eq[:n])):
+        sys.exit("FAIL hardware: the targets were not queued")
+    session.finish(hold)
+    if session.start(q0) != hardware.Status.RUNNING:
+        sys.exit(f"FAIL hardware: start refused: {session.refusal}")
+    out = hardware.run_recorded(session, obs)
+    trace = session.drain()
+    # The session ends one period after the hold's last tick; that last command (finished) is
+    # the robot's, not the simulation's.
+    steps = (n + hold) * 10 + 1
+    if out["q_ref"].shape != (steps, 7) or not out["finished"][-1] or out["finished"][:-1].any():
+        sys.exit(f"FAIL hardware: {len(out['q_ref'])} commands, expected {steps}")
+    got_ref, want_ref = out["q_ref"][:-1], np.array(sim_ref[:steps - 1])
+    if got_ref.tobytes() != want_ref.tobytes():
+        first = np.flatnonzero((got_ref != want_ref).any(axis=1))[0]
+        sys.exit(f"FAIL hardware: q_ref differs from the simulated ctrl at period {first}")
+    tau_err = np.abs(out["tau"][:-1] - np.array(sim_tau[:steps - 1])).max()
+    if tau_err > 1e-12:
+        sys.exit(f"FAIL hardware: tau differs from the simulated torque by {tau_err}")
+    if session.status != hardware.Status.FINISHED or len(trace["step"]) != steps \
+            or trace["q"].tobytes() != obs["q"][:steps].tobytes() \
+            or trace["tau"].tobytes() != out["tau"].tobytes() \
+            or not trace["flags"][-1] & hardware.LAST:
+        sys.exit(f"FAIL hardware: status {session.status}, {len(trace['step'])} trace rows")
+    refused = hardware.Session()
+    off = eq[0].copy()
+    off[3] += 0.1
+    refused.submit(off[None])
+    if refused.start(q0) != hardware.Status.REFUSED or len(refused.drain()["step"]):
+        sys.exit("FAIL hardware: a first target 0.1 rad off was not refused before any command")
+    print(f"hardware: {steps} recorded 1 ms periods replayed through a Session: q_ref equals the "
+          f"simulated ctrl bitwise, tau within {tau_err:.1e} N*m, finished after the "
+          f"{hold}-tick hold, trace complete; a misaligned start is refused")
 
     if len(sys.argv) > 3:
         want = np.fromfile(sys.argv[3]).reshape(-1, model.nq)
