@@ -1,0 +1,58 @@
+# The README's quickstart from the built wheel, in a clean environment (#13): build the wheel,
+# install it into a fresh venv, and run tests/readme_check.py from an empty directory. That runs
+# the README's command and snippet exactly as written and requires the documented output.
+name: quickstart
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quickstart:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-14]  # Linux x86-64, macOS arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.0"
+
+      - name: Build the wheel
+        run: uv build --wheel --out-dir "$RUNNER_TEMP/wheel" .
+
+      - name: Install it into a fresh venv
+        run: |
+          uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/venv"
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$RUNNER_TEMP"/wheel/*.whl
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip freeze | tee "$RUNNER_TEMP/requirements.txt"
+
+      - name: Run the README's command and snippet
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          mkdir "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
+          python -I "$GITHUB_WORKSPACE/tests/readme_check.py" "$GITHUB_WORKSPACE/README.md" \
+            | tee "$RUNNER_TEMP/readme_check.txt"
+          python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: quickstart-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/wheel/*.whl
+            ${{ runner.temp }}/requirements.txt
+            ${{ runner.temp }}/readme_check.txt
+            ${{ runner.temp }}/quickstart.txt
+          if-no-files-found: warn
