@@ -125,6 +125,59 @@ The real robot draws the same distinction. A hardware session's trace records th
 `target`, the measured `q` and the robot's collision flags, and a stopped session's status is
 `reflex` ([hardware.md](hardware.md#the-trace)).
 
+## The same in C++
+
+[examples/downstream/press.cpp](../examples/downstream/press.cpp) is the same program, written
+against the installed C++ package. Its `CMakeLists.txt` is all a downstream project needs:
+`find_package(mj_franka)`, `target_link_libraries(... mj_franka::mj_franka)`, and
+`mjf_link_mujoco(...)`, which points the program at the MuJoCo library it was built against. The
+package also installs the Panda model, and `mj_franka_PANDA_XML` gives its path.
+
+To build it, you need CMake 3.24 or later, a C++20 compiler, and a Python with `mujoco==3.14.0`.
+The build links that wheel's MuJoCo library, so the C++ program and the Python package run the
+same MuJoCo:
+
+```sh
+python -m pip install mujoco==3.14.0
+cmake -S . -B build -DMJF_TESTS=OFF -DMJF_PYTHON_EXECUTABLE="$(which python)" \
+  -DCMAKE_INSTALL_PREFIX="$PWD/prefix"
+cmake --build build -j && cmake --install build
+cmake -S examples/downstream -B build-downstream -DCMAKE_PREFIX_PATH="$PWD/prefix" \
+  -DMJF_PYTHON_EXECUTABLE="$(which python)"
+cmake --build build-downstream -j
+./build-downstream/press
+```
+
+It prints exactly what the Python example prints. CI checks this on both runners:
+
+<!-- check: output cpp-press -->
+```text
+contact checkpoint at t = 1.390 s, joint 2 target +0.0404 rad
+8 siblings in one Pool.rollout call:
+ depth [rad]    stop  ticks  joint 2 [rad]
+       0.006    NONE    100         0.0417
+       0.012    NONE    100         0.0434
+       0.018    NONE    100         0.0451
+       0.024    NONE    100         0.0467
+       0.030    NONE    100         0.0483
+       0.036  REFLEX     38         0.0459
+       0.042  REFLEX     33         0.0454
+       0.048  REFLEX     30         0.0450
+selected depth 0.030 rad; replayed from the checkpoint, the batch's child equals: library-stepped True, caller-stepped True
+depth 0.036 rad stopped on the reflex in tick 38, physics step 4 of 10 (batch: tick 38, step 4)
+  requested joint 2 +0.0715 rad, measured +0.0459 rad
+  reflex use 1.002: force z at the grasp site +20.04 against its threshold 20
+```
+
+The C++ calls have the same names as the Python ones:
+- `Checkpoint::capture(panda, d, controller)`;
+- `pool.rollout(cp, targets, stride, ticks, n, children, results)`, which can also take a judge
+  that stops a rollout with `Stop::kTask`;
+- `controller.run(d, targets, n, judge)`;
+- the embedding path, `begin_tick`, `after_step1` and `after_step2`.
+
+[api.md](api.md) is the reference for both languages.
+
 ## The hardware boundary
 
 Everything above is simulation. The real robot is driven by a separate session, which turns the

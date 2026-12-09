@@ -40,12 +40,24 @@ jobs:
           VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$RUNNER_TEMP"/wheel/*.whl
           VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip freeze | tee "$RUNNER_TEMP/requirements.txt"
 
+      - name: Install the C++ package and build the downstream examples against it
+        # docs/guide.md's C++ instructions, with the venv's mujoco wheel as MuJoCo.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cmake -S . -B "$RUNNER_TEMP/build" -DMJF_TESTS=OFF -DMJF_PYTHON_EXECUTABLE="$(which python)" \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/prefix"
+          cmake --build "$RUNNER_TEMP/build" -j && cmake --install "$RUNNER_TEMP/build"
+          cmake -S examples/downstream -B "$RUNNER_TEMP/build-downstream" \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
+          cmake --build "$RUNNER_TEMP/build-downstream" -j
+          "$RUNNER_TEMP/build-downstream/press" > "$RUNNER_TEMP/press-cpp.txt"
+
       - name: Run the documented commands and programs
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
           python -I "$GITHUB_WORKSPACE/tests/doc_check.py" "$GITHUB_WORKSPACE/README.md" \
-            "$GITHUB_WORKSPACE/docs/guide.md" \
+            "$GITHUB_WORKSPACE/docs/guide.md" --output cpp-press="$RUNNER_TEMP/press-cpp.txt" \
             | tee "$RUNNER_TEMP/doc_check.txt"
           python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
 
@@ -58,4 +70,5 @@ jobs:
             ${{ runner.temp }}/requirements.txt
             ${{ runner.temp }}/doc_check.txt
             ${{ runner.temp }}/quickstart.txt
+            ${{ runner.temp }}/press-cpp.txt
           if-no-files-found: warn
