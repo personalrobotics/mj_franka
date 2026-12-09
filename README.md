@@ -113,6 +113,23 @@ joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
   [NOTICE](python/mj_franka/models/panda/NOTICE) and
   [LICENSE](python/mj_franka/models/panda/LICENSE) say what was changed and how it is licensed.
 
+## What is supported
+
+Each claim names the versions it was checked with and links its evidence. A blank combination has
+not been tested.
+
+| Robot | Simulation tested | Hardware adapter build-tested | Physically validated |
+|---|---|---|---|
+| Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](docs/hardware.md#what-has-been-checked), #19). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
+| FR3 | **No:** not modeled (#17). | **No** (#18). | **No** (#18). |
+
+| Capability | How to get it | Status |
+|---|---|---|
+| Python package (`mj_franka`, `mj_franka.models`, `mj_franka.hardware`) | `pip install`, above | Linux x86-64 and macOS arm64, checked in CI |
+| C++ package (headers, library, CMake config, Panda model) | `cmake --install` ([guide](docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI |
+| libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](docs/hardware.md)) | Build-tested only; never run on a robot |
+| Viewer | None: mj_franka is headless | Use MuJoCo's own viewer on your `MjData` |
+
 ## Next
 
 - [docs/guide.md](docs/guide.md): stepping physics yourself, a contact checkpoint with sibling
