@@ -1,13 +1,17 @@
 # mj_franka
 
-A joint target specifies where an arm should go. The controller determines how it gets there
-and how it responds when it makes contact. A planner that evaluates a motion and an executor
-that replays it need to agree on what happens between targets.
+Loading a Panda model into MuJoCo gives you an arm. To drive it from a planner or policy,
+you still have to decide how a target becomes a torque, how often to update it, and when
+contact should stop a motion. If planning and replay implement those decisions separately,
+the same sequence of joint targets can produce two different pushes.
 
-`mj_franka` provides a shared Franka Panda controller for MuJoCo, written in C++ with Python
-bindings. You supply joint targets and advance the controller in your own scene. A checkpoint
-captures the simulation and controller state together, so you can evaluate a batch of candidate
-motions from the same instant and replay the one you choose.
+`mj_franka` packages the Panda model and its joint impedance controller for Python and C++.
+After installation, run `python -m mj_franka.quickstart` to move a joint and compare its
+commanded and measured positions. In your own MuJoCo scene, pass seven joint angles to
+`controller.tick(data, target)`. The controller interpolates the target, computes the arm
+torques, and advances the scene. A planner can use that same controller to
+[try several motions from one contact state](docs/guide.md) in a single native call and
+replay the motion it selects.
 
 ## Install
 
