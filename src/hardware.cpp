@@ -55,11 +55,18 @@ SessionStatus Session::start(const double *q) {
     status_.store(SessionStatus::kRefused, std::memory_order_release);
     return status();
   }
+  for (int j = 0; j < 7; ++j) {
+    if (!std::isfinite(q[j])) {
+      reason_ = "joint " + std::to_string(j + 1) + "'s measured position is not finite";
+      status_.store(SessionStatus::kRefused, std::memory_order_release);
+      return status();
+    }
+  }
   double worst = 0.0;
   int joint = 0;
   for (int j = 0; j < 7; ++j) {
-    const double e = std::abs(targets_[j] - q[j]);
-    if (!(e <= worst)) worst = e, joint = j;  // NaN counts as worst
+    const double e = std::abs(targets_[j] - q[j]);  // targets are finite (submit)
+    if (e > worst) worst = e, joint = j;
   }
   if (!(worst <= c_.alignment_tolerance)) {
     reason_ = "the first target is " + std::to_string(worst) + " rad from joint " +

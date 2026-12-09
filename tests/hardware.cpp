@@ -17,7 +17,8 @@
 //   stop      stop() ends at the next period: last command finished, status stopped
 //   reflex    a reflex error from the robot ends the session with status reflex and its reason;
 //             the trace keeps every period up to it
-//   refuse    a first target 0.1 rad off on joint 3, and an empty queue, are refused before any
+//   refuse    a first target 0.1 rad off on joint 3, a non-finite reading of joint 1 (joints 2-7
+//             aligned), and an empty queue, are refused before any
 //             command; a non-finite target and an overfull queue are rejected at submit
 //   alloc     step() makes no C++ allocation
 // Writes the report and exits 1 if any case fails.
@@ -308,7 +309,16 @@ int main(int argc, char **argv) {
     tiny.max_targets = 2;
     Session full(tiny);
     ok &= full.submit(r.targets.data(), 2) && !full.submit(r.targets.data(), 1);
-    out.add("refuse", ok, "\"reason\": \"" + s.refusal() + "\"");
+    // A non-finite reading on an early joint, the later joints aligned.
+    Session unread(config_for(r.misalignment + 1e-9));
+    unread.submit(r.targets.data(), r.ticks);
+    std::array<double, 7> q = r.obs[0].q;
+    q[0] = NAN;
+    const bool nan_refused = unread.start(q.data()) == SessionStatus::kRefused &&
+                             unread.refusal().find("joint 1") != std::string::npos;
+    ok &= nan_refused;
+    out.add("refuse", ok, "\"reason\": \"" + s.refusal() + "\", \"nan_joint_1\": \"" +
+                              unread.refusal() + "\"");
   }
 
   {  // allocation-free stepping
