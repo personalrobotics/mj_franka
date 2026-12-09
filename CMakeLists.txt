@@ -9,6 +9,7 @@ endif()
 
 option(MJF_TESTS "Build the tests and benchmarks" ON)
 option(MJF_PYTHON "Build the Python extension" OFF)
+option(MJF_LIBFRANKA "Build the libfranka backend (mj_franka_hardware); needs libfranka" OFF)
 
 include(cmake/mujoco.cmake)  # mujoco::mujoco
 include(cmake/eigen.cmake)   # Eigen3::Eigen (build only)
@@ -43,6 +44,17 @@ if(NOT SKBUILD)
     ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
     cmake/mujoco.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+endif()
+
+# The real robot (docs/hardware.md): a separate library, so mj_franka never needs libfranka.
+if(MJF_LIBFRANKA)
+  find_package(Franka 0.9 REQUIRED)
+  add_library(mj_franka_hardware src/franka_io.cpp)
+  add_library(mj_franka::mj_franka_hardware ALIAS mj_franka_hardware)
+  target_link_libraries(mj_franka_hardware PUBLIC mj_franka Franka::Franka)
+  target_compile_definitions(mj_franka_hardware PRIVATE MJF_LIBFRANKA_VERSION="${Franka_VERSION}")
+  target_compile_options(mj_franka_hardware PRIVATE -ffp-contract=off -fno-fast-math)
+  message(STATUS "mj_franka_hardware: libfranka ${Franka_VERSION}")
 endif()
 
 if(MJF_TESTS)
