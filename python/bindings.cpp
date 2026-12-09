@@ -220,7 +220,7 @@ void bind_hardware(nb::module_ &h) {
           },
           "targets"_a,
           "Queue n x 7 joint targets for the next n ticks. False (nothing queued) if the queue "
-          "lacks room or a target is not finite.")
+          "lacks room; ValueError if a target is not finite.")
       .def(
           "start",
           [](Session &s, In q) {
