@@ -13,6 +13,19 @@ angles in radians every 10 ms. Both interpolate those targets at 1 kHz and imple
 same impedance law. Your planner can supply the same target stream to either. Each backend
 computes torque from its own joint measurements.
 
+If you already have a planner or policy that produces joint targets, `mj_franka` lets you
+test those targets inside the MuJoCo scene you own. At a tick boundary, even during contact,
+save the scene **and the controller history**. Pass several candidate target sequences to
+one native batch call, then restore the checkpoint and replay the one you choose. On a pinned
+build, the [branching test](docs/benchmark.md) checks that continuation against uninterrupted
+execution bit for bit. The [embedding guide](docs/guide.md) shows the calls.
+
+This serves a different workflow from [franky](https://github.com/TimSchneider42/franky),
+which provides high-level joint and Cartesian motions, and
+[franky-sim](https://github.com/TimSchneider42/franky-sim), which lets an existing libfranka
+client connect to a simulator through the robot's network interface. Here the planner calls
+the controller directly in its own process and controls when simulation time advances.
+
 | Where the targets go | How you run them today |
 |---|---|
 | MuJoCo | In Python or C++, attach the controller to your scene or load the packaged Panda. Step through the targets, or branch from a saved contact state to try several motions. |
