@@ -1,26 +1,24 @@
 # mj_franka
 
-Loading a Panda model into MuJoCo gives you an arm. To drive it from a planner or policy,
-you still have to decide how a target becomes a torque, how often to update it, and when
-contact should stop a motion. If planning and replay implement those decisions separately,
-the same sequence of joint targets can produce two different pushes.
+One way to command a real Franka Panda is to give it a sequence of desired joint angles.
+Your planner or policy chooses where the seven joints should go. A joint-space impedance
+controller runs in a libfranka torque callback: every millisecond it reads the arm's
+position and velocity, pulls each joint toward its target like a damped spring, and adds
+Coriolis feedforward. When the arm meets resistance, the next torque depends on what the
+arm actually did.
 
-`mj_franka` implements **joint-space impedance control** for the seven Panda arm joints,
-following the [libfranka joint impedance example](https://github.com/frankarobotics/libfranka/blob/0.9.2/examples/joint_impedance_control.cpp).
-Each joint acts like a damped spring about its target angle. At each control update the
-controller clamps the spring and damping torque, then adds Coriolis feedforward. MuJoCo
-handles gravity compensation separately. The optional C++ hardware adapter runs the same
-law as an external torque callback. It has been build-tested with libfranka 0.9.2.
-Physical validation is pending ([control law and test evidence](docs/hardware.md)).
+You should be able to develop that motion in MuJoCo and take it to the Panda by changing
+where the commands go. `mj_franka` gives the two backends a common command: seven joint
+angles in radians every 10 ms. Both interpolate those targets at 1 kHz and implement the
+same impedance law. Your planner can supply the same target stream to either. Each backend
+computes torque from its own joint measurements.
 
-After installation, run `python -m mj_franka.quickstart` to move a joint and compare its
-commanded and measured positions. In your own MuJoCo scene, pass seven joint angles to
-`controller.tick(data, target)`. The controller interpolates the target, computes the arm
-torques, and advances the scene. A planner can use that same controller to
-[try several motions from one contact state](docs/guide.md) in a single native call and
-replay the motion it selects.
+| Where the targets go | How you run them today |
+|---|---|
+| MuJoCo | In Python or C++, attach the controller to your scene or load the packaged Panda. Step through the targets, or branch from a saved contact state to try several motions. |
+| Physical Panda | In C++, queue the targets in a `Session` and pass it to `FrankaRobot::run`. The optional adapter has been build-tested against libfranka 0.9.2. Physical validation is pending. [Hardware setup and evidence](docs/hardware.md) |
 
-## Install
+## Try it in MuJoCo
 
 Until the first PyPI release (#15), install from GitHub. This builds the native extension, so it
 needs a C++20 compiler:
@@ -33,7 +31,7 @@ It needs Python 3.10 or later, and installs its two dependencies: `mujoco==3.14.
 because the extension links that build of MuJoCo) and `numpy`. CI checks the commands below on
 Linux x86-64 and macOS arm64.
 
-## Move one joint
+### Move one joint
 
 <!-- check: run quickstart -->
 ```sh
@@ -71,7 +69,7 @@ The measured joint lags the command while it moves and settles on it afterwards.
 over 1 would mean the motion exceeds one of the Panda's velocity, acceleration, jerk, torque or
 torque-rate limits. The last line shows the same move sent as a single step, which would.
 
-## The same in your own program
+### Drive the arm from your own program
 
 The command above is [python/mj_franka/quickstart.py](python/mj_franka/quickstart.py). Its core
 is the program below. Change `JOINT` or `DELTA` and run it again:
