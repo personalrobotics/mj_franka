@@ -51,9 +51,15 @@ the simulation's from the MuJoCo model. How far apart they are on a real arm has
 ## libfranka settings
 
 ```cpp
+q = robot.readOnce().q;                    // then session.start(q): a refusal stops here
 robot.setCollisionBehavior(joint_reflex_nm, joint_reflex_nm, cartesian_reflex, cartesian_reflex);
 robot.control(callback /* -> franka::Torques */, /*limit_rate=*/true, franka::kMaxCutoffFrequency);
 ```
+
+`FrankaRobot::run` performs these steps in this order through `run_session`
+([hardware.hpp](../include/mj_franka/hardware.hpp)). A refused session therefore leaves the
+robot's settings unchanged. An exception at any step ends the session with a status (see
+[How a session ends](#how-a-session-ends)).
 
 - **Pure torque control.** There is no motion generator. libfranka 0.9.2's torque path checks
   only the torque rate. It does not check reference acceleration or jerk, which mj_franka
@@ -78,8 +84,9 @@ against and the robot's `serverVersion()` at connect.
 2. **End mode.** `finish(hold_ticks)` means: after the queued targets, hold the last one for
    `hold_ticks` ticks, then end. Without `finish`, the session runs until `stop()`.
 3. **Start** with `start(q_measured)`. `FrankaRobot::run` calls it with one `readOnce()`. The start
-   is **refused**, before any command, if no target is queued, or if the first target is more
-   than `alignment_tolerance` (0.01 rad) from the measured joints on any joint. Moving the arm
+   is **refused**, before any command or robot setting changes, if no target is queued, if a
+   measured joint is not finite, or if the first target is more than `alignment_tolerance`
+   (0.01 rad) from the measured joints on any joint. Moving the arm
    to a start pose is a separate joint motion; it is not part of a torque session.
 4. **Run.** The backend calls `step(observation)` once per control period. `step` never
    allocates, locks or throws.
@@ -100,11 +107,11 @@ session holds the last target exactly. This is the contract's terminal hold. The
 
 | Status | Cause | Last command | Trace |
 |---|---|---|---|
-| `refused` | `start` rejected the first target, or none was queued | none | empty; `refusal` says why |
+| `refused` | `start` rejected the first target or a non-finite joint reading, or none was queued | none; the robot's settings are unchanged | empty; `refusal` says why |
 | `finished` | the hold after `finish(hold_ticks)` ran out | `MotionFinished`, one period after the hold's last tick: `(ticks + hold_ticks) × 10 + 1` periods in all | every period; the last flagged `LAST` |
 | `stopped` | `stop()` from another thread | `MotionFinished` at the next period, holding the current reference | every period; the last flagged `LAST` |
 | `reflex` | libfranka threw and the robot's `last_motion_errors` has `joint_reflex` or `cartesian_reflex` | none after the error | every period up to the error; `refusal` holds libfranka's message |
-| `fault` | any other libfranka exception (communication, other limit violations) | none after the error | every period up to the error; `refusal` holds libfranka's message |
+| `fault` | an exception reading the joints or setting the collision behavior (before any command), or any other libfranka exception in the control loop (communication, other limit violations) | none after the error | every period up to the error; `refusal` holds libfranka's message |
 
 `reflex` corresponds to the simulation's `Stop.REFLEX`. `fault` exists only on hardware. A
 trial that was refused, or that ended in `reflex` or `fault`, is a rejected trial: its trace and
@@ -143,8 +150,9 @@ simulated recording.
 | Claim | Robot | Versions | Evidence |
 |---|---|---|---|
 | The session's `q_ref` equals the simulated `ctrl` bitwise, and `tau` equals the simulated torque (bitwise observed; the tolerance is 1e-12 N·m), on the reference contact and free edges, 1 ms, 10 steps per tick | simulated | MuJoCo 3.14.0, macOS arm64 | `hardware` ctest; `tests/test_python.py` |
-| Period gaps, underrun hold, finish, stop, reflex, refused starts, allocation-free `step` | simulated, scripted | as above | `hardware` ctest, report JSON |
-| `FrankaRobot` compiles against libfranka 0.9.2 headers | none | libfranka 0.9.2 | syntax check only; no link and no robot yet |
+| Period gaps, underrun hold, finish, stop, reflex, refused starts (including a non-finite joint reading), allocation-free `step` | simulated, scripted | as above | `hardware` ctest, report JSON |
+| `run_session` order: no setting changes on a refusal; setup and control-loop errors become `fault` or `reflex` with the robot's message | a fake robot | none | `hardware` ctest, case `setup` |
+| `mj_franka_hardware` builds and a program using `FrankaRobot` links and loads | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh runs `20261209T040017Z-libfranka`, `20261209T040116Z-libfranka-probe` |
 | Commands on a physical Panda | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
 Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start

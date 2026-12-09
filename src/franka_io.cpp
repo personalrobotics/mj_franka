@@ -45,32 +45,43 @@ FrankaRobot::~FrankaRobot() = default;
 
 std::array<double, 7> FrankaRobot::joints() { return robot_->readOnce().q; }
 
-SessionStatus FrankaRobot::run(Session &session) {
-  const HardwareConfig &c = session.config();
-  // Lower thresholds only register a contact; the upper ones stop the robot (the reflex).
-  robot_->setCollisionBehavior(c.joint_reflex_nm, c.joint_reflex_nm, c.cartesian_reflex,
-                               c.cartesian_reflex);
-  const std::array<double, 7> q = joints();
-  if (session.start(q.data()) != SessionStatus::kRunning) return session.status();
-  const franka::Model &model = *model_;
-  try {
-    robot_->control(
+namespace {
+
+// libfranka's side of run_session.
+class LibfrankaOps final : public RobotOps {
+ public:
+  LibfrankaOps(franka::Robot &robot, const franka::Model &model) : robot_(robot), model_(model) {}
+  std::array<double, 7> joints() override { return robot_.readOnce().q; }
+  void set_collision_behavior(const HardwareConfig &c) override {
+    // Lower thresholds only register a contact; the upper ones stop the robot (the reflex).
+    robot_.setCollisionBehavior(c.joint_reflex_nm, c.joint_reflex_nm, c.cartesian_reflex,
+                                c.cartesian_reflex);
+  }
+  void control(Session &session) override {
+    const franka::Model &model = model_;
+    robot_.control(
         [&session, &model](const franka::RobotState &s, franka::Duration period) -> franka::Torques {
           const Command cmd = session.step(observe(s, period, model));
           franka::Torques out(cmd.tau);
           return cmd.finished ? franka::MotionFinished(out) : out;
         },
         true, franka::kMaxCutoffFrequency);
-  } catch (const franka::Exception &e) {
-    bool reflex = false;
-    try {
-      const franka::Errors errors = robot_->readOnce().last_motion_errors;
-      reflex = errors.joint_reflex || errors.cartesian_reflex;
-    } catch (const franka::Exception &) {
-    }
-    session.fail(reflex ? SessionStatus::kReflex : SessionStatus::kFault, e.what());
   }
-  return session.status();
+  bool reflex_stopped() override {
+    const franka::Errors errors = robot_.readOnce().last_motion_errors;
+    return errors.joint_reflex || errors.cartesian_reflex;
+  }
+
+ private:
+  franka::Robot &robot_;
+  const franka::Model &model_;
+};
+
+}  // namespace
+
+SessionStatus FrankaRobot::run(Session &session) {
+  LibfrankaOps ops(*robot_, *model_);
+  return run_session(session, ops);
 }
 
 }  // namespace mj_franka

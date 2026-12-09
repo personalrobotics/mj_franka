@@ -212,4 +212,32 @@ std::vector<Command> run_recorded(Session &session, const std::vector<Observatio
   return out;
 }
 
+SessionStatus run_session(Session &session, RobotOps &robot) {
+  std::array<double, 7> q;
+  try {
+    q = robot.joints();
+  } catch (const std::runtime_error &e) {
+    session.fail(SessionStatus::kFault, e.what());
+    return session.status();
+  }
+  if (session.start(q.data()) != SessionStatus::kRunning) return session.status();
+  try {
+    robot.set_collision_behavior(session.config());
+  } catch (const std::runtime_error &e) {
+    session.fail(SessionStatus::kFault, e.what());
+    return session.status();
+  }
+  try {
+    robot.control(session);
+  } catch (const std::runtime_error &e) {
+    bool reflex = false;
+    try {
+      reflex = robot.reflex_stopped();
+    } catch (const std::runtime_error &) {  // the error stands; its kind is unknown
+    }
+    session.fail(reflex ? SessionStatus::kReflex : SessionStatus::kFault, e.what());
+  }
+  return session.status();
+}
+
 }  // namespace mj_franka

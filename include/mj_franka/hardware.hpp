@@ -72,7 +72,7 @@ enum TraceFlag : std::uint32_t {
   kPeriodGap = 1u << 1,  // more than one control period since the previous call
   kNewTick = 1u << 2,    // this row starts a tick
   kSaturated = 1u << 3,  // the servo torque was clamped on some joint
-  kTraceHold = 1u << 4,       // finish()'s hold
+  kTraceHold = 1u << 4,  // finish()'s hold
   kLast = 1u << 5,       // the session's last command
 };
 
@@ -158,5 +158,28 @@ struct RecordedError {
 std::vector<Command> run_recorded(Session &session, const std::vector<Observation> &observations,
                                   const std::vector<int> &error_at = {},
                                   const RecordedError &error = {});
+
+// The robot operations a run needs. FrankaRobot implements them with libfranka; a test can
+// implement them without a robot. Each may throw std::runtime_error (franka::Exception is one) on
+// a robot or communication error.
+class RobotOps {
+ public:
+  virtual ~RobotOps() = default;
+  virtual std::array<double, 7> joints() = 0;  // the measured joint positions
+  // The robot's collision behavior: the session's reflex thresholds.
+  virtual void set_collision_behavior(const HardwareConfig &config) = 0;
+  // The control loop: session.step() once per control period until a command is finished.
+  virtual void control(Session &session) = 0;
+  // After control() threw: whether the robot's last motion errors include a joint or Cartesian
+  // reflex.
+  virtual bool reflex_stopped() = 0;
+};
+
+// Runs a session on a robot, in this order: read the joints; start the session (a refused start
+// changes nothing on the robot); set the collision behavior; run the control loop. A
+// std::runtime_error from any robot operation ends the session with its message as the reason:
+// status reflex if the control loop threw and reflex_stopped(), otherwise fault. Returns the
+// final status.
+SessionStatus run_session(Session &session, RobotOps &robot);
 
 }  // namespace mj_franka

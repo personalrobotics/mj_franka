@@ -20,6 +20,10 @@
 //   refuse    a first target 0.1 rad off on joint 3, a non-finite reading of joint 1 (joints 2-7
 //             aligned), and an empty queue, are refused before any
 //             command; a non-finite target and an overfull queue are rejected at submit
+//   setup     run_session reads the joints, starts, then sets the collision behavior: a refused
+//             start never changes the settings; an error reading the joints or setting the
+//             behavior ends the session as fault with its message; an error in the control loop
+//             ends it as reflex or fault by the robot's error flags
 //   alloc     step() makes no C++ allocation
 // Writes the report and exits 1 if any case fails.
 #include <atomic>
@@ -28,6 +32,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -319,6 +324,73 @@ int main(int argc, char **argv) {
     ok &= nan_refused;
     out.add("refuse", ok, "\"reason\": \"" + s.refusal() + "\", \"nan_joint_1\": \"" +
                               unread.refusal() + "\"");
+  }
+
+  {  // run_session's order and setup faults, on a robot that replays the recording
+    struct FakeRobot : RobotOps {
+      std::array<double, 7> q{};
+      const std::vector<Observation> *obs = nullptr;
+      bool fail_joints = false, fail_settings = false, reflex = false;
+      int throw_at = -1, settings_calls = 0, control_calls = 0;
+      std::array<double, 7> joints() override {
+        if (fail_joints) throw std::runtime_error("read failed");
+        return q;
+      }
+      void set_collision_behavior(const HardwareConfig &) override {
+        ++settings_calls;
+        if (fail_settings) throw std::runtime_error("settings rejected");
+      }
+      void control(Session &session) override {
+        ++control_calls;
+        for (size_t k = 0; k < obs->size(); ++k) {
+          if (static_cast<int>(k) == throw_at) throw std::runtime_error("motion aborted");
+          if (session.step((*obs)[k]).finished) return;
+        }
+      }
+      bool reflex_stopped() override { return reflex; }
+    };
+    struct Run {
+      SessionStatus status;
+      std::string reason;
+      int settings_calls, control_calls;
+    };
+    auto run = [&](auto setup) {
+      FakeRobot robot;
+      robot.q = r.obs[0].q;
+      robot.obs = &r.obs;
+      setup(robot);
+      Session s(config_for(r.misalignment + 1e-9));
+      s.submit(r.targets.data(), r.ticks);
+      s.finish(kHold);
+      const SessionStatus st = run_session(s, robot);
+      return Run{st, s.refusal(), robot.settings_calls, robot.control_calls};
+    };
+    const Run normal = run([](FakeRobot &) {});
+    const Run misaligned = run([](FakeRobot &f) { f.q[2] += 0.1; });
+    const Run unread = run([](FakeRobot &f) { f.fail_joints = true; });
+    const Run rejected = run([](FakeRobot &f) { f.fail_settings = true; });
+    const Run reflex = run([](FakeRobot &f) { f.throw_at = 37, f.reflex = true; });
+    const Run fault = run([](FakeRobot &f) { f.throw_at = 37; });
+    const bool ok =
+        normal.status == SessionStatus::kFinished && normal.settings_calls == 1 &&
+        normal.control_calls == 1 &&
+        misaligned.status == SessionStatus::kRefused && misaligned.settings_calls == 0 &&
+        misaligned.control_calls == 0 &&
+        unread.status == SessionStatus::kFault && unread.reason == "read failed" &&
+        unread.settings_calls == 0 && unread.control_calls == 0 &&
+        rejected.status == SessionStatus::kFault && rejected.reason == "settings rejected" &&
+        rejected.control_calls == 0 &&
+        reflex.status == SessionStatus::kReflex && reflex.reason == "motion aborted" &&
+        fault.status == SessionStatus::kFault && fault.reason == "motion aborted";
+    auto show = [](const char *name, const Run &x) {
+      return std::string("\"") + name + "\": {\"status\": \"" + to_string(x.status) +
+             "\", \"settings_calls\": " + std::to_string(x.settings_calls) +
+             ", \"control_calls\": " + std::to_string(x.control_calls) + "}";
+    };
+    out.add("setup", ok,
+            show("normal", normal) + ", " + show("misaligned", misaligned) + ", " +
+                show("joints_fail", unread) + ", " + show("settings_fail", rejected) + ", " +
+                show("control_reflex", reflex) + ", " + show("control_fault", fault));
   }
 
   {  // allocation-free stepping
