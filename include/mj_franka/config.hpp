@@ -61,6 +61,16 @@ struct PandaConfig {
 
   // mj_assembly's controller at the pinned commit (docs/contract.md): the defaults above.
   static PandaConfig assembly_m1() { return PandaConfig{}; }
+
+  // The Panda as the real robot runs it: each tick's target interpolated over 10 physics steps
+  // of 1 ms, the 1 kHz of libfranka's control loop (docs/hardware.md). Needs a 1 ms model
+  // timestep, as the packaged model has.
+  static PandaConfig panda() {
+    PandaConfig c;
+    c.substeps = 10;
+    c.interpolate = true;
+    return c;
+  }
 };
 
 }  // namespace mj_franka
