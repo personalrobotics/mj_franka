@@ -20,7 +20,7 @@ Linux x86-64 and macOS arm64.
 
 ## Move one joint
 
-<!-- readme-check: command -->
+<!-- check: run quickstart -->
 ```sh
 python -m mj_franka.quickstart
 ```
@@ -28,7 +28,7 @@ python -m mj_franka.quickstart
 It loads the packaged Panda, moves joint 4 by 0.3 rad over one second, holds it, and prints what
 was commanded and what the joint did. It needs no checkout, download, viewer or robot:
 
-<!-- readme-check: output -->
+<!-- check: output quickstart -->
 ```text
 panda: joint 4 from -1.5708 rad by +0.3000 rad over 1.0 s, then held 0.5 s
 one target per 10 ms tick, 10 physics steps of 1 ms each
@@ -61,7 +61,7 @@ torque-rate limits. The last line shows the same move sent as a single step, whi
 The command above is [python/mj_franka/quickstart.py](python/mj_franka/quickstart.py). Its core
 is the program below. Change `JOINT` or `DELTA` and run it again:
 
-<!-- readme-check: snippet -->
+<!-- check: python first-motion -->
 ```python
 import math
 
@@ -91,7 +91,7 @@ print(f"joint {JOINT}: commanded {target[JOINT - 1]:+.4f} rad, "
 
 It prints:
 
-<!-- readme-check: snippet-output -->
+<!-- check: output first-motion -->
 ```text
 joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
 ```
@@ -115,6 +115,8 @@ joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
 
 ## Next
 
+- [docs/guide.md](docs/guide.md): stepping physics yourself, a contact checkpoint with sibling
+  actions in one batch call, replaying the selected one, and reading a rollout the reflex stopped.
 - [docs/api.md](docs/api.md): attaching the controller to your own scene, batches of rollouts
   on a worker pool, checkpoints, threading, and C++ use.
 - [docs/contract.md](docs/contract.md): what a tick does, exactly. This covers units, timing, the

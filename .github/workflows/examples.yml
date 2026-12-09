@@ -1,7 +1,8 @@
-# The README's quickstart from the built wheel, in a clean environment (#13): build the wheel,
-# install it into a fresh venv, and run tests/readme_check.py from an empty directory. That runs
-# the README's command and snippet exactly as written and requires the documented output.
-name: quickstart
+# The documented examples from the built wheel, in a clean environment (#13, #14): build the
+# wheel, install it into a fresh venv, and run tests/doc_check.py, which runs the commands and
+# programs that README.md and docs/guide.md show, exactly as written, and requires the
+# documented output.
+name: examples
 
 on:
   pull_request:
@@ -13,7 +14,7 @@ permissions:
   contents: read
 
 jobs:
-  quickstart:
+  examples:
     strategy:
       fail-fast: false
       matrix:
@@ -39,21 +40,22 @@ jobs:
           VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$RUNNER_TEMP"/wheel/*.whl
           VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip freeze | tee "$RUNNER_TEMP/requirements.txt"
 
-      - name: Run the README's command and snippet
+      - name: Run the documented commands and programs
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
-          python -I "$GITHUB_WORKSPACE/tests/readme_check.py" "$GITHUB_WORKSPACE/README.md" \
-            | tee "$RUNNER_TEMP/readme_check.txt"
+          python -I "$GITHUB_WORKSPACE/tests/doc_check.py" "$GITHUB_WORKSPACE/README.md" \
+            "$GITHUB_WORKSPACE/docs/guide.md" \
+            | tee "$RUNNER_TEMP/doc_check.txt"
           python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
-          name: quickstart-${{ matrix.os }}
+          name: examples-${{ matrix.os }}
           path: |
             ${{ runner.temp }}/wheel/*.whl
             ${{ runner.temp }}/requirements.txt
-            ${{ runner.temp }}/readme_check.txt
+            ${{ runner.temp }}/doc_check.txt
             ${{ runner.temp }}/quickstart.txt
           if-no-files-found: warn
