@@ -1,14 +1,13 @@
 # mj_franka
 
-A Franka Panda holds a peg against the rim of a hole. Would a small sideways move let the peg
-drop in? In MuJoCo you can pause at that instant, save the scene and controller together, and
-try the move. Restore the same checkpoint and try a different direction. Both motions begin
-with the same load on the gripper and the same command history in the arm.
+A joint target specifies where an arm should go. The controller determines how it gets there
+and how it responds when it makes contact. A planner that evaluates a motion and an executor
+that replays it need to agree on what happens between targets.
 
-`mj_franka` puts that Panda controller in your own MuJoCo scene. Give it seven joint targets
-from Python or C++ and advance the whole scene one tick. For a planner, one call can run a
-batch of candidate motions in C++. For a first look, move one joint and watch how its measured
-position follows the command. Then [try two actions from the same contact](docs/guide.md).
+`mj_franka` provides a shared Franka Panda controller for MuJoCo, written in C++ with Python
+bindings. You supply joint targets and advance the controller in your own scene. A checkpoint
+captures the simulation and controller state together, so you can evaluate a batch of candidate
+motions from the same instant and replay the one you choose.
 
 ## Install
 
