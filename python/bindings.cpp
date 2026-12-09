@@ -14,6 +14,7 @@
 #include <span>
 
 #include "mj_franka/checkpoint.hpp"
+#include "mj_franka/hardware.hpp"
 #include "mj_franka/pool.hpp"
 
 namespace nb = nanobind;
@@ -83,11 +84,212 @@ void check_shape(const In &a, std::initializer_list<long> shape, const char *nam
   if (!ok) throw nb::value_error((std::string("bad shape for ") + name).c_str());
 }
 
+// ---- the hardware session (docs/hardware.md) ----
+
+template <size_t N>
+void rows_into(nb::dict obs, const char *key, size_t n, std::vector<Observation> &out,
+               std::array<double, N> Observation::*field, bool required) {
+  if (!obs.contains(key)) {
+    if (required) throw nb::key_error(key);
+    return;
+  }
+  auto a = nb::cast<In>(obs[key]);
+  if (a.ndim() != 2 || a.shape(0) != n || a.shape(1) != N)
+    throw nb::value_error((std::string("bad shape for observations['") + key + "']").c_str());
+  for (size_t i = 0; i < n; ++i)
+    std::copy(a.data() + N * i, a.data() + N * (i + 1), (out[i].*field).begin());
+}
+
+template <class T, class F>
+void column_into(nb::dict obs, const char *key, size_t n, std::vector<Observation> &out, F set) {
+  if (!obs.contains(key)) return;
+  auto a = nb::cast<nb::ndarray<const T, nb::c_contig, nb::device::cpu>>(obs[key]);
+  if (a.ndim() != 1 || a.shape(0) != n)
+    throw nb::value_error((std::string("bad shape for observations['") + key + "']").c_str());
+  for (size_t i = 0; i < n; ++i) set(out[i], a.data()[i]);
+}
+
+std::vector<Observation> observations_of(nb::dict obs) {
+  if (!obs.contains("q")) throw nb::key_error("q");
+  const size_t n = nb::cast<In>(obs["q"]).shape(0);
+  std::vector<Observation> out(n);
+  for (size_t i = 0; i < n; ++i) out[i].period_steps = i == 0 ? 0 : 1;
+  rows_into<7>(obs, "q", n, out, &Observation::q, true);
+  rows_into<7>(obs, "dq", n, out, &Observation::dq, true);
+  rows_into<7>(obs, "coriolis", n, out, &Observation::coriolis, true);
+  rows_into<7>(obs, "tau_J", n, out, &Observation::tau_J, false);
+  rows_into<7>(obs, "tau_J_d", n, out, &Observation::tau_J_d, false);
+  rows_into<7>(obs, "tau_ext", n, out, &Observation::tau_ext, false);
+  rows_into<6>(obs, "wrench_ext", n, out, &Observation::wrench_ext, false);
+  column_into<double>(obs, "time", n, out, [](Observation &o, double v) { o.time = v; });
+  column_into<std::int32_t>(obs, "period_steps", n, out,
+                            [](Observation &o, std::int32_t v) { o.period_steps = v; });
+  column_into<std::int32_t>(obs, "robot_mode", n, out,
+                            [](Observation &o, std::int32_t v) { o.robot_mode = v; });
+  column_into<bool>(obs, "joint_collision", n, out,
+                    [](Observation &o, bool v) { o.joint_collision = v; });
+  column_into<bool>(obs, "cartesian_collision", n, out,
+                    [](Observation &o, bool v) { o.cartesian_collision = v; });
+  column_into<double>(obs, "success_rate", n, out,
+                      [](Observation &o, double v) { o.success_rate = v; });
+  return out;
+}
+
+template <class T, class F>
+nb::ndarray<nb::numpy, T> column_of(const std::vector<TraceRow> &rows, F get) {
+  auto a = owned<T>({rows.size()});
+  for (size_t i = 0; i < rows.size(); ++i) a.data()[i] = static_cast<T>(get(rows[i]));
+  return a;
+}
+
+template <size_t N>
+nb::ndarray<nb::numpy, double> rows_of(const std::vector<TraceRow> &rows,
+                                       std::array<double, N> TraceRow::*field) {
+  auto a = owned<double>({rows.size(), N});
+  for (size_t i = 0; i < rows.size(); ++i)
+    std::copy((rows[i].*field).begin(), (rows[i].*field).end(), a.data() + N * i);
+  return a;
+}
+
+// The trace schema (docs/hardware.md): one array per field, one row per control period.
+nb::dict trace_of(const std::vector<TraceRow> &r) {
+  nb::dict t;
+  t["time"] = column_of<double>(r, [](const TraceRow &x) { return x.time; });
+  t["step"] = column_of<std::int64_t>(r, [](const TraceRow &x) { return x.step; });
+  t["tick"] = column_of<std::int64_t>(r, [](const TraceRow &x) { return x.tick; });
+  t["period_steps"] = column_of<std::int32_t>(r, [](const TraceRow &x) { return x.period_steps; });
+  t["flags"] = column_of<std::uint32_t>(r, [](const TraceRow &x) { return x.flags; });
+  t["target_tick"] = column_of<std::int64_t>(r, [](const TraceRow &x) { return x.target_tick; });
+  t["target"] = rows_of<7>(r, &TraceRow::target);
+  t["q_ref"] = rows_of<7>(r, &TraceRow::q_ref);
+  t["tau"] = rows_of<7>(r, &TraceRow::tau);
+  t["q"] = rows_of<7>(r, &TraceRow::q);
+  t["dq"] = rows_of<7>(r, &TraceRow::dq);
+  t["coriolis"] = rows_of<7>(r, &TraceRow::coriolis);
+  t["tau_J"] = rows_of<7>(r, &TraceRow::tau_J);
+  t["tau_J_d"] = rows_of<7>(r, &TraceRow::tau_J_d);
+  t["tau_ext"] = rows_of<7>(r, &TraceRow::tau_ext);
+  t["wrench_ext"] = rows_of<6>(r, &TraceRow::wrench_ext);
+  t["robot_mode"] = column_of<std::int32_t>(r, [](const TraceRow &x) { return x.robot_mode; });
+  t["joint_collision"] = column_of<bool>(r, [](const TraceRow &x) { return x.joint_collision; });
+  t["cartesian_collision"] =
+      column_of<bool>(r, [](const TraceRow &x) { return x.cartesian_collision; });
+  t["success_rate"] = column_of<double>(r, [](const TraceRow &x) { return x.success_rate; });
+  return t;
+}
+
+void bind_hardware(nb::module_ &h) {
+  h.doc() = "The real Panda's command path without libfranka: sessions, recorded observations, "
+            "traces (docs/hardware.md)";
+  h.attr("UNDERRUN") = static_cast<std::uint32_t>(kUnderrun);
+  h.attr("PERIOD_GAP") = static_cast<std::uint32_t>(kPeriodGap);
+  h.attr("NEW_TICK") = static_cast<std::uint32_t>(kNewTick);
+  h.attr("SATURATED") = static_cast<std::uint32_t>(kSaturated);
+  h.attr("HOLD") = static_cast<std::uint32_t>(kTraceHold);
+  h.attr("LAST") = static_cast<std::uint32_t>(kLast);
+
+  nb::enum_<SessionStatus>(h, "Status", nb::is_arithmetic())
+      .value("IDLE", SessionStatus::kIdle)
+      .value("REFUSED", SessionStatus::kRefused)
+      .value("RUNNING", SessionStatus::kRunning)
+      .value("FINISHED", SessionStatus::kFinished)
+      .value("STOPPED", SessionStatus::kStopped)
+      .value("REFLEX", SessionStatus::kReflex)
+      .value("FAULT", SessionStatus::kFault);
+
+  nb::class_<HardwareConfig>(h, "Config")
+      .def(nb::init<>())
+      .def_rw("stiffness", &HardwareConfig::stiffness)
+      .def_rw("damping", &HardwareConfig::damping)
+      .def_rw("max_servo_torque", &HardwareConfig::max_servo_torque)
+      .def_rw("steps_per_tick", &HardwareConfig::steps_per_tick)
+      .def_rw("alignment_tolerance", &HardwareConfig::alignment_tolerance)
+      .def_rw("joint_reflex_nm", &HardwareConfig::joint_reflex_nm)
+      .def_rw("cartesian_reflex", &HardwareConfig::cartesian_reflex)
+      .def_rw("max_targets", &HardwareConfig::max_targets)
+      .def_rw("trace_steps", &HardwareConfig::trace_steps);
+
+  nb::class_<Session>(h, "Session")
+      .def(nb::init<const HardwareConfig &>(), "config"_a = HardwareConfig{})
+      .def_prop_ro("config", &Session::config)
+      .def(
+          "submit",
+          [](Session &s, In targets) {
+            check_shape(targets, {-1, 7}, "targets");
+            return s.submit(targets.data(), static_cast<int>(targets.shape(0)));
+          },
+          "targets"_a,
+          "Queue n x 7 joint targets for the next n ticks. False (nothing queued) if the queue "
+          "lacks room or a target is not finite.")
+      .def(
+          "start",
+          [](Session &s, In q) {
+            check_shape(q, {7}, "q");
+            return s.start(q.data());
+          },
+          "q"_a,
+          "Check the first queued target against the measured joints and start; REFUSED (reason "
+          "in refusal) commands nothing.")
+      .def("finish", &Session::finish, "hold_ticks"_a,
+           "After the queued targets, hold the last one for hold_ticks ticks, then end.")
+      .def("stop", &Session::stop, "End at the next control period, holding position.")
+      .def_prop_ro("status", &Session::status)
+      .def_prop_ro("refusal", &Session::refusal)
+      .def_prop_ro("dropped_rows", &Session::dropped_rows)
+      .def(
+          "drain",
+          [](Session &s) {
+            std::vector<TraceRow> rows;
+            constexpr int kChunk = 4096;
+            for (;;) {
+              const size_t at = rows.size();
+              rows.resize(at + kChunk);
+              const int got = s.drain(rows.data() + at, kChunk);
+              rows.resize(at + got);
+              if (got < kChunk) break;
+            }
+            return trace_of(rows);
+          },
+          "The trace rows not yet drained, oldest first, as a dict of arrays (docs/hardware.md).");
+
+  h.def(
+      "run_recorded",
+      [](Session &s, nb::dict observations, std::vector<int> error_at, SessionStatus error_status,
+         std::string error_reason) {
+        const auto obs = observations_of(observations);
+        std::vector<Command> cmds;
+        {
+          nb::gil_scoped_release release;
+          cmds = run_recorded(s, obs, error_at, {error_status, std::move(error_reason)});
+        }
+        const size_t n = cmds.size();
+        auto q_ref = owned<double>({n, 7}), tau = owned<double>({n, 7});
+        auto finished = owned<bool>({n});
+        for (size_t i = 0; i < n; ++i) {
+          std::copy(cmds[i].q_ref.begin(), cmds[i].q_ref.end(), q_ref.data() + 7 * i);
+          std::copy(cmds[i].tau.begin(), cmds[i].tau.end(), tau.data() + 7 * i);
+          finished.data()[i] = cmds[i].finished;
+        }
+        nb::dict out;
+        out["q_ref"] = q_ref, out["tau"] = tau, out["finished"] = finished;
+        return out;
+      },
+      "session"_a, "observations"_a, "error_at"_a = std::vector<int>{},
+      "error_status"_a = SessionStatus::kFault, "error_reason"_a = std::string(),
+      "Replay recorded observations (a dict of per-period arrays: q, dq, coriolis required, "
+      "n x 7; optional time, period_steps, tau_J, tau_J_d, tau_ext, wrench_ext, robot_mode, "
+      "joint_collision, cartesian_collision, success_rate) through a started session, as the "
+      "robot would; at each index in error_at the robot raises error_status instead. Returns "
+      "the issued q_ref, tau and finished per period. Releases the GIL.");
+}
+
 }  // namespace
 
 NB_MODULE(_core, m) {
   m.doc() = "mj_franka: Franka Panda joint-target control and rollouts in MuJoCo";
   m.attr("STATE_SIZE") = kStateSize;
+  nb::module_ hw = m.def_submodule("hardware");
+  bind_hardware(hw);
 
   nb::enum_<TargetMapping>(m, "TargetMapping", nb::is_arithmetic())
       .value("DIRECT", TargetMapping::kDirect)
