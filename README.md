@@ -20,7 +20,7 @@ Linux x86-64 and macOS arm64.
 
 ## Move one joint
 
-<!-- readme-check: command -->
+<!-- check: run quickstart -->
 ```sh
 python -m mj_franka.quickstart
 ```
@@ -28,7 +28,7 @@ python -m mj_franka.quickstart
 It loads the packaged Panda, moves joint 4 by 0.3 rad over one second, holds it, and prints what
 was commanded and what the joint did. It needs no checkout, download, viewer or robot:
 
-<!-- readme-check: output -->
+<!-- check: output quickstart -->
 ```text
 panda: joint 4 from -1.5708 rad by +0.3000 rad over 1.0 s, then held 0.5 s
 one target per 10 ms tick, 10 physics steps of 1 ms each
@@ -61,7 +61,7 @@ torque-rate limits. The last line shows the same move sent as a single step, whi
 The command above is [python/mj_franka/quickstart.py](python/mj_franka/quickstart.py). Its core
 is the program below. Change `JOINT` or `DELTA` and run it again:
 
-<!-- readme-check: snippet -->
+<!-- check: python first-motion -->
 ```python
 import math
 
@@ -91,7 +91,7 @@ print(f"joint {JOINT}: commanded {target[JOINT - 1]:+.4f} rad, "
 
 It prints:
 
-<!-- readme-check: snippet-output -->
+<!-- check: output first-motion -->
 ```text
 joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
 ```
@@ -113,8 +113,27 @@ joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
   [NOTICE](python/mj_franka/models/panda/NOTICE) and
   [LICENSE](python/mj_franka/models/panda/LICENSE) say what was changed and how it is licensed.
 
+## What is supported
+
+Each claim names the versions it was checked with and links its evidence. A blank combination has
+not been tested.
+
+| Robot | Simulation tested | Hardware adapter build-tested | Physically validated |
+|---|---|---|---|
+| Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](docs/hardware.md#what-has-been-checked), #19). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
+| FR3 | **No:** not modeled (#17). | **No** (#18). | **No** (#18). |
+
+| Capability | How to get it | Status |
+|---|---|---|
+| Python package (`mj_franka`, `mj_franka.models`, `mj_franka.hardware`) | `pip install`, above | Linux x86-64 and macOS arm64, checked in CI |
+| C++ package (headers, library, CMake config, Panda model) | `cmake --install` ([guide](docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI |
+| libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](docs/hardware.md)) | Build-tested only; never run on a robot |
+| Viewer | None: mj_franka is headless | Use MuJoCo's own viewer on your `MjData` |
+
 ## Next
 
+- [docs/guide.md](docs/guide.md): stepping physics yourself, a contact checkpoint with sibling
+  actions in one batch call, replaying the selected one, and reading a rollout the reflex stopped.
 - [docs/api.md](docs/api.md): attaching the controller to your own scene, batches of rollouts
   on a worker pool, checkpoints, threading, and C++ use.
 - [docs/contract.md](docs/contract.md): what a tick does, exactly. This covers units, timing, the

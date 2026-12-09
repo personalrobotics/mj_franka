@@ -34,10 +34,14 @@ if(NOT SKBUILD)
   include(CMakePackageConfigHelpers)
   install(TARGETS mj_franka EXPORT mj_franka-targets)
   install(DIRECTORY include/mj_franka DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  # The packaged robot models (python/mj_franka/models), for C++ programs: mj_franka_PANDA_XML.
+  set(MJF_MODELS_DIR ${CMAKE_INSTALL_DATADIR}/mj_franka/models)
+  install(DIRECTORY python/mj_franka/models/panda DESTINATION ${MJF_MODELS_DIR})
   install(EXPORT mj_franka-targets NAMESPACE mj_franka:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
   configure_package_config_file(cmake/mj_franka-config.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka
+    PATH_VARS MJF_MODELS_DIR)
   write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
     COMPATIBILITY SameMinorVersion)
   install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
