@@ -24,6 +24,7 @@ from ._core import (
     TargetMapping,
     TickResult,
 )
+from . import models
 
 __all__ = [
     "STATE_SIZE",
@@ -36,5 +37,6 @@ __all__ = [
     "Stop",
     "TargetMapping",
     "TickResult",
+    "models",
 ]
 __version__ = "0.1.0"
