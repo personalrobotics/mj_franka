@@ -114,7 +114,8 @@ Each period returns a row, and `run` returns the rows as arrays:
   - filter on and off;
   - limiter on and off;
   - torque pulses beyond the rate limit and beyond the wrist joints' 12 N m;
-  - a joint pressed into its lower limit, beyond the servo's control range.
+  - a joint pressed into its lower limit and one into its upper limit, beyond the servo's control
+    range, with the reflex's tau_ext within 1e-9 N m and no reflex (#42).
 - **Against #29's reference.** [examples/impedance_press.py](../examples/impedance_press.py)
   writes libfranka's Cartesian impedance example against `TorqueControl`, as a user would.
   `tests/test_torque_step.py` runs it against #29's reference, which applied the same law through
