@@ -38,6 +38,9 @@ protocol, with the cases, predictions, tolerances and scoring.
 ## Results (protocol of record item 4, f450e23)
 
 macOS arm64, MuJoCo 3.14.0. **All checks pass.** A repeat run gives a byte-identical report.
+Linux x86-64 (siddh, main at 5928dcf, `runs/20261210T165814Z-impedance`): all checks pass, and
+a repeat there is byte-identical too. The reports differ between the platforms only in
+rounding-level terms, such as the window's 1e-14 m variation.
 `python tests/test_impedance_axis.py report.json --trace trace.npz` reproduces it.
 
 **Once the tool rests on the plate, the restoring force is K_z times the deflection.** Window:
@@ -92,6 +95,37 @@ For d1 and d2 the peak force is the contact arrest, not the press: 6.7 N against
 
 The estimate's moments at the trip, 0.40 and 0.60 N·m, are that force times the tool's 2 cm and
 3 cm lateral offsets from the `grasp` site, where the estimate is computed.
+
+## Compliance frame: two stiffnesses taking turns along the normal
+
+`tests/test_impedance_frame.py`; its docstring is the protocol. Declared and committed before
+the first run.
+
+- **Fixed:** everything in the one-axis experiment: the controller, the torque path, the posture,
+  the tool, the plate normal (+z), the approach-and-press protocol, the 20 N reflex, the
+  tolerances and the scoring. Δ is 20 mm past the touching height in every case.
+- **Varied:** only the compliance frame C. In C, `K_C = diag(600, 600, 150)` N/m and
+  `D_C = 2√K_C` axis by axis. The controller uses `K = R K_C Rᵀ` and `D = R D_C Rᵀ` in O, where
+  `R = O_R_C`.
+
+| Case | R the controller uses | Stiffness along the normal | Predicted F_z |
+|---|---|---|---|
+| c0 | I: the soft axis z_C along the normal | 150 N/m | 3 N |
+| c90 | R_y(90°), exact: the stiff axis x_C along the normal, the soft axis along +x | 600 N/m | 12 N |
+| neg90 (negative control) | I, while the case is scored as c90: the rotation deliberately ignored | 150 N/m | scored against 12 N; must fail |
+
+- **Predicted ratio:** F(c90) / F(c0) = 4, judged within 1%. The measured stiffnesses,
+  F_z / (z − z_d), must give 4 within 1e-3.
+- **Reflex margin:** both equilibria are below the 20 N threshold, and so is the first-contact
+  force, about 7 N.
+- **Scoring:** both cases are scored against the measured deflection, with the one-axis
+  tolerances.
+- **The negative control passes only if** its comparisons against 600 N/m fail, both the measured
+  deflection one and the commanded depth one, and every other check passes. Its measured force
+  over the prediction is reported; about 0.25 is expected.
+- **Limitation:** for a diagonal `K_C`, a 90° rotation about y gives the same K whether it is
+  +90° or −90°, and whether it is R or Rᵀ. This experiment cannot detect those errors. An angle
+  that is not a multiple of 90° would.
 
 ## Protocol record
 Amendments are made before the cases they affect are run, and are recorded here with the evidence

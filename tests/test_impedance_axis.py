@@ -189,8 +189,11 @@ def contact_force(m, d, probe, plate):
     return F, pen
 
 
-def run(name, home_ee_z):
-    K_z, delta, want_reflex = CASES[name]
+def run(name, home_ee_z, case=None, gains=None):
+    """One case: CASES[name], or case = (K_z, delta, want_reflex) with K_z the stiffness along the
+    plate normal that the case is scored against; gains = (K, D), 6 x 6 in the base frame,
+    replaces the controller's default diagonal gains (tests/test_impedance_frame.py)."""
+    K_z, delta, want_reflex = case if case is not None else CASES[name]
     surface = home_ee_z - RADIUS - GAP  # the plate's top face
     m = build(None if delta is None else surface)
     d = mujoco.MjData(m)
@@ -219,8 +222,11 @@ def run(name, home_ee_z):
     require(fk_err <= 1e-12, f"frame {name}: MuJoCo's EE vs CartesianMotion.forward {fk_err:.3g}")
     p0, q_d = T0[:3, 3].copy(), quat_of(T0[:3, :3])
     depth = GAP + delta if delta is not None else GAP  # the target's travel below home
-    K = np.diag([K_LATERAL, K_LATERAL, K_z, K_ROT, K_ROT, K_ROT])
-    D = np.diag(2.0 * np.sqrt(np.diag(K)))
+    if gains is None:
+        K = np.diag([K_LATERAL, K_LATERAL, K_z, K_ROT, K_ROT, K_ROT])
+        D = np.diag(2.0 * np.sqrt(np.diag(K)))
+    else:
+        K, D = gains
 
     press0 = RAMP + SETTLE  # steps before the press
     press = int(round((depth - (GAP - STANDOFF)) / PRESS_SPEED / DT))
@@ -370,7 +376,7 @@ def summary(name, o):
     if o["delta_m"] is None:
         return f"{line} z - z_d {o['z'] - o['z_d']:.3g} m"
     return (f"{line} commanded {o['commanded_past_surface_m'] * 1000:g} mm past touching, "
-            f"deflection {-o['deflection_m'] * 1000:.6g} mm; F_z measured {o['F'][2]:.6g} N, "
+            f"deflection {o['deflection_m'] * 1000:.6g} mm; F_z measured {o['F'][2]:.6g} N, "
             f"K_z delta {o['predicted_N']:.4g} N (residual {o['residual_N']:.4g}), K_z (z - z_d) "
             f"{o['law_N']:.6g} N (residual {o['law_residual_N']:.3g})")
 
