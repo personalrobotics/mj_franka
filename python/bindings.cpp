@@ -660,8 +660,12 @@ void bind_impedance(nb::module_ &m) {
           nb::for_getter(nb::rv_policy::move));
 
   nb::class_<ImpedanceStep>(m, "ImpedanceStep")
-      .def_prop_ro("target", [](const ImpedanceStep &s) { return matrix_of(s.target); })
-      .def_prop_ro("O_T_EE", [](const ImpedanceStep &s) { return matrix_of(s.O_T_EE); })
+      .def_prop_ro(
+          "target", [](const ImpedanceStep &s) { return matrix_of(s.target); },
+          nb::rv_policy::move)
+      .def_prop_ro(
+          "O_T_EE", [](const ImpedanceStep &s) { return matrix_of(s.O_T_EE); },
+          nb::rv_policy::move)
       .def_ro("tau_task", &ImpedanceStep::tau_task)
       .def_ro("torque", &ImpedanceStep::torque);
 
