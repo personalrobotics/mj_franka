@@ -184,6 +184,33 @@ static balance `K e = (0, 0, F_n)` gives, with δ the measured deflection z − 
 - **What the negative control shows:** the normal force alone cannot tell R from Rᵀ. The signed
   sideways slide on the plate can.
 
+#### Results (a9a4072)
+
+**All checks pass** on macOS arm64 and on Linux x86-64 (siddh,
+`runs/20261210T174657Z-impedance-oblique`). A repeat is byte-identical on each. c0, c90 and neg90
+are unchanged from a726c90, and the one-axis report from main's. Window: the hold's final 500
+samples, with δ = 19.99994 mm in both oblique cases.
+
+| Case | e_x measured | e_x predicted (0.6 δ) | Residual | e_y | F_n measured | 240 δ | Residual |
+|---|---|---|---|---|---|---|---|
+| o45 | +11.999962 mm | +11.999962 mm | −1.2e-10 m | 1.5e-11 m | 4.799985 N | 4.799985 N | 4.1e-8 N |
+| neg45T (controller given Rᵀ) | **−11.999961 mm** | +11.999962 mm | **−0.024 m: fails** | −1.6e-11 m | 4.799985 N | 4.799985 N | 5.2e-8 N |
+
+- **Every other check in both cases** passes:
+  - lateral contact force 0;
+  - orientation error ≤ 1.0e-8 rad;
+  - the wrench estimate equals the plate force within 1.8e-15 N;
+  - peak force 7.0 N in o45 and 7.3 N in neg45T, both at first contact;
+  - no reflex.
+- **The negative control** failed exactly its lateral-displacement check, as it must:
+
+  ```text
+  FAIL frame neg45T: lateral displacement [-1.19999610e-02 -1.61315959e-11], predicted [0.01199996 0.        ]
+  ```
+
+  The two normal forces agree to 1e-8 N. The signed slide is the only thing that tells R from Rᵀ,
+  and the experiment now checks it.
+
 ## Protocol record
 Amendments are made before the cases they affect are run, and are recorded here with the evidence
 that prompted them. A failure under the current protocol is kept, not followed by another change.
