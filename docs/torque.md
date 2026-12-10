@@ -50,9 +50,15 @@ Each period, in order:
    The arm receives the clamped torque to rounding (10⁻⁹ N m, checked).
 4. **The reflex (model).** The Controller's collision reflex, unchanged: the external load
    (tau_ext, then the wrench estimate) against its thresholds, 20 N and 20 N m by default. A
-   reflex ends the control with status `reflex`. Joint-limit forces are meant to be left out of
-   tau_ext, but at an **upper** joint limit the reflex counts them twice (#42); a controller that
-   presses a joint into its upper limit can trip it.
+   reflex ends the control with status `reflex`.
+
+   **Known defect ([#42](https://github.com/personalrobotics/mj_franka/issues/42)): at an upper
+   joint limit, the reflex can trip falsely.** Joint-limit forces are meant to be left out of
+   tau_ext. At a lower limit they are; at an upper limit the reflex counts the limit's reaction
+   twice. A torque that presses a joint into its upper limit can therefore trip the reflex with
+   nothing touching the arm (−16.26 N m of limit reaction read as −32.4 N m). Until #42 is fixed,
+   a reflex near an upper joint limit is not evidence of contact; a planner that rejects
+   candidates on the reflex can reject one wrongly.
 5. **The next state.** MuJoCo's position and velocity stages run for the new state (`mj_step1`),
    so between periods `data` is current: kinematics, Jacobians and `qfrc_bias` describe the arm
    the next torque will act on.
@@ -136,3 +142,19 @@ Diagnosis, before any change:
   A variant of the reference whose servo carries `tau_task + coriolis`, summed as the example
   sums it, with the feedforward off, **equals the native run bitwise**: every period's task
   torque, over all 40500 periods.
+
+### Protocol record
+
+1. **Amendment after run 1, committed before run 2.** The torque check became two checks:
+   - **exact:** an order-matched copy of the reference loop, independent of `TorqueControl` and of
+     the example, gives bitwise the same task torque as the example in every period, over all of
+     d5's 40500 periods and the reflex case's. Its one change from #29's loop: the Controller's
+     feedforward is off, and each servo carries `tau_task + (qfrc_bias - qfrc_gravcomp)`, as the
+     torque step applies Coriolis.
+   - **torque:** against the frozen #29 reference, the largest per-joint, per-period task-torque
+     difference is at most **1e-8 N m**, reported with its joint and period. This is a regression
+     tolerance chosen after diagnosing run 1's 1.05e-9 N m discrepancy above: 2.5e-9 relative to
+     task torques of about 4 N m.
+
+   The contact-force, reflex-period and checkpoint criteria are unchanged. Run 1's failed check
+   stays in the record above.

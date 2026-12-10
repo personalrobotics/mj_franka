@@ -1,5 +1,6 @@
 """The public torque step against #29's reference (docs/torque.md, issue #29), from an installed
-wheel. The predictions and tolerances below were declared before the first run.
+wheel. The predictions and tolerances below were declared before the first run; the torque check
+was amended once, after run 1 (docs/torque.md, "Results"), before run 2.
 
     python tests/test_torque_step.py <report.json>
 
@@ -8,12 +9,14 @@ mj_franka.TorqueControl, as a user would: the controller computes the task torqu
 adds TorqueControl.coriolis, and calls step(), with libfranka's filter and limiter off (#29's
 reference applied its torque unfiltered). tests/test_impedance_axis.py, #29's reference, applies
 the same law through the Controller's embedding path, each servo's target set so that it outputs
-the task torque and the Coriolis feedforward in qfrc_applied. Both run here, in this process, on
-the same build. The two paths add the same torques in a different order, so they agree to
-rounding, not bitwise.
+the task torque, and the Controller's Coriolis feedforward in qfrc_applied. Everything runs here,
+in this process, on the same build.
 
   scene        the example's scene and the reference's compile to the same model, byte for byte
-  torque       d5 and reflex: every period's task torque within 1e-9 N m of the reference's; the
+  exact        d5 and reflex: the order-matched reference loop below gives, bitwise, the same task
+               torque as the example in every period, and the same number of periods
+  torque       d5 and reflex, against the frozen #29 reference: the largest per-joint, per-period
+               task-torque difference at most 1e-8 N m (reported with its joint and period); the
                same number of periods
   equilibrium  d5: the plate force over the final 500 periods (mean) within 1e-6 N of the
                reference's, each component; the mean offset z - z_d within 1e-9 m
@@ -23,6 +26,18 @@ rounding, not bitwise.
   defaults     reported, not judged: d5 with libfranka's defaults (100 Hz filter, rate limiter)
 The checkpoint and its replay are the example's own case (bitwise; doc_check runs it). Writes the
 report and exits 1 if any check failed.
+
+The order-matched reference loop is test_impedance_axis.run's loop, independent of TorqueControl
+and of the example, with one change: Coriolis is applied as the torque step applies it. The
+Controller's feedforward is off, and each servo's target is set so that it outputs
+tau_task + (qfrc_bias - qfrc_gravcomp), summed in that order, with qfrc_applied zero. The frozen
+reference instead lets the servo output tau_task and adds Coriolis in qfrc_applied: the same
+torques added in another order, so it agrees to rounding only.
+
+Amendment (after run 1, which failed the original torque check, 1e-9 N m, by 1.05e-9 N m on both
+macOS and Linux): the torque check became the two checks "exact" and "torque". 1e-8 N m is a
+regression tolerance chosen after diagnosing that discrepancy (rounding from the order of addition,
+grown by the stiff contact): 2.5e-9 relative to the task torques of about 4 N m.
 """
 
 import importlib.util
@@ -60,6 +75,65 @@ def model_bytes(m):
     return buf
 
 
+def order_matched(name, home_z):
+    """test_impedance_axis.run's control loop for CASES[name], with Coriolis applied as the torque
+    step applies it (see the module docstring). Returns the task torque per period."""
+    K_z, delta, _ = axis.CASES[name]
+    surface = home_z - axis.RADIUS - axis.GAP
+    m = axis.build(surface)
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
+    mujoco.mj_forward(m, d)
+    config = mj_franka.models.config("panda")
+    config.feedforward = False  # the one change, with the servo target below
+    ctl = mj_franka.Controller(mj_franka.Panda(m, config))
+    ctl.reset(d.qpos[:7].copy())
+    link7 = m.body("link7").id
+    act = [m.actuator(f"actuator{j + 1}").id for j in range(7)]
+    kp, kv = m.actuator_gainprm[act, 0].copy(), -m.actuator_biasprm[act, 2].copy()
+    dofs = [m.jnt_dofadr[m.joint(f"joint{j + 1}").id] for j in range(7)]
+    T0 = axis.ee_pose(m, d, link7)
+    p0, q_d = T0[:3, 3].copy(), axis.quat_of(T0[:3, :3])
+    depth = axis.GAP + delta
+    K = np.diag([axis.K_LATERAL, axis.K_LATERAL, K_z, axis.K_ROT, axis.K_ROT, axis.K_ROT])
+    D = np.diag(2.0 * np.sqrt(np.diag(K)))
+    press0 = axis.RAMP + axis.SETTLE
+    press = int(round((depth - (axis.GAP - axis.STANDOFF)) / axis.PRESS_SPEED / axis.DT))
+    jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
+    taus = []
+    for k in range(1, press0 + press + axis.HOLD + 1):
+        if k <= axis.RAMP:
+            z = (axis.GAP - axis.STANDOFF) * np.sin(np.pi / 2 * k / axis.RAMP) ** 2
+        elif k <= press0:
+            z = axis.GAP - axis.STANDOFF
+        else:
+            z = min(axis.GAP - axis.STANDOFF + axis.PRESS_SPEED * (k - press0) * axis.DT, depth)
+        p_d = p0 - np.array([0.0, 0.0, z])
+        ctl.begin_tick(d, d.qpos[:7].copy())
+        mujoco.mj_step1(m, d)
+        ctl.after_step1(d)
+        T = axis.ee_pose(m, d, link7)
+        q, dq = d.qpos[:7].copy(), d.qvel[dofs].copy()
+        mujoco.mj_jac(m, d, jacp, jacr, T[:3, 3], link7)
+        J = np.vstack([jacp[:, dofs], jacr[:, dofs]])
+        e = np.empty(6)
+        e[:3] = T[:3, 3] - p_d
+        q_c = axis.quat_of(T[:3, :3])
+        if np.dot(q_d, q_c) < 0.0:
+            q_c = -q_c
+        err = axis.qmul(q_c * np.array([1, -1, -1, -1]), q_d)
+        e[3:] = -T[:3, :3] @ err[1:]
+        tau = J.T @ (-K @ e - D @ (J @ dq))
+        applied = tau + (d.qfrc_bias[dofs] - d.qfrc_gravcomp[dofs])
+        d.ctrl[act] = q + (applied + kv * dq) / kp
+        d.qfrc_applied[dofs] = 0.0
+        mujoco.mj_step2(m, d)
+        taus.append(tau)
+        if ctl.after_step2(d):
+            break
+    return np.array(taus)
+
+
 def main():
     report_path = Path(sys.argv[1])
     report = {"kind": "simulation reference", "mujoco": mujoco.__version__,
@@ -76,13 +150,26 @@ def main():
         ref, rt = axis.run(name, home_z)
         p = example.Press(m, 150.0, raw)
         t = p.run(example.profile(past))
+        matched = order_matched(name, home_z)
+        exact = bool(matched.shape == t["tau_task"].shape and
+                     np.array_equal(matched, t["tau_task"]))
+        check(exact, f"exact {name}: the order-matched reference differs ({len(matched)} periods)")
         n = min(len(t["tau_task"]), len(rt["tau"]))
-        tau_err = float(np.abs(t["tau_task"][:n] - rt["tau"][:n]).max())
+        diff = np.abs(t["tau_task"][:n] - rt["tau"][:n])
+        period, joint = np.unravel_index(int(np.argmax(diff)), diff.shape)
+        tau_err = float(diff.max())
         out = {"periods": len(t["z"]), "reference_periods": ref["steps"],
-               "max_task_torque_diff_Nm": tau_err, "status": p.torque.status.name.lower()}
+               "exact_order_matched": exact, "order_matched_periods": len(matched),
+               "max_task_torque_diff_Nm": tau_err,
+               "max_diff_at": {"period": int(period) + 1, "joint": int(joint) + 1,
+                               "reference_torque_Nm": float(rt["tau"][period, joint])},
+               "status": p.torque.status.name.lower()}
         check(out["periods"] == out["reference_periods"],
               f"torque {name}: {out['periods']} periods, reference {out['reference_periods']}")
-        check(tau_err <= 1e-9, f"torque {name}: task torque differs by {tau_err:.3g} N m")
+        check(tau_err <= 1e-8, f"torque {name}: task torque differs by {tau_err:.3g} N m")
+        print(f"{name}: order-matched reference {'bitwise equal' if exact else 'DIFFERENT'} over "
+              f"{len(matched)} periods; frozen reference: largest difference {tau_err:.3g} N m, "
+              f"joint {out['max_diff_at']['joint']}, period {out['max_diff_at']['period']}")
         if name == "d5":
             F, offset = example.window(t)
             ref_offset = ref["z"] - ref["z_d"]
