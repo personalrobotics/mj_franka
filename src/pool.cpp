@@ -8,7 +8,8 @@
 
 namespace mj_franka {
 
-Pool::Worker::Worker(const PandaModel &p) : data(mj_makeData(p.model())), controller(p) {
+Pool::Worker::Worker(const PandaModel &p, int index)
+    : data(mj_makeData(p.model())), controller(p), index(index) {
   if (!data) throw std::runtime_error("mj_makeData failed");
 }
 Pool::Worker::~Worker() { mj_deleteData(data); }
@@ -16,7 +17,7 @@ Pool::Worker::~Worker() { mj_deleteData(data); }
 Pool::Pool(const PandaModel &panda, int workers, bool pin)
     : p_(panda), nint_(mj_stateSize(panda.model(), mjSTATE_INTEGRATION)) {
   if (workers < 1) throw std::invalid_argument("a pool needs at least one worker");
-  for (int i = 0; i < workers; ++i) workers_.push_back(std::make_unique<Worker>(panda));
+  for (int i = 0; i < workers; ++i) workers_.push_back(std::make_unique<Worker>(panda, i));
   if (workers == 1) return;  // the caller runs every item itself
   std::vector<int> cpus;
 #ifdef __linux__
@@ -66,9 +67,14 @@ void Pool::run_items(const Batch &b, void *context, Item item) {
   if (b.size <= 0) return;
   if (!b.parent_world || !b.parent_controller || !b.targets || !b.ticks)
     throw std::invalid_argument("a batch needs parents, targets and tick counts");
-  errors_.assign(b.size, nullptr);
+  run_items(b.size, context, item);
+}
+
+void Pool::run_items(int n, void *context, Item item) {
+  if (n <= 0) return;
+  errors_.assign(n, nullptr);
   if (workers_.size() == 1) {  // no hand-off at all
-    for (int i = 0; i < b.size; ++i) {
+    for (int i = 0; i < n; ++i) {
       try {
         item(context, i, *workers_[0]);
       } catch (...) {
@@ -80,7 +86,7 @@ void Pool::run_items(const Batch &b, void *context, Item item) {
       std::lock_guard<std::mutex> hold(lock_);
       item_ = item;
       context_ = context;
-      batch_size_ = b.size;
+      batch_size_ = n;
       next_.store(0, std::memory_order_relaxed);
       busy_ = static_cast<int>(workers_.size());
       ++generation_;

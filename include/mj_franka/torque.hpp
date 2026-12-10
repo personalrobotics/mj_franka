@@ -82,6 +82,9 @@ class TorqueControl {
   // restore() or the last step left it: call mj_forward after changing it. Throws
   // std::logic_error unless running.
   const TorqueStep &step(mjData *d, const double *tau);
+  // End a running control with status stopped and this reason: a caller's own declared stop
+  // (CartesianImpedance's stop_force). The robot is left as the last period left it.
+  void halt(const char *reason);
   // Step through n torques (n x 7, row-major) until the control ends.
   MotionStatus run(mjData *d, const double *taus, int n, std::vector<TorqueStep> *trace = nullptr);
 
@@ -93,6 +96,9 @@ class TorqueControl {
   // torque in extra), and its restoration, which leaves d current: continuing from a restored
   // checkpoint is bitwise the same as continuing from the captured state.
   Checkpoint capture(const mjData *d) const;
+  // The same into out, reusing its buffer: allocates nothing when out already has this control's
+  // shape (a batch's children).
+  void capture_into(const mjData *d, Checkpoint &out) const;
   void restore(mjData *d, const Checkpoint &checkpoint);
 
   MotionStatus status() const { return status_; }

@@ -1,8 +1,116 @@
-# External Cartesian impedance: one axis against a surface (#29)
+# External Cartesian impedance (#29)
 
 **Kind of evidence: client-computed external torque, simulation reference. Physical evidence:
 none (#7).** This is not the robot's internal Cartesian impedance controller, which
 `Motion` and `CartesianMotion` refuse.
+
+The package ships an **external Cartesian impedance controller**: libfranka 0.9.2's
+`examples/cartesian_impedance_control.cpp`, computed natively each 1 ms period from the arm's own
+state, sending torques through [`TorqueControl`](torque.md) as the example sends them to a robot.
+`ImpedancePool` runs batches of candidate target sequences from one checkpoint. This page
+documents the controller first, then the reference experiments it is checked against.
+
+## The controller
+
+```python
+import mujoco, numpy as np, mj_franka
+
+model = mj_franka.models.load("panda")                       # 1 ms timestep
+panda = mj_franka.Panda(model, mj_franka.models.config("panda"))
+data = mujoco.MjData(model)
+mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
+
+config = mj_franka.ImpedanceConfig()      # the example's gains; libfranka's filter and limiter on
+control = mj_franka.CartesianImpedance(panda, config)
+control.start(data)
+target = control.forward(data.qpos[:7])   # O_T_EE_d, 4 x 4: hold where the arm is
+row = control.step(data, target)          # one period; row.O_T_EE, row.tau_task, row.torque
+```
+
+- **The law.** Per period, on the state the period begins with:
+  - `e = [p − p_d ; −R · vec(q⁻¹ ⊗ q_d)]` in the base frame O;
+  - `τ = Jᵀ(−K e − D J dq) + coriolis`, with no nullspace term, as the example.
+
+  The pose and Jacobian come from the robot model's kinematics (what `franka::Model` gives the
+  example), the same as `CartesianMotion.forward`. Coriolis comes from `TorqueControl.coriolis`.
+  The sum goes through `TorqueControl.step`: libfranka's filter and limiter, the torque limits,
+  one physics step and the reflex ([torque.md](torque.md)).
+- **Gains.** `ImpedanceConfig.stiffness` and `damping` are 6 × 6 in O. The default is the
+  example's: 150 N/m, 10 N·m/rad, D = 2√K. `mj_franka.compliance_gains(translational,
+  rotational, O_R_C)` returns K = R K_C Rᵀ and D = R 2√K_C Rᵀ for diagonal stiffness in a
+  compliance frame C. `set_gains` changes them between periods; a checkpoint does not hold them.
+- **End effector.** `F_T_NE` (the Franka Hand's by default) and `NE_T_EE`, as `CartesianConfig`.
+- **A declared stop.** `stop_force` (N, off by default) ends the control after the first period
+  whose estimated external force exceeds it. It is the caller's stop, not the robot's.
+- **Open loop and checkpoints.** `run(data, targets)` steps through `n × 4 × 4` targets until the
+  control ends. `capture` and `restore` are `TorqueControl`'s.
+- **Batches.** `ImpedancePool(panda, config, workers)` runs one candidate per item from one
+  checkpoint:
+
+  ```python
+  pool = mj_franka.ImpedancePool(panda, config, workers=8)
+  out = pool.rollout(control.capture(data), targets)   # targets: n x T x 4 x 4
+  # optional: periods (n), stiffness and damping (n x 6 x 6 each), trace=True
+  ```
+
+  Each item restores the checkpoint and computes its own feedback from its own state, period by
+  period, so candidates that meet an obstacle at different times each respond to their own
+  contact. `out` holds each item's `status`, `periods` run and child checkpoint. With
+  `trace=True`, `out["trace"]` is `n × T × 25`: time, q (7), the end effector's position after the
+  period (3), whether a contact touches the arm, and the reflex's load (13); rows past an item's
+  end are NaN. An item's result does not depend on the worker that ran it or on the other items.
+  The call releases the GIL.
+
+## What has been checked
+
+`tests/test_impedance_native.py` runs the native controller against the reference experiments
+below (`tests/test_impedance_axis.py`, `tests/test_impedance_frame.py`), in the same process, with
+libfranka's filter and limiter off as in the reference. Its docstring is the protocol, declared
+before the first run (0b197f1).
+
+**Run 1 (0b197f1, macOS arm64) stopped on a binding error before any closed-loop check:**
+`ImpedanceStep.O_T_EE` could not be returned (`reference_internal policy cannot be applied`). The
+gains and same-state checks had passed. The fix (returning the matrix by move) changes no
+computation. **Run 2: every check passes, on macOS arm64 (bd5cbed) and Linux x86-64 (eb1f484,
+which adds only the benchmark)**, MuJoCo 3.14.0; each platform's report repeats byte for byte.
+
+| Check (declared) | macOS arm64 | Linux x86-64 |
+|---|---|---|
+| gains: `compliance_gains` equals the frame test's within 1e-9 | pass: 1.8e-15 | pass: 1.8e-15 |
+| same state (d5, c90, o45): the native law on every period's state of the reference run, within 1e-9 N·m | pass: 1.4e-13, 2.4e-13, 2.4e-13 N·m | pass: 1.5e-13, 2.3e-13, 2.4e-13 N·m |
+| closed loop (d1, d2, d5, d10, k300, c0, c90, o45): same periods; plate force within 1e-6 N; z − z_d within 1e-9 m; o45's slide within 1e-9 m | pass: largest 3.3e-10 N, 5.3e-14 m; slide 1.8e-14 m | pass: largest 4.1e-10 N, 5.5e-14 m; slide 8.4e-15 m |
+| closed loop, reflex: same period, same channel | pass: 73.167 s, F_z | pass: 73.167 s, F_z |
+| batch from a contact checkpoint (d5, 4 s into the hold): 8 continuations, each equal to a standalone run bitwise (every period's time, joints, end effector, load; status; child) | pass, all 8 | pass, all 8 |
+| batch on 1 worker and on 4: bitwise the same | pass | pass |
+| predicted outcomes: 15 cm deeper ends in the reflex; 6 cm up leaves contact; the other 6 run 3000 periods in contact | pass: reflex after 536 periods | pass: reflex after 536 periods |
+| prefix: the selected item (3 cm along +x, in contact throughout) for 500 periods, standalone, equals the batch's rows and the child of a 500-period batch, bitwise | pass | pass |
+
+## Cost
+
+`bench/impedance_bench.cpp` times one batch of 32 candidates of 1000 periods (1 s), from the
+home keyframe, with the default configuration and tracing off: the end effector's target moves
+0.30 m along +x with lateral offsets from −0.30 to +0.30 m. It runs two scenes: free space, and a
+5 cm sphere 20 cm ahead, which 10 candidates hit (each ends in the reflex) and 22 clear. The
+baseline is `Pool` joint-target rollouts of each candidate's own path (its joints every 10 ms),
+which run the same physics steps through the joint impedance controller.
+
+siddh (Linux x86-64, 64 cores), eb1f484, one process, CPUs 0–15, 30 repetitions after 3
+warm-ups (`runs/20261210T200711Z-native-impedance`). Load average 1.8 at the start, left over from
+the build that preceded it. Median and p95:
+
+| Scene | Workers | Impedance batch (ms) | ns per step | Joint batch (ms) | ns per step | Ratio (median ns per step) |
+|---|---|---|---|---|---|---|
+| free | 1 | 175.5, 175.9 | 5484, 5498 | 170.8, 171.1 | 5338, 5348 | 1.03 |
+| free | 16 | 13.1, 14.3 | 411, 446 | 12.6, 13.0 | 395, 408 | 1.04 |
+| sphere | 1 | 176.5, 177.1 | 6266, 6289 | 159.7, 159.9 | 5679, 5688 | 1.10 |
+| sphere | 16 | 14.3, 15.3 | 508, 544 | 13.9, 14.8 | 493, 528 | 1.03 |
+
+The controller adds 3–10% to a physics step; the step itself (MuJoCo, and the contacts against
+the sphere) is most of the cost. A batch of 32 one-second candidates takes about 14 ms on 16
+workers. Steps are counted as run, so candidates that stop early count only their own steps.
+Timing results belong to the host that measured them.
+
+## The reference: one axis against a surface
 
 The question: when the tool meets a surface before reaching its target, does an external
 Cartesian impedance controller produce the expected relationship between displacement and contact

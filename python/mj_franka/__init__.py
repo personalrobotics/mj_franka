@@ -23,10 +23,15 @@ from ._core import (
     TORQUE_SATURATED,
     CartesianConfig,
     CartesianMotion,
+    CartesianImpedance,
     CartesianType,
     Checkpoint,
     Config,
     Controller,
+    IMPEDANCE_TRACE_WIDTH,
+    ImpedanceConfig,
+    ImpedancePool,
+    ImpedanceStep,
     InternalController,
     Motion,
     MotionConfig,
@@ -42,6 +47,7 @@ from ._core import (
     TorqueConfig,
     TorqueControl,
     TorqueStep,
+    compliance_gains,
 )
 from . import models
 
@@ -56,10 +62,15 @@ __all__ = [
     "TORQUE_SATURATED",
     "CartesianConfig",
     "CartesianMotion",
+    "CartesianImpedance",
     "CartesianType",
     "Checkpoint",
     "Config",
     "Controller",
+    "IMPEDANCE_TRACE_WIDTH",
+    "ImpedanceConfig",
+    "ImpedancePool",
+    "ImpedanceStep",
     "InternalController",
     "Motion",
     "MotionConfig",
@@ -75,6 +86,7 @@ __all__ = [
     "TorqueConfig",
     "TorqueControl",
     "TorqueStep",
+    "compliance_gains",
     "models",
 ]
 __version__ = "0.1.0"

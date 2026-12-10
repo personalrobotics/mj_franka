@@ -140,6 +140,11 @@ const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
   return p_;
 }
 
+void TorqueControl::halt(const char *reason) {
+  if (status_ != MotionStatus::kRunning) throw std::logic_error("no control is running");
+  end(MotionStatus::kStopped, reason);
+}
+
 MotionStatus TorqueControl::run(mjData *d, const double *taus, int n,
                                 std::vector<TorqueStep> *trace) {
   for (int k = 0; k < n && status_ == MotionStatus::kRunning; ++k) {
@@ -150,11 +155,17 @@ MotionStatus TorqueControl::run(mjData *d, const double *taus, int n,
 }
 
 Checkpoint TorqueControl::capture(const mjData *d) const {
+  Checkpoint out;
+  capture_into(d, out);
+  return out;
+}
+
+void TorqueControl::capture_into(const mjData *d, Checkpoint &out) const {
   std::array<double, kExtra> x{};
   x[0] = static_cast<double>(status_);
   x[1] = static_cast<double>(p_.period);
   std::copy(tau_J_d_.begin(), tau_J_d_.end(), x.begin() + 2);
-  return Checkpoint::capture(one_, d, controller_, x);
+  out.capture_into(one_, d, controller_, x);
 }
 
 void TorqueControl::restore(mjData *d, const Checkpoint &checkpoint) {

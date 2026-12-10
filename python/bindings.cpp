@@ -8,7 +8,9 @@
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/optional.h>
 
+#include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -16,6 +18,7 @@
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/hardware.hpp"
+#include "mj_franka/impedance.hpp"
 #include "mj_franka/motion.hpp"
 #include "mj_franka/motion_session.hpp"
 #include "mj_franka/pool.hpp"
@@ -569,6 +572,271 @@ void bind_torque(nb::module_ &m) {
       .def_prop_ro("tau_J_d", [](const PyTorque &p) { return p.control.tau_J_d(); });
 }
 
+// ---- external Cartesian impedance (docs/impedance.md) ----
+
+nb::ndarray<nb::numpy, double> square6(const std::array<double, 36> &cols) {
+  auto out = owned<double>({6, 6});
+  for (int r = 0; r < 6; ++r)
+    for (int c = 0; c < 6; ++c) out.data()[6 * r + c] = cols[6 * c + r];
+  return out;
+}
+
+std::array<double, 36> cols6(const In &a, const char *name) {
+  check_shape(a, {6, 6}, name);
+  std::array<double, 36> out;
+  for (int r = 0; r < 6; ++r)
+    for (int c = 0; c < 6; ++c) out[6 * c + r] = a.data()[6 * r + c];
+  return out;
+}
+
+struct PyImpedance {
+  PyImpedance(Panda &p, ImpedanceConfig c) : control(p.panda, c) {}
+  CartesianImpedance control;
+};
+
+struct PyImpedancePool {
+  PyImpedancePool(Panda &p, ImpedanceConfig c, int workers, bool pin)
+      : pool(p.panda, c, workers, pin) {}
+  ImpedancePool pool;
+  std::vector<Checkpoint> children;
+};
+
+nb::dict impedance_trace_dict(const std::vector<ImpedanceStep> &t) {
+  std::vector<TorqueStep> rows;
+  rows.reserve(t.size());
+  for (const ImpedanceStep &s : t) rows.push_back(s.torque);
+  nb::dict out = torque_trace_dict(rows);
+  const size_t n = t.size();
+  auto target = owned<double>({n, 4, 4}), pose = owned<double>({n, 4, 4});
+  auto tau = owned<double>({n, 7});
+  for (size_t i = 0; i < n; ++i) {
+    to_row_major(t[i].target.data(), target.data() + 16 * i);
+    to_row_major(t[i].O_T_EE.data(), pose.data() + 16 * i);
+    std::copy(t[i].tau_task.begin(), t[i].tau_task.end(), tau.data() + 7 * i);
+  }
+  out["target"] = target, out["O_T_EE"] = pose, out["tau_task"] = tau;
+  return out;
+}
+
+void bind_impedance(nb::module_ &m) {
+  m.attr("IMPEDANCE_TRACE_WIDTH") = kImpedanceTraceWidth;
+  m.def(
+      "compliance_gains",
+      [](std::array<double, 3> translational, std::array<double, 3> rotational,
+         std::optional<In> frame) {
+        std::array<double, 9> R{};
+        if (frame) {
+          check_shape(*frame, {3, 3}, "frame");
+          for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) R[3 * c + r] = frame->data()[3 * r + c];
+        }
+        const ImpedanceGains g = compliance_gains(translational, rotational,
+                                                  frame ? R.data() : nullptr);
+        return nb::make_tuple(square6(g.stiffness), square6(g.damping));
+      },
+      "translational"_a, "rotational"_a, "frame"_a = nb::none(),
+      "(K, D), 6 x 6: diagonal stiffness in the compliance frame (O_R_C, 3 x 3; identity by "
+      "default), damping 2 sqrt(k) per axis, both rotated into the base frame.");
+
+  nb::class_<ImpedanceConfig>(m, "ImpedanceConfig")
+      .def(nb::init<>())
+      .def_rw("torque", &ImpedanceConfig::torque)
+      .def_rw("stop_force", &ImpedanceConfig::stop_force)
+      .def_prop_rw(
+          "stiffness", [](const ImpedanceConfig &c) { return square6(c.gains.stiffness); },
+          [](ImpedanceConfig &c, In a) { c.gains.stiffness = cols6(a, "stiffness"); },
+          nb::for_getter(nb::rv_policy::move), "K, 6 x 6, base frame.")
+      .def_prop_rw(
+          "damping", [](const ImpedanceConfig &c) { return square6(c.gains.damping); },
+          [](ImpedanceConfig &c, In a) { c.gains.damping = cols6(a, "damping"); },
+          nb::for_getter(nb::rv_policy::move), "D, 6 x 6, base frame.")
+      .def_prop_rw(
+          "F_T_NE", [](const ImpedanceConfig &c) { return matrix_of(c.F_T_NE); },
+          [](ImpedanceConfig &c, In a) { c.F_T_NE = transform_of(a, "F_T_NE"); },
+          nb::for_getter(nb::rv_policy::move))
+      .def_prop_rw(
+          "NE_T_EE", [](const ImpedanceConfig &c) { return matrix_of(c.NE_T_EE); },
+          [](ImpedanceConfig &c, In a) { c.NE_T_EE = transform_of(a, "NE_T_EE"); },
+          nb::for_getter(nb::rv_policy::move));
+
+  nb::class_<ImpedanceStep>(m, "ImpedanceStep")
+      .def_prop_ro(
+          "target", [](const ImpedanceStep &s) { return matrix_of(s.target); },
+          nb::rv_policy::move)
+      .def_prop_ro(
+          "O_T_EE", [](const ImpedanceStep &s) { return matrix_of(s.O_T_EE); },
+          nb::rv_policy::move)
+      .def_ro("tau_task", &ImpedanceStep::tau_task)
+      .def_ro("torque", &ImpedanceStep::torque);
+
+  nb::class_<PyImpedance>(m, "CartesianImpedance")
+      .def(nb::init<Panda &, ImpedanceConfig>(), "panda"_a, "config"_a = ImpedanceConfig{},
+           nb::keep_alive<1, 2>(),
+           "libfranka's Cartesian impedance example, native, on TorqueControl "
+           "(docs/impedance.md).")
+      .def_prop_ro("config", [](const PyImpedance &p) { return p.control.config(); })
+      .def(
+          "set_gains",
+          [](PyImpedance &p, In K, In D) {
+            p.control.set_gains({cols6(K, "stiffness"), cols6(D, "damping")});
+          },
+          "stiffness"_a, "damping"_a, "Change the gains (6 x 6 each) between periods.")
+      .def(
+          "start",
+          [](PyImpedance &p, nb::object data) {
+            p.control.start(address_of<mjData>(data, "MjData"));
+          },
+          "data"_a)
+      .def(
+          "step",
+          [](PyImpedance &p, nb::object data, In target) {
+            const std::array<double, 16> t = transform_of(target, "target");
+            mjData *d = address_of<mjData>(data, "MjData");
+            nb::gil_scoped_release release;
+            return p.control.step(d, t.data());
+          },
+          "data"_a, "target"_a, "One 1 ms period toward target (O_T_EE_d, 4 x 4).")
+      .def(
+          "run",
+          [](PyImpedance &p, nb::object data, In targets) {
+            check_shape(targets, {-1, 4, 4}, "targets");
+            const int n = static_cast<int>(targets.shape(0));
+            std::vector<double> flat(16 * size_t(n));
+            for (int k = 0; k < n; ++k) to_column_major(targets.data() + 16 * k, flat.data() + 16 * k);
+            mjData *d = address_of<mjData>(data, "MjData");
+            std::vector<ImpedanceStep> trace;
+            trace.reserve(n);
+            {
+              nb::gil_scoped_release release;
+              p.control.run(d, flat.data(), n, &trace);
+            }
+            return impedance_trace_dict(trace);
+          },
+          "data"_a, "targets"_a,
+          "Step through targets (n x 4 x 4) until the control ends. Returns per-period arrays: "
+          "TorqueControl.run's, and target, O_T_EE, tau_task. Releases the GIL.")
+      .def(
+          "torque",
+          [](const PyImpedance &p, In q, In dq, In target) {
+            check_shape(q, {7}, "q");
+            check_shape(dq, {7}, "dq");
+            std::array<double, 7> a, b;
+            std::copy(q.data(), q.data() + 7, a.begin());
+            std::copy(dq.data(), dq.data() + 7, b.begin());
+            const std::array<double, 16> t = transform_of(target, "target");
+            const auto tau = p.control.torque(a, b, t.data());
+            auto out = owned<double>({7});
+            std::copy(tau.begin(), tau.end(), out.data());
+            return out;
+          },
+          "q"_a, "dq"_a, "target"_a, "The law's task torque (without Coriolis) at (q, dq).")
+      .def(
+          "forward",
+          [](const PyImpedance &p, In q) {
+            check_shape(q, {7}, "q");
+            std::array<double, 7> a;
+            std::copy(q.data(), q.data() + 7, a.begin());
+            return matrix_of(p.control.forward(a));
+          },
+          "q"_a, "O_T_EE (4 x 4) of joints q: the robot model's kinematics.")
+      .def(
+          "coriolis",
+          [](const PyImpedance &p, nb::object data) {
+            const auto c =
+                p.control.torque_control().coriolis(address_of<const mjData>(data, "MjData"));
+            auto out = owned<double>({7});
+            std::copy(c.begin(), c.end(), out.data());
+            return out;
+          },
+          "data"_a)
+      .def(
+          "capture",
+          [](const PyImpedance &p, nb::object data) {
+            return p.control.capture(address_of<const mjData>(data, "MjData"));
+          },
+          "data"_a, "A TorqueControl checkpoint: world, reflex state, tau_J_d (not the gains).")
+      .def(
+          "restore",
+          [](PyImpedance &p, nb::object data, const Checkpoint &cp) {
+            p.control.restore(address_of<mjData>(data, "MjData"), cp);
+          },
+          "data"_a, "checkpoint"_a)
+      .def_prop_ro("status", [](const PyImpedance &p) { return p.control.status(); })
+      .def_prop_ro("reason", [](const PyImpedance &p) { return p.control.reason(); })
+      .def_prop_ro("last", [](const PyImpedance &p) { return p.control.last(); });
+
+  nb::class_<PyImpedancePool>(m, "ImpedancePool")
+      .def(nb::init<Panda &, ImpedanceConfig, int, bool>(), "panda"_a, "config"_a, "workers"_a,
+           "pin"_a = true, nb::keep_alive<1, 2>(),
+           "Batches of CartesianImpedance rollouts from one checkpoint on a worker pool.")
+      .def_prop_ro("workers", [](const PyImpedancePool &p) { return p.pool.workers(); })
+      .def(
+          "rollout",
+          [](PyImpedancePool &p, const Checkpoint &parent, In targets, std::optional<In> periods,
+             std::optional<In> stiffness, std::optional<In> damping, bool trace) {
+            check_shape(targets, {-1, -1, 4, 4}, "targets");
+            const int n = static_cast<int>(targets.shape(0)), T = static_cast<int>(targets.shape(1));
+            std::vector<int> per(n, T);
+            if (periods) {
+              check_shape(*periods, {n}, "periods");
+              for (int i = 0; i < n; ++i) {
+                const double v = periods->data()[i];
+                if (!(v >= 0 && v <= T && v == std::floor(v)))
+                  throw nb::value_error("periods must be whole numbers in [0, T]");
+                per[i] = static_cast<int>(v);
+              }
+            }
+            std::vector<ImpedanceGains> gains;
+            if (stiffness || damping) {
+              if (!stiffness || !damping)
+                throw nb::value_error("give both stiffness and damping, n x 6 x 6 each");
+              check_shape(*stiffness, {n, 6, 6}, "stiffness");
+              check_shape(*damping, {n, 6, 6}, "damping");
+              gains.resize(n);
+              for (int i = 0; i < n; ++i)
+                for (int r = 0; r < 6; ++r)
+                  for (int c = 0; c < 6; ++c) {
+                    gains[i].stiffness[6 * c + r] = stiffness->data()[36 * i + 6 * r + c];
+                    gains[i].damping[6 * c + r] = damping->data()[36 * i + 6 * r + c];
+                  }
+            }
+            std::vector<double> flat(16 * size_t(n) * T);
+            for (size_t k = 0; k < size_t(n) * T; ++k)
+              to_column_major(targets.data() + 16 * k, flat.data() + 16 * k);
+            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            std::vector<ImpedanceResult> results(n);
+            auto rows = owned<double>({size_t(trace ? n : 0), size_t(trace ? T : 0),
+                                       size_t(kImpedanceTraceWidth)});
+            if (trace) std::fill(rows.data(), rows.data() + size_t(n) * T * kImpedanceTraceWidth,
+                                 std::numeric_limits<double>::quiet_NaN());
+            {
+              nb::gil_scoped_release release;
+              p.pool.rollout(parent, flat.data(), 16 * size_t(T), per.data(), n,
+                             std::span<Checkpoint>(p.children.data(), n), results.data(),
+                             gains.empty() ? nullptr : gains.data(),
+                             trace ? rows.data() : nullptr, size_t(T) * kImpedanceTraceWidth);
+            }
+            nb::list children;
+            auto status = owned<int>({size_t(n)}), ran = owned<int>({size_t(n)});
+            for (int i = 0; i < n; ++i) {
+              children.append(p.children[i]);
+              status.data()[i] = static_cast<int>(results[i].status);
+              ran.data()[i] = results[i].periods;
+            }
+            nb::dict out;
+            out["children"] = children, out["status"] = status, out["periods"] = ran;
+            if (trace) out["trace"] = rows;
+            return out;
+          },
+          "checkpoint"_a, "targets"_a, "periods"_a = nb::none(), "stiffness"_a = nb::none(),
+          "damping"_a = nb::none(), "trace"_a = false,
+          "Item i runs targets[i] (n x T x 4 x 4; its first periods[i] rows) from checkpoint, "
+          "each period's feedback from its own state. Returns children (Checkpoints), status and "
+          "periods run per item, and with trace an n x T x IMPEDANCE_TRACE_WIDTH array (time, q, "
+          "EE position, arm contact, load; NaN past an item's end). Optional per-item gains, "
+          "n x 6 x 6 each. Releases the GIL.");
+}
+
 // ---- the hardware session (docs/hardware.md) ----
 
 template <size_t N>
@@ -920,6 +1188,7 @@ NB_MODULE(_core, m) {
   bind_motion_session(hw);
   bind_cartesian(m);
   bind_torque(m);
+  bind_impedance(m);
 
   nb::enum_<TargetMapping>(m, "TargetMapping", nb::is_arithmetic())
       .value("DIRECT", TargetMapping::kDirect)
