@@ -197,7 +197,7 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   // 2. The published command: libfranka's ControlLoop::convertMotion against the robot's
   // desired Cartesian state (reference, bitwise).
   p_.published.fill(0.0);
-  std::array<double, 6> twist_in{}, twist_out{};
+  bool limited = false;  // a bound of libfranka's rate limiter clipped the twist
   if (pose) {
     p_.published = p_.command;
     if (c_.cutoff_frequency < fr::kMaxCutoffFrequency) {
@@ -210,9 +210,7 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
       p_.published = fr::limit_pose(
           fr::kMaxTranslationalVelocity, fr::kMaxTranslationalAcceleration,
           fr::kMaxTranslationalJerk, fr::kMaxRotationalVelocity, fr::kMaxRotationalAcceleration,
-          fr::kMaxRotationalJerk, p_.published, O_T_EE_c_, O_dP_EE_c_, O_ddP_EE_c_, &twist_in,
-          &twist_out);
-      if (twist_in != twist_out) p_.flags |= kMotionLimited;
+          fr::kMaxRotationalJerk, p_.published, O_T_EE_c_, O_dP_EE_c_, O_ddP_EE_c_, &limited);
     }
     if (!finite(p_.published.data(), 16) || !fr::is_homogeneous(p_.published))
       return fault(d,
@@ -227,16 +225,15 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
         v[i] = fr::lowpass(fr::kDeltaT, v[i], O_dP_EE_c_[i], c_.cutoff_frequency);
     }
     if (c_.limit_rate) {
-      const std::array<double, 6> in = v;
       v = fr::limit_twist(fr::kMaxTranslationalVelocity, fr::kMaxTranslationalAcceleration,
                           fr::kMaxTranslationalJerk, fr::kMaxRotationalVelocity,
                           fr::kMaxRotationalAcceleration, fr::kMaxRotationalJerk, v, O_dP_EE_c_,
-                          O_ddP_EE_c_);
-      if (v != in) p_.flags |= kMotionLimited;
+                          O_ddP_EE_c_, &limited);
     }
     std::copy(v.begin(), v.end(), p_.published.begin());
     if (!finite(v.data(), 6)) return fault(d, "Commanding value is infinite or NaN.");
   }
+  if (limited) p_.flags |= kMotionLimited;
   p_.elbow_published = {0.0, 0.0};
   if (p_.elbow) {
     double e = p_.elbow_command[0];

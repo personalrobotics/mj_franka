@@ -120,7 +120,8 @@ inline bool is_homogeneous(const std::array<double, 16> &transform) {
 inline Eigen::Vector3d limit_vector(double max_velocity, double max_acceleration, double max_jerk,
                                     const Eigen::Vector3d &commanded_velocity,
                                     const Eigen::Vector3d &last_commanded_velocity,
-                                    const Eigen::Vector3d &last_commanded_acceleration) {
+                                    const Eigen::Vector3d &last_commanded_acceleration,
+                                    bool *active = nullptr) {
   Eigen::Vector3d commanded_jerk =
       (((commanded_velocity - last_commanded_velocity) / kDeltaT) - last_commanded_acceleration) /
       kDeltaT;
@@ -139,6 +140,12 @@ inline Eigen::Vector3d limit_vector(double max_velocity, double max_acceleration
   double safe_max_acceleration =
       std::min((max_jerk / max_acceleration) * distance_to_max_velocity, max_acceleration);
   Eigen::Vector3d limited_commanded_velocity = last_commanded_velocity;
+  // Not in libfranka: whether a jerk or acceleration bound (the velocity's, through
+  // safe_max_acceleration) clipped the command. The arithmetic is unchanged.
+  if (active)
+    *active = *active || commanded_jerk.norm() > max_jerk ||
+              (commanded_acceleration.norm() > kNormEps &&
+               commanded_acceleration.norm() > safe_max_acceleration);
   if (commanded_acceleration.norm() > kNormEps) {
     limited_commanded_velocity += unit_commanded_acceleration *
                                   std::min(commanded_acceleration.norm(), safe_max_acceleration) *
@@ -156,24 +163,25 @@ inline std::array<double, 6> limit_twist(double max_translational_velocity,
                                          double max_rotational_jerk,
                                          const std::array<double, 6> &O_dP_EE_c,
                                          const std::array<double, 6> &last_O_dP_EE_c,
-                                         const std::array<double, 6> &last_O_ddP_EE_c) {
+                                         const std::array<double, 6> &last_O_ddP_EE_c,
+                                         bool *active = nullptr) {
   Eigen::Matrix<double, 6, 1> dx(O_dP_EE_c.data());
   Eigen::Matrix<double, 6, 1> last_dx(last_O_dP_EE_c.data());
   Eigen::Matrix<double, 6, 1> last_ddx(last_O_ddP_EE_c.data());
   dx.head(3) << limit_vector(max_translational_velocity, max_translational_acceleration,
                              max_translational_jerk, dx.head(3), last_dx.head(3),
-                             last_ddx.head(3));
+                             last_ddx.head(3), active);
   dx.tail(3) << limit_vector(max_rotational_velocity, max_rotational_acceleration,
-                             max_rotational_jerk, dx.tail(3), last_dx.tail(3), last_ddx.tail(3));
+                             max_rotational_jerk, dx.tail(3), last_dx.tail(3), last_ddx.tail(3),
+                             active);
   std::array<double, 6> limited_values{};
   Eigen::Map<Eigen::Matrix<double, 6, 1>>(&limited_values[0], 6, 1) = dx;
   return limited_values;
 }
 
 // limitRate(..., O_T_EE_c, last_O_T_EE_c, last_O_dP_EE_c, last_O_ddP_EE_c): a pose, 16 values
-// column-major. The caller has checked that O_T_EE_c is finite and homogeneous. If given,
-// twist_in and twist_out receive the twist before and after the limiter (not in libfranka; the
-// arithmetic is unchanged).
+// column-major. The caller has checked that O_T_EE_c is finite and homogeneous. If given, active
+// is set when a bound clipped the twist (not in libfranka; the arithmetic is unchanged).
 inline std::array<double, 16> limit_pose(double max_translational_velocity,
                                          double max_translational_acceleration,
                                          double max_translational_jerk,
@@ -184,8 +192,7 @@ inline std::array<double, 16> limit_pose(double max_translational_velocity,
                                          const std::array<double, 16> &last_O_T_EE_c,
                                          const std::array<double, 6> &last_O_dP_EE_c,
                                          const std::array<double, 6> &last_O_ddP_EE_c,
-                                         std::array<double, 6> *twist_in = nullptr,
-                                         std::array<double, 6> *twist_out = nullptr) {
+                                         bool *active = nullptr) {
   Eigen::Matrix<double, 6, 1> dx;
   Eigen::Affine3d commanded_pose(Eigen::Matrix4d::Map(O_T_EE_c.data()));
   Eigen::Affine3d limited_commanded_pose = Eigen::Affine3d::Identity();
@@ -196,15 +203,13 @@ inline std::array<double, 16> limit_pose(double max_translational_velocity,
   dx.tail(3) << rot_difference.axis() * rot_difference.angle() / kDeltaT;
   std::array<double, 6> commanded_O_dP_EE_c{};
   Eigen::Map<Eigen::Matrix<double, 6, 1>>(&commanded_O_dP_EE_c[0], 6, 1) = dx;
-  if (twist_in) *twist_in = commanded_O_dP_EE_c;
   commanded_O_dP_EE_c =
       limit_twist(max_translational_velocity, max_translational_acceleration,
                   max_translational_jerk,
                   kFactorCartesianRotationPoseInterface * max_rotational_velocity,
                   kFactorCartesianRotationPoseInterface * max_rotational_acceleration,
                   kFactorCartesianRotationPoseInterface * max_rotational_jerk, commanded_O_dP_EE_c,
-                  last_O_dP_EE_c, last_O_ddP_EE_c);
-  if (twist_out) *twist_out = commanded_O_dP_EE_c;
+                  last_O_dP_EE_c, last_O_ddP_EE_c, active);
   dx = Eigen::Matrix<double, 6, 1>(commanded_O_dP_EE_c.data());
   limited_commanded_pose.translation() << last_commanded_pose.translation() + dx.head(3) * kDeltaT;
   limited_commanded_pose.linear() << last_commanded_pose.rotation();
