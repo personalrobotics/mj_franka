@@ -87,3 +87,39 @@ that prompted them. A failure under the current protocol is kept, not followed b
 
    Reproduce the original failure: check out dc122aa and run
    `python tests/test_impedance_axis.py report.json`.
+3. **Result under the amended protocol** (bbe6738, macOS arm64, MuJoCo 3.14.0). The free case
+   passed. Every contact case ended in the collision reflex **on its first step of contact**,
+   before any equilibrium, so no static prediction could be scored:
+
+   ```text
+   free: window z p-p 3.57e-09 m, F_z p-p 0 N, max |dz/dt| 1.1e-08 m/s; z - z_d 4.4e-09 m
+   FAIL reflex d1: reflex at step 934 (force 217 N, use 10.9)
+   FAIL reflex d2: reflex at step 842 (force 300 N, use 15)
+   FAIL reflex d5: reflex at step 700 (force 452 N, use 22.6)
+   FAIL reflex d10: reflex at step 592 (force 587 N, use 29.4)
+   FAIL reflex k300: reflex at step 606 (force 496 N, use 24.8)
+   reflex: reflex at 0.533 s, contact force 671.5 N, load/threshold 33.57 (component 9)
+   FAIL contact: slope and k300 / d5 need every contact case's equilibrium
+   ```
+
+   - **Free case:** ends 4.4e-9 m from its target, varying 3.6e-9 m across the window, at zero
+     force.
+   - **Contact cases:** from the trace, each reached the plate during the ramp and tripped the
+     reflex in its first step of contact. Component 9 is the wrench estimate's force along z.
+
+     | Case | First contact (s) | Tool speed there (m/s) | Target already past the surface (mm) | Contact force at that step (N) | Penetration (mm) |
+     |---|---|---|---|---|---|
+     | d1 | 0.934 | 0.064 | 9.6 | 217.4 | 0.006 |
+     | d2 | 0.842 | 0.083 | 17.0 | 300.3 | 0.049 |
+     | d5 | 0.700 | 0.119 | 33.5 | 451.8 | 0.113 |
+     | d10 | 0.592 | 0.155 | 53.5 | 587.4 | 0.136 |
+     | k300 | 0.606 | 0.132 | 23.1 | 496.2 | 0.114 |
+     | reflex | 0.533 | 0.180 | 69.3 | 671.5 | 0.130 |
+   - **Reading:** the tool trails its target and meets the plate still moving. The stiff contact
+     stops it in about one 1 ms step, an impact of roughly m·v/Δt, with an effective mass near
+     3.4 kg (217 N × 1 ms / 0.064 m/s). That is 10–34× the 20 N reflex threshold.
+   - **What this does and does not show:**
+     - the protocol's ramp produces an impact, not a quasi-static contact;
+     - it says nothing yet about the controller, the frames or the contact's static stiffness;
+     - the reflex case did end in the reflex, as declared, but by this impact, not by the
+       22.5 N static force it was meant to test.
