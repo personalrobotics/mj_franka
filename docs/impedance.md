@@ -127,6 +127,41 @@ the first run.
   +90° or −90°, and whether it is R or Rᵀ. This experiment cannot detect those errors. An angle
   that is not a multiple of 90° would.
 
+### Results (a726c90)
+
+**All checks pass** on macOS arm64 and on Linux x86-64 (siddh,
+`runs/20261210T170059Z-impedance-frame`). A repeat is byte-identical on each. On siddh, the
+one-axis experiment's report also stays byte-identical to main's after `run()` gained its case
+and gains arguments. Window: the hold's final 500 samples.
+
+| Case | Normal stiffness the controller uses | Deflection | Predicted F_z (K_n·Δ) | Measured F_z | Residual vs K_n·deflection | Measured stiffness F_z / deflection |
+|---|---|---|---|---|---|---|
+| c0 | 150 N/m | 19.99996 mm | 3 N | 2.999994 N | −2.2e-10 N | 150.0000 N/m |
+| c90 | 600 N/m | 19.99984 mm | 12 N | 11.99990 N | −6.0e-10 N | 600.0000 N/m |
+
+- **Ratios:** F(c90) / F(c0) = 3.99998, and the measured stiffnesses give 4.00000; predicted 4 in
+  both.
+- **Residual against commanded depth:** −6.0e-6 N in c0 and −9.6e-5 N in c90. In each case that
+  is the plate's penetration (4.0e-8 m and 1.6e-7 m) times K_n.
+- **Peak forces:** the first contact is 6.73 N in c0 and 6.88 N in c90. The peak over the run is
+  6.73 N in c0 and 12.0 N in c90. No reflex; peak reflex use 0.34 and 0.60.
+- **Frames:**
+  - lateral force 0;
+  - lateral pose error ≤ 9.3e-12 m, including along c90's soft axis (+x);
+  - orientation error ≤ 3.2e-11 rad;
+  - the wrench estimate equals the plate force within 5.3e-15 N.
+- **Negative control (neg90):** the controller ignored the rotation, so it ran c0's gains. Its
+  trajectory is c0's, bitwise. Scored against c90's 600 N/m, exactly the two declared comparisons
+  failed, and every other check passed:
+
+  ```text
+  FAIL controller neg90: F_z 2.99999 N, K_z (z - z_d) 12 N
+  FAIL contact neg90: F_z 2.99999 N vs K_z delta 12 N
+  ```
+
+  Measured over predicted is 0.25. The experiment therefore detects a compliance frame left
+  unrotated. It cannot detect the ±90° or R/Rᵀ confusions declared above.
+
 ## Protocol record
 Amendments are made before the cases they affect are run, and are recorded here with the evidence
 that prompted them. A failure under the current protocol is kept, not followed by another change.
