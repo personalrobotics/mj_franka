@@ -50,15 +50,10 @@ Each period, in order:
    The arm receives the clamped torque to rounding (10⁻⁹ N m, checked).
 4. **The reflex (model).** The Controller's collision reflex, unchanged: the external load
    (tau_ext, then the wrench estimate) against its thresholds, 20 N and 20 N m by default. A
-   reflex ends the control with status `reflex`.
-
-   **Known defect ([#42](https://github.com/personalrobotics/mj_franka/issues/42)): at an upper
-   joint limit, the reflex can trip falsely.** Joint-limit forces are meant to be left out of
-   tau_ext. At a lower limit they are; at an upper limit the reflex counts the limit's reaction
-   twice. A torque that presses a joint into its upper limit can therefore trip the reflex with
-   nothing touching the arm (−16.26 N m of limit reaction read as −32.4 N m). Until #42 is fixed,
-   a reflex near an upper joint limit is not evidence of contact; a planner that rejects
-   candidates on the reflex can reject one wrongly.
+   reflex ends the control with status `reflex`. tau_ext leaves out joint-limit forces, at both
+   limits: pressing a joint into a limit with nothing touching the arm does not trip it.
+   Before [#42](https://github.com/personalrobotics/mj_franka/issues/42) was fixed, an upper
+   limit's reaction was counted twice and could trip it falsely.
 5. **The next state.** MuJoCo's position and velocity stages run for the new state (`mj_step1`),
    so between periods `data` is current: kinematics, Jacobians and `qfrc_bias` describe the arm
    the next torque will act on.
@@ -110,11 +105,12 @@ Each period returns a row, and `run` returns the rows as arrays:
 - **libfranka's torque path, bitwise.** `tests/motion_libfranka` checks every published torque
   against libfranka 0.9.2's own `lowpassFilter` and `limitRate`, compiled from its release
   sources. It also checks every applied torque against the published one clamped to its limit,
-  within 10⁻⁹ N m. It runs five cases on the installed package in CI, on Linux and macOS:
+  within 10⁻⁹ N m. It runs six cases on the installed package in CI, on Linux and macOS:
   - filter on and off;
   - limiter on and off;
   - torque pulses beyond the rate limit and beyond the wrist joints' 12 N m;
-  - a joint pressed into its lower limit, beyond the servo's control range.
+  - a joint pressed into its lower limit and one into its upper limit, beyond the servo's control
+    range, with the reflex's tau_ext within 1e-9 N m and no reflex (#42).
 - **Against #29's reference.** [examples/impedance_press.py](../examples/impedance_press.py)
   writes libfranka's Cartesian impedance example against `TorqueControl`, as a user would.
   `tests/test_torque_step.py` runs it against #29's reference, which applied the same law through

@@ -5,7 +5,9 @@
 // previous targets. The caller owns the world and its clock; a tick advances the whole world.
 //
 // The arithmetic is mj_assembly's planner/arm.hpp at the pinned commit, operation for operation,
-// so that a tick is bitwise equal to the reference on a pinned build: keep it that way. It lives
+// so that a tick is bitwise equal to the reference on a pinned build: keep it that way. One
+// deliberate exception: external() leaves an upper joint limit's force out of tau_ext, where
+// arm.hpp doubles it (issue #42); every tick that loads no upper limit is unchanged. It lives
 // in src/controller.cpp, compiled without floating-point contraction or fast-math whatever the
 // including program's flags; only run()'s control flow is inline.
 #pragma once
@@ -168,7 +170,9 @@ class Controller {
 
   // The reflex's external load: tau_ext, MuJoCo's constraint force on the arm dofs without the
   // joint-limit rows (7), then libfranka's wrench estimate pinv(J^T) tau_ext at the reflex site
-  // (force, moment; world axes). Allocation-free; the arithmetic of arm.hpp's Scene::external.
+  // (force, moment; world axes). Allocation-free; the arithmetic of arm.hpp's Scene::external,
+  // except that a joint-limit row's force is removed through its Jacobian entry (+1 at a lower
+  // limit, -1 at an upper one; issue #42).
   void external(const mjData *d, std::array<double, 13> &out);
 
  private:

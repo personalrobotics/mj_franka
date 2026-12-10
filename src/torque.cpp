@@ -116,8 +116,11 @@ const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
     const double u = q[j] + (a + kv_[j] * dq[j]) / kp_[j];
     const double uc = std::min(std::max(u, ctrl_lo_[j]), ctrl_hi_[j]);
     d->ctrl[panda_.actuators[j]] = uc;
-    d->qfrc_applied[panda_.dadr[j]] =
-        uc == u ? 0.0 : a - (kp_[j] * uc - kp_[j] * q[j] - kv_[j] * dq[j]);
+    // With the target clipped, the servo's force is MuJoCo's at that target, itself clamped to
+    // the actuator's force range (a joint arriving at its limit fast can exceed it).
+    const double servo = std::min(std::max(kp_[j] * uc - kp_[j] * q[j] - kv_[j] * dq[j],
+                                           force_lo_[j]), force_hi_[j]);
+    d->qfrc_applied[panda_.dadr[j]] = uc == u ? 0.0 : a - servo;
   }
   mj_step2(m, d);
   const bool reflex = controller_.after_step2(d);

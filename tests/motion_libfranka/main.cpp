@@ -287,18 +287,21 @@ bool same_as_libfranka(const CartesianConfig &c, const CartesianPeriod &p,
 // The torque holds the home pose (PD on the servo's gains, plus Coriolis) with seeded pulses:
 // every 200 periods, 30 periods of up to 30 N m (joints 1-4) and 6 N m (5-7), steps far beyond
 // libfranka's torque rate limit; the saturating case adds 5-period pulses of 15 N m on joints
-// 5-7, beyond their 12 N m limit, unfiltered and unlimited; the last case starts joint 4 at
-// -3.0 rad and, instead of holding it, presses it into its lower limit (-3.0718) with a steady
-// -30 N m, which the servo's control range cannot carry there (the remainder goes into
-// qfrc_applied). A lower limit: the reflex counts an upper limit's force wrongly (issue #42).
-// The arm must receive the published torque clamped to its limits (actuator force plus
-// qfrc_applied; 1e-9 N m, model).
+// 5-7, beyond their 12 N m limit, unfiltered and unlimited. The last two cases press joint 4,
+// unheld, into a limit with a steady 30 N m: from -3.0 rad into its lower limit (-3.0718), and
+// from -0.15 rad into its upper limit (-0.0698). The servo's control range cannot carry that
+// torque there (the remainder goes into qfrc_applied); nothing touches the arm, so the reflex's
+// tau_ext, which leaves out joint-limit forces, must stay within 1e-9 N m on every joint, every
+// period, and the reflex must not trip (issue #42: an upper limit's force was counted twice).
+// The joint must reach its limit (within 1 mm rad) for at least 2000 periods. The arm must
+// receive the published torque clamped to its limits (actuator force plus qfrc_applied;
+// 1e-9 N m, model).
 
 struct TorqueCase {
   std::string name;
   TorqueConfig config;
   bool saturate = false;
-  bool at_limit = false;
+  int limit = 0;  // press joint 4 into its lower (-1) or upper (+1) limit
 };
 
 std::array<double, 7> pulse(std::mt19937_64 &rng, bool saturate) {
@@ -435,24 +438,28 @@ int main(int argc, char **argv) {
       {"torque (filter off)", TorqueConfig{true, 1000.0}},
       {"torque (filter on, limiter off)", TorqueConfig{false, 100.0}},
       {"torque saturating", TorqueConfig{false, 1000.0}, true},
-      {"torque into joint 4's lower limit", TorqueConfig{true, 100.0}, false, true}};
+      {"torque into joint 4's lower limit", TorqueConfig{true, 100.0}, false, -1},
+      {"torque into joint 4's upper limit", TorqueConfig{true, 100.0}, false, +1}};
   const std::array<double, 7> kp{600, 600, 600, 600, 250, 150, 50}, kd{50, 50, 50, 50, 30, 25, 15};
   for (const TorqueCase &c : tcases) {
     reset();
     std::array<double, 7> hold = q0;
-    if (c.at_limit) d->qpos[panda.qadr[3]] = hold[3] = -3.0;
+    const bool at_limit = c.limit != 0;
+    const double bound = c.limit < 0 ? panda.joint_lo[3] : panda.joint_hi[3];
+    if (at_limit) d->qpos[panda.qadr[3]] = hold[3] = c.limit < 0 ? -3.0 : -0.15;
+    int pressed = 0;
     TorqueControl control(panda, c.config);
     control.start(d);
     std::mt19937_64 rng(29);
     std::array<double, 7> push{}, tau_J_d{};
     for (int k = 0; k < 3000; ++k) {
-      const int every = c.saturate ? 100 : 200, width = c.at_limit ? every : c.saturate ? 5 : 30;
-      if (c.at_limit) push = {0, 0, 0, -30.0, 0, 0, 0};
+      const int every = c.saturate ? 100 : 200, width = at_limit ? every : c.saturate ? 5 : 30;
+      if (at_limit) push = {0, 0, 0, 30.0 * c.limit, 0, 0, 0};
       else if (k % every == 0) push = pulse(rng, c.saturate);
       const std::array<double, 7> cor = control.coriolis(d);
       std::array<double, 7> tau;
       for (int j = 0; j < 7; ++j)
-        tau[j] = (c.at_limit && j == 3 ? 0.0
+        tau[j] = (at_limit && j == 3 ? 0.0
                                        : kp[j] * (hold[j] - d->qpos[panda.qadr[j]]) -
                                              kd[j] * d->qvel[panda.dadr[j]]) +
                  cor[j] + (k % every < width ? push[j] : 0.0);
@@ -482,11 +489,24 @@ int main(int argc, char **argv) {
           return 1;
         }
       }
+      if (at_limit) {
+        for (int j = 0; j < 7; ++j)
+          if (!(std::abs(p.load[j]) <= 1e-9)) {
+            std::printf("FAIL %s: period %d tau_ext%d %.17g N m with nothing touching the arm\n",
+                        c.name.c_str(), k, j + 1, p.load[j]);
+            return 1;
+          }
+        pressed += std::abs(d->qpos[panda.qadr[3]] - bound) <= 1e-3;
+      }
       tau_J_d = p.published;
       tremainder += d->qfrc_applied[panda.dadr[3]] != 0.0;
       tlimited += (p.flags & kTorqueLimited) != 0;
       tsaturated += (p.flags & kTorqueSaturated) != 0;
       ++tperiods;
+    }
+    if (at_limit && pressed < 2000) {
+      std::printf("FAIL %s: joint 4 at its limit for only %d periods\n", c.name.c_str(), pressed);
+      return 1;
     }
     std::printf("%s: 3000 periods, running\n", c.name.c_str());
   }
