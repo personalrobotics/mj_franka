@@ -51,6 +51,7 @@ MJF_TESTS = "OFF"
 # not vendor a second copy.
 [tool.cibuildwheel]
 build = ["cp310-*", "cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+skip = ["*-musllinux_*"]  # mujoco publishes no musllinux wheels
 build-frontend = "build[uv]"
 test-sources = ["tests", "examples"]
 test-command = [
