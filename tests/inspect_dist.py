@@ -44,7 +44,8 @@ HOST_PATHS = ("/" + "Users/", "/" + "home/")  # split, so this file does not mat
 TEXT = {".py", ".md", ".txt", ".xml", ".toml", ".cmake", ".cpp", ".hpp", ".h", ".json", ""}
 SDIST_REQUIRED = ["LICENSE", "README.md", "pyproject.toml", "CMakeLists.txt", "PKG-INFO",
                   "cmake/mujoco.cmake", "python/CMakeLists.txt", "python/bindings.cpp",
-                  "examples/downstream/CMakeLists.txt", "examples/downstream/timed_targets.cpp"]
+                  "examples/downstream/CMakeLists.txt", "examples/downstream/timed_targets.cpp",
+                  "examples/downstream/joint_motion.cpp"]
 SDIST_FORBIDDEN = ("reference", "results", "bench", "tools", ".github", ".cache", "runs", "build")
 
 

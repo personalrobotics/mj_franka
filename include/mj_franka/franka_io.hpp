@@ -2,12 +2,20 @@
 // -DMJF_LIBFRANKA=ON, into the separate library mj_franka_hardware; the simulation library and
 // the Python wheel never need libfranka.
 //
-// It runs a session as libfranka's pure torque-control callback, with no motion generator:
+// A torque Session runs as libfranka's pure torque-control callback, with no motion generator:
 //   robot.control(callback, limit_rate = true, cutoff_frequency = franka::kMaxCutoffFrequency)
 // so libfranka's low-pass filter is skipped and its torque-rate limiter stays on as a guard.
 // After a start that is not refused, the robot's collision behavior is set to the session's reflex
 // thresholds (run_session, hardware.hpp). Coriolis comes from franka::Model; gravity is added by
 // the robot.
+//
+// A MotionSession (motion_session.hpp, issue #34) runs as libfranka's joint-position or
+// joint-velocity motion generator on the robot's internal joint impedance controller:
+//   robot.setJointImpedance(config.joint_impedance)
+//   robot.control(callback -> franka::JointPositions or franka::JointVelocities,
+//                 ControllerMode::kJointImpedance, config.motion.limit_rate,
+//                 config.motion.cutoff_frequency)
+// libfranka filters and rate-limits each command itself; the session only chooses it.
 //
 // Untested on a robot: the supported robot, firmware and libfranka pair is not yet identified.
 // It is written against libfranka 0.9.2's API and records the versions it actually runs with.
@@ -18,6 +26,7 @@
 #include <string>
 
 #include "mj_franka/hardware.hpp"
+#include "mj_franka/motion_session.hpp"
 
 namespace franka {
 class Robot;
@@ -48,6 +57,9 @@ class FrankaRobot {
   // the session with status reflex (the robot's joint or Cartesian reflex) or fault, its message
   // as the reason. Returns the final status.
   SessionStatus run(Session &session);
+  // Run the motion session to its end with run_motion_session (motion_session.hpp), blocking,
+  // with the same outcomes as run(Session&).
+  SessionStatus run(MotionSession &session);
 
  private:
   FrankaInfo info_;

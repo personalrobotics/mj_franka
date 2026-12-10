@@ -8,6 +8,14 @@
     out = hardware.run_recorded(session, observations)   # replay recorded robot observations
     trace = session.drain()          # one row per 1 ms control period
 
+Joint-position and joint-velocity motions (issue #34) have their own session:
+
+    config = hardware.MotionSessionConfig(mj_franka.MotionConfig(mj_franka.MotionType.JOINT_POSITION))
+    session = hardware.MotionSession(config)
+    session.submit(commands)         # n x 7, one per 1 ms control period
+    session.finish()
+    trace = hardware.run_simulated(session, mj_franka.Motion(panda, config.motion), data)
+
 Driving a robot needs the C++ library built with libfranka (MJF_LIBFRANKA=ON); this module is the
 same session without one.
 """
@@ -16,24 +24,38 @@ from ._core import hardware as _hw
 
 HOLD = _hw.HOLD
 LAST = _hw.LAST
+MOTION_LAST = _hw.MOTION_LAST
+MOTION_PERIOD_GAP = _hw.MOTION_PERIOD_GAP
+MOTION_REST = _hw.MOTION_REST
+MOTION_UNDERRUN = _hw.MOTION_UNDERRUN
 NEW_TICK = _hw.NEW_TICK
 PERIOD_GAP = _hw.PERIOD_GAP
 SATURATED = _hw.SATURATED
 UNDERRUN = _hw.UNDERRUN
 Config = _hw.Config
+MotionSession = _hw.MotionSession
+MotionSessionConfig = _hw.MotionSessionConfig
 Session = _hw.Session
 Status = _hw.Status
 run_recorded = _hw.run_recorded
+run_simulated = _hw.run_simulated
 
 __all__ = [
     "HOLD",
     "LAST",
+    "MOTION_LAST",
+    "MOTION_PERIOD_GAP",
+    "MOTION_REST",
+    "MOTION_UNDERRUN",
     "NEW_TICK",
     "PERIOD_GAP",
     "SATURATED",
     "UNDERRUN",
     "Config",
+    "MotionSession",
+    "MotionSessionConfig",
     "Session",
     "Status",
     "run_recorded",
+    "run_simulated",
 ]

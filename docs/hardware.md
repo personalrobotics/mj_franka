@@ -15,6 +15,7 @@ not yet identified. See [What has been checked](#what-has-been-checked).
 | `Session` ([hardware.hpp](../include/mj_franka/hardware.hpp)), `mj_franka.hardware` | always, and in the wheel | no | turns 10 ms targets into 1 ms torque commands; traces every period |
 | `FrankaRobot` ([franka_io.hpp](../include/mj_franka/franka_io.hpp)), library `mj_franka_hardware` | only with `-DMJF_LIBFRANKA=ON` | yes, 0.9 or later | runs a session as libfranka's torque callback |
 | `FrankyRun` ([franky_io.py](../python/mj_franka/franky_io.py)), `mj_franka.franky_io` | in the wheel | through franky, only when run | runs a session in franky's torque-motion callback ([below](#the-franky-frontend)) |
+| `MotionSession` ([motion_session.hpp](../include/mj_franka/motion_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms joint positions or velocities to libfranka's motion generators ([below](#joint-motion-generators-on-a-robot)) |
 
 ```sh
 cmake -S . -B build -DMJF_LIBFRANKA=ON -DFranka_DIR=<libfranka>/lib/cmake/Franka
@@ -271,6 +272,86 @@ recorded fields answer them: the session trace and `FrankyRun.cycles()`.
 7. **The end.** How long `TorqueStopMotion` takes to take over, and the arm's motion meanwhile.
    Also, how a real reflex and a real fault arrive (exception type, message, `last_motion_errors`).
 
+## Joint motion generators on a robot
+
+A `MotionSession` ([motion_session.hpp](../include/mj_franka/motion_session.hpp), #34) takes the
+1 ms joint-position or joint-velocity commands of [motion.md](motion.md) to a Panda through
+libfranka. On the robot, libfranka itself filters and rate-limits each command, and the robot's
+internal joint impedance controller tracks it. The session does no control arithmetic. It decides
+which command each period gets and when the motion ends, and it records what the robot reports.
+
+```cpp
+mj_franka::MotionSessionConfig config;               // motion.type, limit_rate, cutoff_frequency
+config.motion.type = mj_franka::MotionType::kJointVelocity;
+mj_franka::MotionSession session(config);
+session.submit(commands.data(), n);                  // n x 7, one per 1 ms period
+session.finish();                                    // after the queue, end at rest
+mj_franka::FrankaRobot robot(host);
+mj_franka::SessionStatus status = robot.run(session);
+```
+
+**The libfranka call.** `FrankaRobot::run(MotionSession&)` uses `run_motion_session`, in the same
+order as a torque session:
+1. it reads the joints and starts the session; a refused start changes nothing on the robot;
+2. it calls `setCollisionBehavior` with `joint_reflex_nm` and `cartesian_reflex`;
+3. it calls `setJointImpedance(joint_impedance)`. The default is the packaged servo's stiffness,
+   (600, 600, 600, 600, 250, 150, 50) N·m/rad, the K that `Motion` simulates;
+4. it runs `robot.control(callback, ControllerMode::kJointImpedance, limit_rate,
+   cutoff_frequency)`, and the callback returns `franka::JointPositions` or
+   `franka::JointVelocities`.
+
+A libfranka exception ends the session with `reflex` or `fault` and its message, as for a torque
+session. A session's own fault stands over a robot error that follows from it.
+
+**Starting.** A session refuses to start with no command queued, with a non-finite joint reading,
+or with a position motion whose first command is more than `alignment_tolerance` (0.01 rad) from
+the measured joints. A velocity motion needs no alignment.
+
+**How a motion session ends.** Each period sends the next queued command, until one of these:
+- **finish:** the queue runs out after `finish()`;
+- **stop:** `stop()` is called;
+- **underrun:** the queue runs out without `finish()`. These periods carry the `MOTION_UNDERRUN`
+  flag.
+
+From then on the session sends the rest command: the robot's desired position `q_d` (position
+motions) or zero (velocity motions). libfranka's filter and rate limiter bring the desired state
+to rest within its limits. The session returns `franka::MotionFinished` in the first period whose
+`|dq_d|` is at most `rest_velocity`. That makes the status `finished`, or `stopped` after a stop
+or an underrun. It ends with `fault` ("the arm did not reach rest") if rest takes more than
+`max_stop_periods`. `Motion.stop()` sends the same rest command, so a stop is the same
+computation in simulation and on the robot.
+
+**The trace.** Each period gives one row (`drain()`):
+- **sent:** `values` (the command), and `index`, the queued command, or -1 for the rest command;
+- **reported by the robot:** `q`, `dq`, `q_d`, `dq_d`, `ddq_d`, `tau_J`, `tau_ext`
+  (`tau_ext_hat_filtered`), `wrench_ext`, `robot_mode`, the collision flags, and
+  `success_rate`;
+- **flags:** `MOTION_REST`, `MOTION_UNDERRUN`, `MOTION_PERIOD_GAP`, `MOTION_LAST`.
+
+**Offline.** `hardware.run_simulated(session, motion, data)` (C++ `run_simulated`) stands in for
+libfranka and the robot. Each period it asks the session for a command, with the observation
+taken from `data` and the motion's desired state, and hands the command to `Motion.step`, which
+is libfranka's pipeline plus the simulated robot. `tests/test_motion_session.py` checks every
+case of [examples/joint_motion.py](../examples/joint_motion.py) this way. It runs natively and
+through a session from the same state, and the published command, `q_d`, `q` and `dq` must be
+equal bitwise in every native period. The session ends one period later than `Motion.run`,
+because it ends a motion in the first period that starts at rest. The test also checks underrun,
+a refused start, finishing while moving, the rest limit, robot errors and trace drops.
+[examples/downstream/joint_motion.cpp](../examples/downstream/joint_motion.cpp) checks the same
+agreement in C++. Built with `-DMJF_LIBFRANKA=ON` it is also `joint_motion_franka`, which runs
+`--hardware HOST --case position|velocity` on a robot.
+
+**franky: not supported.** franky 2.1.0+libfranka.0.9.2 has no per-period joint-position or
+joint-velocity path from Python. Its `BaseJointPositionMotion` and `BaseJointVelocityMotion`
+have no constructor and cannot be subclassed, and its joint motions plan their own trajectories
+(Ruckig waypoints). `FrankyRun` therefore runs only torque sessions.
+
+**What needs the robot (#7).** How closely the robot's desired state follows libfranka's
+published command (the `Motion` model differentiates or integrates it), how its joint impedance
+controller tracks it, how long a stop takes, and how errors arrive. The trace records
+`q_d`, `dq_d` and `ddq_d` as the robot reports them, against the command sent, for that
+comparison.
+
 ## What has been checked
 
 | Claim | Robot | Versions | Evidence |
@@ -282,6 +363,8 @@ recorded fields answer them: the session trace and `FrankyRun.cycles()`.
 | `mj_franka_hardware` builds and a program using `FrankaRobot` links and loads | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh runs `20261209T040017Z-libfranka`, `20261209T040116Z-libfranka-probe` |
 | The franky frontend issues the session path's commands bitwise, agrees with native MuJoCo before transport, and in closed loop equals a one-period-delay rollout bitwise; finish, stop, reflex, fault and refusal | offline stand-in for franky (`franky_offline`), recorded and simulated observations | MuJoCo 3.14.0, Python 3.12; macOS arm64 and Linux x86-64 | `tests/test_franky.py` ([above](#offline-qualification)); siddh run `20261210T011137Z-franky-frontend`; its reports are byte-identical to those of the earlier runs `20261210T010602Z` and `20261210T010906Z` |
 | The motions the franky frontend builds have its declared settings | none (no robot connected) | franky-control 2.1.0+libfranka.0.9.2, Linux x86-64 | `tests/test_franky.py`, `franky` section |
+| A `MotionSession` hands each command to libfranka unchanged, and run with `run_simulated` agrees bitwise with the native `Motion` on every case; underrun, refused start, finishing while moving, rest limit, robot errors and trace drops | simulated | MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/test_motion_session.py`; `examples/downstream/joint_motion.cpp` |
+| The motion session's libfranka backend (`FrankaRobot::run(MotionSession&)`) builds, and `joint_motion_franka` links, loads and runs its offline path | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh run `20261210T024832Z-motion-session` |
 | Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
 Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start

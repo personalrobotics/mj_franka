@@ -57,6 +57,7 @@ jobs:
           cmake --build "$RUNNER_TEMP/build-downstream" -j
           "$RUNNER_TEMP/build-downstream/press" > "$RUNNER_TEMP/press-cpp.txt"
           "$RUNNER_TEMP/build-downstream/timed_targets" > "$RUNNER_TEMP/timed-cpp.txt"
+          "$RUNNER_TEMP/build-downstream/joint_motion" > "$RUNNER_TEMP/joint-motion-cpp.txt"
 
       - name: Run the documented commands and programs
         run: |
@@ -65,6 +66,7 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/doc_check.py" "$GITHUB_WORKSPACE/README.md" \
             "$GITHUB_WORKSPACE/docs/guide.md" --output cpp-press="$RUNNER_TEMP/press-cpp.txt" \
             --output cpp-timed="$RUNNER_TEMP/timed-cpp.txt" \
+            --output cpp-joint-motion="$RUNNER_TEMP/joint-motion-cpp.txt" \
             | tee "$RUNNER_TEMP/doc_check.txt"
           python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
 
@@ -78,14 +80,17 @@ jobs:
             | tee "$RUNNER_TEMP/franky.txt"
           python -I "$GITHUB_WORKSPACE/examples/franky_panda.py" | tee -a "$RUNNER_TEMP/franky.txt"
 
-      - name: Check the joint motion generators (#27)
-        # docs/motion.md: the behavior and the pinned trace from the wheel, then every published
-        # command against libfranka 0.9.2's own rate limiter and filter, on the installed package.
+      - name: Check the joint motion generators (#27, #34)
+        # docs/motion.md: the behavior and the pinned trace from the wheel; the motion session
+        # against the native motion (docs/hardware.md); then every published command against
+        # libfranka 0.9.2's own rate limiter and filter, on the installed package.
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir -p "$RUNNER_TEMP/motion" && cd "$RUNNER_TEMP/motion"
           python -I "$GITHUB_WORKSPACE/tests/test_motion.py" "$RUNNER_TEMP/motion-report.json" \
             | tee "$RUNNER_TEMP/motion.txt"
+          python -I "$GITHUB_WORKSPACE/tests/test_motion_session.py" \
+            "$RUNNER_TEMP/motion-session-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
           cd "$GITHUB_WORKSPACE"
           cmake -S tests/motion_libfranka -B "$RUNNER_TEMP/build-motion" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
@@ -102,8 +107,10 @@ jobs:
             ${{ runner.temp }}/doc_check.txt
             ${{ runner.temp }}/quickstart.txt
             ${{ runner.temp }}/press-cpp.txt
+            ${{ runner.temp }}/joint-motion-cpp.txt
             ${{ runner.temp }}/franky-report.json
             ${{ runner.temp }}/franky.txt
             ${{ runner.temp }}/motion-report.json
+            ${{ runner.temp }}/motion-session-report.json
             ${{ runner.temp }}/motion.txt
           if-no-files-found: warn

@@ -20,3 +20,10 @@ add_executable(timed_targets timed_targets.cpp)
 target_link_libraries(timed_targets PRIVATE mj_franka::mj_franka)
 target_compile_definitions(timed_targets PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(timed_targets)
+
+# examples/joint_motion.py's position and velocity cases natively and through the MotionSession
+# (docs/guide.md); offline.
+add_executable(joint_motion joint_motion.cpp)
+target_link_libraries(joint_motion PRIVATE mj_franka::mj_franka)
+target_compile_definitions(joint_motion PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(joint_motion)

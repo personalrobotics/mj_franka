@@ -217,6 +217,22 @@ switch: 3 motions, 6500 periods, finished, finished, finished; max |q_d - q| 0.0
 joints. The stop ends when the desired state is at rest, while the arm is still catching up. No
 motion generator has run on a Panda (#7).
 
+On a robot, the same commands go to libfranka through a `MotionSession`
+([hardware.md](hardware.md#joint-motion-generators-on-a-robot)).
+[examples/downstream/joint_motion.cpp](../examples/downstream/joint_motion.cpp), built with the
+downstream project above, runs the position and velocity cases natively and through a session,
+with libfranka and the robot simulated by `run_simulated`. CI checks this on both runners:
+
+```sh
+./build-downstream/joint_motion
+```
+
+<!-- check: output cpp-joint-motion -->
+```text
+position: 2500 periods natively and through the motion session, published command, q_d, q and dq bitwise; the session finished one period later, at rest
+velocity: 2000 periods natively and through the motion session, published command, q_d, q and dq bitwise; the session finished one period later, at rest
+```
+
 ## One target sequence, three paths
 
 Everything above is simulation. On the real Panda, the same 10 ms joint targets reach the arm as

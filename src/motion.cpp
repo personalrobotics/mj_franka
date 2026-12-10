@@ -88,24 +88,20 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
   p_.flags = 0;
   p_.status = MotionStatus::kRunning;
 
-  // 1. The published command: libfranka's ControlLoop::convertMotion, or stop()'s deceleration.
+  // 1. The published command: libfranka's ControlLoop::convertMotion of the caller's command, or
+  // of stop()'s rest command (the desired position held, or zero velocity), which a
+  // MotionSession sends a robot in the same way.
   std::array<double, 7> &out = p_.published;
   if (stopping_) {
     p_.flags |= kMotionStopping;
     ++stop_periods_;
-    for (int j = 0; j < 7; ++j) {
-      p_.command[j] = position ? q_d_[j] : 0.0;  // hold where the desired state is, at rest
-      out[j] = position ? fr::limit_position(fr::kMaxJointVelocity[j],
-                                             fr::kMaxJointAcceleration[j], fr::kMaxJointJerk[j],
-                                             q_d_[j], q_d_[j], dq_d_[j], ddq_d_[j])
-                        : fr::limit_velocity(fr::kMaxJointVelocity[j],
-                                             fr::kMaxJointAcceleration[j], fr::kMaxJointJerk[j],
-                                             0.0, dq_d_[j], ddq_d_[j]);
-    }
+    for (int j = 0; j < 7; ++j) p_.command[j] = position ? q_d_[j] : 0.0;
   } else {
     for (int j = 0; j < 7; ++j) p_.command[j] = command[j];
+  }
+  {
     for (int j = 0; j < 7; ++j) {
-      if (!std::isfinite(command[j])) {
+      if (!std::isfinite(p_.command[j])) {
         end(MotionStatus::kFault, "the command is infinite or NaN");
         return p_;
       }

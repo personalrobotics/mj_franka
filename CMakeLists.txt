@@ -15,7 +15,7 @@ include(cmake/mujoco.cmake)  # mujoco::mujoco
 include(cmake/eigen.cmake)   # Eigen3::Eigen (build only)
 
 add_library(mj_franka src/model.cpp src/controller.cpp src/pool.cpp src/checkpoint.cpp
-  src/hardware.cpp src/motion.cpp)
+  src/hardware.cpp src/motion.cpp src/motion_session.cpp)
 add_library(mj_franka::mj_franka ALIAS mj_franka)
 target_include_directories(mj_franka PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -65,6 +65,12 @@ if(MJF_LIBFRANKA)
   target_compile_definitions(timed_targets_franka PRIVATE MJF_WITH_FRANKA
     MJF_PANDA_XML="${CMAKE_CURRENT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
   mjf_link_mujoco(timed_targets_franka)
+  # The guide's joint motion example with --hardware (docs/guide.md); never run by the build.
+  add_executable(joint_motion_franka examples/downstream/joint_motion.cpp)
+  target_link_libraries(joint_motion_franka PRIVATE mj_franka_hardware)
+  target_compile_definitions(joint_motion_franka PRIVATE MJF_WITH_FRANKA
+    MJF_PANDA_XML="${CMAKE_CURRENT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+  mjf_link_mujoco(joint_motion_franka)
 endif()
 
 if(MJF_TESTS)
