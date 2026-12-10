@@ -1,5 +1,6 @@
-// Every command a Motion publishes equals what libfranka 0.9.2 makes of the same command in the
-// same robot state, bitwise (docs/motion.md, issue #27). libfranka's ControlLoop::convertMotion,
+// Every command a Motion or a CartesianMotion publishes equals what libfranka 0.9.2 makes of the
+// same command in the same robot state, bitwise (docs/motion.md, issue #27; docs/cartesian.md,
+// issue #28). libfranka's ControlLoop::convertMotion,
 // for JointPositions and JointVelocities: franka::lowpassFilter against the desired state (when
 // the cutoff is below franka::kMaxCutoffFrequency), then franka::limitRate with kMaxJoint*
 // against q_d, dq_d, ddq_d. A stop()'s periods are the same, for its rest command (the desired
@@ -14,6 +15,7 @@
 #include <franka/lowpass_filter.h>
 #include <franka/rate_limiting.h>
 
+#include <mj_franka/cartesian_motion.hpp>
 #include <mj_franka/motion.hpp>
 
 #include <array>
@@ -107,6 +109,176 @@ std::array<double, 7> libfranka(const MotionConfig &c, const MotionPeriod &p,
   return cmd;
 }
 
+// ---- Cartesian (#28): libfranka's ControlLoop::convertMotion for CartesianPose and
+// CartesianVelocities, with the elbow: cartesianLowpassFilter or a per-component lowpassFilter
+// against the robot's desired Cartesian state, then its Cartesian limitRate; the elbow's
+// lowpassFilter and limitRate against the desired elbow. The examples/cartesian_motion.py
+// sequences (pose, velocity, elbow; stops) with the filter on and off, and a spin about the
+// flange axis that holds libfranka's rotational rate limiter at its cap (the one saturating
+// motion the Panda's joint limits allow: joint 7 alone turns), with jerk-limited steps.
+
+using Pose = std::array<double, 16>;
+
+Pose rotate(const double *axis, double angle, const Pose &t) {  // R(axis, angle) * t's rotation
+  const double n = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+  const double a[3] = {axis[0] / n, axis[1] / n, axis[2] / n};
+  const double c = std::cos(angle), s = std::sin(angle), v = 1 - c;
+  const double r[3][3] = {
+      {c + a[0] * a[0] * v, a[0] * a[1] * v - a[2] * s, a[0] * a[2] * v + a[1] * s},
+      {a[1] * a[0] * v + a[2] * s, c + a[1] * a[1] * v, a[1] * a[2] * v - a[0] * s},
+      {a[2] * a[0] * v - a[1] * s, a[2] * a[1] * v + a[0] * s, c + a[2] * a[2] * v}};
+  Pose out = t;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      double x = 0;
+      for (int k = 0; k < 3; ++k) x += r[i][k] * t[4 * j + k];
+      out[4 * j + i] = x;
+    }
+  return out;
+}
+
+struct CartesianCase {
+  std::string name;
+  CartesianConfig config;
+  std::vector<double> commands;  // n x 16 or n x 6
+  std::vector<double> elbows;    // n x 2, or empty
+  int stop_at = -1;
+  bool finish = true;
+};
+
+double profile(int k, int move) {
+  const double s = std::sin(std::numbers::pi / 2 * std::min(k, move) / move);
+  return s * s;
+}
+
+std::vector<CartesianCase> cartesian_cases(const PandaModel &panda,
+                                           const std::array<double, 7> &q0) {
+  CartesianConfig pose, vel;
+  vel.type = CartesianType::kVelocity;
+  {  // the example's tool: 30 degrees about (1, 1, 1), then (2, -3, 5) cm
+    const double axis[3] = {1, 1, 1};
+    Pose tool = rotate(axis, std::numbers::pi / 6, kIdentityTransform);
+    tool[12] = 0.02, tool[13] = -0.03, tool[14] = 0.05;
+    pose.NE_T_EE = vel.NE_T_EE = tool;
+  }
+  const Pose t0 = CartesianMotion(panda, pose).forward(q0);
+  std::vector<double> pc, vc, held, el;
+  const double axis[3] = {0.3, -1.0, 0.5}, shift[3] = {0.10, -0.08, -0.12};
+  for (int k = 1; k <= kMove + kHold; ++k) {
+    const double s = profile(k, kMove);
+    Pose t = rotate(axis, 0.5 * s, t0);
+    for (int i = 0; i < 3; ++i) t[12 + i] += s * shift[i];
+    pc.insert(pc.end(), t.begin(), t.end());
+  }
+  const double twist[6] = {0.15, -0.10, 0.10, 0.30, -0.40, 0.50};
+  for (int k = 1; k <= 1000 + kHold; ++k) {
+    const double s = k <= 1000 ? std::sin(std::numbers::pi * k / 1000) : 0.0;
+    for (double v : twist) vc.push_back(s * s * v);
+  }
+  for (int k = 1; k <= 2500; ++k) {
+    held.insert(held.end(), t0.begin(), t0.end());
+    double e = q0[2];
+    if (k <= 2000) {
+      const double s = std::sin(std::numbers::pi * ((k - 1) % 1000 + 1) / 1000);
+      e += (k <= 1000 ? 0.3 : -0.3) * s * s;
+    }
+    el.push_back(e), el.push_back(-1.0);
+  }
+  // The spin: the EE on the flange axis (no tool), turning about that axis at up to 3 rad/s
+  // commanded (libfranka caps it at 2.42 rad/s, 2.40 for a pose), with 0.013 rad/s steps every
+  // 5 periods from period 300: more jerk than libfranka allows (13000 rad/s^3 asked in one
+  // period), less acceleration than joint 7's limit. Unfinished, joint 7 in range.
+  CartesianConfig spin_pose, spin_vel = vel;
+  spin_vel.NE_T_EE = kIdentityTransform;
+  const Pose s0 = CartesianMotion(panda, spin_pose).forward(q0);
+  const double z[3] = {s0[8], s0[9], s0[10]};
+  std::vector<double> sp, sv;
+  double theta = 0.0, jitter = 0.0;
+  for (int k = 1; k <= 1100; ++k) {
+    if (k >= 300 && k % 5 == 0) jitter = (k / 5) % 2 ? 0.0065 : -0.0065;
+    const double w = 3.0 * profile(k, 800) + jitter;
+    for (int i = 0; i < 3; ++i) sv.push_back(0.0);
+    for (int i = 0; i < 3; ++i) sv.push_back(w * z[i]);
+    theta += w * 1e-3;
+    const Pose t = rotate(z, theta, s0);
+    sp.insert(sp.end(), t.begin(), t.end());
+  }
+  std::vector<CartesianCase> out{{"cartesian stop_pose", pose, pc, {}, 700},
+                                 {"cartesian stop_velocity", vel, vc, {}, 500}};
+  for (double cutoff : {100.0, 1000.0}) {
+    const std::string tag = cutoff < 1000 ? " (filter on)" : " (filter off)";
+    CartesianConfig p = pose, v = vel, p_spin = spin_pose, v_spin = spin_vel;
+    p.cutoff_frequency = v.cutoff_frequency = cutoff;
+    p_spin.cutoff_frequency = v_spin.cutoff_frequency = cutoff;
+    out.push_back({"cartesian pose" + tag, p, pc});
+    out.push_back({"cartesian velocity" + tag, v, vc});
+    out.push_back({"cartesian elbow" + tag, p, held, el});
+    out.push_back({"cartesian spin pose" + tag, p_spin, sp, {}, -1, false});
+    out.push_back({"cartesian spin velocity" + tag, v_spin, sv, {}, -1, false});
+  }
+  return out;
+}
+
+// libfranka's published command and elbow for one period, from the robot's desired state before
+// it (the previous period's, or the start's).
+struct CartesianState {
+  Pose T;
+  std::array<double, 6> dP{}, ddP{};
+  std::array<double, 2> elbow{};
+  double delbow = 0, ddelbow = 0;
+};
+
+bool same_as_libfranka(const CartesianConfig &c, const CartesianPeriod &p,
+                       const CartesianState &s, std::string &what) {
+  char buf[200];
+  if (c.type == CartesianType::kPose) {
+    Pose y = p.command;
+    if (c.cutoff_frequency < franka::kMaxCutoffFrequency)
+      y = franka::cartesianLowpassFilter(franka::kDeltaT, y, s.T, c.cutoff_frequency);
+    if (c.limit_rate)
+      y = franka::limitRate(franka::kMaxTranslationalVelocity,
+                            franka::kMaxTranslationalAcceleration, franka::kMaxTranslationalJerk,
+                            franka::kMaxRotationalVelocity, franka::kMaxRotationalAcceleration,
+                            franka::kMaxRotationalJerk, y, s.T, s.dP, s.ddP);
+    for (int i = 0; i < 16; ++i)
+      if (p.published[i] != y[i]) {
+        std::snprintf(buf, sizeof buf, "O_T_EE_c[%d] %.17g, libfranka %.17g", i, p.published[i],
+                      y[i]);
+        return what = buf, false;
+      }
+  } else {
+    std::array<double, 6> v;
+    std::copy(p.command.begin(), p.command.begin() + 6, v.begin());
+    if (c.cutoff_frequency < franka::kMaxCutoffFrequency)
+      for (size_t i = 0; i < 6; i++)
+        v[i] = franka::lowpassFilter(franka::kDeltaT, v[i], s.dP[i], c.cutoff_frequency);
+    if (c.limit_rate)
+      v = franka::limitRate(franka::kMaxTranslationalVelocity,
+                            franka::kMaxTranslationalAcceleration, franka::kMaxTranslationalJerk,
+                            franka::kMaxRotationalVelocity, franka::kMaxRotationalAcceleration,
+                            franka::kMaxRotationalJerk, v, s.dP, s.ddP);
+    for (int i = 0; i < 6; ++i)
+      if (p.published[i] != v[i]) {
+        std::snprintf(buf, sizeof buf, "O_dP_EE_c[%d] %.17g, libfranka %.17g", i, p.published[i],
+                      v[i]);
+        return what = buf, false;
+      }
+  }
+  if (p.elbow) {
+    double e = p.elbow_command[0];
+    if (c.cutoff_frequency < franka::kMaxCutoffFrequency)
+      e = franka::lowpassFilter(franka::kDeltaT, e, s.elbow[0], c.cutoff_frequency);
+    if (c.limit_rate)
+      e = franka::limitRate(franka::kMaxElbowVelocity, franka::kMaxElbowAcceleration,
+                            franka::kMaxElbowJerk, e, s.elbow[0], s.delbow, s.ddelbow);
+    if (p.elbow_published[0] != e) {
+      std::snprintf(buf, sizeof buf, "elbow %.17g, libfranka %.17g", p.elbow_published[0], e);
+      return what = buf, false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -183,9 +355,55 @@ int main(int argc, char **argv) {
     std::printf("%s: %zu periods, %s\n", c.name.c_str(), trace.size(),
                 to_string(motion.status()));
   }
+  long long cperiods = 0, climited = 0;
+  const std::vector<CartesianCase> ccases = cartesian_cases(panda, q0);
+  for (const CartesianCase &c : ccases) {
+    reset();
+    CartesianMotion motion(panda, c.config);
+    motion.start(d);
+    const int width = c.config.type == CartesianType::kPose ? 16 : 6;
+    const int n = static_cast<int>(c.commands.size()) / width;
+    const int first = c.stop_at >= 0 ? c.stop_at : n;
+    std::vector<CartesianPeriod> trace;
+    motion.run(d, c.commands.data(), first, c.elbows.empty() ? nullptr : c.elbows.data(),
+               c.stop_at < 0 && c.finish, &trace);
+    if (c.stop_at >= 0) {
+      motion.stop();
+      while (motion.status() == MotionStatus::kRunning) {
+        motion.step(d, c.commands.data());
+        trace.push_back(motion.last());
+      }
+    }
+    const bool ended_ok = c.stop_at >= 0 ? motion.status() == MotionStatus::kStopped
+                          : c.finish     ? motion.status() == MotionStatus::kFinished
+                                         : motion.status() == MotionStatus::kRunning;
+    if (!ended_ok || static_cast<int>(trace.size()) < first) {
+      std::printf("FAIL %s: %s (%s) after %zu periods\n", c.name.c_str(),
+                  to_string(motion.status()), motion.reason().c_str(), trace.size());
+      return 1;
+    }
+    CartesianState s;
+    s.T = motion.forward(q0);
+    s.elbow = {q0[2], q0[3] > -0.467002423653011 ? 1.0 : -1.0};
+    for (const CartesianPeriod &p : trace) {
+      std::string what;
+      if (!same_as_libfranka(c.config, p, s, what)) {
+        std::printf("FAIL %s: period %lld: %s\n", c.name.c_str(),
+                    static_cast<long long>(p.period), what.c_str());
+        return 1;
+      }
+      s.T = p.O_T_EE_c, s.dP = p.O_dP_EE_c, s.ddP = p.O_ddP_EE_c;
+      s.elbow = p.elbow_c, s.delbow = p.delbow_c, s.ddelbow = p.ddelbow_c;
+      climited += (p.flags & kMotionLimited) != 0;
+    }
+    cperiods += static_cast<long long>(trace.size());
+    std::printf("%s: %zu periods, %s\n", c.name.c_str(), trace.size(),
+                to_string(motion.status()));
+  }
   std::printf("PASS: every published command equals libfranka 0.9.2's, bitwise: %lld periods in "
-              "%zu motions, %lld of them rate-limited\n",
-              periods, cases.size(), limited);
+              "%zu joint motions, %lld of them rate-limited; %lld periods in %zu Cartesian "
+              "motions, %lld of them rate-limited\n",
+              periods, cases.size(), limited, cperiods, ccases.size(), climited);
   mj_deleteData(d);
   mj_deleteModel(m);
   return 0;
