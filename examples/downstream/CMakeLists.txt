@@ -14,3 +14,9 @@ add_executable(press press.cpp)
 target_link_libraries(press PRIVATE mj_franka::mj_franka)
 target_compile_definitions(press PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(press)
+
+# One timed target sequence natively and through the hardware Session (docs/guide.md); offline.
+add_executable(timed_targets timed_targets.cpp)
+target_link_libraries(timed_targets PRIVATE mj_franka::mj_franka)
+target_compile_definitions(timed_targets PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(timed_targets)

@@ -161,10 +161,9 @@ def main():
     if diff:
         sys.exit(f"FAIL: the franky frontend's {diff[0]} differs from native MuJoCo's at period "
                  f"{diff[1]} by {diff[2]:.3e}")
-    tau_err = np.abs(got["tau"][:-1] - rec["tau"][:periods - 1]).max()
     print(f"native MuJoCo and the franky frontend (offline): {periods - 1} periods, reference "
-          f"bitwise, torque within {tau_err:.1e} N*m; the session finished after its "
-          f"{HOLD}-tick hold")
+          f"bitwise, torque within the {TOLERANCE:.0e} N*m tolerance; the session finished after "
+          f"its {HOLD}-tick hold")
 
 
 if __name__ == "__main__":

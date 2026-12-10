@@ -51,6 +51,7 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
           cmake --build "$RUNNER_TEMP/build-downstream" -j
           "$RUNNER_TEMP/build-downstream/press" > "$RUNNER_TEMP/press-cpp.txt"
+          "$RUNNER_TEMP/build-downstream/timed_targets" > "$RUNNER_TEMP/timed-cpp.txt"
 
       - name: Run the documented commands and programs
         run: |
@@ -58,6 +59,7 @@ jobs:
           mkdir "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
           python -I "$GITHUB_WORKSPACE/tests/doc_check.py" "$GITHUB_WORKSPACE/README.md" \
             "$GITHUB_WORKSPACE/docs/guide.md" --output cpp-press="$RUNNER_TEMP/press-cpp.txt" \
+            --output cpp-timed="$RUNNER_TEMP/timed-cpp.txt" \
             | tee "$RUNNER_TEMP/doc_check.txt"
           python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
 
