@@ -9,14 +9,62 @@ description = "Franka Panda joint-target control and batched rollouts in MuJoCo"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Siddhartha Srinivasa" }]
+license = "MIT AND Apache-2.0"  # the code; the packaged Panda model (models/panda/LICENSE, NOTICE)
+license-files = ["LICENSE", "python/mj_franka/models/panda/LICENSE", "python/mj_franka/models/panda/NOTICE"]
+keywords = ["mujoco", "franka", "panda", "robotics", "simulation", "control"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: C++",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering",
+]
 # Exact pin: the extension links this wheel's libmujoco, and bitwise results depend on its build.
 dependencies = ["mujoco==3.14.0", "numpy>=1.24"]
+
+[project.urls]
+Homepage = "https://github.com/personalrobotics/mj_franka"
+Documentation = "https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md"
+Issues = "https://github.com/personalrobotics/mj_franka/issues"
 
 [tool.scikit-build]
 wheel.packages = ["python/mj_franka"]
 cmake.build-type = "Release"
 build-dir = "build/{wheel_tag}"
+# The sdist builds the C++ library and the extension. The frozen research reference, recorded
+# results, benchmarks, maintenance tools and CI are the repository's, not the package's.
+sdist.exclude = ["reference/", "results/", "bench/", "tools/", ".github/", ".cache/", "runs/", "build/"]
 
 [tool.scikit-build.cmake.define]
 MJF_PYTHON = "ON"
 MJF_TESTS = "OFF"
+
+# Release wheels (docs/releasing.md): CPython 3.10-3.14, manylinux_2_28 x86-64 and macOS 11+ arm64.
+# The extension loads the mujoco wheel's own libmujoco by a relative runtime path, so repair must
+# not vendor a second copy.
+[tool.cibuildwheel]
+build = ["cp310-*", "cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+skip = ["*-musllinux_*"]  # mujoco publishes no musllinux wheels
+build-frontend = "build[uv]"
+test-sources = ["tests", "examples"]
+test-command = [
+  "python -I -m mj_franka.quickstart",
+  "python -I tests/test_franky.py franky-report.json",
+]
+
+[tool.cibuildwheel.linux]
+archs = ["x86_64"]
+manylinux-x86_64-image = "manylinux_2_28"
+repair-wheel-command = "auditwheel repair --exclude 'libmujoco.so.*' -w {dest_dir} {wheel}"
+
+[tool.cibuildwheel.macos]
+archs = ["arm64"]
+environment = { MACOSX_DEPLOYMENT_TARGET = "11.0" }
+repair-wheel-command = "delocate-wheel --require-archs {delocate_archs} --exclude libmujoco --ignore-missing-dependencies -w {dest_dir} -v {wheel}"

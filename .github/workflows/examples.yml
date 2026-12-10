@@ -13,6 +13,11 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    # bash -eo pipefail: a failing command piped into tee fails the step.
+    shell: bash
+
 jobs:
   examples:
     strategy:

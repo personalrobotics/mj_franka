@@ -10,7 +10,7 @@ After installation, run `python -m mj_franka.quickstart` to move a joint and com
 commanded and measured positions. In your own MuJoCo scene, pass seven joint angles to
 `controller.tick(data, target)`. The controller interpolates the target, computes the arm
 torques, and advances the scene. A planner can use that same controller to
-[try several motions from one contact state](docs/guide.md) in a single native call and
+[try several motions from one contact state](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md) in a single native call and
 replay the motion it selects.
 
 ## Install
@@ -66,7 +66,7 @@ torque-rate limits. The last line shows the same move sent as a single step, whi
 
 ## The same in your own program
 
-The command above is [python/mj_franka/quickstart.py](python/mj_franka/quickstart.py). Its core
+The command above is [python/mj_franka/quickstart.py](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/quickstart.py). Its core
 is the program below. Change `JOINT` or `DELTA` and run it again:
 
 <!-- check: python first-motion -->
@@ -114,12 +114,12 @@ joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
 - **Who advances physics.** You own the `MjData`. `controller.tick(data, q)` steps it
   (`mj_step1`, the control law, `mj_step2`, ten times, then `mj_forward`) and returns. Nothing
   runs in the background. To step physics yourself instead, see the embedding path in
-  [docs/api.md](docs/api.md).
+  [docs/api.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md).
 - **The robot.** `ROBOT` selects a profile in `mj_franka.models.ROBOTS`. Today that is only the
   Panda (Franka Emika Panda, with its hand); the FR3 is #17. The packaged model is MuJoCo
   Menagerie's Panda with collision geometry only. Its
-  [NOTICE](python/mj_franka/models/panda/NOTICE) and
-  [LICENSE](python/mj_franka/models/panda/LICENSE) say what was changed and how it is licensed.
+  [NOTICE](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/panda/NOTICE) and
+  [LICENSE](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/panda/LICENSE) say what was changed and how it is licensed.
 
 ## What is supported
 
@@ -128,30 +128,37 @@ not been tested.
 
 | Robot | Simulation tested | Hardware adapter build-tested | Physically validated |
 |---|---|---|---|
-| Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](docs/hardware.md#what-has-been-checked), #19). The direct franky frontend is verified against recorded observations and native simulation; physical Panda validation pending. Its settings were checked against franky-control 2.1.0+libfranka.0.9.2 ([hardware.md](docs/hardware.md#the-franky-frontend), #26). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
+| Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#what-has-been-checked), #19). The direct franky frontend is verified against recorded observations and native simulation; physical Panda validation pending. Its settings were checked against franky-control 2.1.0+libfranka.0.9.2 ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#the-franky-frontend), #26). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
 | FR3 | **No:** not modeled (#17). | **No** (#18). | **No** (#18). |
 
 | Capability | How to get it | Status |
 |---|---|---|
 | Python package (`mj_franka`, `mj_franka.models`, `mj_franka.hardware`) | `pip install`, above | Linux x86-64 and macOS arm64, checked in CI |
-| C++ package (headers, library, CMake config, Panda model) | `cmake --install` ([guide](docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI |
-| libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](docs/hardware.md)) | Build-tested only; never run on a robot |
-| franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](docs/hardware.md#the-franky-frontend)) | Verified against recorded observations and native simulation (CI, `tests/test_franky.py`); physical Panda validation pending (#7) |
+| C++ package (headers, library, CMake config, Panda model) | `cmake --install` ([guide](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI |
+| libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)) | Build-tested only; never run on a robot |
+| franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#the-franky-frontend)) | Verified against recorded observations and native simulation (CI, `tests/test_franky.py`); physical Panda validation pending (#7) |
 | Simulator server for franky clients (franky-sim) | none | Deferred prototype work (#24–25); not part of this release |
 | Viewer | None: mj_franka is headless | Use MuJoCo's own viewer on your `MjData` |
 
 ## Next
 
-- [docs/guide.md](docs/guide.md): stepping physics yourself, a contact checkpoint with sibling
+- [docs/guide.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md): stepping physics yourself, a contact checkpoint with sibling
   actions in one batch call, replaying the selected one, and reading a rollout the reflex stopped.
-- [docs/api.md](docs/api.md): attaching the controller to your own scene, batches of rollouts
+- [docs/api.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md): attaching the controller to your own scene, batches of rollouts
   on a worker pool, checkpoints, threading, and C++ use.
-- [docs/contract.md](docs/contract.md): what a tick does, exactly. This covers units, timing, the
+- [docs/contract.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/contract.md): what a tick does, exactly. This covers units, timing, the
   control law, and what is enforced and what is monitored.
-- [docs/hardware.md](docs/hardware.md): the real robot's side. It covers the torque session, its
+- [docs/hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md): the real robot's side. It covers the torque session, its
   libfranka and franky frontends, and what has been checked on hardware, which is no physical
   trials yet. Hardware
   commands are separate from everything above.
-- [docs/benchmark.md](docs/benchmark.md): speed, and the regression gate.
-- [docs/reproducing.md](docs/reproducing.md): for contributors, how to rebuild the frozen research
+- [docs/benchmark.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/benchmark.md): speed, and the regression gate.
+- [docs/reproducing.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/reproducing.md): for contributors, how to rebuild the frozen research
   reference that the library is checked against.
+- [docs/releasing.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/releasing.md): for maintainers, the supported
+  platforms, the compatibility policy and the release procedure.
+
+## License
+
+mj_franka is MIT-licensed ([LICENSE](https://github.com/personalrobotics/mj_franka/blob/main/LICENSE)). The packaged Panda model
+keeps its Apache-2.0 license, as above.
