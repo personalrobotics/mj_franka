@@ -8,19 +8,21 @@ can be compared row by row.
 **Status.** No robot has run any of this yet. The supported robot, firmware and libfranka pair is
 not yet identified. See [What has been checked](#what-has-been-checked).
 
-## Two pieces
+## Three pieces
 
 | Piece | Built | Needs libfranka | What it is |
 |---|---|---|---|
 | `Session` ([hardware.hpp](../include/mj_franka/hardware.hpp)), `mj_franka.hardware` | always, and in the wheel | no | turns 10 ms targets into 1 ms torque commands; traces every period |
 | `FrankaRobot` ([franka_io.hpp](../include/mj_franka/franka_io.hpp)), library `mj_franka_hardware` | only with `-DMJF_LIBFRANKA=ON` | yes, 0.9 or later | runs a session as libfranka's torque callback |
+| `FrankyRun` ([franky_io.py](../python/mj_franka/franky_io.py)), `mj_franka.franky_io` | in the wheel | through franky, only when run | runs a session in franky's torque-motion callback ([below](#the-franky-frontend)) |
 
 ```sh
 cmake -S . -B build -DMJF_LIBFRANKA=ON -DFranka_DIR=<libfranka>/lib/cmake/Franka
 ```
 
 The Python wheel never builds `FrankaRobot`. In Python, `mj_franka.hardware` replays recorded
-observations through a session (`run_recorded`). Driving a robot is C++ only for now.
+observations through a session (`run_recorded`), and `mj_franka.franky_io` drives a robot through
+franky. Neither needs libfranka or franky to import.
 
 These hardware commands are deliberately not part of the simulation quickstart. Nothing in
 `Controller`, `Pool` or `Checkpoint` talks to a robot.
@@ -145,15 +147,140 @@ was measured (`q`, `tau_J`, the collision flags). In simulation, the same quanti
 `ctrl`, the actuator force plus feedforward, and `qpos`. `tests/test_python.py` builds such a
 simulated recording.
 
+## The franky frontend
+
+`mj_franka.franky_io.FrankyRun` runs the same `Session` on a Panda through
+[franky](https://github.com/TimSchneider42/franky) (#26). It is optional: the wheel never needs
+franky, and the libfranka backend above is unchanged. Both frontends call the same
+`Session::step` (in Python, `Session.step`), so the reference ramp, the history between periods,
+the torque law, the servo limits and the Coriolis term are the shipped C++ code in both.
+[examples/franky_panda.py](../examples/franky_panda.py) runs one target sequence and one
+configuration natively and through this frontend.
+
+```sh
+python examples/franky_panda.py                   # offline: native MuJoCo vs the frontend, no franky
+python examples/franky_panda.py --hardware HOST   # the Panda at HOST: moves the arm
+python tests/test_franky.py report.json           # the offline qualification below
+```
+
+**Installing franky for a Panda.** The default `pip install franky-control` wheel bundles
+libfranka 0.21.3, which serves robot server version 10 (FR3 only). A Panda on system version
+4.2.1 or later runs server version 5, which needs franky built against libfranka 0.9.2, the
+version the C++ backend targets:
+
+```sh
+pip install "franky-control==2.1.0+libfranka.0.9.2" \
+  --extra-index-url https://timschneider42.github.io/franky/whl/by-robot-server-version/5/
+```
+
+### What each frontend does per 1 ms period
+
+| | `FrankaRobot` (libfranka, C++) | `FrankyRun` (franky, Python) |
+|---|---|---|
+| Observation | `franka::RobotState`: `q`, `dq` (rad, rad/s), `tau_J`, `tau_J_d`, `tau_ext_hat_filtered`, `O_F_ext_hat_K`, mode, collision flags, success rate | the same fields of franky's `RobotState` |
+| Coriolis | `franka::Model::coriolis(state)` | franky's `Model.coriolis(state)`, the same `franka::Model` |
+| Target and control periods | 10 ms targets, 10 periods of 1 ms each; the step clock follows libfranka's reported period | the same; the period franky reports to its callback |
+| Gravity | added by the robot; not in `tau` | the same |
+| When `tau` applies | the period whose state it was computed from | **one period later**: franky applies a torque published with `set_torque` from the next period (`SimpleTorqueMotion`) |
+| Low-pass filter | off: `cutoff_frequency = kMaxCutoffFrequency` | off: `cutoff_frequency = 1000` (`kMaxCutoffFrequency`) |
+| Torque-rate limit | libfranka's (`limit_rate = true`) | libfranka's (`limit_rate = True`), plus franky's own, set to 1e6 N·m per period so that it never binds |
+| Other franky terms | none | Coriolis compensation, friction compensation and joint-limit repulsion are all off |
+| Collision behavior | `setCollisionBehavior`, lower = upper = the session's thresholds, after a start that is not refused | `set_collision_behavior` with the same four arguments, at the same point (`franky.Robot` first sets its own defaults, 20 N·m and 30 N, when it connects) |
+| End of a session | the last command returns `MotionFinished` | the session's last command is published; from then on the callback publishes the session's post-end command (no stiffness: `−D dq + coriolis`) until franky's `TorqueStopMotion` with the session's damping takes over, then finishes once the arm is at rest |
+| Robot errors | `reflex` or `fault` by `last_motion_errors` | the same, from franky's exception and `robot.state.last_motion_errors` |
+
+**Differences from the libfranka backend that a trace can show.**
+- **The one-period delay.** Each torque reaches the robot one period after the state it was
+  computed from. Every command is therefore one period stale against the native simulation,
+  where the servo acts on the current state.
+- **franky's rate limiter cannot be bypassed.** It always computes
+  `tau_J_d + clamp(tau − tau_J_d, ±max_delta_tau)` against the robot's last desired torque. With
+  the limit at 1e6 N·m it never binds, but the sum can change the last bit of `tau`. libfranka's
+  own limiter, used by both frontends, has the same form.
+- **The end.** The robot keeps a damping command for a few periods while franky switches
+  motions, instead of finishing in the session's last period.
+- **The callback is Python.** It holds the interpreter lock for the period's work. Whether that
+  fits in 1 ms beside franky's loop has not been measured on a robot.
+
+### Offline qualification
+
+`mj_franka.franky_offline` stands in for the part of franky that `FrankyRun` uses, so the actual
+frontend runs without a robot, a network or franky. It reproduces franky 2.1.0's torque path as
+its source reads (`SimpleTorqueMotion::nextCommandImpl`, `saturateTorqueRate`): when a published
+torque is picked up, the signal watchdog, the rate limiter against `tau_J_d`, and the motion
+handover. In the stand-in, `tau_J_d` is the torque applied in the previous period. It does not
+reproduce libfranka's filter or rate limiter. Instead it records the settings it was given, and
+the test reports the peak torque rate so that one can see the limiter would not engage.
+Observations come from a recording (`Replay`) or from a closed loop on a MuJoCo model, where the
+arm's actuators are switched off and the torque is applied as `qfrc_applied` (`MuJoCo`).
+
+`tests/test_franky.py` checks, from an installed wheel, using the example's sequence and the
+packaged Panda:
+
+| Check | Result |
+|---|---|
+| Before transport, 2,500 periods: the frontend's reference and torque against native MuJoCo (`ctrl`; actuator force + Coriolis feedforward) | reference bitwise; torque within 1e-12 N·m: 0.0 on Linux x86-64, 2.3e-13 on macOS arm64 |
+| The same, against the libfranka backend's session path (`run_recorded`) | bitwise, every period |
+| Planted faults, each reported with its first differing field and period | Coriolis omitted: `tau`, period 1; reference one tick stale: `q_ref`, period 0; observation one period stale: `tau`, period 1 |
+| Closed loop on the external-torque path: the torque each period receives and the joint positions | bitwise equal to an independent rollout that applies each torque one period after its state, through franky's limiter |
+| The delay's cost against the same rollout without it | 4.8e-5 rad, 0.039 N·m |
+| Peak torque rate, against libfranka's 1000 N·m/s | 0.034 |
+| Which observation drove which command | in every callback, the torque applied is the previous callback's, through franky's limiter (zero in the first): 2,505 callbacks |
+| finish, `stop()`, reflex, fault, signal timeout | `finished` after 2,501 periods (`TorqueStopMotion` 4 periods later); `stopped` at the next period; `reflex`, `fault`, `fault`, each with the robot's message and a trace up to the error |
+| A refused start; an error reading the joints | `refused` and `fault`; in both cases the robot's state was read and nothing was sent |
+| With franky installed: the motions the frontend builds | the declared settings, on franky-control 2.1.0+libfranka.0.9.2 |
+
+The report is byte-identical between runs on one host. On macOS arm64, MuJoCo 3.14.0's wheel
+evaluates the servo's affine bias with fused multiply-adds, while the session is compiled without
+them (`-ffp-contract=off`). That is the source of the 2.3e-13 N·m; Linux x86-64 agrees bitwise.
+
+**The frozen three_tees edge.** This is mj_pusht's verified 1 ms contact edge: 330 periods, the
+affine target mapping, and its reference trace from `runs/20261209T200137Z-franky4` on siddh.
+- Current main reproduces the edge's joint trace bitwise.
+- The libfranka session path and the frontend issue identical commands. Both match native once
+  the native controller starts, as a session does, from the measured joints: torque bitwise,
+  reference within one ulp (the affine mapping's rounding).
+- With mj_pusht's own start, from the plan's stored `q0` (4.7e-12 rad from the measured joints),
+  the first tick differs by up to 7e-10 N·m.
+- In closed loop, the frontend equals the one-period-delay rollout bitwise. Contact begins at
+  physics step 254, against 255 without the delay and on the native servo path.
+
+`Session` sends the interpolated target itself as `q_ref`. In a scene with the affine mapping,
+the simulated `ctrl` is the mapped and clamped target. For targets inside the joint and control
+ranges, the two differ by at most one ulp.
+
+### What needs the robot
+
+Only the physical Panda can settle these questions. They belong to the #7 trials, and the
+recorded fields answer them: the session trace and `FrankyRun.cycles()`.
+1. **Versions.** The robot's system version, its server version, and the franky and libfranka
+   build that connected (`pip list | grep franky`).
+2. **The delay, live.** franky reports to the callback the torque applied in each period
+   (`cycles()["applied"]`). It should equal the previous callback's published torque, through
+   the limiter, in every period. This also shows any period that franky skipped or repeated.
+3. **franky's limiter reference.** The stand-in assumes that the robot's `tau_J_d` is the torque
+   applied in the previous period. The trace records `tau_J_d` against `applied`.
+4. **Timing.** The callback's duration, `success_rate`, and any
+   `communication_constraints_violation`. The Python callback must fit in 1 ms beside franky's
+   loop; offline it costs about 0.1 ms per period, including the stand-in.
+5. **libfranka's limiter and filter stay idle.** Offline, the peak torque rate is 0.034 of the
+   limit, and the filter is off by setting.
+6. **Coriolis.** How far `franka::Model`'s Coriolis is from MuJoCo's, on the arm.
+7. **The end.** How long `TorqueStopMotion` takes to take over, and the arm's motion meanwhile.
+   Also, how a real reflex and a real fault arrive (exception type, message, `last_motion_errors`).
+
 ## What has been checked
 
 | Claim | Robot | Versions | Evidence |
 |---|---|---|---|
 | The session's `q_ref` equals the simulated `ctrl` bitwise, and `tau` equals the simulated torque (bitwise observed; the tolerance is 1e-12 N·m), on the reference contact and free edges, 1 ms, 10 steps per tick | simulated | MuJoCo 3.14.0, macOS arm64 | `hardware` ctest; `tests/test_python.py` |
+| The same on the packaged Panda, on the example's sequence | simulated | MuJoCo 3.14.0: Linux x86-64 bitwise; macOS arm64 within 2.3e-13 N·m (the wheel fuses the servo bias's multiply-adds) | `tests/test_franky.py` |
 | Period gaps, underrun hold, finish, stop, reflex, refused starts (including a non-finite joint reading), allocation-free `step` | simulated, scripted | as above | `hardware` ctest, report JSON |
 | `run_session` order: no setting changes on a refusal; setup and control-loop errors become `fault` or `reflex` with the robot's message | a fake robot | none | `hardware` ctest, case `setup` |
 | `mj_franka_hardware` builds and a program using `FrankaRobot` links and loads | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh runs `20261209T040017Z-libfranka`, `20261209T040116Z-libfranka-probe` |
-| Commands on a physical Panda | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
+| The franky frontend issues the session path's commands bitwise, agrees with native MuJoCo before transport, and in closed loop equals a one-period-delay rollout bitwise; finish, stop, reflex, fault and refusal | offline stand-in for franky (`franky_offline`), recorded and simulated observations | MuJoCo 3.14.0, Python 3.12; macOS arm64 and Linux x86-64 | `tests/test_franky.py` ([above](#offline-qualification)); siddh run `20261210T010602Z-franky-frontend` |
+| The motions the franky frontend builds have its declared settings | none (no robot connected) | franky-control 2.1.0+libfranka.0.9.2, Linux x86-64 | `tests/test_franky.py`, `franky` section |
+| Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
 Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start
 pose beyond the alignment check.

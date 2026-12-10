@@ -128,7 +128,7 @@ not been tested.
 
 | Robot | Simulation tested | Hardware adapter build-tested | Physically validated |
 |---|---|---|---|
-| Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](docs/hardware.md#what-has-been-checked), #19). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
+| Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](docs/hardware.md#what-has-been-checked), #19). The franky frontend is checked offline only, against franky-control 2.1.0+libfranka.0.9.2 ([hardware.md](docs/hardware.md#the-franky-frontend), #26). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
 | FR3 | **No:** not modeled (#17). | **No** (#18). | **No** (#18). |
 
 | Capability | How to get it | Status |
@@ -136,6 +136,7 @@ not been tested.
 | Python package (`mj_franka`, `mj_franka.models`, `mj_franka.hardware`) | `pip install`, above | Linux x86-64 and macOS arm64, checked in CI |
 | C++ package (headers, library, CMake config, Panda model) | `cmake --install` ([guide](docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI |
 | libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](docs/hardware.md)) | Build-tested only; never run on a robot |
+| franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](docs/hardware.md#the-franky-frontend)) | Checked offline in CI (`tests/test_franky.py`); never run on a robot |
 | Viewer | None: mj_franka is headless | Use MuJoCo's own viewer on your `MjData` |
 
 ## Next
@@ -146,8 +147,9 @@ not been tested.
   on a worker pool, checkpoints, threading, and C++ use.
 - [docs/contract.md](docs/contract.md): what a tick does, exactly. This covers units, timing, the
   control law, and what is enforced and what is monitored.
-- [docs/hardware.md](docs/hardware.md): the real robot's side. It covers the libfranka torque
-  session and what has been checked on hardware, which is no physical trials yet. Hardware
+- [docs/hardware.md](docs/hardware.md): the real robot's side. It covers the torque session, its
+  libfranka and franky frontends, and what has been checked on hardware, which is no physical
+  trials yet. Hardware
   commands are separate from everything above.
 - [docs/benchmark.md](docs/benchmark.md): speed, and the regression gate.
 - [docs/reproducing.md](docs/reproducing.md): for contributors, how to rebuild the frozen research

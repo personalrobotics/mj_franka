@@ -70,7 +70,7 @@ def agreement(rec, periods):
                  f"by {diff[2]:.3e}")
         out[name] = {"periods": periods - 1, "q_ref": "bitwise",
                      "tau_max_error": float(np.abs(got["tau"][:-1] - native["tau"]).max())}
-    if fr["q_ref"].tobytes() != lib["q_ref"].tobytes() or fr["tau"].tobytes() != lib["tau"].tobytes():
+    if any(fr[k].tobytes() != lib[k].tobytes() for k in ("q_ref", "tau")):
         fail("agreement: the franky frontend's commands differ from the session path's")
     out["franky_vs_libfranka"] = "bitwise (q_ref and tau, every period)"
 
@@ -289,12 +289,12 @@ def franky_api():
     p = m.params
     got = {"compensate_coriolis": p.compensate_coriolis,
            "max_delta_tau": p.safety.max_delta_tau, "signal_timeout": p.signal_timeout,
-           "joint_limits": p.safety.lower_joint_limits is None,
+           "joint_limit_repulsion_off": p.safety.lower_joint_limits is None,
            "friction": float(np.abs(p.friction.coulomb).max() + np.abs(p.friction.viscous).max()),
            "initial_torque": float(np.abs(p.initial_torque).max())}
     want = {"compensate_coriolis": False, "max_delta_tau": franky_io.FRANKY_MAX_DELTA_TAU,
-            "signal_timeout": franky_io.SIGNAL_TIMEOUT, "joint_limits": True, "friction": 0.0,
-            "initial_torque": 0.0}
+            "signal_timeout": franky_io.SIGNAL_TIMEOUT, "joint_limit_repulsion_off": True,
+            "friction": 0.0, "initial_torque": 0.0}
     if got != want:
         fail(f"franky: SimpleTorqueMotion settings {got}, expected {want}")
     m.set_torque(np.arange(7.0))
@@ -317,9 +317,10 @@ def main():
                       for k, v in report["agreement"]["planted"].items()))
     report["closed"] = closed(rec, periods)
     c = report["closed"]
+    cost = c["delay_cost_vs_no_delay"]
     print(f"closed: frontend on the external-torque path = one-period-delay rollout bitwise over "
-          f"{periods + 1} periods; delay cost {c['delay_cost_vs_no_delay']['max_joint_error_rad']:.2e}"
-          f" rad, {c['delay_cost_vs_no_delay']['max_torque_difference_nm']:.3f} N*m; peak torque "
+          f"{periods + 1} periods; delay cost {cost['max_joint_error_rad']:.2e} rad, "
+          f"{cost['max_torque_difference_nm']:.3f} N*m; peak torque "
           f"rate {c['peak_torque_rate_fraction_of_libfranka_limit']:.3f} of libfranka's limit")
     report["end"] = end_cases(rec, periods)
     print("end: " + ", ".join(f"{k} {v['status']}" for k, v in report["end"].items()
