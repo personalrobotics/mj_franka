@@ -35,6 +35,64 @@ protocol, with the cases, predictions, tolerances and scoring.
   - the plate sits 3 cm below the sphere at home;
   - the packaged contact parameters.
 
+## Results (protocol of record item 4, f450e23)
+
+macOS arm64, MuJoCo 3.14.0. **All checks pass.** A repeat run gives a byte-identical report.
+`python tests/test_impedance_axis.py report.json --trace trace.npz` reproduces it.
+
+**Once the tool rests on the plate, the restoring force is K_z times the deflection.** Window:
+the hold's final 500 samples. Δ is the commanded depth past the touching height, and the
+deflection is the measured probe-to-target distance z − z_d.
+
+| Case | Δ | Deflection | Predicted K_z·Δ | Measured F_z | Residual vs K_z·Δ | K_z·deflection | Residual vs K_z·deflection | Penetration |
+|---|---|---|---|---|---|---|---|---|
+| d1 | 10 mm | 9.99998 mm | 1.5 N | 1.499997 N | −3.0e-6 N | 1.499997 N | −1.0e-10 N | 2.0e-8 m |
+| d2 | 20 mm | 19.99996 mm | 3 N | 2.999994 N | −6.0e-6 N | 2.999994 N | −2.2e-10 N | 4.0e-8 m |
+| d5 | 50 mm | 49.99990 mm | 7.5 N | 7.499985 N | −1.5e-5 N | 7.499985 N | −5.7e-12 N | 1.0e-7 m |
+| d10 | 100 mm | 99.99980 mm | 15 N | 14.99997 N | −3.0e-5 N | 14.99997 N | −1.4e-11 N | 2.0e-7 m |
+| k300 (K_z 300) | 50 mm | 49.99980 mm | 15 N | 14.99994 N | −6.0e-5 N | 14.99994 N | −1.2e-11 N | 2.0e-7 m |
+
+- **Slope** of F_z over Δ (d1–d10): 149.9997 N/m, against K_z = 150 (tolerance 1%). k300 / d5 =
+  1.999996 (tolerance 1%).
+- **Where the residual comes from.** The residual against commanded depth is exactly the plate's
+  penetration times K_z, about 2e-7 N/mm of depth: the contact's static compliance. Against the
+  measured deflection it is at most 2.2e-10 N. That is the controller's law at equilibrium, with
+  the contact force passing through the end effector.
+- **Settling across the window:** tool height 3.6e-14 to 8.9e-14 m peak to peak, normal force
+  2.1e-7 to 2.7e-7 N peak to peak, speed at most 1.8e-11 m/s.
+- **Frames:**
+  - lateral contact force 0;
+  - lateral pose error ≤ 5.4e-13 m and orientation error ≤ 1.3e-10 rad;
+  - the reflex's wrench estimate equals the plate force within 8.9e-15 N;
+  - the EE matches `CartesianMotion.forward` within 1.1e-15;
+  - the packaged hand body is 3.2e-8 off, as recorded.
+- **Torque path:** servo force against task torque within 2.3e-13 N·m, every step, never
+  clamped.
+- **Free space:** ends 3.6e-10 m from its target.
+
+**First contact** (estimate 7 N, reported, not judged). The plate force never reached 20 N in
+these cases.
+
+| Case | First contact | Normal velocity just before | First-step F_z | Peak F_z, whole run | Peak reflex use |
+|---|---|---|---|---|---|
+| d1, d2, d5, d10 | 6.658 s | 1.986 mm/s | 6.734 N | 6.734, 6.734, 7.5, 15 N | 0.34, 0.34, 0.38, 0.75 |
+| k300 | 6.614 s | 1.999 mm/s | 6.782 N | 15 N | 0.75 |
+
+For d1 and d2 the peak force is the contact arrest, not the press: 6.7 N against static forces of
+1.5 and 3 N.
+
+**The reflex case,** reported apart from the equilibria. The quasistatic prediction was 20 N at
+133.3 mm of deflection, 73.2 s from the trial's start. The trip:
+- **when:** 73.167 s, 66.5 s after first contact; tripped by sustained load, not the impact;
+- **target:** 133.334 mm past the touching height;
+- **deflection:** 133.334 mm;
+- **plate force:** 20.00006 N;
+- **channels:** the only one over its threshold was the estimated wrench's F_z, at 20.00006 N
+  against 20.
+
+The estimate's moments at the trip, 0.40 and 0.60 N·m, are that force times the tool's 2 cm and
+3 cm lateral offsets from the `grasp` site, where the estimate is computed.
+
 ## Protocol record
 Amendments are made before the cases they affect are run, and are recorded here with the evidence
 that prompted them. A failure under the current protocol is kept, not followed by another change.
@@ -178,3 +236,4 @@ that prompted them. A failure under the current protocol is kept, not followed b
    **If a case still trips at first contact,** its trace is preserved and every channel that
    crossed its threshold in that step is reported. The reflex is checked every physics step, so
    the channels that crossed first are those over threshold in the trip step.
+5. **Result under item 4** (f450e23): every check passes. See "Results" above.
