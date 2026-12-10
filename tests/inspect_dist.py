@@ -36,7 +36,8 @@ PLATFORMS = {
     "linux": re.compile(r"manylinux_2_(\d+)_x86_64"),
     "macos": re.compile(r"macosx_(\d+)_(\d+)_arm64"),
 }
-REQUIRES = {"mujoco==3.14.0", "numpy>=1.24"}
+REQUIRES = {"mujoco==3.14.0", "numpy>=1.24",
+            'ssmjviser<2,>=1.3.0; python_version >= "3.11" and extra == "viewer"'}
 LICENSE = "MIT AND Apache-2.0"
 LICENSE_FILES = {"LICENSE", "python/mj_franka/models/panda/LICENSE",
                  "python/mj_franka/models/panda/NOTICE"}
