@@ -130,12 +130,24 @@ class Pool {
             [](const mjData *) { return 0; }, forward);
   }
 
+  // Run f(i, worker, data) for every item i in [0, n) on the pool's workers: worker is the
+  // index (in [0, workers())) of the worker running the item, data its mjData over the pool's
+  // model. For work other than joint-target runs (CartesianImpedance's batches, impedance.hpp).
+  // f must be safe to call concurrently for different workers. Allocates nothing.
+  template <class F>
+  void each(int n, const F &f) {
+    run_items(n, const_cast<F *>(&f), [](void *p, int i, Worker &w) {
+      (*static_cast<const F *>(p))(i, w.index, w.data);
+    });
+  }
+
  private:
   struct Worker {
-    Worker(const PandaModel &p);
+    Worker(const PandaModel &p, int index);
     ~Worker();
     mjData *data;
     Controller controller;
+    int index;
   };
   void restore_item(const Batch &b, int i, Worker &w) const;
   void save_item(const Batch &b, int i, Worker &w, const RunResult &r) const;
@@ -143,6 +155,7 @@ class Pool {
   // batch allocates nothing.
   using Item = void (*)(void *, int, Worker &);
   void run_items(const Batch &b, void *context, Item item);
+  void run_items(int n, void *context, Item item);
   void work(int worker);
 
   const PandaModel &p_;
