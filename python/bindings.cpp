@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 
+#include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/hardware.hpp"
 #include "mj_franka/motion.hpp"
@@ -213,6 +214,225 @@ void bind_motion(nb::module_ &m) {
       .def_prop_ro("status", [](const PyMotion &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyMotion &p) { return p.motion.reason(); })
       .def_prop_ro("last", [](const PyMotion &p) { return p.motion.last(); });
+}
+
+// ---- Cartesian motion generators (docs/cartesian.md) ----
+
+struct PyCartesian {
+  PyCartesian(Panda &p, CartesianConfig c) : motion(p.panda, c) {}
+  CartesianMotion motion;
+};
+
+// A 4 x 4 row-major matrix to 16 column-major values, and back.
+void to_column_major(const double *rows, double *cols) {
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c) cols[4 * c + r] = rows[4 * r + c];
+}
+void to_row_major(const double *cols, double *rows) {
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c) rows[4 * r + c] = cols[4 * c + r];
+}
+
+nb::ndarray<nb::numpy, double> matrix_of(const std::array<double, 16> &t) {
+  auto out = owned<double>({4, 4});
+  to_row_major(t.data(), out.data());
+  return out;
+}
+
+std::array<double, 16> transform_of(const In &a, const char *name) {
+  check_shape(a, {4, 4}, name);
+  std::array<double, 16> t;
+  to_column_major(a.data(), t.data());
+  return t;
+}
+
+// A Cartesian motion's trace as per-period arrays: poses n x 4 x 4 (row-major), twists n x 6.
+nb::dict cartesian_trace_dict(const std::vector<CartesianPeriod> &t, bool pose) {
+  using P = CartesianPeriod;
+  const size_t n = t.size();
+  nb::dict out;
+  auto period = owned<std::int64_t>({n});
+  auto time = owned<double>({n}), ik_residual = owned<double>({n});
+  auto flags = owned<std::uint32_t>({n});
+  auto status = owned<int>({n}), ik_iterations = owned<int>({n});
+  auto elbow = owned<bool>({n});
+  auto delbow = owned<double>({n}), ddelbow = owned<double>({n});
+  for (size_t i = 0; i < n; ++i) {
+    period.data()[i] = t[i].period, time.data()[i] = t[i].time;
+    flags.data()[i] = t[i].flags, status.data()[i] = static_cast<int>(t[i].status);
+    ik_iterations.data()[i] = t[i].ik_iterations, ik_residual.data()[i] = t[i].ik_residual;
+    elbow.data()[i] = t[i].elbow;
+    delbow.data()[i] = t[i].delbow_c, ddelbow.data()[i] = t[i].ddelbow_c;
+  }
+  out["period"] = period, out["time"] = time, out["flags"] = flags, out["status"] = status;
+  out["ik_iterations"] = ik_iterations, out["ik_residual"] = ik_residual;
+  out["elbow"] = elbow, out["delbow_c"] = delbow, out["ddelbow_c"] = ddelbow;
+  const auto poses = [&](std::array<double, 16> P::*f) {
+    auto a = owned<double>({n, 4, 4});
+    for (size_t i = 0; i < n; ++i) to_row_major((t[i].*f).data(), a.data() + 16 * i);
+    return a;
+  };
+  const auto twists = [&](std::array<double, 16> P::*f) {
+    auto a = owned<double>({n, 6});
+    for (size_t i = 0; i < n; ++i)
+      std::copy((t[i].*f).begin(), (t[i].*f).begin() + 6, a.data() + 6 * i);
+    return a;
+  };
+  if (pose) {
+    out["command"] = poses(&P::command), out["published"] = poses(&P::published);
+  } else {
+    out["command"] = twists(&P::command), out["published"] = twists(&P::published);
+  }
+  out["O_T_EE_c"] = poses(&P::O_T_EE_c);
+  out["O_T_EE"] = poses(&P::O_T_EE);
+  const auto rows = [&](auto f, size_t width) {
+    auto a = owned<double>({n, width});
+    for (size_t i = 0; i < n; ++i) {
+      const auto &v = t[i].*f;
+      std::copy(v.begin(), v.end(), a.data() + width * i);
+    }
+    return a;
+  };
+  out["O_dP_EE_c"] = rows(&P::O_dP_EE_c, 6), out["O_ddP_EE_c"] = rows(&P::O_ddP_EE_c, 6);
+  out["elbow_command"] = rows(&P::elbow_command, 2);
+  out["elbow_published"] = rows(&P::elbow_published, 2);
+  out["elbow_c"] = rows(&P::elbow_c, 2);
+  out["q_d"] = rows(&P::q_d, 7), out["dq_d"] = rows(&P::dq_d, 7), out["ddq_d"] = rows(&P::ddq_d, 7);
+  out["q"] = rows(&P::q, 7), out["dq"] = rows(&P::dq, 7), out["tau"] = rows(&P::tau, 7);
+  return out;
+}
+
+void bind_cartesian(nb::module_ &m) {
+  nb::enum_<CartesianType>(m, "CartesianType", nb::is_arithmetic())
+      .value("POSE", CartesianType::kPose)
+      .value("VELOCITY", CartesianType::kVelocity);
+
+  nb::class_<CartesianConfig>(m, "CartesianConfig")
+      .def(nb::init<>())
+      .def(
+          "__init__",
+          [](CartesianConfig *c, CartesianType type) {
+            new (c) CartesianConfig{};
+            c->type = type;
+          },
+          "type"_a)
+      .def_rw("type", &CartesianConfig::type)
+      .def_rw("controller", &CartesianConfig::controller)
+      .def_rw("limit_rate", &CartesianConfig::limit_rate)
+      .def_rw("cutoff_frequency", &CartesianConfig::cutoff_frequency)
+      .def_rw("rest_velocity", &CartesianConfig::rest_velocity)
+      .def_rw("stop_deceleration", &CartesianConfig::stop_deceleration)
+      .def_rw("max_stop_periods", &CartesianConfig::max_stop_periods)
+      .def_prop_rw(
+          "F_T_NE", [](const CartesianConfig &c) { return matrix_of(c.F_T_NE); },
+          [](CartesianConfig &c, In a) { c.F_T_NE = transform_of(a, "F_T_NE"); },
+          nb::for_getter(nb::rv_policy::move),
+          "Flange to nominal end effector, 4 x 4 (default: the Franka Hand's).")
+      .def_prop_rw(
+          "NE_T_EE", [](const CartesianConfig &c) { return matrix_of(c.NE_T_EE); },
+          [](CartesianConfig &c, In a) { c.NE_T_EE = transform_of(a, "NE_T_EE"); },
+          nb::for_getter(nb::rv_policy::move),
+          "Nominal to actual end effector, 4 x 4 (libfranka's setEE; default identity).");
+
+  nb::class_<PyCartesian>(m, "CartesianMotion")
+      .def(nb::init<Panda &, CartesianConfig>(), "panda"_a, "config"_a = CartesianConfig{},
+           nb::keep_alive<1, 2>(),
+           "A Cartesian pose or Cartesian velocity motion on a 1 ms Panda model "
+           "(docs/cartesian.md).")
+      .def_prop_ro("config", [](const PyCartesian &p) { return p.motion.config(); })
+      .def(
+          "start",
+          [](PyCartesian &p, nb::object data) {
+            p.motion.start(address_of<mjData>(data, "MjData"));
+          },
+          "data"_a,
+          "Start at data's state: the desired joints are the measured ones, the desired pose "
+          "their forward kinematics, at rest.")
+      .def(
+          "step",
+          [](PyCartesian &p, nb::object data, In command, std::optional<In> elbow, bool finished) {
+            const bool pose = p.motion.config().type == CartesianType::kPose;
+            std::array<double, 16> c{};
+            if (pose) {
+              c = transform_of(command, "command");
+            } else {
+              check_shape(command, {6}, "command");
+              std::copy(command.data(), command.data() + 6, c.begin());
+            }
+            std::array<double, 2> e{};
+            if (elbow) {
+              check_shape(*elbow, {2}, "elbow");
+              e = {elbow->data()[0], elbow->data()[1]};
+            }
+            mjData *d = address_of<mjData>(data, "MjData");
+            nb::gil_scoped_release release;
+            p.motion.step(d, c.data(), elbow ? e.data() : nullptr, finished);
+          },
+          "data"_a, "command"_a, "elbow"_a = nb::none(), "finished"_a = false,
+          "One 1 ms control period: a pose (4 x 4) or a twist (6), and optionally an elbow "
+          "[q3, sign]; finished makes it the last.")
+      .def("stop", [](PyCartesian &p) { p.motion.stop(); },
+           "Interrupt: from the next period, bring the motion to rest.")
+      .def(
+          "run",
+          [](PyCartesian &p, nb::object data, In commands, std::optional<In> elbows, bool finish) {
+            const bool pose = p.motion.config().type == CartesianType::kPose;
+            std::vector<double> flat;
+            int n;
+            if (pose) {
+              check_shape(commands, {-1, 4, 4}, "commands");
+              n = static_cast<int>(commands.shape(0));
+              flat.resize(16 * size_t(n));
+              for (int k = 0; k < n; ++k)
+                to_column_major(commands.data() + 16 * k, flat.data() + 16 * k);
+            } else {
+              check_shape(commands, {-1, 6}, "commands");
+              n = static_cast<int>(commands.shape(0));
+              flat.assign(commands.data(), commands.data() + 6 * size_t(n));
+            }
+            if (elbows) {
+              check_shape(*elbows, {-1, 2}, "elbows");
+              if (static_cast<int>(elbows->shape(0)) != n)
+                throw nb::value_error("elbows must have one row per command");
+            }
+            mjData *d = address_of<mjData>(data, "MjData");
+            std::vector<CartesianPeriod> trace;
+            trace.reserve(n);
+            {
+              nb::gil_scoped_release release;
+              p.motion.run(d, flat.data(), n, elbows ? elbows->data() : nullptr, finish, &trace);
+            }
+            return cartesian_trace_dict(trace, pose);
+          },
+          "data"_a, "commands"_a, "elbows"_a = nb::none(), "finish"_a = true,
+          "Step through commands (n x 4 x 4 poses or n x 6 twists) and optional elbows (n x 2) "
+          "until the motion ends; with finish, the last command finishes it. Returns per-period "
+          "arrays (docs/cartesian.md). Releases the GIL.")
+      .def(
+          "capture",
+          [](const PyCartesian &p, nb::object data) {
+            return p.motion.capture(address_of<const mjData>(data, "MjData"));
+          },
+          "data"_a, "The motion's and data's whole state, as a Checkpoint.")
+      .def(
+          "restore",
+          [](PyCartesian &p, nb::object data, const Checkpoint &cp) {
+            p.motion.restore(address_of<mjData>(data, "MjData"), cp);
+          },
+          "data"_a, "checkpoint"_a,
+          "Restore a capture() of this motion's model: continuing is bitwise the same.")
+      .def(
+          "forward",
+          [](const PyCartesian &p, In q) {
+            check_shape(q, {7}, "q");
+            std::array<double, 7> a;
+            std::copy(q.data(), q.data() + 7, a.begin());
+            return matrix_of(p.motion.forward(a));
+          },
+          "q"_a, "O_T_EE (4 x 4) of joints q: the robot model's kinematics and end effector.")
+      .def_prop_ro("status", [](const PyCartesian &p) { return p.motion.status(); })
+      .def_prop_ro("reason", [](const PyCartesian &p) { return p.motion.reason(); })
+      .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
 }
 
 // ---- the hardware session (docs/hardware.md) ----
@@ -564,6 +784,7 @@ NB_MODULE(_core, m) {
   bind_hardware(hw);
   bind_motion(m);
   bind_motion_session(hw);
+  bind_cartesian(m);
 
   nb::enum_<TargetMapping>(m, "TargetMapping", nb::is_arithmetic())
       .value("DIRECT", TargetMapping::kDirect)

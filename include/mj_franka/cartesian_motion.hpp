@@ -1,0 +1,167 @@
+// The Panda's Cartesian pose and Cartesian velocity motion generators in simulation
+// (docs/cartesian.md, issue #28).
+//
+// A CartesianMotion runs one libfranka-style franka::CartesianPose or franka::CartesianVelocities
+// motion on a caller-owned mjData. Per 1 ms control period the caller's command (and optional
+// elbow) becomes the published command exactly as libfranka 0.9.2 makes it: its low-pass filter,
+// then its rate limiter, against the robot's desired Cartesian state. The simulated robot then
+// updates that state, solves its inverse kinematics for the desired joints, checks the result,
+// and tracks the desired joints with its internal joint impedance controller for one physics
+// step, as Motion does (motion.hpp). The published command is libfranka's, bitwise; everything
+// the robot does with it is a simulation model (docs/cartesian.md says which parts and how).
+//
+// Poses are 16 values, column-major, as libfranka's O_T_EE: the end effector frame EE in the
+// robot base frame O (metres). Twists are [v, w]: the EE origin's linear velocity (m/s) and the
+// angular velocity (rad/s), both in O. An elbow is [q3 (rad), the sign of q4 - q_elbow_flip].
+#pragma once
+
+#include <mujoco/mujoco.h>
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "mj_franka/checkpoint.hpp"
+#include "mj_franka/controller.hpp"
+#include "mj_franka/model.hpp"
+#include "mj_franka/motion.hpp"
+
+namespace mj_franka {
+
+enum class CartesianType : int {
+  kPose = 0,      // the caller commands O_T_EE (franka::CartesianPose)
+  kVelocity = 1,  // the caller commands O_dP_EE (franka::CartesianVelocities)
+};
+
+// libfranka's default flange-to-nominal-end-effector transform for the Franka Hand: a rotation
+// of -pi/4 about z, then 0.1034 m along z (column-major).
+constexpr std::array<double, 16> kFrankaHandF_T_NE{
+    0.7071067811865476, -0.7071067811865476, 0, 0, 0.7071067811865476, 0.7071067811865476, 0, 0,
+    0, 0, 1, 0, 0, 0, 0.1034, 1};
+constexpr std::array<double, 16> kIdentityTransform{1, 0, 0, 0, 0, 1, 0, 0,
+                                                    0, 0, 1, 0, 0, 0, 0, 1};
+
+struct CartesianConfig {
+  CartesianType type = CartesianType::kPose;
+  InternalController controller = InternalController::kJointImpedance;
+  // libfranka's control() arguments, with its defaults.
+  bool limit_rate = true;
+  double cutoff_frequency = 100.0;
+  // At rest: the twist's translational and rotational norms, the elbow's velocity and every
+  // |dq_d| at or below this (m/s, rad/s). A motion finishes, and a stop ends, at rest.
+  double rest_velocity = 1e-3;
+  // stop() (mj_franka's stop policy, docs/cartesian.md): the desired twist and elbow rate at the
+  // stop fall to zero along cos^2 with these peak decelerations (m/s^2, rad/s^2, rad/s^2): its
+  // translation, rotation and elbow. A stop that has not reached rest max_stop_periods after that
+  // ends with a fault.
+  std::array<double, 3> stop_deceleration{1.0, 2.0, 2.0};
+  int max_stop_periods = 1000;
+  // The end effector: EE = F * F_T_NE * NE_T_EE (F the flange). F_T_NE is set in Desk on a
+  // robot; NE_T_EE is libfranka's Robot::setEE.
+  std::array<double, 16> F_T_NE = kFrankaHandF_T_NE;
+  std::array<double, 16> NE_T_EE = kIdentityTransform;
+};
+
+// One control period. Flags and status are Motion's (motion.hpp).
+struct CartesianPeriod {
+  std::int64_t period = 0;
+  double time = 0.0;
+  std::uint32_t flags = 0;
+  MotionStatus status = MotionStatus::kRunning;
+  // The caller's command and the published one: a pose (16) or a twist (the first 6).
+  std::array<double, 16> command{}, published{};
+  bool elbow = false;                                    // an elbow was commanded
+  std::array<double, 2> elbow_command{}, elbow_published{};
+  // The robot's desired Cartesian state after this period.
+  std::array<double, 16> O_T_EE_c{};
+  std::array<double, 6> O_dP_EE_c{}, O_ddP_EE_c{};
+  std::array<double, 2> elbow_c{};
+  double delbow_c = 0.0, ddelbow_c = 0.0;
+  // Its inverse kinematics: the desired joints, and the Newton steps that found them.
+  std::array<double, 7> q_d{}, dq_d{}, ddq_d{};
+  int ik_iterations = 0;
+  double ik_residual = 0.0;
+  // Measured after the physics step (or, for a period that faulted before it, as the period
+  // began, with zero torque): joints, applied joint torque (N m), and the end effector pose of
+  // the measured joints.
+  std::array<double, 7> q{}, dq{}, tau{};
+  std::array<double, 16> O_T_EE{};
+};
+
+class CartesianMotion {
+ public:
+  // Throws std::invalid_argument for a Cartesian impedance controller (#29), a model timestep
+  // other than 1 ms, a non-direct target mapping, or an F_T_NE or NE_T_EE that is not a
+  // homogeneous transform. The PandaModel's mjModel must outlive the motion.
+  CartesianMotion(const PandaModel &panda, CartesianConfig config = {});
+  CartesianMotion(const CartesianMotion &) = delete;
+  CartesianMotion &operator=(const CartesianMotion &) = delete;
+
+  const CartesianConfig &config() const { return c_; }
+
+  // Start at d's state: q_d the measured joints, O_T_EE_c = forward(q_d), at rest, the elbow
+  // (q3, the sign of q4). Allowed when idle or after the previous motion ended.
+  void start(mjData *d);
+  // One control period: command (16 or 6 values) and elbow (2 values, or null for none). finished
+  // makes it the last period. Throws std::logic_error unless running.
+  const CartesianPeriod &step(mjData *d, const double *command, const double *elbow = nullptr,
+                              bool finished = false);
+  // Interrupt: from the next period, ramp the desired twist and the elbow's rate down to zero
+  // (config().stop_deceleration), then hold, until at rest.
+  void stop() { stopping_ = true; }
+  // Step through n commands (n x 16 or n x 6, row after row) and, if given, n elbows (n x 2)
+  // until the motion ends; with finish, the last command finishes it. Returns the status.
+  MotionStatus run(mjData *d, const double *commands, int n, const double *elbows, bool finish,
+                   std::vector<CartesianPeriod> *trace = nullptr);
+
+  // The motion's whole state with d's (world, internal controller, and the desired state in
+  // extra), and its restoration: continuing from a restored checkpoint is bitwise the same as
+  // continuing from the captured state.
+  Checkpoint capture(const mjData *d) const;
+  void restore(mjData *d, const Checkpoint &checkpoint);
+
+  // O_T_EE of joints q under this motion's end effector (the robot model's kinematics).
+  std::array<double, 16> forward(const std::array<double, 7> &q) const;
+
+  MotionStatus status() const { return status_; }
+  const std::string &reason() const { return reason_; }
+  const CartesianPeriod &last() const { return p_; }
+  const std::array<double, 7> &q_d() const { return q_d_; }
+
+ private:
+  void end(MotionStatus status, const char *reason);
+  // A fault found before the period's physics step: the period records the arm as measured.
+  const CartesianPeriod &fault(const mjData *d, const char *reason);
+
+  const PandaModel &panda_;
+  CartesianConfig c_;
+  std::array<double, 16> F_T_EE_{};
+  PandaModel one_;
+  Controller controller_;
+  std::array<double, 7> stiffness_{}, damping_{};
+
+  MotionStatus status_ = MotionStatus::kIdle;
+  std::string reason_;
+  bool stopping_ = false;
+  int stop_periods_ = 0;
+  // The last command sent through libfranka (a pose, or a twist in the first 6) and elbow: the
+  // stop's ramp continues from them, as they are the filter's input.
+  std::array<double, 16> last_command_{};
+  std::array<double, 2> last_elbow_{};
+  // The stop's ramp: its length (periods), the twist and elbow rate it starts from, and the pose
+  // and elbow it commands.
+  int stop_ramp_ = 0;
+  std::array<double, 6> stop_twist_{};
+  double stop_delbow_ = 0.0, stop_elbow_ = 0.0;
+  std::array<double, 16> stop_pose_{};
+  // The robot's desired state.
+  std::array<double, 16> O_T_EE_c_{};
+  std::array<double, 6> O_dP_EE_c_{}, O_ddP_EE_c_{};
+  std::array<double, 2> elbow_c_{};
+  double delbow_c_ = 0.0, ddelbow_c_ = 0.0;
+  std::array<double, 7> q_d_{}, dq_d_{}, ddq_d_{};
+  CartesianPeriod p_;
+};
+
+}  // namespace mj_franka
