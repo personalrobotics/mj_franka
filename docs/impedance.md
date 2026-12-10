@@ -123,3 +123,58 @@ that prompted them. A failure under the current protocol is kept, not followed b
      - it says nothing yet about the controller, the frames or the contact's static stiffness;
      - the reflex case did end in the reflex, as declared, but by this impact, not by the
        22.5 N static force it was meant to test.
+4. **Approach and press** (declared after item 3, before any case ran under it).
+
+   The question is narrowed to this: once the tool rests against the plate, does increasing the
+   target displacement produce the predicted restoring force? The first-contact failures of item 3
+   stay as evidence about the sin² ramp: a tool meeting the plate at 6 cm/s or more trips the
+   reflex on impact.
+
+   **Unchanged:** the 20 N reflex, the gains, the 1 ms timestep, every equilibrium tolerance, and
+   the force predictions against commanded depth (1.5 N at 10 mm through 15 N at 100 mm).
+
+   **The target's profile** (z only). The trial clock starts at the approach, so the press
+   starts at 4 s.
+
+   | Phase | Motion |
+   |---|---|
+   | approach | sin² over 1 s, to 5 mm above the touching height (the sphere on the plate) |
+   | settle | held 3 s |
+   | press | down at a constant 2 mm/s to Δ past the touching height (free space: 30 mm below home, as before) |
+   | hold | 9 s, scored over the final 500 samples, as in item 2 |
+
+   **First contact.** 7 N is an **estimate**, reported and not judged. It assumes the effective
+   mass (3.4 kg) and one-step arrest inferred from item 3's faster impacts, from about 2 mm/s.
+   Recorded per case:
+   - the tool's normal velocity in the step before first contact;
+   - the normal force in the first contact step;
+   - the peak normal force over the whole run.
+
+   **Separate predictions for d1–d10 and k300.** They are kept apart because the reflex acts on
+   the estimated wrench and the joint torques, not on the plate force:
+   - **peak normal force:** the plate's normal force stays below 20 N over the whole run;
+   - **no reflex:** the case ends without one.
+
+   **Static force: two predictions over the same 500-sample window.**
+   - **Against commanded depth (judged, as declared):** K_z·Δ.
+   - **Against measured deflection (judged as the controller check):** K_z·(z − z_d), where
+     z − z_d is the measured normal distance between the probe and the target.
+   - **Their difference** is the plate penetration's share of any force residual.
+
+   **The reflex case (K_z = 150 N/m, Δ = 150 mm):**
+   - **Quasistatic prediction:** the plate force reaches 20 N at 133.3 mm of spring deflection.
+     Starting 5 mm above the touching height and descending at 2 mm/s, that is 69.2 s into the
+     press, 73.2 s from the trial's start.
+   - **Reported, not judged:** the trigger time and depth.
+   - **Pass/fail:** the case ends in the reflex, at least 1 s after its first contact, so that
+     sustained load trips it, not the impact.
+   - **Recorded at the trip:**
+     - the target's depth past the touching height;
+     - the measured deflection;
+     - the plate force;
+     - the estimated wrench;
+     - every channel over its threshold, with its value.
+
+   **If a case still trips at first contact,** its trace is preserved and every channel that
+   crossed its threshold in that step is reported. The reflex is checked every physics step, so
+   the channels that crossed first are those over threshold in the trip step.

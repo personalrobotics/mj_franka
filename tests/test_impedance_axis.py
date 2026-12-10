@@ -1,8 +1,10 @@
 """One translational axis of an external Cartesian impedance controller against a surface
 (docs/impedance.md, issue #29), from an installed wheel. Every trajectory is a simulation
 reference. The cases, gains, predictions and tolerances below were declared before the first
-run; the protocol was amended once, before any contact case ran (docs/impedance.md, "Protocol
-record"): the hold is 9 s, not 3 s, and every check is evaluated in every case.
+run; the protocol has been amended twice (docs/impedance.md, "Protocol record"), each time before
+running the cases it changed: a 9 s hold scored over its final 0.5 s, every check evaluated in
+every case; then this approach-and-press profile, after the sin^2 ramp met the plate at
+0.06-0.18 m/s and tripped the reflex on first contact.
 
     python tests/test_impedance_axis.py <report.json> [--trace FILE.npz]
 
@@ -12,8 +14,16 @@ torque goes through the existing torque path: the Controller's embedding path (i
 feedforward and collision reflex), each arm servo's target set so that its force is the task torque.
 The tool is a frictionless 1 cm sphere on link7 centred at the end effector, EE = F * F_T_NE
 (Franka Hand, exact) * NE_T_EE (30 degrees about (1, 1, 1), then (2, -3, 5) cm); a plate's top
-face, normal +z, lies 3 cm below the sphere at home. Each case ramps the target straight down
-along sin^2 over 1 s, then holds 9 s: 10,000 physics steps of 1 ms.
+face, normal +z, lies 3 cm below the sphere at home. The 1 ms timestep and the 20 N reflex are
+the packaged Panda's.
+
+The target moves straight down (z only), in four phases:
+  approach  sin^2 over 1 s to 5 mm above the touching height (sphere on the plate): 25 mm
+  settle    held 3 s
+  press     down at a constant 2 mm/s to its final depth: delta past the touching height (free:
+            30 mm below home, as before)
+  hold      9 s at the final depth
+The trial clock starts at the approach; the press starts at 4 s.
 
 Scoring: the window is the final 500 physics steps (the last 0.5 s of the hold). Every static
 quantity checked below (z, z_d, the contact force, the wrench estimate, the pose error e, the
@@ -25,7 +35,15 @@ and its largest |dz/dt|, so a reader can tell whether the arm and the contact ha
   free     150  3 cm down, no plate           reaches the target, no force
   d1..d10  150  1, 2, 5, 10 cm past the plate static force K_z * delta: 1.5, 3, 7.5, 15 N; no reflex
   k300     300  5 cm past the plate           15 N; no reflex
-  reflex   150  15 cm past the plate          22.5 N would exceed the 20 N threshold: reflex
+  reflex   150  15 cm past the plate          22.5 N would exceed the 20 N threshold: reflex.
+                                              Quasistatic, the plate force reaches 20 N at
+                                              133.3 mm of deflection: 69.2 s into the press,
+                                              73.2 s from the trial's start (reported, not judged)
+
+First contact, estimated, reported, not judged: about 7 N in the first contact step (3.4 kg, the
+effective mass inferred from the earlier impacts, arrested from about 2 mm/s in one 1 ms step).
+Recorded per contact case: the tool's normal (z) velocity in the step before first contact, the
+normal force in the first contact step, and the peak normal force over the whole run.
 
 Checks (each names the cause a failure points at):
   torque path  every step: |actuator_force - tau_task| <= 1e-9 N m; no ctrlrange or forcerange
@@ -40,7 +58,16 @@ Checks (each names the cause a failure points at):
   contact      penetration p <= 1 mm and |F - K_z delta| <= K_z * 1 mm + 1e-3 K_z delta; the
                least-squares slope of F over delta (d1..d10) within 1% of K_z; k300 twice d5
                within 1%
-  reflex       d1..d10 and k300 end without the reflex; reflex ends in it
+  peak force   d1..d10 and k300: the plate's normal force stays below 20 N over the whole run
+  reflex       d1..d10 and k300 end without the reflex (a separate prediction: the reflex acts on
+               the estimated wrench and joint torques, not on the plate force); reflex ends in
+               it, at least 1 s after its first contact (sustained load, not the impact). At any
+               reflex: the time, the target's depth past the touching height, the measured
+               deflection z - z_d, the plate force, the estimated wrench, and every channel over
+               its threshold with its value
+Static force, two predictions, both reported over the window: K_z delta, against the commanded
+depth (judged, as above), and K_z (z - z_d), against the measured deflection (judged as the
+controller check); their difference is the plate penetration's share of a force residual.
 Reported, not judged: the transient (overshoot, settling), peak torque and torque rate, the elbow's
 (q3) drift, the penetration, the peak reflex use.
 Every check runs in every case and each failure is recorded; a torque-path failure, or an end
@@ -59,8 +86,10 @@ import numpy as np
 import mj_franka
 
 DT = 0.001
-RAMP, HOLD, WINDOW = 1000, 9000, 500  # physics steps (1 ms)
+RAMP, SETTLE, HOLD, WINDOW = 1000, 3000, 9000, 500  # physics steps (1 ms)
 GAP, RADIUS = 0.03, 0.01  # m: plate below the probe at home; probe radius
+STANDOFF, PRESS_SPEED = 0.005, 0.002  # m above the touching height after the approach; m/s
+CHANNELS = [f"tau_ext{j + 1}" for j in range(7)] + ["F_x", "F_y", "F_z", "M_x", "M_y", "M_z"]
 K_LATERAL, K_ROT = 600.0, 10.0
 CASES = {  # name: (K_z, delta past the plate (m), or None for free space, expected reflex)
     "free": (150.0, None, False),
@@ -193,13 +222,22 @@ def run(name, home_ee_z):
     K = np.diag([K_LATERAL, K_LATERAL, K_z, K_ROT, K_ROT, K_ROT])
     D = np.diag(2.0 * np.sqrt(np.diag(K)))
 
-    n = RAMP + HOLD
+    press0 = RAMP + SETTLE  # steps before the press
+    press = int(round((depth - (GAP - STANDOFF)) / PRESS_SPEED / DT))
+    n = press0 + press + HOLD
+
+    def target_depth(k):  # below home, after step k
+        if k <= RAMP:
+            return (GAP - STANDOFF) * np.sin(np.pi / 2 * k / RAMP) ** 2
+        if k <= press0:
+            return GAP - STANDOFF
+        return min(GAP - STANDOFF + PRESS_SPEED * (k - press0) * DT, depth)
+
     rows = {k: [] for k in ("z", "z_d", "F", "pen", "est", "tau", "e", "q3", "reflex_use")}
     jacp, jacr = np.zeros((3, m.nv)), np.zeros((3, m.nv))
     reflex_at, peak_tau_err = None, 0.0
     for k in range(1, n + 1):
-        s = np.sin(np.pi / 2 * min(k, RAMP) / RAMP) ** 2
-        p_d = p0 - np.array([0.0, 0.0, depth * s])
+        p_d = p0 - np.array([0.0, 0.0, target_depth(k)])
         ctl.begin_tick(d, d.qpos[:7].copy())
         mujoco.mj_step1(m, d)
         ctl.after_step1(d)
@@ -239,16 +277,38 @@ def run(name, home_ee_z):
            "peak_reflex_use": float(t["reflex_use"].max()),
            "peak_tau": float(np.abs(t["tau"]).max()), "elbow_drift_rad": float(
                np.abs(t["q3"] - t["q3"][0]).max())}
+    touching = surface + RADIUS  # the EE's height when the sphere rests on the plate
+    in_contact = np.nonzero(t["F"][:, 2] != 0.0)[0]
+    first = int(in_contact[0]) if len(in_contact) else None
+    if first is not None:
+        out["first_contact"] = {
+            "time_s": (first + 1) * DT,
+            "normal_velocity_before_m_s": float((t["z"][first - 1] - t["z"][first - 2]) / DT),
+            "first_step_normal_force_N": float(t["F"][first, 2]),
+            "estimate_N": 3.4 * PRESS_SPEED / DT}
+        out["peak_normal_force_N"] = float(t["F"][:, 2].max())
     if reflex_at is not None:  # how the reflex ended the run, apart from any equilibrium
-        ratio = np.abs(load) / np.array(config.reflex_thresholds)
-        out["reflex"] = {"time_s": reflex_at * DT, "contact_force_N": t["F"][-1].tolist(),
-                         "estimate_N": t["est"][-1].tolist(), "tool_z_m": float(t["z"][-1]),
-                         "target_z_m": float(t["z_d"][-1]),
-                         "tripped_by": int(np.argmax(ratio)),  # 0-6 tau_ext, 7-12 the wrench
-                         "load_over_threshold": float(ratio.max())}
+        thresholds = np.array(config.reflex_thresholds)
+        over = np.nonzero(np.abs(load) > thresholds)[0]
+        out["reflex"] = {
+            "time_s": reflex_at * DT, "target_past_touching_m": float(touching - t["z_d"][-1]),
+            "deflection_m": float(t["z"][-1] - t["z_d"][-1]),
+            "contact_force_N": t["F"][-1].tolist(), "estimated_wrench": load[7:].tolist(),
+            "after_first_contact_s": None if first is None else (reflex_at - 1 - first) * DT,
+            "channels_over_threshold": {CHANNELS[i]: [float(load[i]), float(thresholds[i])]
+                                        for i in over},
+            "tripped_by": CHANNELS[int(np.argmax(np.abs(load) / thresholds))],
+            "load_over_threshold": float((np.abs(load) / thresholds).max())}
     if want_reflex:
         check(reflex_at is not None, f"reflex {name}: no reflex")
+        if reflex_at is not None:
+            after = out["reflex"]["after_first_contact_s"]
+            check(after is not None and after >= 1.0,
+                  f"reflex {name}: tripped {after} s after first contact (impact, not load)")
         return out, t
+    if delta is not None:
+        peak = out.get("peak_normal_force_N", 0.0)
+        check(peak < 20.0, f"peak force {name}: {peak:.4g} N")
     check(reflex_at is None, f"reflex {name}: reflex at step {reflex_at} "
           f"(force {t['F'][-1][2]:.3g} N, use {out['peak_reflex_use']:.3g})")
     if reflex_at is not None:
@@ -262,6 +322,7 @@ def run(name, home_ee_z):
                        "F_z_peak_to_peak_N": float(np.ptp(t["F"][w][:, 2])),
                        "max_speed_m_s": float(np.abs(np.diff(t["z"][w])).max() / DT)},
                commanded_travel_m=depth, achieved_travel_m=float(T0[2, 3] - z),
+               press_start_s=press0 * DT, press_s=press * DT,
                overshoot_m=float(t["z"].min() - t["z"][-1]),
                # the first step after which z stays within 0.1 mm of its final value
                settle_step=int(np.nonzero(np.abs(t["z"] - t["z"][-1]) > 1e-4)[0][-1] + 2))
@@ -281,27 +342,37 @@ def run(name, home_ee_z):
         out.update(law_N=law, commanded_past_surface_m=delta,
                    achieved_past_surface_m=float(surface + RADIUS - z),
                    predicted_N=K_z * delta, residual_N=float(F[2] - K_z * delta),
-                   law_residual_N=float(F[2] - law))
+                   deflection_m=float(z - z_d), law_residual_N=float(F[2] - law),
+                   penetration_share_N=float(K_z * delta - law))
     check(np.abs(e[:2]).max() <= 1e-5, f"frame {name}: lateral displacement {e[:2]}")
     check(np.abs(e[3:]).max() <= 1e-4, f"frame {name}: orientation error {e[3:]}")
     return out, t
 
 
 def summary(name, o):
+    line = f"{name}:"
+    if "first_contact" in o:
+        c = o["first_contact"]
+        line += (f" first contact {c['time_s']:.3f} s at {c['normal_velocity_before_m_s']:.4g} m/s,"
+                 f" first-step F_z {c['first_step_normal_force_N']:.4g} N (estimate "
+                 f"{c['estimate_N']:.3g}), peak F_z {o['peak_normal_force_N']:.4g} N;")
     if "reflex" in o:
         r = o["reflex"]
-        return (f"{name}: reflex at {r['time_s']:.3f} s, contact force "
-                f"{r['contact_force_N'][2]:.4g} N, load/threshold {r['load_over_threshold']:.4g} "
-                f"(component {r['tripped_by']})")
+        over = ", ".join(f"{k} {v[0]:.4g}/{v[1]:g}"
+                         for k, v in r["channels_over_threshold"].items())
+        return (f"{line} reflex at {r['time_s']:.3f} s ({r['after_first_contact_s']} s after first "
+                f"contact): target {r['target_past_touching_m'] * 1000:.4g} mm past touching, "
+                f"deflection {r['deflection_m'] * 1000:.4g} mm, plate F_z "
+                f"{r['contact_force_N'][2]:.4g} N; over threshold: {over}")
     w = o["window"]
-    head = (f"{name}: window z p-p {w['z_peak_to_peak_m']:.3g} m, F_z p-p "
-            f"{w['F_z_peak_to_peak_N']:.3g} N, max |dz/dt| {w['max_speed_m_s']:.3g} m/s")
+    line += (f" window z p-p {w['z_peak_to_peak_m']:.3g} m, F_z p-p {w['F_z_peak_to_peak_N']:.3g}"
+             f" N, max |dz/dt| {w['max_speed_m_s']:.3g} m/s;")
     if o["delta_m"] is None:
-        return f"{head}; z - z_d {o['z'] - o['z_d']:.3g} m"
-    return (f"{head}; commanded {o['commanded_past_surface_m'] * 100:g} cm past the surface, "
-            f"achieved {o['achieved_past_surface_m'] * 1000:.4g} mm; F_z predicted "
-            f"{o['predicted_N']:.4g} N, measured {o['F'][2]:.6g} N, residual "
-            f"{o['residual_N']:.4g} N (against K_z (z - z_d): {o['law_residual_N']:.3g} N)")
+        return f"{line} z - z_d {o['z'] - o['z_d']:.3g} m"
+    return (f"{line} commanded {o['commanded_past_surface_m'] * 1000:g} mm past touching, "
+            f"deflection {-o['deflection_m'] * 1000:.6g} mm; F_z measured {o['F'][2]:.6g} N, "
+            f"K_z delta {o['predicted_N']:.4g} N (residual {o['residual_N']:.4g}), K_z (z - z_d) "
+            f"{o['law_N']:.6g} N (residual {o['law_residual_N']:.3g})")
 
 
 def main():
