@@ -258,7 +258,7 @@ def main():
             fail("the reference is written on Linux x86-64")
         REFERENCE.parent.mkdir(exist_ok=True)
         REFERENCE.write_text(json.dumps({"mujoco": mujoco.__version__, "motions": ref},
-                                        indent=1) + "\n")
+                                        separators=(",", ":")) + "\n")
         print(f"wrote {REFERENCE}")
     pinned_ref = json.loads(REFERENCE.read_text())
     if pinned_ref["mujoco"] != mujoco.__version__:
