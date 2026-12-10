@@ -53,6 +53,12 @@ out-of-tree program.
   TorqueConfig())`) runs libfranka-style external torque control: seven joint torques per 1 ms
   period through libfranka's filter and torque rate limiter, then one physics step and the
   reflex: [torque.md](torque.md).
+- **`CartesianImpedance(const PandaModel&, ImpedanceConfig)`** (Python
+  `CartesianImpedance(panda, ImpedanceConfig())`) is an external Cartesian impedance controller on
+  `TorqueControl`: libfranka's example law, computed natively each period from the arm's own
+  state. **`ImpedancePool(panda, config, workers)`** runs batches of candidate target sequences
+  from one checkpoint, each item with its own feedback and, optionally, its own gains:
+  [impedance.md](impedance.md#the-controller).
 - The **model** must outlive every object built from it. Construction throws if a named
   element is missing, an actuator does not drive its joint, or `tick != substeps * timestep`.
 
