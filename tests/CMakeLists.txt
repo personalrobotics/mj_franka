@@ -55,3 +55,11 @@ target_compile_options(motion_bench PRIVATE -ffp-contract=off)
 target_compile_definitions(motion_bench PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
 mjf_link_mujoco(motion_bench)
+
+# Native Cartesian impedance batches against joint-target batches (docs/impedance.md); timing.
+add_executable(impedance_bench ${PROJECT_SOURCE_DIR}/bench/impedance_bench.cpp)
+target_link_libraries(impedance_bench PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(impedance_bench PRIVATE -ffp-contract=off)
+target_compile_definitions(impedance_bench PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+mjf_link_mujoco(impedance_bench)
