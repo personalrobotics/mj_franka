@@ -162,6 +162,28 @@ and gains arguments. Window: the hold's final 500 samples.
   Measured over predicted is 0.25. The experiment therefore detects a compliance frame left
   unrotated. It cannot detect the ±90° or R/Rᵀ confusions declared above.
 
+### The oblique frame: telling R from Rᵀ
+
+Declared and committed after c90's results, before the oblique cases' first run. The c90
+limitation is resolved by an angle that is not a multiple of 90°, R = R_y(+45°). For
+`K_C = diag(600, 600, 150)`, the stiffness in O has
+`K_xz = [[375, −225], [−225, 375]]` N/m. The frictionless plate pushes only along z, so the
+static balance `K e = (0, 0, F_n)` gives, with δ the measured deflection z − z_d:
+
+| Case | Controller's R | Predicted e_x | Predicted e_y | Predicted F_n | Passes if |
+|---|---|---|---|---|---|
+| o45 | R_y(+45°) | **+0.6 δ** (about +12 mm at 20 mm) | 0 | 240 δ (about 4.8 N) | every check passes |
+| neg45T (negative control) | Rᵀ = R_y(−45°), scored as o45 | −0.6 δ actually | 0 | 240 δ, the same | exactly its lateral-displacement check fails |
+
+- **Tolerances:**
+  - the lateral check becomes |e_x − 0.6 δ| and |e_y| ≤ 1e-5 m, the same tolerance as before;
+  - the controller check is F_n = 240 δ (1e-3 relative + 1e-3 N);
+  - all other checks and tolerances are unchanged.
+- **Analysis check:** the test first confirms numerically that R_y(45°) gives 240 N/m and
+  (0.6, 0).
+- **What the negative control shows:** the normal force alone cannot tell R from Rᵀ. The signed
+  sideways slide on the plate can.
+
 ## Protocol record
 Amendments are made before the cases they affect are run, and are recorded here with the evidence
 that prompted them. A failure under the current protocol is kept, not followed by another change.
