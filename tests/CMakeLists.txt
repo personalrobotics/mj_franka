@@ -47,3 +47,11 @@ if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
   add_test(NAME hardware COMMAND hardware ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA}
            ${CMAKE_CURRENT_BINARY_DIR}/hardware.json)
 endif()
+
+# Cartesian against joint motion, native rollout cost (docs/cartesian.md); timing, never a test.
+add_executable(motion_bench ${PROJECT_SOURCE_DIR}/bench/motion_bench.cpp)
+target_link_libraries(motion_bench PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(motion_bench PRIVATE -ffp-contract=off)
+target_compile_definitions(motion_bench PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+mjf_link_mujoco(motion_bench)

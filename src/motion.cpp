@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "franka_rate.hpp"
+#include "joint_impedance.hpp"
 
 namespace mj_franka {
 
@@ -25,21 +26,6 @@ const char *to_string(MotionStatus s) {
 
 namespace {
 
-// The internal controller steps once per control period.
-PandaConfig one_period(const PandaModel &panda, const MotionConfig &c) {
-  if (c.controller != InternalController::kJointImpedance)
-    throw std::invalid_argument("a Cartesian impedance controller is not modeled (docs/motion.md)");
-  if (panda.model()->opt.timestep != fr::kDeltaT)
-    throw std::invalid_argument("a motion needs a 1 ms model timestep, libfranka's period");
-  PandaConfig cfg = panda.config();
-  if (cfg.mapping != TargetMapping::kDirect)
-    throw std::invalid_argument("a motion needs the direct target mapping");
-  cfg.substeps = 1;
-  cfg.tick = panda.model()->opt.timestep;
-  cfg.interpolate = false;
-  return cfg;
-}
-
 bool at_rest(const std::array<double, 7> &dq, double rest) {
   for (double v : dq)
     if (!(std::abs(v) <= rest)) return false;
@@ -49,13 +35,9 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 }  // namespace
 
 Motion::Motion(const PandaModel &panda, MotionConfig config)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config)),
+    : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
       controller_(one_) {
-  const mjModel *m = panda.model();
-  for (int j = 0; j < 7; ++j) {
-    stiffness_[j] = m->actuator_gainprm[mjNGAIN * panda.actuators[j]];
-    damping_[j] = -m->actuator_biasprm[mjNBIAS * panda.actuators[j] + 2];
-  }
+  servo_gains(panda, stiffness_, damping_);
 }
 
 void Motion::start(mjData *d) {
@@ -166,19 +148,9 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
   // driven at q_d + (D / K) dq_d, applies clamp(K (q_d - q) + D (dq_d - dq), forcerange), the
   // whole impedance law inside its torque limit; the Coriolis feedforward is added as in torque
   // mode. MuJoCo clamps ctrl to its ctrlrange, the joint range.
-  std::array<double, 7> ref;
-  for (int j = 0; j < 7; ++j) ref[j] = q_d_[j] + damping_[j] / stiffness_[j] * dq_d_[j];
-  controller_.begin_tick(d, ref.data());
-  mj_step1(one_.model(), d);
-  controller_.after_step1(d);
-  mj_step2(one_.model(), d);
-  const bool reflex = controller_.after_step2(d);
+  const bool reflex =
+      impedance_step(one_, controller_, stiffness_, damping_, d, q_d_, dq_d_, p_.q, p_.dq, p_.tau);
   p_.time = d->time;
-  for (int j = 0; j < 7; ++j) {
-    p_.q[j] = d->qpos[panda_.qadr[j]];
-    p_.dq[j] = d->qvel[panda_.dadr[j]];
-    p_.tau[j] = d->actuator_force[panda_.actuators[j]] + d->qfrc_applied[panda_.dadr[j]];
-  }
 
   // 5. How the period ends the motion.
   if (reflex) {
