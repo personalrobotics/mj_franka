@@ -182,6 +182,7 @@ The C++ calls have the same names as the Python ones:
 
 Everything above is simulation. The real robot is driven by a separate session, which turns the
 same 10 ms targets into libfranka's 1 kHz torque commands with the same control law. That
-session is built only on request, with libfranka. Its commands, settings and trace are in
+session runs on a robot through libfranka (C++, built only on request) or through franky
+(Python). Its commands, settings and trace are in
 [hardware.md](hardware.md), along with what has been checked. No physical trials have been run
 yet.
