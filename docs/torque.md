@@ -143,6 +143,22 @@ Diagnosis, before any change:
   sums it, with the feedforward off, **equals the native run bitwise**: every period's task
   torque, over all 40500 periods.
 
+**Run 2 (53bde66, amended checks): every check passes, on macOS arm64 and Linux x86-64**
+(siddh, `runs/20261210T183155Z-torque-step-run2`), MuJoCo 3.14.0. Each platform's report repeats
+byte for byte.
+
+| Check (declared) | macOS arm64 | Linux x86-64 |
+|---|---|---|
+| scene: same compiled model as the reference | pass | pass |
+| exact: order-matched reference, bitwise | pass: 40500 and 73167 periods | pass: 40500 and 73167 periods |
+| torque: frozen reference within 1e-8 N m (largest difference: joint, period) | pass: d5 1.05e-9 N m (joint 4, period 35878); reflex 1.08e-9 N m (joint 4, period 72342) | pass: d5 1.05e-9 N m (joint 4, period 22973); reflex 1.05e-9 N m (joint 4, period 22973) |
+| d5: plate force over the last 0.5 s within 1e-6 N; z − z_d within 1e-9 m | pass: 7.49999 N, 49.9999 mm | pass: 7.49999 N, 49.9999 mm |
+| reflex: same period, same channel | pass: 73.167 s, F_z | pass: 73.167 s, F_z |
+| the reference's own checks | pass | pass |
+
+On Linux, the same commit's four C++ suites (`ctest`: equivalence, alloc, branching, hardware)
+pass against the committed reference.
+
 ### Protocol record
 
 1. **Amendment after run 1, committed before run 2.** The torque check became two checks:
