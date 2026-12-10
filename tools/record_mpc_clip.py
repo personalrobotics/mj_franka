@@ -5,7 +5,7 @@
 
 It steps examples/mpc_sphere_view.py's viewer through the run frame by frame, screenshots each
 frame in headless Chrome (Playwright) once it has rendered, and encodes the frames with their own
-durations as <out_dir>/mpc_sphere.webp (animated, 640 px wide, looping) and <out_dir>/mpc_sphere.jpg
+durations as <out_dir>/mpc_sphere.webp (animated, 1920 px wide, looping) and <out_dir>/mpc_sphere.jpg
 (the first decision, for readers who prefer reduced motion). The clip does not depend on how fast
 this machine runs. Needs the viewer extra, Playwright for Python with Google Chrome, and libwebp's
 img2webp. Rendering only: every frame comes from the run's log and traces.
@@ -25,8 +25,8 @@ from playwright.sync_api import sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 import mpc_sphere_view as view  # noqa: E402
 
-SIZE = (960, 540)  # viewport, CSS pixels
-WIDTH = 640
+SIZE, SCALE = (1280, 720), 2  # viewport (CSS pixels) and device pixel ratio: 2560 x 1440 frames
+WIDTH = 1920
 SETTLE_MS = 150  # after each change, before its screenshot
 QUALITY, KMAX = 70, 8
 
@@ -42,7 +42,8 @@ def main():
         tmp = Path(tmp)
         browser = p.chromium.launch(channel="chrome",
                                     args=["--enable-gpu", "--ignore-gpu-blocklist"])
-        page = browser.new_page(viewport={"width": SIZE[0], "height": SIZE[1]})
+        page = browser.new_page(viewport={"width": SIZE[0], "height": SIZE[1]},
+                                device_scale_factor=SCALE)
         page.goto(url)
         time.sleep(6.0)  # the scene loads and the control panel finishes opening
         frames, total = [], 0.0
