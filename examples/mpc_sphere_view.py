@@ -1,6 +1,6 @@
 """See examples/mpc_sphere.py's decisions in the browser (docs/mpc.md, issue #38). Simulation.
 
-    pip install "mj_franka[viewer]"                  # adds ssmjviser (imported as mj_viser)
+    pip install "mj-franka[viewer] @ git+https://github.com/personalrobotics/mj_franka"  # ssmjviser
     python examples/mpc_sphere_view.py               # runs the demo, then serves the viewer
     python examples/mpc_sphere_view.py --run run.json   # a saved run (and its run.npz)
 
@@ -24,7 +24,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mpc_sphere as demo  # noqa: E402
 
-from mj_viser import MujocoViewer  # noqa: E402  pip install "mj_franka[viewer]"
+from mj_viser import MujocoViewer  # noqa: E402  the viewer extra
 
 COLOR = {"stop": (220, 50, 40), "slide": (235, 160, 20), "touch": (150, 130, 110),
          "clear": (40, 120, 220)}
@@ -121,6 +121,7 @@ class Player:
     def open(self):
         url = self.viewer.open()
         self.viewer.set_visible_groups(geoms={0, 3})
+        self.viewer.set_hud("decision", "mj_franka: MPC around a sphere (simulation)", "top-left")
         camera = self.viewer.server.initial_camera
         camera.position = self.center + np.array([0.95, -0.05, 0.5])  # in front of the robot
         camera.look_at = self.center + np.array([-0.2, 0.0, 0.02])

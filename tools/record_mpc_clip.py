@@ -45,7 +45,7 @@ def main():
                                     args=["--enable-gpu", "--ignore-gpu-blocklist"])
         page = browser.new_page(viewport={"width": SIZE[0], "height": SIZE[1]})
         page.goto(url)
-        time.sleep(3.0)  # the scene loads
+        time.sleep(6.0)  # the scene loads and the control panel finishes opening
         frames, total = [], 0.0
         for k, hold in enumerate(player.frames()):
             page.wait_for_timeout(SETTLE_MS)

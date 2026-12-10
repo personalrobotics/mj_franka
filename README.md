@@ -13,6 +13,17 @@ torques, and advances the scene. A planner can use that same controller to
 [try several motions from one contact state](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md) in a single native call and
 replay the motion it selects.
 
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/main/docs/assets/mpc_sphere.jpg">
+  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/main/docs/assets/mpc_sphere.webp" width="100%" alt="Simulation: a Panda reaches past a sphere. At each decision, colored trails and translucent arms show 15 simulated futures, some stopping against the sphere, some sliding over it, some clearing it; the arm then follows the selected one, slides over the sphere and reaches the goal.">
+</picture>
+
+*Simulation.* At each decision the ghosts are 15 futures simulated from the arm's current state in
+one batched native call, and scored on what happened in them. Some stop against the sphere, some
+slide over it, some clear it; the arm executes the start of the best one and decides again
+([examples/mpc_sphere.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/mpc_sphere.py),
+[docs/mpc.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)).
+
 ## Install
 
 Until the first PyPI release (#15), install from GitHub. This builds the native extension, so it
@@ -160,6 +171,8 @@ not been tested.
   kinematics.
 - [docs/torque.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/torque.md): external torque control in simulation: who supplies
   gravity and Coriolis, libfranka's filter and rate limiter, and what the arm receives.
+- [docs/mpc.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md): the sphere demo: candidates, scores, the sweep that chose
+  its scene, replay checks and planning time.
 - [docs/impedance.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md): an external Cartesian impedance controller,
   batches of candidates from one checkpoint, and the experiments it is checked against.
 - [docs/contract.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/contract.md): what a tick does, exactly. This covers units, timing, the
