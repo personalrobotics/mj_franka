@@ -217,9 +217,8 @@ def main():
     p.torque.restore(p.d, checkpoint)
     again = p.run(depth + 0.02 * s)
     end = p.torque.capture(p.d)  # the whole state after the replay, as after the first run
-    same = all(np.array_equal(again[k], traces["deeper"][k]) for k in again) and all(
-        np.array_equal(getattr(end, k), getattr(after["deeper"], k))
-        for k in ("world", "controller", "extra"))
+    same = all(np.array_equal(again[k], traces["deeper"][k]) for k in again) and (
+        end == after["deeper"])  # bitwise, a NaN equal to the same NaN
     ok &= same and ends["deeper"] > F0 > ends["lift"] == 0.0
     print(f"checkpoint: at {checkpoint.world[0]:.3f} s, plate F_z {F0:.4g} N; deeper ends at "
           f"{ends['deeper']:.4g} N, lift at {ends['lift']:.4g} N; deeper replayed from the "
