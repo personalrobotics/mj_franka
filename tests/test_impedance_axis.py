@@ -1,6 +1,8 @@
 """One translational axis of an external Cartesian impedance controller against a surface
 (docs/impedance.md, issue #29), from an installed wheel. Every trajectory is a simulation
-reference. The cases, predictions and tolerances below were declared before the first run.
+reference. The cases, gains, predictions and tolerances below were declared before the first
+run; the protocol was amended once, before any contact case ran (docs/impedance.md, "Protocol
+record"): the hold is 9 s, not 3 s, and every check is evaluated in every case.
 
     python tests/test_impedance_axis.py <report.json> [--trace FILE.npz]
 
@@ -9,9 +11,15 @@ operation (no nullspace term), with K = diag(600, 600, 150) N/m, 10 N m/rad, D =
 torque goes through the existing torque path: the Controller's embedding path (its Coriolis
 feedforward and collision reflex), each arm servo's target set so that its force is the task torque.
 The tool is a frictionless 1 cm sphere on link7 centred at the end effector, EE = F * F_T_NE
-(Franka Hand, exact) * NE_T_EE (30 degrees about (1, 1, 1), then (2, -3, 5) cm); a plate's top face, normal +z, lies 3 cm
-below the sphere at home. Each case ramps the target straight down along sin^2 over 1 s, then
-holds 3 s; statics are the mean over the last 0.5 s.
+(Franka Hand, exact) * NE_T_EE (30 degrees about (1, 1, 1), then (2, -3, 5) cm); a plate's top
+face, normal +z, lies 3 cm below the sphere at home. Each case ramps the target straight down
+along sin^2 over 1 s, then holds 9 s: 10,000 physics steps of 1 ms.
+
+Scoring: the window is the final 500 physics steps (the last 0.5 s of the hold). Every static
+quantity checked below (z, z_d, the contact force, the wrench estimate, the pose error e, the
+penetration) is its arithmetic mean over the window's 500 samples, each taken after its physics
+step. Reported with it, not judged: the window's peak-to-peak tool height z and normal force F_z,
+and its largest |dz/dt|, so a reader can tell whether the arm and the contact had settled.
 
   case     K_z  target                       predicted
   free     150  3 cm down, no plate           reaches the target, no force
@@ -35,7 +43,9 @@ Checks (each names the cause a failure points at):
   reflex       d1..d10 and k300 end without the reflex; reflex ends in it
 Reported, not judged: the transient (overshoot, settling), peak torque and torque rate, the elbow's
 (q3) drift, the penetration, the peak reflex use.
-Writes the report and exits 1 on the first failed check.
+Every check runs in every case and each failure is recorded; a torque-path failure, or an end
+effector that does not match CartesianMotion.forward, ends its case (the run is not valid). Writes
+the report and exits 1 if any check failed.
 """
 
 import json
@@ -49,7 +59,7 @@ import numpy as np
 import mj_franka
 
 DT = 0.001
-RAMP, HOLD, WINDOW = 1000, 3000, 500  # physics steps (1 ms)
+RAMP, HOLD, WINDOW = 1000, 9000, 500  # physics steps (1 ms)
 GAP, RADIUS = 0.03, 0.01  # m: plate below the probe at home; probe radius
 K_LATERAL, K_ROT = 600.0, 10.0
 CASES = {  # name: (K_z, delta past the plate (m), or None for free space, expected reflex)
@@ -85,8 +95,20 @@ class Fail(Exception):
     pass
 
 
+FAILURES = []  # every failed check, in order
+
+
 def check(ok, what):
+    """A declared check: a failure is recorded and the case goes on."""
     if not ok:
+        FAILURES.append(what)
+        print(f"  FAIL {what}")
+
+
+def require(ok, what):
+    """A check whose failure makes the run invalid: it ends the case."""
+    if not ok:
+        FAILURES.append(what)
         raise Fail(what)
 
 
@@ -95,8 +117,8 @@ def build(plate_z):
     spec = mujoco.MjSpec.from_file(str(mj_franka.models.path("panda")))
     contact = dict(condim=1, contype=8, conaffinity=8, solref=[0.004, 1.0],
                    solimp=[0.99, 0.999, 0.0005, 0.5, 2.0])
-    spec.body("link7").add_geom(name="probe", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[RADIUS, 0, 0],
-                  pos=LINK7_T_EE[:3, 3], **contact)
+    spec.body("link7").add_geom(name="probe", type=mujoco.mjtGeom.mjGEOM_SPHERE,
+                                size=[RADIUS, 0, 0], pos=LINK7_T_EE[:3, 3], **contact)
     if plate_z is not None:
         spec.worldbody.add_geom(name="plate", type=mujoco.mjtGeom.mjGEOM_BOX,
                                 size=[0.2, 0.2, 0.01], pos=[0.4, 0.0, plate_z - 0.01], **contact)
@@ -165,7 +187,7 @@ def run(name, home_ee_z):
     hand_T_ee = np.eye(4)  # the same EE through the packaged hand body (rounded quaternion)
     hand_T_ee[2, 3] = 0.1034
     hand_err = float(np.abs(ee_pose(m, d, m.body("hand").id, hand_T_ee @ TOOL) - T0).max())
-    check(fk_err <= 1e-12, f"frame {name}: MuJoCo's EE vs CartesianMotion.forward {fk_err:.3g}")
+    require(fk_err <= 1e-12, f"frame {name}: MuJoCo's EE vs CartesianMotion.forward {fk_err:.3g}")
     p0, q_d = T0[:3, 3].copy(), quat_of(T0[:3, :3])
     depth = GAP + delta if delta is not None else GAP  # the target's travel below home
     K = np.diag([K_LATERAL, K_LATERAL, K_z, K_ROT, K_ROT, K_ROT])
@@ -195,9 +217,9 @@ def run(name, home_ee_z):
         e[3:] = -T[:3, :3] @ err[1:]
         tau = J.T @ (-K @ e - D @ (J @ dq))
         ctrl = q + (tau + kv * dq) / kp
-        check(np.all((ctrl > crange[:, 0]) & (ctrl < crange[:, 1])),
-              f"torque path {name}: servo target outside ctrlrange at step {k}")
-        check(np.all(np.abs(tau) < frange[:, 1]), f"torque path {name}: forcerange at step {k}")
+        require(np.all((ctrl > crange[:, 0]) & (ctrl < crange[:, 1])),
+                f"torque path {name}: servo target outside ctrlrange at step {k}")
+        require(np.all(np.abs(tau) < frange[:, 1]), f"torque path {name}: forcerange at step {k}")
         d.ctrl[act] = ctrl
         mujoco.mj_step2(m, d)
         peak_tau_err = max(peak_tau_err, float(np.abs(d.actuator_force[act] - tau).max()))
@@ -208,27 +230,38 @@ def run(name, home_ee_z):
         rows["tau"].append(tau), rows["e"].append(e), rows["q3"].append(q[2])
         rows["reflex_use"].append(ctl.last_tick.reflex_use)
         if stopped:
-            reflex_at = k
+            reflex_at, load = k, np.array(ctl.last_tick.load)
             break
-    check(peak_tau_err <= 1e-9, f"torque path {name}: |actuator_force - tau| {peak_tau_err:.3g}")
+    require(peak_tau_err <= 1e-9, f"torque path {name}: |actuator_force - tau| {peak_tau_err:.3g}")
     t = {key: np.array(v) for key, v in rows.items()}
     out = {"K_z": K_z, "delta_m": delta, "steps": len(t["z"]), "torque_path_err": peak_tau_err,
            "fk_err": fk_err, "hand_body_err": hand_err, "reflex_at_step": reflex_at,
            "peak_reflex_use": float(t["reflex_use"].max()),
            "peak_tau": float(np.abs(t["tau"]).max()), "elbow_drift_rad": float(
                np.abs(t["q3"] - t["q3"][0]).max())}
+    if reflex_at is not None:  # how the reflex ended the run, apart from any equilibrium
+        ratio = np.abs(load) / np.array(config.reflex_thresholds)
+        out["reflex"] = {"time_s": reflex_at * DT, "contact_force_N": t["F"][-1].tolist(),
+                         "estimate_N": t["est"][-1].tolist(), "tool_z_m": float(t["z"][-1]),
+                         "target_z_m": float(t["z_d"][-1]),
+                         "tripped_by": int(np.argmax(ratio)),  # 0-6 tau_ext, 7-12 the wrench
+                         "load_over_threshold": float(ratio.max())}
     if want_reflex:
         check(reflex_at is not None, f"reflex {name}: no reflex")
-        out["force_at_reflex_N"] = float(t["F"][-1][2])
         return out, t
     check(reflex_at is None, f"reflex {name}: reflex at step {reflex_at} "
           f"(force {t['F'][-1][2]:.3g} N, use {out['peak_reflex_use']:.3g})")
+    if reflex_at is not None:
+        return out, t  # no equilibrium to judge
     w = slice(-WINDOW, None)
     z, z_d = t["z"][w].mean(), t["z_d"][w].mean()
     F, est, e = t["F"][w].mean(0), t["est"][w].mean(0), t["e"][w].mean(0)
     pen = float(t["pen"][w].mean())
     out.update(z=z, z_d=z_d, F=F.tolist(), estimate=est.tolist(), e=e.tolist(), penetration_m=pen,
-               static_speed=float(np.abs(np.diff(t["z"][w])).max() / DT),
+               window={"z_peak_to_peak_m": float(np.ptp(t["z"][w])),
+                       "F_z_peak_to_peak_N": float(np.ptp(t["F"][w][:, 2])),
+                       "max_speed_m_s": float(np.abs(np.diff(t["z"][w])).max() / DT)},
+               commanded_travel_m=depth, achieved_travel_m=float(T0[2, 3] - z),
                overshoot_m=float(t["z"].min() - t["z"][-1]),
                # the first step after which z stays within 0.1 mm of its final value
                settle_step=int(np.nonzero(np.abs(t["z"] - t["z"][-1]) > 1e-4)[0][-1] + 2))
@@ -245,10 +278,30 @@ def run(name, home_ee_z):
         check(pen <= 1e-3, f"contact {name}: penetration {pen:.3g} m")
         check(abs(F[2] - K_z * delta) <= K_z * 1e-3 + 1e-3 * K_z * delta,
               f"contact {name}: F_z {F[2]:.6g} N vs K_z delta {K_z * delta:.6g} N")
-        out["law_N"] = law
+        out.update(law_N=law, commanded_past_surface_m=delta,
+                   achieved_past_surface_m=float(surface + RADIUS - z),
+                   predicted_N=K_z * delta, residual_N=float(F[2] - K_z * delta),
+                   law_residual_N=float(F[2] - law))
     check(np.abs(e[:2]).max() <= 1e-5, f"frame {name}: lateral displacement {e[:2]}")
     check(np.abs(e[3:]).max() <= 1e-4, f"frame {name}: orientation error {e[3:]}")
     return out, t
+
+
+def summary(name, o):
+    if "reflex" in o:
+        r = o["reflex"]
+        return (f"{name}: reflex at {r['time_s']:.3f} s, contact force "
+                f"{r['contact_force_N'][2]:.4g} N, load/threshold {r['load_over_threshold']:.4g} "
+                f"(component {r['tripped_by']})")
+    w = o["window"]
+    head = (f"{name}: window z p-p {w['z_peak_to_peak_m']:.3g} m, F_z p-p "
+            f"{w['F_z_peak_to_peak_N']:.3g} N, max |dz/dt| {w['max_speed_m_s']:.3g} m/s")
+    if o["delta_m"] is None:
+        return f"{head}; z - z_d {o['z'] - o['z_d']:.3g} m"
+    return (f"{head}; commanded {o['commanded_past_surface_m'] * 100:g} cm past the surface, "
+            f"achieved {o['achieved_past_surface_m'] * 1000:.4g} mm; F_z predicted "
+            f"{o['predicted_N']:.4g} N, measured {o['F'][2]:.6g} N, residual "
+            f"{o['residual_N']:.4g} N (against K_z (z - z_d): {o['law_residual_N']:.3g} N)")
 
 
 def main():
@@ -257,33 +310,36 @@ def main():
     report = {"kind": "simulation reference", "mujoco": mujoco.__version__,
               "platform": f"{platform.system()} {platform.machine()}", "cases": {}}
     traces = {}
-    status = 0
-    try:
-        m = build(None)
-        d = mujoco.MjData(m)
-        mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
-        mujoco.mj_forward(m, d)
-        home_ee_z = float(ee_pose(m, d, m.body("link7").id)[2, 3])
-        report["home_ee_z"] = home_ee_z
-        for name in CASES:
-            out, t = run(name, home_ee_z)
-            report["cases"][name] = out
-            traces.update({f"{name}/{k}": v for k, v in t.items()})
-            print(f"{name}: {json.dumps(out)}")
-        c = report["cases"]
-        deltas = np.array([c[k]["delta_m"] for k in ("d1", "d2", "d5", "d10")])
-        forces = np.array([c[k]["F"][2] for k in ("d1", "d2", "d5", "d10")])
+    m = build(None)
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
+    mujoco.mj_forward(m, d)
+    report["home_ee_z"] = float(ee_pose(m, d, m.body("link7").id)[2, 3])
+    for name in CASES:
+        try:
+            out, t = run(name, report["home_ee_z"])
+        except Fail as f:
+            report["cases"][name] = {"invalid": str(f)}
+            continue
+        report["cases"][name] = out
+        traces.update({f"{name}/{k}": v for k, v in t.items()})
+        print(summary(name, out))
+    c = report["cases"]
+    linear = ("d1", "d2", "d5", "d10")
+    if all("F" in c[k] for k in linear + ("k300",)):
+        deltas = np.array([c[k]["delta_m"] for k in linear])
+        forces = np.array([c[k]["F"][2] for k in linear])
         slope = float(np.polyfit(deltas, forces, 1)[0])
         ratio = c["k300"]["F"][2] / c["d5"]["F"][2]
         report["slope_N_per_m"], report["k300_over_d5"] = slope, ratio
         check(abs(slope - 150.0) <= 0.01 * 150.0, f"contact: slope {slope:.6g} N/m, K_z 150")
         check(abs(ratio - 2.0) <= 0.02, f"contact: k300 / d5 = {ratio:.6g}")
         print(f"slope {slope:.6g} N/m (K_z 150); k300 / d5 {ratio:.6g}")
-        print("PASS", end="")
-    except Fail as f:
-        report["failure"] = str(f)
-        print(f"FAIL {f}", end="")
-        status = 1
+    else:
+        check(False, "contact: slope and k300 / d5 need every contact case's equilibrium")
+    report["failures"] = FAILURES
+    status = 1 if FAILURES else 0
+    print(f"{'FAIL' if status else 'PASS'} ({len(FAILURES)} failed checks)", end="")
     report_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
     print(f"; report {report_path}")
     if trace_path:
