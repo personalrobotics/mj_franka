@@ -260,9 +260,10 @@ recorded fields answer them: the session trace and `FrankyRun.cycles()`.
    the limiter, in every period. This also shows any period that franky skipped or repeated.
 3. **franky's limiter reference.** The stand-in assumes that the robot's `tau_J_d` is the torque
    applied in the previous period. The trace records `tau_J_d` against `applied`.
-4. **Timing.** The callback's duration, `success_rate`, and any
-   `communication_constraints_violation`. The Python callback must fit in 1 ms beside franky's
-   loop; offline it costs about 0.1 ms per period, including the stand-in.
+4. **Timing.** The callback's duration (`cycles()["duration"]`), `success_rate`, `PERIOD_GAP`
+   rows, and any `communication_constraints_violation`. The Python callback must fit in 1 ms
+   beside franky's loop. Offline, `tests/test_franky.py` prints the frontend callback's own
+   duration on the host it runs on.
 5. **libfranka's limiter and filter stay idle.** Offline, the peak torque rate is 0.034 of the
    limit, and the filter is off by setting.
 6. **Coriolis.** How far `franka::Model`'s Coriolis is from MuJoCo's, on the arm.

@@ -33,6 +33,7 @@ mj_franka.franky_offline stands in for it to run this code without a robot.
 """
 
 import threading
+import time
 
 import numpy as np
 
@@ -63,8 +64,10 @@ class FrankyRun:
         self._errors = (franky.Exception, franky.TorqueSignalTimeoutException)
         n = session.config.trace_steps
         # Per callback: robot time, the torque applied in that period (franky's), the torque
-        # published from it (the Session's), and whether the session was running.
+        # published from it (the Session's), whether the session was running, and how long the
+        # callback took (wall clock, s).
         self._time = np.zeros(n)
+        self._duration = np.zeros(n)
         self._applied = np.zeros((n, 7))
         self._published = np.zeros((n, 7))
         self._running = np.zeros(n, dtype=bool)
@@ -90,6 +93,7 @@ class FrankyRun:
             compensate_coriolis=True, max_delta_tau=FRANKY_MAX_DELTA_TAU)
 
     def _cycle(self, state, period, rel_time, abs_time, torques):
+        start = time.perf_counter()
         q_ref, tau, finished = self.session.step(
             _array(state.q), _array(state.dq), _array(self._model.coriolis(state)),
             time=state.time.to_sec(), period_steps=round(period.to_msec()),
@@ -106,6 +110,7 @@ class FrankyRun:
             self._applied[c] = torques.tau_J
             self._published[c] = tau
             self._running[c] = not self._ended.is_set()  # this call's step wrote a trace row
+            self._duration[c] = time.perf_counter() - start
             self._count = c + 1
         if finished:
             self._ended.set()
@@ -153,7 +158,9 @@ class FrankyRun:
     def cycles(self):
         """One row per callback, oldest first: robot time; the torque applied in that period
         (franky's report) and the torque published from its state, applied from the next
-        period; and whether the session was still running (its trace has a row for it)."""
+        period; whether the session was still running (its trace has a row for it); and the
+        callback's own duration, wall clock (s), up to recording it."""
         n = self._count
         return {"time": self._time[:n].copy(), "applied": self._applied[:n].copy(),
-                "published": self._published[:n].copy(), "running": self._running[:n].copy()}
+                "published": self._published[:n].copy(), "running": self._running[:n].copy(),
+                "duration": self._duration[:n].copy()}

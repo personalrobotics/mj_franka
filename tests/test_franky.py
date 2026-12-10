@@ -26,14 +26,13 @@ Uses examples/franky_panda.py's target sequence and configuration on the package
               end it with status and message and a trace up to them; a refused start and an
               error reading the joints change nothing on the robot
   franky      with franky installed: the motions the frontend builds have the declared settings
-Writes the report and exits 1 on the first failure. The report holds no timing; the callback cost
-is printed only.
+Writes the report and exits 1 on the first failure. The report holds no timing; the frontend's own
+callback duration is printed only.
 """
 
 import importlib.util
 import json
 import sys
-import time
 from pathlib import Path
 
 import mujoco
@@ -329,12 +328,10 @@ def main():
     report["franky"] = franky_api()
     print(f"franky: {report['franky']}")
 
-    t0, n = time.perf_counter(), 0
-    for _ in range(3):
-        _, run, _, _ = ex.offline(rec)
-        n += len(run.cycles()["time"])
-    print(f"callback cost (offline, this host, not a live measurement): "
-          f"{(time.perf_counter() - t0) / n * 1e6:.1f} us per period including the stand-in")
+    _, run, _, _ = ex.offline(rec)
+    d = run.cycles()["duration"]
+    print(f"callback duration (offline, this host, not a live measurement): median "
+          f"{np.median(d) * 1e6:.1f} us, max {d.max() * 1e6:.1f} us over {len(d)} callbacks")
 
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     print(f"PASS; report {report_path}")
