@@ -43,6 +43,9 @@ out-of-tree program.
 
   `PandaConfig::assembly_m1()` is mj_assembly's controller. The model owns the servo gains: the
   library reads them and never sets them.
+- **`Motion(const PandaModel&, MotionConfig)`** (Python `Motion(panda, MotionConfig(type))`)
+  runs libfranka-style joint-position and joint-velocity motions, one 1 ms period per command:
+  [motion.md](motion.md).
 - The **model** must outlive every object built from it. Construction throws if a named
   element is missing, an actuator does not drive its joint, or `tick != substeps * timestep`.
 

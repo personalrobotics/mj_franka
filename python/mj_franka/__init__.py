@@ -13,10 +13,20 @@ See docs/api.md and docs/contract.md.
 import mujoco  # noqa: F401  (loads libmujoco before the extension that links it)
 
 from ._core import (
+    MOTION_FILTERED,
+    MOTION_LAST,
+    MOTION_LIMITED,
+    MOTION_STOPPING,
     STATE_SIZE,
     Checkpoint,
     Config,
     Controller,
+    InternalController,
+    Motion,
+    MotionConfig,
+    MotionPeriod,
+    MotionStatus,
+    MotionType,
     Panda,
     Pool,
     RunResult,
@@ -27,10 +37,20 @@ from ._core import (
 from . import models
 
 __all__ = [
+    "MOTION_FILTERED",
+    "MOTION_LAST",
+    "MOTION_LIMITED",
+    "MOTION_STOPPING",
     "STATE_SIZE",
     "Checkpoint",
     "Config",
     "Controller",
+    "InternalController",
+    "Motion",
+    "MotionConfig",
+    "MotionPeriod",
+    "MotionStatus",
+    "MotionType",
     "Panda",
     "Pool",
     "RunResult",

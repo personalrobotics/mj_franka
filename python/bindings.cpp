@@ -15,6 +15,7 @@
 
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/hardware.hpp"
+#include "mj_franka/motion.hpp"
 #include "mj_franka/pool.hpp"
 
 namespace nb = nanobind;
@@ -82,6 +83,135 @@ void check_shape(const In &a, std::initializer_list<long> shape, const char *nam
     ++i;
   }
   if (!ok) throw nb::value_error((std::string("bad shape for ") + name).c_str());
+}
+
+// ---- joint motion generators (docs/motion.md) ----
+
+struct PyMotion {
+  PyMotion(Panda &p, MotionConfig c) : motion(p.panda, c) {}
+  Motion motion;
+};
+
+// A motion's trace as per-period arrays.
+nb::dict trace_dict(const std::vector<MotionPeriod> &t) {
+  const size_t n = t.size();
+  auto period = owned<std::int64_t>({n});
+  auto time = owned<double>({n});
+  auto flags = owned<std::uint32_t>({n});
+  auto status = owned<int>({n});
+  nb::dict out;
+  out["period"] = period, out["time"] = time, out["flags"] = flags, out["status"] = status;
+  for (size_t i = 0; i < n; ++i) {
+    period.data()[i] = t[i].period;
+    time.data()[i] = t[i].time;
+    flags.data()[i] = t[i].flags;
+    status.data()[i] = static_cast<int>(t[i].status);
+  }
+  const std::pair<const char *, std::array<double, 7> MotionPeriod::*> fields[] = {
+      {"command", &MotionPeriod::command}, {"published", &MotionPeriod::published},
+      {"q_d", &MotionPeriod::q_d},         {"dq_d", &MotionPeriod::dq_d},
+      {"ddq_d", &MotionPeriod::ddq_d},     {"q", &MotionPeriod::q},
+      {"dq", &MotionPeriod::dq},           {"tau", &MotionPeriod::tau}};
+  for (const auto &[name, field] : fields) {
+    auto a = owned<double>({n, 7});
+    for (size_t i = 0; i < n; ++i)
+      std::copy((t[i].*field).begin(), (t[i].*field).end(), a.data() + 7 * i);
+    out[name] = a;
+  }
+  return out;
+}
+
+void bind_motion(nb::module_ &m) {
+  nb::enum_<MotionType>(m, "MotionType", nb::is_arithmetic())
+      .value("JOINT_POSITION", MotionType::kJointPosition)
+      .value("JOINT_VELOCITY", MotionType::kJointVelocity);
+  nb::enum_<InternalController>(m, "InternalController", nb::is_arithmetic())
+      .value("JOINT_IMPEDANCE", InternalController::kJointImpedance)
+      .value("CARTESIAN_IMPEDANCE", InternalController::kCartesianImpedance);
+  nb::enum_<MotionStatus>(m, "MotionStatus", nb::is_arithmetic())
+      .value("IDLE", MotionStatus::kIdle)
+      .value("RUNNING", MotionStatus::kRunning)
+      .value("FINISHED", MotionStatus::kFinished)
+      .value("STOPPED", MotionStatus::kStopped)
+      .value("REFLEX", MotionStatus::kReflex)
+      .value("FAULT", MotionStatus::kFault);
+  m.attr("MOTION_FILTERED") = static_cast<std::uint32_t>(kMotionFiltered);
+  m.attr("MOTION_LIMITED") = static_cast<std::uint32_t>(kMotionLimited);
+  m.attr("MOTION_STOPPING") = static_cast<std::uint32_t>(kMotionStopping);
+  m.attr("MOTION_LAST") = static_cast<std::uint32_t>(kMotionLast);
+
+  nb::class_<MotionConfig>(m, "MotionConfig")
+      .def(nb::init<>())
+      .def(
+          "__init__",
+          [](MotionConfig *c, MotionType type) {
+            new (c) MotionConfig{};
+            c->type = type;
+          },
+          "type"_a)
+      .def_rw("type", &MotionConfig::type)
+      .def_rw("controller", &MotionConfig::controller)
+      .def_rw("limit_rate", &MotionConfig::limit_rate)
+      .def_rw("cutoff_frequency", &MotionConfig::cutoff_frequency)
+      .def_rw("rest_velocity", &MotionConfig::rest_velocity)
+      .def_rw("max_stop_periods", &MotionConfig::max_stop_periods);
+
+  nb::class_<MotionPeriod>(m, "MotionPeriod")
+      .def_ro("period", &MotionPeriod::period)
+      .def_ro("time", &MotionPeriod::time)
+      .def_ro("flags", &MotionPeriod::flags)
+      .def_ro("status", &MotionPeriod::status)
+      .def_ro("command", &MotionPeriod::command)
+      .def_ro("published", &MotionPeriod::published)
+      .def_ro("q_d", &MotionPeriod::q_d)
+      .def_ro("dq_d", &MotionPeriod::dq_d)
+      .def_ro("ddq_d", &MotionPeriod::ddq_d)
+      .def_ro("q", &MotionPeriod::q)
+      .def_ro("dq", &MotionPeriod::dq)
+      .def_ro("tau", &MotionPeriod::tau);
+
+  nb::class_<PyMotion>(m, "Motion")
+      .def(nb::init<Panda &, MotionConfig>(), "panda"_a, "config"_a = MotionConfig{},
+           nb::keep_alive<1, 2>(),
+           "A joint-position or joint-velocity motion on a 1 ms Panda model (docs/motion.md).")
+      .def_prop_ro("config", [](const PyMotion &p) { return p.motion.config(); })
+      .def(
+          "start",
+          [](PyMotion &p, nb::object data) { p.motion.start(address_of<mjData>(data, "MjData")); },
+          "data"_a, "Start at data's state: the desired state is the measured joints, at rest.")
+      .def(
+          "step",
+          [](PyMotion &p, nb::object data, In command, bool finished) {
+            check_shape(command, {7}, "command");
+            mjData *d = address_of<mjData>(data, "MjData");
+            nb::gil_scoped_release release;
+            return p.motion.step(d, command.data(), finished);
+          },
+          "data"_a, "command"_a, "finished"_a = false,
+          "One 1 ms control period; finished makes it the last.")
+      .def("stop", [](PyMotion &p) { p.motion.stop(); },
+           "Interrupt: from the next period, bring the joints to rest.")
+      .def(
+          "run",
+          [](PyMotion &p, nb::object data, In commands, bool finish) {
+            check_shape(commands, {-1, 7}, "commands");
+            mjData *d = address_of<mjData>(data, "MjData");
+            const int n = static_cast<int>(commands.shape(0));
+            std::vector<MotionPeriod> trace;
+            trace.reserve(n);
+            {
+              nb::gil_scoped_release release;
+              p.motion.run(d, commands.data(), n, finish, &trace);
+            }
+            return trace_dict(trace);
+          },
+          "data"_a, "commands"_a, "finish"_a = true,
+          "Step through commands (n x 7) until the motion ends; with finish, the last command "
+          "finishes it. Returns per-period arrays: period, time, flags, status, command, "
+          "published, q_d, dq_d, ddq_d, q, dq, tau. Releases the GIL.")
+      .def_prop_ro("status", [](const PyMotion &p) { return p.motion.status(); })
+      .def_prop_ro("reason", [](const PyMotion &p) { return p.motion.reason(); })
+      .def_prop_ro("last", [](const PyMotion &p) { return p.motion.last(); });
 }
 
 // ---- the hardware session (docs/hardware.md) ----
@@ -321,6 +451,7 @@ NB_MODULE(_core, m) {
   m.attr("STATE_SIZE") = kStateSize;
   nb::module_ hw = m.def_submodule("hardware");
   bind_hardware(hw);
+  bind_motion(m);
 
   nb::enum_<TargetMapping>(m, "TargetMapping", nb::is_arithmetic())
       .value("DIRECT", TargetMapping::kDirect)
