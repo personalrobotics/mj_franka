@@ -86,6 +86,7 @@ class Motion {
   Motion &operator=(const Motion &) = delete;
 
   const MotionConfig &config() const { return c_; }
+  const PandaModel &panda() const { return panda_; }
 
   // Start a motion at d's current state: q_d = the measured joints, dq_d = ddq_d = 0. Allowed
   // when idle or after the previous motion ended (after a reflex, this is error recovery).
@@ -94,7 +95,8 @@ class Motion {
   // and desired-state update, then one physics step. finished makes it the last period: the
   // motion finishes if at rest, else faults. Throws std::logic_error unless running.
   const MotionPeriod &step(mjData *d, const double *command, bool finished = false);
-  // Interrupt: from the next period, ignore commands and bring the joints to rest.
+  // Interrupt: from the next period, ignore commands and send the rest command instead (the
+  // desired position held, or zero velocity) until the joints are at rest.
   void stop() { stopping_ = true; }
 
   // Step through n commands (n x 7, row-major) until the motion ends; with finish, the last
@@ -102,6 +104,11 @@ class Motion {
   // row per period to trace if given. Returns the status.
   MotionStatus run(mjData *d, const double *commands, int n, bool finish,
                    std::vector<MotionPeriod> *trace = nullptr);
+
+  // The robot's desired state: as start() set it, then after the last period.
+  const std::array<double, 7> &q_d() const { return q_d_; }
+  const std::array<double, 7> &dq_d() const { return dq_d_; }
+  const std::array<double, 7> &ddq_d() const { return ddq_d_; }
 
   MotionStatus status() const { return status_; }
   const std::string &reason() const { return reason_; }

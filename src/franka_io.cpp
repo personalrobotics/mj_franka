@@ -79,6 +79,72 @@ class LibfrankaOps final : public RobotOps {
 
 }  // namespace
 
+namespace {
+
+MotionObservation observe_motion(const franka::RobotState &s, const franka::Duration &period) {
+  MotionObservation o;
+  o.time = s.time.toSec();
+  o.period_steps = static_cast<int>(period.toMSec());
+  o.q = s.q, o.dq = s.dq;
+  o.q_d = s.q_d, o.dq_d = s.dq_d, o.ddq_d = s.ddq_d;
+  o.tau_J = s.tau_J, o.tau_ext = s.tau_ext_hat_filtered;
+  o.wrench_ext = s.O_F_ext_hat_K;
+  o.robot_mode = static_cast<int>(s.robot_mode);
+  for (double c : s.joint_collision) o.joint_collision |= c != 0.0;
+  for (double c : s.cartesian_collision) o.cartesian_collision |= c != 0.0;
+  o.success_rate = s.control_command_success_rate;
+  return o;
+}
+
+// libfranka's side of run_motion_session.
+class LibfrankaMotionOps final : public MotionOps {
+ public:
+  explicit LibfrankaMotionOps(franka::Robot &robot) : robot_(robot) {}
+  std::array<double, 7> joints() override { return robot_.readOnce().q; }
+  void set_collision_behavior(const MotionSessionConfig &c) override {
+    robot_.setCollisionBehavior(c.joint_reflex_nm, c.joint_reflex_nm, c.cartesian_reflex,
+                                c.cartesian_reflex);
+  }
+  void set_joint_impedance(const MotionSessionConfig &c) override {
+    robot_.setJointImpedance(c.joint_impedance);
+  }
+  void control(MotionSession &session) override {
+    const MotionConfig &m = session.config().motion;
+    if (m.type == MotionType::kJointPosition) {
+      robot_.control(
+          [&session](const franka::RobotState &s, franka::Duration period) -> franka::JointPositions {
+            const MotionCommand cmd = session.step(observe_motion(s, period));
+            franka::JointPositions out(cmd.values);
+            return cmd.finished ? franka::MotionFinished(out) : out;
+          },
+          franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
+    } else {
+      robot_.control(
+          [&session](const franka::RobotState &s,
+                     franka::Duration period) -> franka::JointVelocities {
+            const MotionCommand cmd = session.step(observe_motion(s, period));
+            franka::JointVelocities out(cmd.values);
+            return cmd.finished ? franka::MotionFinished(out) : out;
+          },
+          franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
+    }
+  }
+  bool reflex_stopped() override {
+    const franka::Errors errors = robot_.readOnce().last_motion_errors;
+    return errors.joint_reflex || errors.cartesian_reflex;
+  }
+
+ private:
+  franka::Robot &robot_;
+};
+
+}  // namespace
+
+SessionStatus FrankaRobot::run(MotionSession &session) {
+  LibfrankaMotionOps ops(*robot_);
+  return run_motion_session(session, ops);
+}
+
 SessionStatus FrankaRobot::run(Session &session) {
   LibfrankaOps ops(*robot_, *model_);
   return run_session(session, ops);

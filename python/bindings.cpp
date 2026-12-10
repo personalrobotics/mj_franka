@@ -16,6 +16,7 @@
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/hardware.hpp"
 #include "mj_franka/motion.hpp"
+#include "mj_franka/motion_session.hpp"
 #include "mj_franka/pool.hpp"
 
 namespace nb = nanobind;
@@ -265,16 +266,16 @@ std::vector<Observation> observations_of(nb::dict obs) {
   return out;
 }
 
-template <class T, class F>
-nb::ndarray<nb::numpy, T> column_of(const std::vector<TraceRow> &rows, F get) {
+template <class T, class Row, class F>
+nb::ndarray<nb::numpy, T> column_of(const std::vector<Row> &rows, F get) {
   auto a = owned<T>({rows.size()});
   for (size_t i = 0; i < rows.size(); ++i) a.data()[i] = static_cast<T>(get(rows[i]));
   return a;
 }
 
-template <size_t N>
-nb::ndarray<nb::numpy, double> rows_of(const std::vector<TraceRow> &rows,
-                                       std::array<double, N> TraceRow::*field) {
+template <size_t N, class Row>
+nb::ndarray<nb::numpy, double> rows_of(const std::vector<Row> &rows,
+                                       std::array<double, N> Row::*field) {
   auto a = owned<double>({rows.size(), N});
   for (size_t i = 0; i < rows.size(); ++i)
     std::copy((rows[i].*field).begin(), (rows[i].*field).end(), a.data() + N * i);
@@ -306,6 +307,116 @@ nb::dict trace_of(const std::vector<TraceRow> &r) {
       column_of<bool>(r, [](const TraceRow &x) { return x.cartesian_collision; });
   t["success_rate"] = column_of<double>(r, [](const TraceRow &x) { return x.success_rate; });
   return t;
+}
+
+// The motion session's trace (docs/hardware.md): one array per field, one row per period.
+nb::dict motion_trace_of(const std::vector<MotionTraceRow> &r) {
+  using R = MotionTraceRow;
+  nb::dict t;
+  t["time"] = column_of<double>(r, [](const R &x) { return x.time; });
+  t["step"] = column_of<std::int64_t>(r, [](const R &x) { return x.step; });
+  t["index"] = column_of<std::int64_t>(r, [](const R &x) { return x.index; });
+  t["period_steps"] = column_of<std::int32_t>(r, [](const R &x) { return x.period_steps; });
+  t["flags"] = column_of<std::uint32_t>(r, [](const R &x) { return x.flags; });
+  t["values"] = rows_of<7>(r, &R::values);
+  t["q"] = rows_of<7>(r, &R::q);
+  t["dq"] = rows_of<7>(r, &R::dq);
+  t["q_d"] = rows_of<7>(r, &R::q_d);
+  t["dq_d"] = rows_of<7>(r, &R::dq_d);
+  t["ddq_d"] = rows_of<7>(r, &R::ddq_d);
+  t["tau_J"] = rows_of<7>(r, &R::tau_J);
+  t["tau_ext"] = rows_of<7>(r, &R::tau_ext);
+  t["wrench_ext"] = rows_of<6>(r, &R::wrench_ext);
+  t["robot_mode"] = column_of<std::int32_t>(r, [](const R &x) { return x.robot_mode; });
+  t["joint_collision"] = column_of<bool>(r, [](const R &x) { return x.joint_collision; });
+  t["cartesian_collision"] = column_of<bool>(r, [](const R &x) { return x.cartesian_collision; });
+  t["success_rate"] = column_of<double>(r, [](const R &x) { return x.success_rate; });
+  return t;
+}
+
+void bind_motion_session(nb::module_ &h) {
+  h.attr("MOTION_UNDERRUN") = static_cast<std::uint32_t>(kMotionUnderrun);
+  h.attr("MOTION_REST") = static_cast<std::uint32_t>(kMotionRest);
+  h.attr("MOTION_PERIOD_GAP") = static_cast<std::uint32_t>(kMotionPeriodGap);
+  h.attr("MOTION_LAST") = static_cast<std::uint32_t>(kMotionTraceLast);
+
+  nb::class_<MotionSessionConfig>(h, "MotionSessionConfig")
+      .def(nb::init<>())
+      .def(
+          "__init__",
+          [](MotionSessionConfig *c, MotionConfig motion) {
+            new (c) MotionSessionConfig{};
+            c->motion = motion;
+          },
+          "motion"_a)
+      .def_rw("motion", &MotionSessionConfig::motion)
+      .def_rw("alignment_tolerance", &MotionSessionConfig::alignment_tolerance)
+      .def_rw("joint_reflex_nm", &MotionSessionConfig::joint_reflex_nm)
+      .def_rw("cartesian_reflex", &MotionSessionConfig::cartesian_reflex)
+      .def_rw("joint_impedance", &MotionSessionConfig::joint_impedance)
+      .def_rw("max_commands", &MotionSessionConfig::max_commands)
+      .def_rw("trace_steps", &MotionSessionConfig::trace_steps);
+
+  nb::class_<MotionSession>(h, "MotionSession")
+      .def(nb::init<const MotionSessionConfig &>(), "config"_a = MotionSessionConfig{})
+      .def_prop_ro("config", &MotionSession::config)
+      .def(
+          "submit",
+          [](MotionSession &s, In commands) {
+            check_shape(commands, {-1, 7}, "commands");
+            return s.submit(commands.data(), static_cast<int>(commands.shape(0)));
+          },
+          "commands"_a,
+          "Queue n x 7 joint positions or velocities, one per control period. False (nothing "
+          "queued) if the queue lacks room; ValueError if a command is not finite.")
+      .def(
+          "start",
+          [](MotionSession &s, In q) {
+            check_shape(q, {7}, "q");
+            return s.start(q.data());
+          },
+          "q"_a,
+          "Check the queue (and a position motion's first command against the measured joints) "
+          "and start; REFUSED (reason in reason) commands nothing.")
+      .def("finish", &MotionSession::finish, "After the queued commands, end at rest.")
+      .def("stop", &MotionSession::stop, "End at rest from the next control period.")
+      .def("fail", &MotionSession::fail, "status"_a, "reason"_a,
+           "The backend's report of a robot error that ended control: status REFLEX or FAULT.")
+      .def_prop_ro("status", &MotionSession::status)
+      .def_prop_ro("reason", &MotionSession::reason)
+      .def_prop_ro("dropped_rows", &MotionSession::dropped_rows)
+      .def(
+          "drain",
+          [](MotionSession &s) {
+            std::vector<MotionTraceRow> rows;
+            constexpr int kChunk = 4096;
+            for (;;) {
+              const size_t at = rows.size();
+              rows.resize(at + kChunk);
+              const int got = s.drain(rows.data() + at, kChunk);
+              rows.resize(at + got);
+              if (got < kChunk) break;
+            }
+            return motion_trace_of(rows);
+          },
+          "The trace rows not yet drained, oldest first, as a dict of arrays (docs/hardware.md).");
+
+  h.def(
+      "run_simulated",
+      [](MotionSession &s, PyMotion &m, nb::object data, int stop_at) {
+        mjData *d = address_of<mjData>(data, "MjData");
+        std::vector<MotionPeriod> trace;
+        {
+          nb::gil_scoped_release release;
+          run_simulated(s, m.motion, d, stop_at, &trace);
+        }
+        return trace_dict(trace);
+      },
+      "session"_a, "motion"_a, "data"_a, "stop_at"_a = -1,
+      "libfranka and the robot, simulated by motion (mj_franka.Motion, docs/motion.md): starts "
+      "the session at data's joints and runs it to its end, each period's command taken by "
+      "motion.step. stop_at >= 0 calls session.stop() before that period. Returns the motion's "
+      "periods, as Motion.run does. Releases the GIL.");
 }
 
 void bind_hardware(nb::module_ &h) {
@@ -452,6 +563,7 @@ NB_MODULE(_core, m) {
   nb::module_ hw = m.def_submodule("hardware");
   bind_hardware(hw);
   bind_motion(m);
+  bind_motion_session(hw);
 
   nb::enum_<TargetMapping>(m, "TargetMapping", nb::is_arithmetic())
       .value("DIRECT", TargetMapping::kDirect)

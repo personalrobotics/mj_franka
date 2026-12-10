@@ -2,8 +2,8 @@
 // same robot state, bitwise (docs/motion.md, issue #27). libfranka's ControlLoop::convertMotion,
 // for JointPositions and JointVelocities: franka::lowpassFilter against the desired state (when
 // the cutoff is below franka::kMaxCutoffFrequency), then franka::limitRate with kMaxJoint*
-// against q_d, dq_d, ddq_d. A stop()'s periods are the same limiter asked for rest: the desired
-// position held, or zero velocity, unfiltered.
+// against q_d, dq_d, ddq_d. A stop()'s periods are the same, for its rest command (the desired
+// position held, or zero velocity), which the period records as its command.
 //
 //   motion_libfranka [<panda.xml>]
 //
@@ -94,13 +94,6 @@ std::array<double, 7> libfranka(const MotionConfig &c, const MotionPeriod &p,
                                 const std::array<double, 7> &dq_d,
                                 const std::array<double, 7> &ddq_d) {
   const bool position = c.type == MotionType::kJointPosition;
-  if (p.flags & kMotionStopping) {
-    return position ? franka::limitRate(franka::kMaxJointVelocity, franka::kMaxJointAcceleration,
-                                        franka::kMaxJointJerk, q_d, q_d, dq_d, ddq_d)
-                    : franka::limitRate(franka::kMaxJointVelocity, franka::kMaxJointAcceleration,
-                                        franka::kMaxJointJerk, std::array<double, 7>{}, dq_d,
-                                        ddq_d);
-  }
   std::array<double, 7> cmd = p.command;
   if (c.cutoff_frequency < franka::kMaxCutoffFrequency)
     for (size_t i = 0; i < 7; i++)

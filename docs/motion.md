@@ -40,12 +40,12 @@ runs recorded sequences of both kinds, an interrupted motion and a switch betwee
 
 ## Supported combinations
 
-| Motion generator | Joint impedance controller | Cartesian impedance controller | With an external torque |
-|---|---|---|---|
-| Joint position | supported (simulation model) | refused | not offered |
-| Joint velocity | supported (simulation model) | refused | not offered |
-| Cartesian pose or velocity | not offered | not offered | not offered |
-| None (torque mode) | `Controller` and `Session`, unchanged | | |
+| Motion generator | Joint impedance controller | Cartesian impedance controller | With an external torque | On a robot ([hardware](hardware.md#joint-motion-generators-on-a-robot)) |
+|---|---|---|---|---|
+| Joint position | supported (simulation model) | refused | not offered | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported |
+| Joint velocity | supported (simulation model) | refused | not offered | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported |
+| Cartesian pose or velocity | not offered | not offered | not offered | not offered |
+| None (torque mode) | `Controller` and `Session`, unchanged | | | `Session` |
 
 "Refused": the constructor throws `std::invalid_argument` (Python: `ValueError`). "Not offered":
 there is no API for it. A `Motion` also refuses a model whose timestep is not 1 ms (libfranka's
@@ -99,10 +99,14 @@ Units: rad, rad/s, rad/s², N·m. Δt = 1 ms.
    motion:
    - **finished**, if every `|dq_d|` is at or below `rest_velocity` (default 1e-3 rad/s);
    - otherwise **fault**, `motion_finished_while_moving`.
-6. **Stopping (model).** After `stop()`, commands are ignored. Each period asks libfranka's
-   limiter for rest, at libfranka's limits and unfiltered:
+6. **Stopping (model).** After `stop()`, commands are ignored. Each period sends libfranka the
+   rest command, which takes the ordinary path of step 1 (filter, then rate limiter):
    - **position:** the desired position held;
    - **velocity:** zero velocity.
+
+   This is the command a `MotionSession` sends a robot to end a motion, so a stop is the same
+   computation in simulation and on the robot. With `limit_rate` off nothing decelerates the
+   arm: a stop while moving is the robot's discontinuity fault.
 
    The motion ends **stopped** once every `|dq_d|` is at or below `rest_velocity`. If that takes
    more than `max_stop_periods` (default 1000), it ends with **fault**. In the example, a stop
@@ -125,8 +129,11 @@ the command's velocity), `MOTION_STOPPING` (stop's period), `MOTION_LAST`.
 | Continuity | the desired state's velocity, acceleration and jerk, in every case | the nominal Panda limits |
 | Tracking | the max \|q_d − q\| is reported; a finished motion ends within it | 1e-3 rad |
 | Stop | the interrupted motion ends stopped and at rest | 1e-3 rad/s |
+| The motion session hands each command over unchanged | `tests/test_motion_session.py`: every case natively and through a `MotionSession` with `run_simulated` ([hardware](hardware.md#joint-motion-generators-on-a-robot)) | bitwise |
 | Refusals and faults | Cartesian impedance, a 2 ms timestep, a jump with the limiter off, NaN, finishing while moving | the declared reason |
 | Pinned trace | `tests/data/motion_reference.json`, written on Linux x86-64: the published command, `q_d`, `q` and `dq` of every case, and how it ended | Linux: bitwise (SHA-256). macOS: command and `q_d` 1e-12, q 1e-9 rad, dq 1e-7 rad/s |
 
-**Physical evidence: none.** No motion generator has run on a Panda. Hardware frontends for these
-modes (libfranka, franky) and their trials, by robot and system version, are separate work (#7).
+**Physical evidence: none.** No motion generator has run on a Panda. The libfranka frontend
+(#34) is build-tested and agrees with this page's model offline; its trials, by robot and system
+version, are #7. franky has no frontend for these modes
+([hardware](hardware.md#joint-motion-generators-on-a-robot)).
