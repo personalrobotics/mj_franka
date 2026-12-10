@@ -1,0 +1,292 @@
+"""See examples/mpc_sphere.py's decisions in the browser (docs/mpc.md, issue #38). Simulation.
+
+    pip install "mj-franka[viewer] @ git+https://github.com/personalrobotics/mj_franka"  # ssmjviser
+    python examples/mpc_sphere_view.py               # runs the demo, then serves the viewer
+    python examples/mpc_sphere_view.py --run run.json   # a saved run (and its run.npz)
+
+Everything drawn comes from the run's log and its scored traces; nothing is simulated here. The
+solid arm is the executed motion, moving in real time without pausing. At each decision the view
+shows every candidate the batch scored while the arm executes the selected one's prefix: a thin
+trail of the tool's realized path, colored and labelled by behavior (stop, slide, touch, clear),
+with a marker where its contact began or where it stopped; translucent arms for one candidate of
+each behavior; and the selected future drawn thick. When the prefix ends, the next decision's
+candidates fan out from there.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mpc_sphere as demo  # noqa: E402
+
+from mj_viser import MujocoViewer  # noqa: E402  the viewer extra
+
+# The arm's appearance: MuJoCo Menagerie's Panda with its visual meshes, at the commit the packaged
+# model was derived from (tools/make_panda_model.py: the same pin and digest), fetched once and
+# cached. Display only: it has the packaged model's bodies and joints, and simulates nothing.
+MENAGERIE_COMMIT = "feadf76d42f8a2162426f7d226a3b539556b3bf5"
+MENAGERIE_RAW = (f"https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/"
+                 f"{MENAGERIE_COMMIT}/franka_emika_panda")
+PANDA_DIGEST = "750a61ea427dc31948e54af2e28b0ba752713e5bb21d9f0041e99518b8ff8c3d"
+CACHE = (Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mj_franka" /
+         f"menagerie-panda-{MENAGERIE_COMMIT[:7]}")
+
+COLOR = {"stop": (220, 50, 40), "slide": (235, 160, 20), "touch": (150, 130, 110),
+         "clear": (40, 120, 220)}
+SELECTED = (30, 170, 70)
+FPS = 20  # 50 periods a frame: every prefix ends on its last period
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _digest(d):
+    names = set(re.findall(r'file="([^"]+)"', (d / "panda.xml").read_text()))
+    files = ["panda.xml", "LICENSE", *sorted(f"assets/{n}" for n in names)]
+    return _sha256("".join(f"{f} {_sha256((d / f).read_bytes())}\n" for f in files).encode())
+
+
+def menagerie_panda():
+    """The pinned Menagerie Panda, from the cache or fetched (about 33 MB) and digest-checked."""
+    if (CACHE / "panda.xml").exists() and _digest(CACHE) == PANDA_DIGEST:
+        return CACHE
+    part = CACHE.with_name(CACHE.name + ".part")
+    shutil.rmtree(part, ignore_errors=True)
+
+    def get(rel):
+        with urllib.request.urlopen(f"{MENAGERIE_RAW}/{rel}", timeout=120) as response:
+            data = response.read()
+        (part / rel).parent.mkdir(parents=True, exist_ok=True)
+        (part / rel).write_bytes(data)
+        return data
+
+    print(f"fetching the Panda's visual meshes (Menagerie {MENAGERIE_COMMIT[:7]}) into {CACHE}")
+    names = sorted(set(re.findall(r'file="([^"]+)"', get("panda.xml").decode())))
+    for rel in ["LICENSE", *(f"assets/{n}" for n in names)]:
+        get(rel)
+    if _digest(part) != PANDA_DIGEST:
+        raise RuntimeError(f"Menagerie Panda digest {_digest(part)} does not match the pin")
+    shutil.rmtree(CACHE, ignore_errors=True)
+    part.replace(CACHE)
+    return CACHE
+
+
+def visual_scene(physics):
+    """Menagerie's Panda with the demo's sphere and floor, for display. Its joints must be the
+    packaged model's (physics), so the traces pose it."""
+    spec = mujoco.MjSpec.from_file(str(menagerie_panda() / "panda.xml"))
+    sphere = physics.geom("sphere")
+    spec.worldbody.add_geom(name="sphere", type=mujoco.mjtGeom.mjGEOM_SPHERE,
+                            size=sphere.size, pos=sphere.pos, rgba=sphere.rgba,
+                            contype=0, conaffinity=0)
+    floor = physics.geom("floor")
+    spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=floor.size,
+                            pos=floor.pos, rgba=[0.82, 0.82, 0.84, 1], contype=0, conaffinity=0)
+    model = spec.compile()
+    names = [[m.joint(j).name for j in range(m.njnt)] for m in (model, physics)]
+    if names[0] != names[1] or model.nq != physics.nq:
+        raise RuntimeError(f"Menagerie's joints {names[0]} are not the packaged model's")
+    return model
+
+
+class Ghost:
+    """A translucent copy of the arm's meshes in one geom group, posed from joint positions."""
+
+    def __init__(self, scene, model, name, rgb, group, opacity=0.22):
+        self.model, self.data = model, mujoco.MjData(model)
+        mujoco.mj_resetDataKeyframe(model, self.data, model.key("home").id)
+        link1 = model.body("link1").id
+        self.bodies = [b for b in range(1, model.nbody) if self._below(b, link1)]
+        self.frames = {}
+        for b in self.bodies:
+            frame = scene.add_frame(f"/ghosts/{name}/b{b}", show_axes=False)
+            for g in np.flatnonzero((model.geom_bodyid == b) & (model.geom_group == group)):
+                path, pose = f"/ghosts/{name}/b{b}/g{g}", dict(position=model.geom_pos[g],
+                                                                wxyz=model.geom_quat[g])
+                if model.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH:
+                    mesh = model.geom_dataid[g]
+                    v0, nv = model.mesh_vertadr[mesh], model.mesh_vertnum[mesh]
+                    f0, nf = model.mesh_faceadr[mesh], model.mesh_facenum[mesh]
+                    scene.add_mesh_simple(path, model.mesh_vert[v0:v0 + nv],
+                                          model.mesh_face[f0:f0 + nf], color=rgb,
+                                          opacity=opacity, side="double", cast_shadow=False,
+                                          receive_shadow=False, **pose)
+                elif model.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX:
+                    scene.add_box(path, color=rgb, dimensions=2 * model.geom_size[g],
+                                  opacity=opacity, cast_shadow=False, receive_shadow=False,
+                                  **pose)
+            self.frames[b] = frame
+        self.hide()
+
+    def _below(self, b, root):
+        while b > 0 and b != root:
+            b = self.model.body_parentid[b]
+        return b == root
+
+    def show(self, q):
+        self.data.qpos[:7] = q
+        mujoco.mj_kinematics(self.model, self.data)
+        for b, frame in self.frames.items():
+            frame.position, frame.wxyz = self.data.xpos[b], self.data.xquat[b]
+            frame.visible = True
+
+    def hide(self):
+        for frame in self.frames.values():
+            frame.visible = False
+
+
+def representatives(decision):
+    """One candidate per behavior: the selected one for its own, else the best-scoring (stops:
+    the most direct)."""
+    out = {}
+    for c in sorted(decision["candidates"],
+                    key=lambda c: (abs(c["offset"]) if c["behavior"] == "stop" else 0.0,
+                                   c["score"])):
+        out.setdefault(c["behavior"], c["id"])
+    sel = decision["selected"]
+    if sel is not None:
+        out[decision["candidates"][sel]["behavior"]] = sel
+    return out
+
+
+def ghost_period(c, trace, center):
+    """Where a candidate's ghost stands: its stop, its contact episode's middle, else where its tool
+    passes the sphere."""
+    n = c["periods"]
+    if c["behavior"] == "stop":
+        return n - 1
+    if "contact" in c:
+        return (c["contact"]["first"] + c["contact"]["last"]) // 2
+    return int(np.argmin(np.linalg.norm(trace[:n, 8:10] - center[:2], axis=1)))
+
+
+class Player:
+    def __init__(self, log, traces, port, visual=True):
+        self.log, self.traces = log, traces
+        self.model, self.group = demo.scene(), 3
+        if visual:
+            try:
+                self.model, self.group = visual_scene(self.model), 2
+            except (OSError, RuntimeError) as e:  # offline, or a changed download
+                print(f"drawing the collision geometry instead of the visual model: {e}")
+        if self.group == 3:  # the packaged Panda's collision geometry, light gray
+            self.model.geom_rgba[self.model.geom_group == 3] = (0.86, 0.87, 0.9, 1.0)
+        self.data = mujoco.MjData(self.model)
+        mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key("home").id)
+        self.viewer = MujocoViewer(self.model, port=port, label="mj_franka: MPC around a sphere",
+                                   show_visibility=False)
+        self.center = np.array(log["scene"]["center"])
+
+    def open(self):
+        url = self.viewer.open()
+        self.viewer.set_visible_groups(geoms={0, self.group})
+        self.viewer.set_hud("decision", "mj_franka: MPC around a sphere (simulation)", "top-left")
+        camera = self.viewer.server.initial_camera
+        camera.position = self.center + np.array([0.95, -0.05, 0.5])  # in front of the robot
+        camera.look_at = self.center + np.array([-0.2, 0.0, 0.02])
+        camera.fov = np.radians(45.0)
+        scene = self.viewer.server.scene
+        goal = np.array(self.log["scene"]["goal"])
+        scene.add_icosphere("/goal", 0.015, SELECTED, position=goal)
+        scene.add_label("/goal_label", "goal", position=goal - [0, 0, 0.03], anchor="top-center")
+        self.ghosts = {b: Ghost(scene, self.model, b, COLOR[b], self.group) for b in COLOR}
+        return url
+
+    def pose(self, q):
+        self.data.qpos[:7] = q
+        self.viewer.update(self.data)
+
+    def candidates(self, n):
+        """Draw decision n's scored futures; returns each one's trail (its marker and label are
+        the trail's children, removed with it)."""
+        scene, d, trace = self.viewer.server.scene, self.log["decisions"][n], self.traces[n]
+        handles, reps = {}, representatives(d)
+        for c in d["candidates"]:
+            p = trace[c["id"], :c["periods"], 8:11][::20]
+            if len(p) < 2:
+                continue
+            chosen = c["id"] == d["selected"]
+            color = SELECTED if chosen else COLOR[c["behavior"]]
+            segments = np.stack([p[:-1], p[1:]], axis=1)
+            handles[c["id"]] = scene.add_line_segments(
+                f"/futures/{c['id']}", segments, color, thickness=0.009 if chosen else 0.003)
+            mark = (p[-1] if c["behavior"] == "stop" else
+                    np.array(c["contact"]["point"]) if "contact" in c else None)
+            if mark is not None:
+                scene.add_icosphere(f"/futures/{c['id']}/mark", 0.008, COLOR[c["behavior"]],
+                                    position=mark)
+            if c["id"] in reps.values() or chosen:
+                text = c["behavior"] + (" (selected)" if chosen else "")
+                scene.add_label(f"/futures/{c['id']}/label", text, position=p[-1] + [0, 0, 0.02])
+        for behavior, i in reps.items():
+            c = d["candidates"][i]
+            self.ghosts[behavior].show(trace[i, ghost_period(c, trace[i], self.center), 1:8])
+        return handles
+
+    def frames(self, fps=FPS):
+        """Show the run one frame at a time: after each change, yield how long it stays (s)."""
+        decisions = self.log["decisions"]
+        self.pose(self.traces[0][decisions[0]["selected"], 0, 1:8])
+        stride = int(round(1 / fps / demo.DT))
+        for n, d in enumerate(decisions):
+            count = {b: sum(c["behavior"] == b for c in d["candidates"]) for b in COLOR}
+            sel = d["candidates"][d["selected"]]
+            self.viewer.set_hud("decision", (
+                f"decision {n}: {len(d['candidates'])} futures scored in "
+                f"{d['planning_ms']:.0f} ms  |  " +
+                ", ".join(f"{v} {k}" for k, v in count.items() if v) +
+                f"  |  selected: {sel['behavior']}"), "top-left")
+            handles = self.candidates(n)  # shown while the arm executes the selected prefix
+            executed = np.array(d["executed"]["q"])
+            for k in range(stride - 1, len(executed), stride):  # real time, no pause
+                self.pose(executed[k])
+                yield stride * demo.DT
+            for h in handles.values():
+                h.remove()
+            for g in self.ghosts.values():
+                g.hide()
+        self.viewer.set_hud("decision", "goal reached", "top-left")
+        yield 2.0
+
+    def play(self, loop):
+        while True:
+            for hold in self.frames():
+                time.sleep(hold)
+            if not loop:
+                return
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--run", type=Path, help="a log from mpc_sphere.py --out (with its .npz)")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--once", action="store_true", help="play once and exit (default: loop)")
+    ap.add_argument("--collision", action="store_true",
+                    help="draw the packaged collision geometry, not Menagerie's visual model")
+    args = ap.parse_args()
+    if args.run is None:
+        args.run = Path("mpc_sphere_run.json")
+        if demo.main(["--out", str(args.run)]) != 0:
+            return 1
+    log = json.loads(args.run.read_text())
+    npz = np.load(args.run.with_suffix(".npz"))
+    traces = [npz[f"arr_{i}"] for i in range(len(npz.files))]
+    player = Player(log, traces, args.port, visual=not args.collision)
+    print("Open", player.open())
+    player.play(loop=not args.once)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
