@@ -15,7 +15,8 @@ include(cmake/mujoco.cmake)  # mujoco::mujoco
 include(cmake/eigen.cmake)   # Eigen3::Eigen (build only)
 
 add_library(mj_franka src/model.cpp src/controller.cpp src/pool.cpp src/checkpoint.cpp
-  src/hardware.cpp src/motion.cpp src/motion_session.cpp src/cartesian_motion.cpp)
+  src/hardware.cpp src/motion.cpp src/motion_session.cpp src/cartesian_motion.cpp
+  src/torque.cpp)
 add_library(mj_franka::mj_franka ALIAS mj_franka)
 target_include_directories(mj_franka PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

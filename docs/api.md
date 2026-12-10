@@ -49,6 +49,10 @@ out-of-tree program.
 - **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
   `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
+- **`TorqueControl(const PandaModel&, TorqueConfig)`** (Python `TorqueControl(panda,
+  TorqueConfig())`) runs libfranka-style external torque control: seven joint torques per 1 ms
+  period through libfranka's filter and torque rate limiter, then one physics step and the
+  reflex: [torque.md](torque.md).
 - The **model** must outlive every object built from it. Construction throws if a named
   element is missing, an actuator does not drive its joint, or `tick != substeps * timestep`.
 

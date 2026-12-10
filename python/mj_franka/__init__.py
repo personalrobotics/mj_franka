@@ -18,6 +18,9 @@ from ._core import (
     MOTION_LIMITED,
     MOTION_STOPPING,
     STATE_SIZE,
+    TORQUE_FILTERED,
+    TORQUE_LIMITED,
+    TORQUE_SATURATED,
     CartesianConfig,
     CartesianMotion,
     CartesianType,
@@ -36,6 +39,9 @@ from ._core import (
     Stop,
     TargetMapping,
     TickResult,
+    TorqueConfig,
+    TorqueControl,
+    TorqueStep,
 )
 from . import models
 
@@ -45,6 +51,9 @@ __all__ = [
     "MOTION_LIMITED",
     "MOTION_STOPPING",
     "STATE_SIZE",
+    "TORQUE_FILTERED",
+    "TORQUE_LIMITED",
+    "TORQUE_SATURATED",
     "CartesianConfig",
     "CartesianMotion",
     "CartesianType",
@@ -63,6 +72,9 @@ __all__ = [
     "Stop",
     "TargetMapping",
     "TickResult",
+    "TorqueConfig",
+    "TorqueControl",
+    "TorqueStep",
     "models",
 ]
 __version__ = "0.1.0"

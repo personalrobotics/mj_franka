@@ -277,6 +277,43 @@ fast: velocity, 1226 periods, fault (cartesian_motion_generator_velocity_limits_
 measured joints. Every trajectory here is a simulation reference; no Cartesian motion has run on a
 Panda (#7), and there is no hardware frontend for these modes.
 
+## Torque commands
+
+A libfranka program can also return joint torques every 1 ms: external torque control, the mode
+a custom controller uses. `mj_franka.TorqueControl` runs it in simulation:
+- each torque becomes the published torque exactly as libfranka 0.9.2 makes it (its low-pass
+  filter, then its torque rate limiter);
+- the robot applies it for one physics step, with gravity compensated, then runs the collision
+  reflex. That part is a simulation model.
+
+You supply the torque without gravity and add Coriolis yourself, from `coriolis(data)`, as
+libfranka's examples do. [torque.md](torque.md) says who supplies what, where the torque is
+limited, and what each period records.
+
+[examples/impedance_press.py](../examples/impedance_press.py) writes libfranka's Cartesian
+impedance example against `TorqueControl`. A sphere on the end effector presses into a plate:
+- **press, defaults:** 5 cm past touching, held, with libfranka's filter and limiter off, then on;
+  the plate pushes back the stiffness times the end effector's offset from its target;
+- **reflex:** 15 cm past touching, until the plate force passes 20 N and the reflex stops the
+  robot;
+- **checkpoint:** captured in contact, then continued two ways (pressing deeper, lifting off);
+  the first continuation, replayed from the restored checkpoint, is bitwise the same.
+
+<!-- check: run impedance-press repo -->
+```sh
+python examples/impedance_press.py
+```
+
+<!-- check: output impedance-press -->
+```text
+press: 40500 periods, running; over the last 0.5 s plate F_z 7.5 N, z - z_d 50 mm, K_z (z - z_d) 7.5 N
+defaults: 40500 periods, running; over the last 0.5 s plate F_z 7.5 N, z - z_d 50 mm, K_z (z - z_d) 7.5 N
+reflex: reflex at 73.167 s, plate F_z 20 N, tripped by F_z
+checkpoint: at 35.500 s, plate F_z 7.5 N; deeper ends at 10.5 N, lift at 0 N; deeper replayed from the checkpoint: bitwise equal
+```
+
+These are simulation references; no torque controller has run on a Panda (#7).
+
 ## One target sequence, three paths
 
 Everything above is simulation. On the real Panda, the same 10 ms joint targets reach the arm as

@@ -19,6 +19,7 @@
 #include "mj_franka/motion.hpp"
 #include "mj_franka/motion_session.hpp"
 #include "mj_franka/pool.hpp"
+#include "mj_franka/torque.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -435,6 +436,139 @@ void bind_cartesian(nb::module_ &m) {
       .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
 }
 
+// ---- external torque control (docs/torque.md) ----
+
+struct PyTorque {
+  PyTorque(Panda &p, TorqueConfig c) : control(p.panda, c) {}
+  TorqueControl control;
+};
+
+nb::dict torque_trace_dict(const std::vector<TorqueStep> &t) {
+  using P = TorqueStep;
+  const size_t n = t.size();
+  nb::dict out;
+  auto period = owned<std::int64_t>({n});
+  auto time = owned<double>({n}), reflex_use = owned<double>({n});
+  auto flags = owned<std::uint32_t>({n});
+  auto status = owned<int>({n});
+  for (size_t i = 0; i < n; ++i) {
+    period.data()[i] = t[i].period, time.data()[i] = t[i].time;
+    flags.data()[i] = t[i].flags, status.data()[i] = static_cast<int>(t[i].status);
+    reflex_use.data()[i] = t[i].reflex_use;
+  }
+  out["period"] = period, out["time"] = time, out["flags"] = flags, out["status"] = status;
+  out["reflex_use"] = reflex_use;
+  const auto rows = [&](auto f, size_t width) {
+    auto a = owned<double>({n, width});
+    for (size_t i = 0; i < n; ++i) {
+      const auto &v = t[i].*f;
+      std::copy(v.begin(), v.end(), a.data() + width * i);
+    }
+    return a;
+  };
+  out["requested"] = rows(&P::requested, 7), out["published"] = rows(&P::published, 7);
+  out["applied"] = rows(&P::applied, 7), out["coriolis"] = rows(&P::coriolis, 7);
+  out["q"] = rows(&P::q, 7), out["dq"] = rows(&P::dq, 7), out["load"] = rows(&P::load, 13);
+  return out;
+}
+
+void bind_torque(nb::module_ &m) {
+  m.attr("TORQUE_FILTERED") = static_cast<std::uint32_t>(kTorqueFiltered);
+  m.attr("TORQUE_LIMITED") = static_cast<std::uint32_t>(kTorqueLimited);
+  m.attr("TORQUE_SATURATED") = static_cast<std::uint32_t>(kTorqueSaturated);
+
+  nb::class_<TorqueConfig>(m, "TorqueConfig")
+      .def(nb::init<>())
+      .def(
+          "__init__",
+          [](TorqueConfig *c, bool limit_rate, double cutoff_frequency) {
+            new (c) TorqueConfig{limit_rate, cutoff_frequency};
+          },
+          "limit_rate"_a, "cutoff_frequency"_a = 100.0)
+      .def_rw("limit_rate", &TorqueConfig::limit_rate)
+      .def_rw("cutoff_frequency", &TorqueConfig::cutoff_frequency);
+
+  nb::class_<TorqueStep>(m, "TorqueStep")
+      .def_ro("period", &TorqueStep::period)
+      .def_ro("time", &TorqueStep::time)
+      .def_ro("flags", &TorqueStep::flags)
+      .def_ro("status", &TorqueStep::status)
+      .def_ro("requested", &TorqueStep::requested)
+      .def_ro("published", &TorqueStep::published)
+      .def_ro("applied", &TorqueStep::applied)
+      .def_ro("coriolis", &TorqueStep::coriolis)
+      .def_ro("q", &TorqueStep::q)
+      .def_ro("dq", &TorqueStep::dq)
+      .def_ro("load", &TorqueStep::load)
+      .def_ro("reflex_use", &TorqueStep::reflex_use);
+
+  nb::class_<PyTorque>(m, "TorqueControl")
+      .def(nb::init<Panda &, TorqueConfig>(), "panda"_a, "config"_a = TorqueConfig{},
+           nb::keep_alive<1, 2>(),
+           "External torque control (libfranka's Torques callback) on a 1 ms Panda model "
+           "(docs/torque.md).")
+      .def_prop_ro("config", [](const PyTorque &p) { return p.control.config(); })
+      .def(
+          "start",
+          [](PyTorque &p, nb::object data) { p.control.start(address_of<mjData>(data, "MjData")); },
+          "data"_a, "Start at data's state, with no published torque, and make data current.")
+      .def(
+          "step",
+          [](PyTorque &p, nb::object data, In tau) {
+            check_shape(tau, {7}, "tau");
+            mjData *d = address_of<mjData>(data, "MjData");
+            nb::gil_scoped_release release;
+            return p.control.step(d, tau.data());
+          },
+          "data"_a, "tau"_a,
+          "One 1 ms control period: seven joint torques without gravity (N m; Coriolis is the "
+          "caller's). Leaves data current for the next.")
+      .def(
+          "run",
+          [](PyTorque &p, nb::object data, In taus) {
+            check_shape(taus, {-1, 7}, "taus");
+            mjData *d = address_of<mjData>(data, "MjData");
+            const int n = static_cast<int>(taus.shape(0));
+            std::vector<TorqueStep> trace;
+            trace.reserve(n);
+            {
+              nb::gil_scoped_release release;
+              p.control.run(d, taus.data(), n, &trace);
+            }
+            return torque_trace_dict(trace);
+          },
+          "data"_a, "taus"_a,
+          "Step through torques (n x 7) until the control ends. Returns per-period arrays: "
+          "period, time, flags, status, requested, published, applied, coriolis, q, dq, load, "
+          "reflex_use. Releases the GIL.")
+      .def(
+          "coriolis",
+          [](const PyTorque &p, nb::object data) {
+            const auto c = p.control.coriolis(address_of<const mjData>(data, "MjData"));
+            auto out = owned<double>({7});
+            std::copy(c.begin(), c.end(), out.data());
+            return out;
+          },
+          "data"_a, "The arm's Coriolis torque at data's state: qfrc_bias - qfrc_gravcomp.")
+      .def(
+          "capture",
+          [](const PyTorque &p, nb::object data) {
+            return p.control.capture(address_of<const mjData>(data, "MjData"));
+          },
+          "data"_a, "The control's and data's whole state, as a Checkpoint.")
+      .def(
+          "restore",
+          [](PyTorque &p, nb::object data, const Checkpoint &cp) {
+            p.control.restore(address_of<mjData>(data, "MjData"), cp);
+          },
+          "data"_a, "checkpoint"_a,
+          "Restore a capture() of this control's model: continuing is bitwise the same.")
+      .def_prop_ro("status", [](const PyTorque &p) { return p.control.status(); })
+      .def_prop_ro("reason", [](const PyTorque &p) { return p.control.reason(); })
+      .def_prop_ro("last", [](const PyTorque &p) { return p.control.last(); })
+      .def_prop_ro("tau_J_d", [](const PyTorque &p) { return p.control.tau_J_d(); });
+}
+
 // ---- the hardware session (docs/hardware.md) ----
 
 template <size_t N>
@@ -785,6 +919,7 @@ NB_MODULE(_core, m) {
   bind_motion(m);
   bind_motion_session(hw);
   bind_cartesian(m);
+  bind_torque(m);
 
   nb::enum_<TargetMapping>(m, "TargetMapping", nb::is_arithmetic())
       .value("DIRECT", TargetMapping::kDirect)

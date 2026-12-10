@@ -91,6 +91,27 @@ inline double limit_position(double max_velocity, double max_acceleration, doubl
              kDeltaT;
 }
 
+// ---- Torque (rate_limiting.h, rate_limiting.cpp) ----
+
+constexpr std::array<double, 7> kMaxTorqueRate{
+    {1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps,
+     1000 - kLimitEps, 1000 - kLimitEps}};
+
+// limitRate(max_derivatives, commanded_values, last_commanded_values). The caller has checked that
+// commanded_values is finite.
+inline std::array<double, 7> limit_torque(const std::array<double, 7> &max_derivatives,
+                                          const std::array<double, 7> &commanded_values,
+                                          const std::array<double, 7> &last_commanded_values) {
+  std::array<double, 7> limited_values{};
+  for (size_t i = 0; i < 7; i++) {
+    double commanded_derivative = (commanded_values[i] - last_commanded_values[i]) / kDeltaT;
+    limited_values[i] =
+        last_commanded_values[i] +
+        std::max(std::min(commanded_derivative, max_derivatives[i]), -max_derivatives[i]) * kDeltaT;
+  }
+  return limited_values;
+}
+
 // ---- Cartesian (control_tools.h, rate_limiting.cpp, lowpass_filter.cpp) ----
 
 // isHomogeneousTransformation(transform): 16 values, column-major.
