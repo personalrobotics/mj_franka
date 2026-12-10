@@ -43,9 +43,22 @@ neg90 passes if, and only if, its comparison fails where a frame error must show
 and contact checks against K_n = 600 N/m fail, and all of its other checks pass. Its measured
 F_z / (K_n (z - z_d)) is reported; about 0.25 is expected.
 
-Limitation, declared: a 90 deg rotation about y maps the diagonal K_C to the same K for +90 and
--90 deg, and for R and R^T. This experiment cannot tell those apart. An angle that is not a
-multiple of 90 deg would.
+Limitation of c90, declared: a 90 deg rotation about y maps the diagonal K_C to the same K for
++90 and -90 deg, and for R and R^T, so c90 cannot tell those apart. The oblique cases below,
+declared and committed after c90's results and before their own first run, can:
+  o45      R = R_y(+45 deg) (cos and sin of pi/4): x_C = (c, 0, -s), z_C = (s, 0, c). In O,
+           K_xz = [[375, -225], [-225, 375]] N/m, K_yy = 600. The frictionless plate pushes
+           along z only, so the static balance K e = (0, 0, F_n) gives, with delta_m = z - z_d
+           the measured deflection:
+             e_x = +0.6 delta_m: the tool rests 0.6 delta_m on the +x side of its target
+             e_y = 0
+             F_n = 240 delta_m (1 / (K^-1)_zz), about 4.8 N at 20 mm
+           Scored with the checks above, with K_n = 240 N/m and the lateral check replaced by
+           |e_x - 0.6 delta_m|, |e_y| <= 1e-5 m (the same tolerance).
+  neg45T   the negative control: declared as o45, but the controller is given R^T = R_y(-45 deg).
+           Predicted: e_x = -0.6 delta_m, with the same F_n = 240 delta_m. It passes if, and only
+           if, exactly its lateral-displacement check fails: the normal force alone cannot tell R
+           from R^T, and the signed lateral displacement can.
 Writes the report and exits 1 if any check failed.
 """
 
@@ -64,11 +77,16 @@ DELTA = 0.020  # m past the touching height
 K_C = np.array([600.0, 600.0, 150.0])  # N/m along x_C, y_C, z_C
 K_ROT = 10.0
 R_Y90 = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])  # O_R_C, exact
+C45 = np.cos(np.pi / 4)
+R_Y45 = np.array([[C45, 0.0, C45], [0.0, 1.0, 0.0], [-C45, 0.0, C45]])  # O_R_C, R_y(+45 deg)
 CASES = {  # name: (R the controller uses, R the case is scored against)
     "c0": (np.eye(3), np.eye(3)),
     "c90": (R_Y90, R_Y90),
     "neg90": (np.eye(3), R_Y90),
+    "o45": (R_Y45, R_Y45),
+    "neg45T": (R_Y45.T, R_Y45),
 }
+OBLIQUE = ("o45", "neg45T")
 
 
 def gains(R):
@@ -86,6 +104,13 @@ def normal_stiffness(R):
     return float(n @ (R @ np.diag(K_C) @ R.T) @ n)
 
 
+def plate_response(R):
+    """On a frictionless plate (force along z only): the normal stiffness 1 / (K^-1)_zz, and the
+    lateral displacement (e_x, e_y) per metre of deflection, (K^-1)_xz / (K^-1)_zz."""
+    C = np.linalg.inv(R @ np.diag(K_C) @ R.T)
+    return float(1.0 / C[2, 2]), (float(C[0, 2] / C[2, 2]), float(C[1, 2] / C[2, 2]))
+
+
 def main():
     report_path = Path(sys.argv[1])
     trace_path = sys.argv[sys.argv.index("--trace") + 1] if "--trace" in sys.argv else None
@@ -97,15 +122,25 @@ def main():
     mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
     mujoco.mj_forward(m, d)
     home = report["home_ee_z"] = float(axis.ee_pose(m, d, m.body("link7").id)[2, 3])
+    K45, lateral45 = plate_response(R_Y45)  # the analysis above: 240 N/m, (+0.6, 0)
+    axis.check(abs(K45 - 240.0) <= 1e-9 and abs(lateral45[0] - 0.6) <= 1e-12
+               and abs(lateral45[1]) <= 1e-12,
+               f"analysis: R_y(45) gives {K45} N/m and {lateral45}, not 240 and (0.6, 0)")
     for name, (R_ctl, R_scored) in CASES.items():
-        K_n = normal_stiffness(R_scored)
         before = len(axis.FAILURES)
+        if name in OBLIQUE:
+            K_n, lateral = plate_response(R_scored)
+            out_extra = {"lateral_per_deflection": lateral}
+        else:
+            K_n, lateral, out_extra = normal_stiffness(R_scored), (0.0, 0.0), {}
         try:
-            out, t = axis.run(name, home, case=(K_n, DELTA, False), gains=gains(R_ctl))
+            out, t = axis.run(name, home, case=(K_n, DELTA, False), gains=gains(R_ctl),
+                              lateral=lateral)
         except axis.Fail as f:
             report["cases"][name] = {"invalid": str(f)}
             continue
         out["K_n"], out["controller_K_n"] = K_n, normal_stiffness(R_ctl)
+        out.update(out_extra)
         if "deflection_m" in out:
             out["measured_stiffness_N_per_m"] = out["F"][2] / out["deflection_m"]
         report["cases"][name] = out
@@ -122,6 +157,18 @@ def main():
                        "controller and contact comparisons")
             print(f"neg90: the comparison fails as it must: {failed}; measured / predicted "
                   f"{out['measured_over_predicted']:.6g}")
+        if name == "neg45T":
+            failed = axis.FAILURES[before:]
+            del axis.FAILURES[before:]
+            out["failed_checks"] = failed
+            axis.check(len(failed) == 1 and failed[0].startswith("frame neg45T: lateral"),
+                       f"negative control neg45T: failed checks {failed}, expected exactly the "
+                       "lateral displacement")
+            print(f"neg45T: the transpose is caught: {failed}")
+        if name in OBLIQUE and "e" in out:
+            print(f"{name}: e_x {out['e'][0] * 1000:.6g} mm, predicted "
+                  f"{lateral[0] * out['deflection_m'] * 1000:.6g} mm (0.6 x deflection); "
+                  f"F_n {out['F'][2]:.6g} N, 240 x deflection {out['law_N']:.6g} N")
     c = report["cases"]
     if all("F" in c[k] for k in ("c0", "c90")):
         ratio = c["c90"]["F"][2] / c["c0"]["F"][2]

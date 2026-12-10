@@ -189,10 +189,11 @@ def contact_force(m, d, probe, plate):
     return F, pen
 
 
-def run(name, home_ee_z, case=None, gains=None):
+def run(name, home_ee_z, case=None, gains=None, lateral=(0.0, 0.0)):
     """One case: CASES[name], or case = (K_z, delta, want_reflex) with K_z the stiffness along the
     plate normal that the case is scored against; gains = (K, D), 6 x 6 in the base frame,
-    replaces the controller's default diagonal gains (tests/test_impedance_frame.py)."""
+    replaces the controller's default diagonal gains (tests/test_impedance_frame.py). lateral is
+    the predicted (e_x, e_y) per metre of measured deflection z - z_d (0 unless K couples them)."""
     K_z, delta, want_reflex = case if case is not None else CASES[name]
     surface = home_ee_z - RADIUS - GAP  # the plate's top face
     m = build(None if delta is None else surface)
@@ -350,7 +351,13 @@ def run(name, home_ee_z, case=None, gains=None):
                    predicted_N=K_z * delta, residual_N=float(F[2] - K_z * delta),
                    deflection_m=float(z - z_d), law_residual_N=float(F[2] - law),
                    penetration_share_N=float(K_z * delta - law))
-    check(np.abs(e[:2]).max() <= 1e-5, f"frame {name}: lateral displacement {e[:2]}")
+    if any(lateral):
+        predicted = np.asarray(lateral) * (z - z_d)
+        out["lateral_predicted_m"] = predicted.tolist()
+        check(np.abs(e[:2] - predicted).max() <= 1e-5,
+              f"frame {name}: lateral displacement {e[:2]}, predicted {predicted}")
+    else:
+        check(np.abs(e[:2]).max() <= 1e-5, f"frame {name}: lateral displacement {e[:2]}")
     check(np.abs(e[3:]).max() <= 1e-4, f"frame {name}: orientation error {e[3:]}")
     return out, t
 
