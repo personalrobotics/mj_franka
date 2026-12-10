@@ -1,6 +1,6 @@
-// Every command a Motion or a CartesianMotion publishes equals what libfranka 0.9.2 makes of the
-// same command in the same robot state, bitwise (docs/motion.md, issue #27; docs/cartesian.md,
-// issue #28). libfranka's ControlLoop::convertMotion,
+// Every command a Motion, a CartesianMotion or a TorqueControl publishes equals what libfranka
+// 0.9.2 makes of the same command in the same robot state, bitwise (docs/motion.md, issue #27;
+// docs/cartesian.md, issue #28; docs/torque.md, issue #29). libfranka's ControlLoop::convertMotion,
 // for JointPositions and JointVelocities: franka::lowpassFilter against the desired state (when
 // the cutoff is below franka::kMaxCutoffFrequency), then franka::limitRate with kMaxJoint*
 // against q_d, dq_d, ddq_d. A stop()'s periods are the same, for its rest command (the desired
@@ -17,7 +17,9 @@
 
 #include <mj_franka/cartesian_motion.hpp>
 #include <mj_franka/motion.hpp>
+#include <mj_franka/torque.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -279,6 +281,33 @@ bool same_as_libfranka(const CartesianConfig &c, const CartesianPeriod &p,
   return true;
 }
 
+
+// ---- Torque (#29): libfranka's ControlLoop<Torques>::spinControl: lowpassFilter against tau_J_d
+// (when the cutoff is below kMaxCutoffFrequency), then limitRate(kMaxTorqueRate) against tau_J_d.
+// The torque holds the home pose (PD on the servo's gains, plus Coriolis) with seeded pulses:
+// every 200 periods, 30 periods of up to 30 N m (joints 1-4) and 6 N m (5-7), steps far beyond
+// libfranka's torque rate limit; the saturating case adds 5-period pulses of 15 N m on joints
+// 5-7, beyond their 12 N m limit, unfiltered and unlimited; the last case starts joint 4 at
+// -3.0 rad and, instead of holding it, presses it into its lower limit (-3.0718) with a steady
+// -30 N m, which the servo's control range cannot carry there (the remainder goes into
+// qfrc_applied). A lower limit: the reflex counts an upper limit's force wrongly (issue #42).
+// The arm must receive the published torque clamped to its limits (actuator force plus
+// qfrc_applied; 1e-9 N m, model).
+
+struct TorqueCase {
+  std::string name;
+  TorqueConfig config;
+  bool saturate = false;
+  bool at_limit = false;
+};
+
+std::array<double, 7> pulse(std::mt19937_64 &rng, bool saturate) {
+  std::uniform_real_distribution<double> u(-1.0, 1.0);
+  std::array<double, 7> out;
+  for (int j = 0; j < 7; ++j) out[j] = (j < 4 ? 30.0 : saturate ? 15.0 : 6.0) * u(rng);
+  return out;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -400,10 +429,80 @@ int main(int argc, char **argv) {
     std::printf("%s: %zu periods, %s\n", c.name.c_str(), trace.size(),
                 to_string(motion.status()));
   }
+  long long tperiods = 0, tlimited = 0, tsaturated = 0, tremainder = 0;
+  const std::vector<TorqueCase> tcases{
+      {"torque (filter on)", TorqueConfig{true, 100.0}},
+      {"torque (filter off)", TorqueConfig{true, 1000.0}},
+      {"torque (filter on, limiter off)", TorqueConfig{false, 100.0}},
+      {"torque saturating", TorqueConfig{false, 1000.0}, true},
+      {"torque into joint 4's lower limit", TorqueConfig{true, 100.0}, false, true}};
+  const std::array<double, 7> kp{600, 600, 600, 600, 250, 150, 50}, kd{50, 50, 50, 50, 30, 25, 15};
+  for (const TorqueCase &c : tcases) {
+    reset();
+    std::array<double, 7> hold = q0;
+    if (c.at_limit) d->qpos[panda.qadr[3]] = hold[3] = -3.0;
+    TorqueControl control(panda, c.config);
+    control.start(d);
+    std::mt19937_64 rng(29);
+    std::array<double, 7> push{}, tau_J_d{};
+    for (int k = 0; k < 3000; ++k) {
+      const int every = c.saturate ? 100 : 200, width = c.at_limit ? every : c.saturate ? 5 : 30;
+      if (c.at_limit) push = {0, 0, 0, -30.0, 0, 0, 0};
+      else if (k % every == 0) push = pulse(rng, c.saturate);
+      const std::array<double, 7> cor = control.coriolis(d);
+      std::array<double, 7> tau;
+      for (int j = 0; j < 7; ++j)
+        tau[j] = (c.at_limit && j == 3 ? 0.0
+                                       : kp[j] * (hold[j] - d->qpos[panda.qadr[j]]) -
+                                             kd[j] * d->qvel[panda.dadr[j]]) +
+                 cor[j] + (k % every < width ? push[j] : 0.0);
+      const TorqueStep &p = control.step(d, tau.data());
+      if (control.status() != MotionStatus::kRunning) {
+        std::printf("FAIL %s: %s (%s) at period %d\n", c.name.c_str(), to_string(control.status()),
+                    control.reason().c_str(), k);
+        return 1;
+      }
+      std::array<double, 7> want = p.requested;
+      if (c.config.cutoff_frequency < franka::kMaxCutoffFrequency)
+        for (size_t i = 0; i < 7; i++)
+          want[i] = franka::lowpassFilter(franka::kDeltaT, want[i], tau_J_d[i],
+                                          c.config.cutoff_frequency);
+      if (c.config.limit_rate) want = franka::limitRate(franka::kMaxTorqueRate, want, tau_J_d);
+      for (int j = 0; j < 7; ++j) {
+        if (p.published[j] != want[j]) {
+          std::printf("FAIL %s: period %d joint %d published %.17g, libfranka %.17g\n",
+                      c.name.c_str(), k, j + 1, p.published[j], want[j]);
+          return 1;
+        }
+        const double lim = panda.config().max_torque[j];
+        const double a = std::min(std::max(p.published[j], -lim), lim);
+        if (!(std::abs(p.applied[j] - a) <= 1e-9)) {
+          std::printf("FAIL %s: period %d joint %d applied %.17g, published %.17g clamped %.17g\n",
+                      c.name.c_str(), k, j + 1, p.applied[j], p.published[j], a);
+          return 1;
+        }
+      }
+      tau_J_d = p.published;
+      tremainder += d->qfrc_applied[panda.dadr[3]] != 0.0;
+      tlimited += (p.flags & kTorqueLimited) != 0;
+      tsaturated += (p.flags & kTorqueSaturated) != 0;
+      ++tperiods;
+    }
+    std::printf("%s: 3000 periods, running\n", c.name.c_str());
+  }
+  if (tlimited == 0 || tsaturated == 0 || tremainder == 0) {
+    std::printf("FAIL: the torque cases never %s\n", tlimited == 0     ? "rate-limited"
+                                                     : tsaturated == 0 ? "saturated"
+                                                                       : "needed qfrc_applied");
+    return 1;
+  }
   std::printf("PASS: every published command equals libfranka 0.9.2's, bitwise: %lld periods in "
               "%zu joint motions, %lld of them rate-limited; %lld periods in %zu Cartesian "
-              "motions, %lld of them rate-limited\n",
-              periods, cases.size(), limited, cperiods, ccases.size(), climited);
+              "motions, %lld of them rate-limited; %lld periods in %zu torque controls, %lld of "
+              "them rate-limited, %lld saturated and %lld beyond a servo's control range, every "
+              "applied torque the published one clamped to its limit within 1e-9 N m\n",
+              periods, cases.size(), limited, cperiods, ccases.size(), climited, tperiods,
+              tcases.size(), tlimited, tsaturated, tremainder);
   mj_deleteData(d);
   mj_deleteModel(m);
   return 0;

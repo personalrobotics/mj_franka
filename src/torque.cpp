@@ -1,0 +1,170 @@
+// External torque control's arithmetic, compiled with this library's flags (-ffp-contract=off, no
+// fast-math): see torque.hpp and docs/torque.md.
+#include "mj_franka/torque.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+#include "franka_rate.hpp"
+#include "joint_impedance.hpp"
+
+namespace mj_franka {
+
+namespace fr = franka_rate;
+
+namespace {
+
+bool finite(const std::array<double, 7> &v) {
+  for (double x : v)
+    if (!std::isfinite(x)) return false;
+  return true;
+}
+
+// The control's state in a checkpoint: status, period, and the last published torque.
+constexpr int kExtra = 2 + 7;
+
+}  // namespace
+
+TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config)
+    : panda_(panda), c_(config),
+      one_(panda.model(), one_period(panda, InternalController::kJointImpedance)),
+      controller_(one_) {
+  servo_gains(panda, kp_, kv_);
+  const mjModel *m = panda.model();
+  for (int j = 0; j < 7; ++j) {
+    const int a = panda.actuators[j];
+    ctrl_lo_[j] = m->actuator_ctrllimited[a] ? m->actuator_ctrlrange[2 * a] : -mjMAXVAL;
+    ctrl_hi_[j] = m->actuator_ctrllimited[a] ? m->actuator_ctrlrange[2 * a + 1] : mjMAXVAL;
+    force_lo_[j] = m->actuator_forcelimited[a] ? m->actuator_forcerange[2 * a] : -mjMAXVAL;
+    force_hi_[j] = m->actuator_forcelimited[a] ? m->actuator_forcerange[2 * a + 1] : mjMAXVAL;
+  }
+}
+
+std::array<double, 7> TorqueControl::coriolis(const mjData *d) const {
+  std::array<double, 7> out;
+  for (int j = 0; j < 7; ++j)
+    out[j] = d->qfrc_bias[panda_.dadr[j]] - d->qfrc_gravcomp[panda_.dadr[j]];
+  return out;
+}
+
+void TorqueControl::start(mjData *d) {
+  if (status_ == MotionStatus::kRunning) throw std::logic_error("a control is already running");
+  mj_forward(panda_.model(), d);
+  std::array<double, 7> q;
+  for (int j = 0; j < 7; ++j) q[j] = d->qpos[panda_.qadr[j]];
+  controller_.reset(q.data());
+  tau_J_d_.fill(0.0);
+  status_ = MotionStatus::kRunning;
+  reason_.clear();
+  p_ = TorqueStep{};
+  p_.period = -1;
+}
+
+void TorqueControl::end(MotionStatus status, const char *reason) {
+  status_ = status;
+  reason_ = reason;
+  p_.status = status;
+}
+
+const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
+  if (status_ != MotionStatus::kRunning) throw std::logic_error("no control is running");
+  const mjModel *m = panda_.model();
+  ++p_.period;
+  p_.time = d->time;
+  p_.flags = 0;
+  p_.status = MotionStatus::kRunning;
+  std::copy(tau, tau + 7, p_.requested.begin());
+  p_.coriolis = coriolis(d);
+  std::array<double, 7> q, dq;
+  for (int j = 0; j < 7; ++j) {
+    q[j] = d->qpos[panda_.qadr[j]];
+    dq[j] = d->qvel[panda_.dadr[j]];
+  }
+
+  // 1. The published torque: libfranka's ControlLoop<Torques>::spinControl against tau_J_d
+  // (reference, bitwise): lowpassFilter, then limitRate, which like checkFinite refuses a
+  // non-finite torque before the robot receives it.
+  p_.published = p_.requested;
+  if (c_.cutoff_frequency < fr::kMaxCutoffFrequency) {
+    p_.flags |= kTorqueFiltered;
+    for (int i = 0; i < 7; ++i)
+      p_.published[i] =
+          fr::lowpass(fr::kDeltaT, p_.published[i], tau_J_d_[i], c_.cutoff_frequency);
+  }
+  if (!finite(p_.published)) {
+    p_.q = q, p_.dq = dq;
+    p_.applied.fill(0.0);
+    end(MotionStatus::kFault, "Commanding value is infinite or NaN.");
+    return p_;
+  }
+  if (c_.limit_rate) {
+    const std::array<double, 7> limited = fr::limit_torque(fr::kMaxTorqueRate, p_.published,
+                                                           tau_J_d_);
+    if (limited != p_.published) p_.flags |= kTorqueLimited;
+    p_.published = limited;
+  }
+  tau_J_d_ = p_.published;
+
+  // 2. The robot applies it (model): clamped to the joints' torque limits, through each servo
+  // set to output it, with any part the servo's control range cannot carry in qfrc_applied; no
+  // feedforward. Gravity is the model's compensation.
+  controller_.begin_tick(d, q.data());
+  for (int j = 0; j < 7; ++j) {
+    const double a = std::min(std::max(p_.published[j], force_lo_[j]), force_hi_[j]);
+    if (a != p_.published[j]) p_.flags |= kTorqueSaturated;
+    const double u = q[j] + (a + kv_[j] * dq[j]) / kp_[j];
+    const double uc = std::min(std::max(u, ctrl_lo_[j]), ctrl_hi_[j]);
+    d->ctrl[panda_.actuators[j]] = uc;
+    d->qfrc_applied[panda_.dadr[j]] =
+        uc == u ? 0.0 : a - (kp_[j] * uc - kp_[j] * q[j] - kv_[j] * dq[j]);
+  }
+  mj_step2(m, d);
+  const bool reflex = controller_.after_step2(d);
+  for (int j = 0; j < 7; ++j)
+    p_.applied[j] = d->actuator_force[panda_.actuators[j]] + d->qfrc_applied[panda_.dadr[j]];
+  p_.load = controller_.last_tick().load;
+  p_.reflex_use = controller_.last_tick().reflex_use;
+
+  // 3. The next state's position and velocity stages, so d is current.
+  mj_step1(m, d);
+  for (int j = 0; j < 7; ++j) {
+    p_.q[j] = d->qpos[panda_.qadr[j]];
+    p_.dq[j] = d->qvel[panda_.dadr[j]];
+  }
+  p_.time = d->time;
+  if (reflex) end(MotionStatus::kReflex, "the collision reflex stopped the robot");
+  return p_;
+}
+
+MotionStatus TorqueControl::run(mjData *d, const double *taus, int n,
+                                std::vector<TorqueStep> *trace) {
+  for (int k = 0; k < n && status_ == MotionStatus::kRunning; ++k) {
+    step(d, taus + 7 * k);
+    if (trace) trace->push_back(p_);
+  }
+  return status_;
+}
+
+Checkpoint TorqueControl::capture(const mjData *d) const {
+  std::array<double, kExtra> x{};
+  x[0] = static_cast<double>(status_);
+  x[1] = static_cast<double>(p_.period);
+  std::copy(tau_J_d_.begin(), tau_J_d_.end(), x.begin() + 2);
+  return Checkpoint::capture(one_, d, controller_, x);
+}
+
+void TorqueControl::restore(mjData *d, const Checkpoint &checkpoint) {
+  if (checkpoint.extra_size() != kExtra)
+    throw std::invalid_argument("not a torque control's checkpoint");
+  checkpoint.restore(one_, d, controller_);
+  const double *x = checkpoint.extra().data();
+  status_ = static_cast<MotionStatus>(static_cast<int>(x[0]));
+  std::copy(x + 2, x + 9, tau_J_d_.begin());
+  reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  p_ = TorqueStep{};
+  p_.period = static_cast<std::int64_t>(x[1]);
+  p_.status = status_;
+}
+
+}  // namespace mj_franka
