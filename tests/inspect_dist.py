@@ -10,7 +10,7 @@ for each supported CPython (3.10-3.14) on Linux x86-64 (manylinux_2_28 or older)
 
 Every artifact: core metadata names mj-franka at pyproject's version, requires exactly
 mujoco==3.14.0 and numpy>=1.24 (nothing franky), carries the license expression and files, and
-no shipped text contains a host path (/Users/, /home/).
+no shipped text contains a host path (a macOS or Linux home directory).
 Wheels: the extension, the Panda model with every mesh panda.xml names, its LICENSE and NOTICE;
 no vendored shared library (the extension must load the mujoco wheel's own libmujoco) and no
 mention of the private research repository.
@@ -40,7 +40,7 @@ REQUIRES = {"mujoco==3.14.0", "numpy>=1.24"}
 LICENSE = "MIT AND Apache-2.0"
 LICENSE_FILES = {"LICENSE", "python/mj_franka/models/panda/LICENSE",
                  "python/mj_franka/models/panda/NOTICE"}
-HOST_PATHS = ("/Users/", "/home/")
+HOST_PATHS = ("/" + "Users/", "/" + "home/")  # split, so this file does not match itself
 TEXT = {".py", ".md", ".txt", ".xml", ".toml", ".cmake", ".cpp", ".hpp", ".h", ".json", ""}
 SDIST_REQUIRED = ["LICENSE", "README.md", "pyproject.toml", "CMakeLists.txt", "PKG-INFO",
                   "cmake/mujoco.cmake", "python/CMakeLists.txt", "python/bindings.cpp",
@@ -129,7 +129,7 @@ def check_wheel(path, errors):
             errors.append(f"{name}: unexpected top-level entry {f}")
         if "libmujoco" in f or re.search(r"\.(so(\.\d+)*|dylib)$", f) and "/_core." not in f:
             errors.append(f"{name}: vendors a shared library {f}")
-        check_text(name, f, data, errors, HOST_PATHS + ("mj_assembly",))
+        check_text(name, f, data, errors, HOST_PATHS + ("mj_" + "assembly",))
     return (m[2], platform)
 
 
