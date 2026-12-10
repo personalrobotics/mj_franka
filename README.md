@@ -137,6 +137,9 @@ not been tested.
 | C++ package (headers, library, CMake config, Panda model) | `cmake --install` ([guide](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI |
 | libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)) | Build-tested only; never run on a robot |
 | franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#the-franky-frontend)) | Verified against recorded observations and native simulation (CI, `tests/test_franky.py`); physical Panda validation pending (#7) |
+| Joint-position motion generator (`mj_franka.Motion`) | the wheel ([motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md)) | Simulation model; published commands bitwise equal to libfranka 0.9.2's (CI). No hardware frontend yet; physical evidence: none (#7) |
+| Joint-velocity motion generator (`mj_franka.Motion`) | the wheel ([motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md)) | Simulation model; published commands bitwise equal to libfranka 0.9.2's (CI). No hardware frontend yet; physical evidence: none (#7) |
+| Cartesian motion generators, Cartesian impedance | none | Not modeled; refused ([motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations)) |
 | Simulator server for franky clients (franky-sim) | none | Deferred prototype work (#24–25); not part of this release |
 | Viewer | None: mj_franka is headless | Use MuJoCo's own viewer on your `MjData` |
 
@@ -146,6 +149,8 @@ not been tested.
   actions in one batch call, replaying the selected one, and reading a rollout the reflex stopped.
 - [docs/api.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md): attaching the controller to your own scene, batches of rollouts
   on a worker pool, checkpoints, threading, and C++ use.
+- [docs/motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md): joint-position and joint-velocity motion generators
+  in simulation, and which parts are libfranka's and which are a model.
 - [docs/contract.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/contract.md): what a tick does, exactly. This covers units, timing, the
   control law, and what is enforced and what is monitored.
 - [docs/hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md): the real robot's side. It covers the torque session, its
@@ -161,4 +166,5 @@ not been tested.
 ## License
 
 mj_franka is MIT-licensed ([LICENSE](https://github.com/personalrobotics/mj_franka/blob/main/LICENSE)). The packaged Panda model
-keeps its Apache-2.0 license, as above.
+keeps its Apache-2.0 license, as above, and so does `src/franka_rate.hpp`, which ports libfranka's
+joint rate limiter and low-pass filter.

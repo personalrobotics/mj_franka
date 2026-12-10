@@ -6,7 +6,8 @@ This guide builds on the [quickstart](../README.md#move-one-joint). It covers:
 2. how to save a contact checkpoint and try sibling actions from it in one batch call;
 3. how to replay the action you select;
 4. how to read a rollout that the reflex stopped;
-5. where simulation ends and the real robot begins.
+5. joint-position and joint-velocity commands, libfranka's motion generators, in simulation;
+6. where simulation ends and the real robot begins.
 
 Every program here runs as shown, and CI checks its output. The full reference is
 [api.md](api.md). What a tick does, exactly, is [contract.md](contract.md), and how fast it runs is
@@ -177,6 +178,44 @@ The C++ calls have the same names as the Python ones:
 - the embedding path, `begin_tick`, `after_step1` and `after_step2`.
 
 [api.md](api.md) is the reference for both languages.
+
+## Joint position and velocity commands
+
+Everything above commands 10 ms joint targets. A libfranka program can instead return joint
+positions or joint velocities every 1 ms, through the robot's motion generators.
+`mj_franka.Motion` runs those in simulation:
+- each command becomes the published command exactly as libfranka 0.9.2 makes it (its 100 Hz
+  low-pass filter, then its rate limiter);
+- the robot's desired state, checks, internal joint impedance controller and stop are a
+  simulation model.
+
+[motion.md](motion.md) says which is which, and what is refused.
+
+[examples/joint_motion.py](../examples/joint_motion.py) runs recorded command sequences from
+`home`:
+- **position:** joint positions along `A sin²(πt / 3 s)` for 1.5 s, then held for 1 s;
+- **velocity:** joint velocities `V sin²(πt / 1 s)` for 1 s, then zero for 1 s;
+- **stop:** the position commands, interrupted after 0.7 s by `stop()`, which brings the arm to
+  rest at libfranka's limits;
+- **switch:** a velocity motion, a position motion and a velocity motion, each started where the
+  previous one finished.
+
+<!-- check: run joint-motion repo -->
+```sh
+python examples/joint_motion.py
+```
+
+<!-- check: output joint-motion -->
+```text
+position: 1 motion, 2500 periods, finished; max |q_d - q| 0.0037 rad, 6.8e-05 rad at the end
+velocity: 1 motion, 2000 periods, finished; max |q_d - q| 0.0097 rad, 9e-05 rad at the end
+stop: 1 motion, 731 periods, stopped; max |q_d - q| 0.0039 rad, 0.0039 rad at the end
+switch: 3 motions, 6500 periods, finished, finished, finished; max |q_d - q| 0.011 rad, 9e-05 rad at the end
+```
+
+`|q_d - q|` is the internal controller's tracking error: the desired state against the measured
+joints. The stop ends when the desired state is at rest, while the arm is still catching up. No
+motion generator has run on a Panda (#7).
 
 ## One target sequence, three paths
 
