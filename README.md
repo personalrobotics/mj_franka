@@ -139,7 +139,9 @@ not been tested.
 | franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#the-franky-frontend)) | Verified against recorded observations and native simulation (CI, `tests/test_franky.py`); physical Panda validation pending (#7) |
 | Joint-position motion generator (`mj_franka.Motion`) | the wheel ([motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md)) | Simulation model; published commands bitwise equal to libfranka 0.9.2's (CI). libfranka frontend (`MotionSession`, [hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#joint-motion-generators-on-a-robot)): build-tested, offline agreement with the native motion; never run on a robot (#7). franky: not supported (no per-period joint hook in franky 2.1.0). Physical evidence: none |
 | Joint-velocity motion generator (`mj_franka.Motion`) | the wheel ([motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md)) | Simulation model; published commands bitwise equal to libfranka 0.9.2's (CI). libfranka frontend (`MotionSession`, [hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#joint-motion-generators-on-a-robot)): build-tested, offline agreement with the native motion; never run on a robot (#7). franky: not supported (no per-period joint hook in franky 2.1.0). Physical evidence: none |
-| Cartesian motion generators, Cartesian impedance | none | Not modeled; refused ([motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations)) |
+| Cartesian-pose motion generator (`mj_franka.CartesianMotion`) | the wheel ([cartesian.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cartesian.md)) | Simulation model, including the robot's inverse kinematics; published commands bitwise equal to libfranka 0.9.2's (CI). No hardware frontend. Physical evidence: none (#7) |
+| Cartesian-velocity motion generator (`mj_franka.CartesianMotion`) | the wheel ([cartesian.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cartesian.md)) | Simulation model, including the robot's inverse kinematics; published commands bitwise equal to libfranka 0.9.2's (CI). No hardware frontend. Physical evidence: none (#7) |
+| Cartesian impedance controller | none | Not modeled; refused ([motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations)); #29 |
 | Simulator server for franky clients (franky-sim) | none | Deferred prototype work (#24–25); not part of this release |
 | Viewer | None: mj_franka is headless | Use MuJoCo's own viewer on your `MjData` |
 
@@ -151,6 +153,9 @@ not been tested.
   on a worker pool, checkpoints, threading, and C++ use.
 - [docs/motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md): joint-position and joint-velocity motion generators
   in simulation, and which parts are libfranka's and which are a model.
+- [docs/cartesian.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cartesian.md): Cartesian-pose and Cartesian-velocity motion generators
+  in simulation: the frames, the tool transform, the elbow, and the robot's modeled inverse
+  kinematics.
 - [docs/contract.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/contract.md): what a tick does, exactly. This covers units, timing, the
   control law, and what is enforced and what is monitored.
 - [docs/hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md): the real robot's side. It covers the torque session, its

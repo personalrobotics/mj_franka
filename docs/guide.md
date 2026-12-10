@@ -7,7 +7,8 @@ This guide builds on the [quickstart](../README.md#move-one-joint). It covers:
 3. how to replay the action you select;
 4. how to read a rollout that the reflex stopped;
 5. joint-position and joint-velocity commands, libfranka's motion generators, in simulation;
-6. where simulation ends and the real robot begins.
+6. Cartesian pose and velocity commands, in simulation;
+7. where simulation ends and the real robot begins.
 
 Every program here runs as shown, and CI checks its output. The full reference is
 [api.md](api.md). What a tick does, exactly, is [contract.md](contract.md), and how fast it runs is
@@ -232,6 +233,49 @@ with libfranka and the robot simulated by `run_simulated`. CI checks this on bot
 position: 2500 periods natively and through the motion session, published command, q_d, q and dq bitwise; the session finished one period later, at rest
 velocity: 2000 periods natively and through the motion session, published command, q_d, q and dq bitwise; the session finished one period later, at rest
 ```
+
+## Cartesian pose and velocity commands
+
+A libfranka program can also command the end effector: a pose or a twist every 1 ms, optionally
+with the elbow (joint 3). `mj_franka.CartesianMotion` runs those in simulation:
+- each command becomes the published command exactly as libfranka 0.9.2 makes it (its Cartesian
+  low-pass filter, then its rate limiter);
+- the robot's inverse kinematics, checks, internal joint impedance controller and stop are a
+  simulation model.
+
+[cartesian.md](cartesian.md) gives the frames and units, the tool transform, the elbow, and which
+part is which.
+
+[examples/cartesian_motion.py](../examples/cartesian_motion.py) runs recorded sequences from
+`home`, with a tool both offset and turned from the hand's frame, so a frame mistake would show:
+- **pose, velocity:** linear and angular motion of the end effector;
+- **pose_rotate, velocity_rotate:** turns about the end effector's own origin, which stays put;
+- **elbow:** the pose held while the commanded elbow sweeps joint 3;
+- **stop_pose, stop_velocity:** interrupted by `stop()`;
+- **unreachable, fast:** a target beyond reach, and a twist over the robot's 1.7 m/s limit, each
+  ending in the fault the robot model raises.
+
+<!-- check: run cartesian-motion repo -->
+```sh
+python examples/cartesian_motion.py
+```
+
+<!-- check: output cartesian-motion -->
+```text
+pose: pose, 2500 periods, finished; max |p_c - p| 0.0022 m; at the end 4.7e-06 m, 0.00017 rad
+pose_rotate: pose, 2500 periods, finished; max |p_c - p| 0.0012 m; at the end 6.2e-06 m, 0.00011 rad
+velocity: velocity, 2000 periods, finished; max |p_c - p| 0.0034 m; at the end 4.6e-06 m, 0.00014 rad
+velocity_rotate: velocity, 2000 periods, finished; max |p_c - p| 0.0012 m; at the end 4.6e-06 m, 0.00013 rad
+elbow: pose, 2500 periods, finished; max |p_c - p| 0.0011 m; at the end 1.2e-06 m, 3.2e-06 rad
+stop_pose: pose, 1102 periods, stopped; max |p_c - p| 0.0033 m; at the end 0.0028 m, 0.0028 rad
+stop_velocity: velocity, 1047 periods, stopped; max |p_c - p| 0.0031 m; at the end 0.0017 m, 0.0016 rad
+unreachable: pose, 679 periods, fault (cartesian_motion_generator_joint_velocity_limits_violation)
+fast: velocity, 1226 periods, fault (cartesian_motion_generator_velocity_limits_violation)
+```
+
+`|p_c - p|` is the end effector's tracking error: the desired pose against the pose of the
+measured joints. Every trajectory here is a simulation reference; no Cartesian motion has run on a
+Panda (#7), and there is no hardware frontend for these modes.
 
 ## One target sequence, three paths
 

@@ -44,7 +44,7 @@ runs recorded sequences of both kinds, an interrupted motion and a switch betwee
 |---|---|---|---|---|
 | Joint position | supported (simulation model) | refused | not offered | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported |
 | Joint velocity | supported (simulation model) | refused | not offered | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported |
-| Cartesian pose or velocity | not offered | not offered | not offered | not offered |
+| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | refused | not offered | not offered |
 | None (torque mode) | `Controller` and `Session`, unchanged | | | `Session` |
 
 "Refused": the constructor throws `std::invalid_argument` (Python: `ValueError`). "Not offered":

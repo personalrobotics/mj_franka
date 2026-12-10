@@ -46,6 +46,9 @@ out-of-tree program.
 - **`Motion(const PandaModel&, MotionConfig)`** (Python `Motion(panda, MotionConfig(type))`)
   runs libfranka-style joint-position and joint-velocity motions, one 1 ms period per command:
   [motion.md](motion.md).
+- **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
+  `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
+  Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
 - The **model** must outlive every object built from it. Construction throws if a named
   element is missing, an actuator does not drive its joint, or `tick != substeps * timestep`.
 
