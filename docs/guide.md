@@ -178,11 +178,79 @@ The C++ calls have the same names as the Python ones:
 
 [api.md](api.md) is the reference for both languages.
 
-## The hardware boundary
+## One target sequence, three paths
 
-Everything above is simulation. The real robot is driven by a separate session, which turns the
-same 10 ms targets into libfranka's 1 kHz torque commands with the same control law. That
-session runs on a robot through libfranka (C++, built only on request) or through franky
-(Python). Its commands, settings and trace are in
-[hardware.md](hardware.md), along with what has been checked. No physical trials have been run
-yet.
+Everything above is simulation. On the real Panda, the same 10 ms joint targets reach the arm as
+1 kHz torque commands through a hardware `Session`. Its reference ramp and torque law are the
+shipped C++ ones, the same as the simulated servo's. The session runs on a robot through either
+of two frontends:
+- **libfranka**, in C++, built only on request;
+- **franky**, in Python.
+
+Each frontend takes the same timed target sequence and controller configuration as the native
+run. [hardware.md](hardware.md) has the commands, settings, traces, and what has been checked.
+
+**Natively and through franky.** [examples/franky_panda.py](../examples/franky_panda.py) defines
+one sequence: each joint leaves `home` and returns along `A sin²(πt / 2 s)`, then holds `home`
+for 0.5 s. It also defines one configuration, `hardware.Config()`, which is the packaged Panda's
+servo. The program runs the sequence natively, then replays every recorded 1 ms observation
+through the franky frontend. That frontend is the code that would run on the robot, here driven
+by an offline stand-in for franky:
+
+<!-- check: run franky-panda repo -->
+```sh
+python examples/franky_panda.py
+```
+
+<!-- check: output franky-panda -->
+```text
+native MuJoCo and the franky frontend (offline): 2500 periods, reference bitwise, torque within the 1e-12 N*m tolerance; the session finished after its 50-tick hold
+```
+
+On a Panda, the same program takes `--hardware HOST`. That mode needs franky built for the
+robot's server version; for a Panda on system version 4.2.1 or later:
+
+```sh
+pip install "franky-control==2.1.0+libfranka.0.9.2" \
+  --extra-index-url https://timschneider42.github.io/franky/whl/by-robot-server-version/5/
+python examples/franky_panda.py --hardware <robot-ip>   # moves the arm
+```
+
+**Natively and through libfranka.**
+[examples/downstream/timed_targets.cpp](../examples/downstream/timed_targets.cpp) is the same
+sequence formula in C++, built with the downstream project above. It runs the sequence natively,
+then replays the observations through the `Session` with `run_recorded`, exactly as libfranka's
+torque callback would call it. CI checks this on both runners:
+
+```sh
+./build-downstream/timed_targets
+```
+
+<!-- check: output cpp-timed -->
+```text
+native MuJoCo and the libfranka session path (offline): 2500 periods, reference bitwise, torque within the 1e-12 N*m tolerance; the session finished after its 50-tick hold
+```
+
+On a robot, the session is submitted to the libfranka backend, `FrankaRobot`. It is built with
+`-DMJF_LIBFRANKA=ON` against libfranka 0.9.2, which also builds this program as
+`timed_targets_franka`:
+
+```cpp
+mj_franka::Session session;                // HardwareConfig{}: the packaged Panda's servo
+session.submit(targets.data(), ticks);     // ticks x 7, one per 10 ms
+session.finish(hold_ticks);
+mj_franka::FrankaRobot robot(host);        // libfranka: connects
+mj_franka::SessionStatus status = robot.run(session);  // refused unless the arm is at the start
+```
+
+**What has run where.** No path has run on a physical Panda yet; that is #7.
+
+| Path | Native simulation | Recorded observations (offline) | Built against | Physical Panda |
+|---|---|---|---|---|
+| Native MuJoCo (`Controller`) | this guide, CI | n/a | n/a | n/a |
+| franky frontend (`mj_franka.franky_io`) | closed loop on the external-torque path, CI | CI, `tests/test_franky.py` | franky-control 2.1.0+libfranka.0.9.2 (settings checked; never connected) | pending (#7) |
+| libfranka backend (`FrankaRobot`) | n/a | CI (this program); the `hardware` ctest on the reference scene | libfranka 0.9.2 (compiles and links; never connected) | pending (#7) |
+
+The franky frontend is verified against recorded observations and native simulation; physical
+Panda validation is pending. The simulator-server route through franky-sim (#24–25) is deferred
+prototype work. Nothing on this page needs it.

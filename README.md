@@ -128,7 +128,7 @@ not been tested.
 
 | Robot | Simulation tested | Hardware adapter build-tested | Physically validated |
 |---|---|---|---|
-| Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](docs/hardware.md#what-has-been-checked), #19). The franky frontend is checked offline only, against franky-control 2.1.0+libfranka.0.9.2 ([hardware.md](docs/hardware.md#the-franky-frontend), #26). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
+| Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](docs/hardware.md#what-has-been-checked), #19). The direct franky frontend is verified against recorded observations and native simulation; physical Panda validation pending. Its settings were checked against franky-control 2.1.0+libfranka.0.9.2 ([hardware.md](docs/hardware.md#the-franky-frontend), #26). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
 | FR3 | **No:** not modeled (#17). | **No** (#18). | **No** (#18). |
 
 | Capability | How to get it | Status |
@@ -136,7 +136,8 @@ not been tested.
 | Python package (`mj_franka`, `mj_franka.models`, `mj_franka.hardware`) | `pip install`, above | Linux x86-64 and macOS arm64, checked in CI |
 | C++ package (headers, library, CMake config, Panda model) | `cmake --install` ([guide](docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI |
 | libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](docs/hardware.md)) | Build-tested only; never run on a robot |
-| franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](docs/hardware.md#the-franky-frontend)) | Checked offline in CI (`tests/test_franky.py`); never run on a robot |
+| franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](docs/hardware.md#the-franky-frontend)) | Verified against recorded observations and native simulation (CI, `tests/test_franky.py`); physical Panda validation pending (#7) |
+| Simulator server for franky clients (franky-sim) | none | Deferred prototype work (#24–25); not part of this release |
 | Viewer | None: mj_franka is headless | Use MuJoCo's own viewer on your `MjData` |
 
 ## Next

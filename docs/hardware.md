@@ -150,7 +150,8 @@ simulated recording.
 ## The franky frontend
 
 `mj_franka.franky_io.FrankyRun` runs the same `Session` on a Panda through
-[franky](https://github.com/TimSchneider42/franky) (#26). It is optional: the wheel never needs
+[franky](https://github.com/TimSchneider42/franky) (#26). It is verified against recorded
+observations and native simulation; physical Panda validation is pending (#7). It is optional: the wheel never needs
 franky, and the libfranka backend above is unchanged. Both frontends call the same
 `Session::step` (in Python, `Session.step`), so the reference ramp, the history between periods,
 the torque law, the servo limits and the Coriolis term are the shipped C++ code in both.

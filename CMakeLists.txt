@@ -59,6 +59,12 @@ if(MJF_LIBFRANKA)
   target_compile_definitions(mj_franka_hardware PRIVATE MJF_LIBFRANKA_VERSION="${Franka_VERSION}")
   target_compile_options(mj_franka_hardware PRIVATE -ffp-contract=off -fno-fast-math)
   message(STATUS "mj_franka_hardware: libfranka ${Franka_VERSION}")
+  # The guide's timed-target example with --hardware (docs/guide.md); never run by the build.
+  add_executable(timed_targets_franka examples/downstream/timed_targets.cpp)
+  target_link_libraries(timed_targets_franka PRIVATE mj_franka_hardware)
+  target_compile_definitions(timed_targets_franka PRIVATE MJF_WITH_FRANKA
+    MJF_PANDA_XML="${CMAKE_CURRENT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+  mjf_link_mujoco(timed_targets_franka)
 endif()
 
 if(MJF_TESTS)
