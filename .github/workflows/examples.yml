@@ -100,6 +100,14 @@ jobs:
           cmake --build "$RUNNER_TEMP/build-motion" -j
           "$RUNNER_TEMP/build-motion/motion_libfranka" | tee -a "$RUNNER_TEMP/motion.txt"
 
+      - name: Check an external Cartesian impedance controller against a surface (#29)
+        # docs/impedance.md: libfranka's example controller through the torque path, one axis.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          mkdir -p "$RUNNER_TEMP/impedance" && cd "$RUNNER_TEMP/impedance"
+          python -I "$GITHUB_WORKSPACE/tests/test_impedance_axis.py" \
+            "$RUNNER_TEMP/impedance-report.json" | tee "$RUNNER_TEMP/impedance.txt"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -116,5 +124,7 @@ jobs:
             ${{ runner.temp }}/motion-report.json
             ${{ runner.temp }}/motion-session-report.json
             ${{ runner.temp }}/cartesian-report.json
+            ${{ runner.temp }}/impedance-report.json
+            ${{ runner.temp }}/impedance.txt
             ${{ runner.temp }}/motion.txt
           if-no-files-found: warn
