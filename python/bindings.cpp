@@ -232,7 +232,38 @@ void bind_hardware(nb::module_ &h) {
           "in refusal) commands nothing.")
       .def("finish", &Session::finish, "hold_ticks"_a,
            "After the queued targets, hold the last one for hold_ticks ticks, then end.")
+      .def(
+          "step",
+          [](Session &s, In q, In dq, In coriolis, double time, int period_steps,
+             std::optional<In> tau_J, std::optional<In> tau_J_d, std::optional<In> tau_ext,
+             std::optional<In> wrench_ext, int robot_mode, bool joint_collision,
+             bool cartesian_collision, double success_rate) {
+            Observation o;
+            const auto put = [](const In &a, auto &field, const char *name) {
+              check_shape(a, {static_cast<long>(field.size())}, name);
+              std::copy(a.data(), a.data() + field.size(), field.begin());
+            };
+            put(q, o.q, "q"), put(dq, o.dq, "dq"), put(coriolis, o.coriolis, "coriolis");
+            if (tau_J) put(*tau_J, o.tau_J, "tau_J");
+            if (tau_J_d) put(*tau_J_d, o.tau_J_d, "tau_J_d");
+            if (tau_ext) put(*tau_ext, o.tau_ext, "tau_ext");
+            if (wrench_ext) put(*wrench_ext, o.wrench_ext, "wrench_ext");
+            o.time = time, o.period_steps = period_steps, o.robot_mode = robot_mode;
+            o.joint_collision = joint_collision, o.cartesian_collision = cartesian_collision;
+            o.success_rate = success_rate;
+            const Command c = s.step(o);
+            return nb::make_tuple(copy_of(c.q_ref), copy_of(c.tau), c.finished);
+          },
+          "q"_a, "dq"_a, "coriolis"_a, "time"_a = 0.0, "period_steps"_a = 1,
+          "tau_J"_a = nb::none(), "tau_J_d"_a = nb::none(), "tau_ext"_a = nb::none(),
+          "wrench_ext"_a = nb::none(), "robot_mode"_a = 0, "joint_collision"_a = false,
+          "cartesian_collision"_a = false, "success_rate"_a = 1.0,
+          "One control period, for a backend that calls the session from its own control loop "
+          "(mj_franka.franky_io): the robot's observation in, (q_ref, tau, finished) out. The "
+          "same Session::step that run_recorded and the libfranka backend call.")
       .def("stop", &Session::stop, "End at the next control period, holding position.")
+      .def("fail", &Session::fail, "status"_a, "reason"_a,
+           "The backend's report of a robot error that ended control: status REFLEX or FAULT.")
       .def_prop_ro("status", &Session::status)
       .def_prop_ro("refusal", &Session::refusal)
       .def_prop_ro("dropped_rows", &Session::dropped_rows)
