@@ -34,8 +34,13 @@ The headless run exits 1 unless:
 
 ## The scene and the controller
 
-- **Robot:** the packaged Panda, unchanged. The packaged model has collision geometry only, and
-  the viewer draws that geometry: what it shows is what touches the sphere.
+- **Robot:** the packaged Panda, unchanged. The packaged model has collision geometry only. For
+  display, the viewer fetches MuJoCo Menagerie's Panda with its visual meshes once (about 33 MB,
+  at the commit and digest the packaged model was derived from) and caches it in
+  `~/.cache/mj_franka`. It has the packaged model's bodies and joints, and simulates nothing.
+  The visual meshes are not the collision geometry, so a drawn contact can look slightly open or
+  slightly deep. `--collision` draws the geometry that touches the sphere instead, as does an
+  offline run.
 - **Sphere:** radius 9 cm, centered at (0.55, 0, 0.40) m. The start and the goal lie 25 cm either
   side of it, along +y (heading 90°). Its contact is soft (time constant 50 ms, friction 0.1)
   and takes precedence over the arm's own contact parameters. With the packaged parameters
@@ -148,14 +153,15 @@ first of these runs.
 ## The viewer and the clip
 
 `examples/mpc_sphere_view.py` draws only from a run's log and traces. It simulates nothing, and
-rendering is never inside the planning time. At each decision it holds still and shows:
+rendering is never inside the planning time. The solid arm moves in real time without pausing.
+While it executes each decision's prefix, the view shows that decision's scored futures:
 - every scored future as a thin trail of the tool's realized path, colored and labelled by
   behavior;
 - markers where a contact began or where a reach stopped;
 - translucent arms for one candidate of each behavior;
 - the selected future, drawn thick in green.
 
-The solid arm then follows the executed prefix in real time.
+When the prefix ends, the next decision's futures replace them.
 
 `tools/record_mpc_clip.py` records the README clip. It steps the viewer one frame at a time,
 screenshots each frame in headless Chrome, and encodes the frames with their intended durations.

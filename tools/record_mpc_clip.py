@@ -29,7 +29,6 @@ SIZE = (960, 540)  # viewport, CSS pixels
 WIDTH = 640
 SETTLE_MS = 150  # after each change, before its screenshot
 QUALITY, KMAX = 70, 8
-view.HOLD_FIRST, view.HOLD = 3.5, 0.8  # shorter holds than the interactive viewer
 
 
 def main():
