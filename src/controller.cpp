@@ -116,8 +116,21 @@ void Controller::external(const mjData *d, std::array<double, 13> &out) {
   const int first = d->ne + d->nf;  // rows: equality, friction, limit, contact
   for (int r = first; r < first + d->nl; ++r) {
     if (d->efc_type[r] != mjCNSTR_LIMIT_JOINT) continue;  // tendon limits name no joint
-    const int j = dof_arm_[m_->jnt_dofadr[d->efc_id[r]]];
-    if (j >= 0) t[j] -= d->efc_force[r];
+    const int dof = m_->jnt_dofadr[d->efc_id[r]];
+    const int j = dof_arm_[dof];
+    if (j < 0) continue;
+    // The limit's share of qfrc_constraint is J^T f: its Jacobian entry is +1 at a lower limit
+    // and -1 at an upper one (issue #42; mj_assembly subtracts f at both, wrong at an upper
+    // limit). At a lower limit 1.0 * f is exact, so that case is mj_assembly's bitwise.
+    double jac = 0.0;
+    if (mj_isSparse(m_)) {
+      const int adr = d->efc_J_rowadr[r];
+      for (int k = 0; k < d->efc_J_rownnz[r]; ++k)
+        if (d->efc_J_colind[adr + k] == dof) jac = d->efc_J[adr + k];
+    } else {
+      jac = d->efc_J[r * m_->nv + dof];
+    }
+    t[j] -= jac * d->efc_force[r];
   }
   mj_jacSite(m_, d, jac_.data(), jac_.data() + 3 * m_->nv, p_.reflex_site);
   Eigen::Matrix<double, 6, 7> J;
