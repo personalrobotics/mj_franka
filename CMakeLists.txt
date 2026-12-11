@@ -16,7 +16,7 @@ include(cmake/eigen.cmake)   # Eigen3::Eigen (build only)
 
 add_library(mj_franka src/model.cpp src/controller.cpp src/pool.cpp src/checkpoint.cpp
   src/hardware.cpp src/motion.cpp src/motion_session.cpp src/cartesian_motion.cpp
-  src/cartesian_session.cpp src/torque.cpp src/impedance.cpp src/torque_law.cpp
+  src/cartesian_session.cpp src/torque.cpp src/impedance.cpp src/torque_law.cpp src/mpc.cpp
   src/torque_session.cpp)
 add_library(mj_franka::mj_franka ALIAS mj_franka)
 target_include_directories(mj_franka PUBLIC

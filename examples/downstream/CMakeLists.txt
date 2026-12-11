@@ -41,3 +41,10 @@ add_executable(torque_law torque_law.cpp)
 target_link_libraries(torque_law PRIVATE mj_franka::mj_franka)
 target_compile_definitions(torque_law PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(torque_law)
+
+# Planning while the arm moves (docs/mpc.md, issue #52): SphereMpc's handoff rules under the
+# deterministic clock; offline.
+add_executable(mpc_handoff mpc_handoff.cpp)
+target_link_libraries(mpc_handoff PRIVATE mj_franka::mj_franka)
+target_compile_definitions(mpc_handoff PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(mpc_handoff)

@@ -60,6 +60,9 @@ jobs:
           "$RUNNER_TEMP/build-downstream/joint_motion" > "$RUNNER_TEMP/joint-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/cartesian_motion" > "$RUNNER_TEMP/cartesian-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/torque_law" > "$RUNNER_TEMP/torque-law-cpp.txt"
+          # docs/mpc.md#planning-while-the-arm-moves (#52): the handoff rules, deterministic clock.
+          "$RUNNER_TEMP/build-downstream/mpc_handoff" --out "$RUNNER_TEMP/mpc-handoff.json" \
+            | tee "$RUNNER_TEMP/mpc-handoff.txt"
 
       - name: Run the documented commands and programs
         run: |
@@ -149,6 +152,8 @@ jobs:
             ${{ runner.temp }}/doc_check.txt
             ${{ runner.temp }}/quickstart.txt
             ${{ runner.temp }}/press-cpp.txt
+            ${{ runner.temp }}/mpc-handoff.json
+            ${{ runner.temp }}/mpc-handoff.txt
             ${{ runner.temp }}/joint-motion-cpp.txt
             ${{ runner.temp }}/franky-report.json
             ${{ runner.temp }}/franky.txt
