@@ -1,8 +1,10 @@
 # Releasing mj-franka
 
-This is for maintainers. `.github/workflows/release.yml` builds, inspects and qualifies every
-artifact. It publishes to PyPI only from a `v*` tag, and only after a reviewer approves the
-protected `pypi` environment.
+This is for maintainers. The protocol follows ssik's. `.github/workflows/release.yml` builds,
+inspects and qualifies every artifact.
+- A release candidate tag `vX.Y.ZrcN` publishes to TestPyPI only.
+- A release tag `vX.Y.Z` publishes to PyPI only after a reviewer approves the protected `release`
+  environment. The workflow then creates the GitHub Release.
 
 ## What a release supports
 
@@ -18,8 +20,9 @@ Other platforms are not built. Windows, Linux arm64 and Intel macOS install from
 and are not tested.
 
 **Compatibility policy.**
-- Versions are `0.MINOR.PATCH` until the API is declared stable. A minor release may change the
-  public API; a patch release does not, and does not change any simulated result bitwise.
+- [semver_policy.md](semver_policy.md) says what is public and what each part of the version
+  allows. Until 1.0.0, a minor release may break the API; a patch release changes no simulated
+  result.
 - MuJoCo is pinned exactly. The extension loads the `mujoco` wheel's own `libmujoco`, never a copy
   of its own. Bitwise results depend on that build.
 - A MuJoCo upgrade is a new mj-franka release. Even a minor MuJoCo bump may change results
@@ -48,34 +51,79 @@ and are not tested.
 
    The sdist is built from source in a fresh venv on each OS, and the README's commands run
    against it.
-5. **publish:** tag only, through the `pypi` environment, by PyPI trusted publishing.
-6. **smoke:** installs `mj-franka==<version>` from PyPI on both OSes and runs the quickstart.
+5. **publish:** by trusted publishing, with no stored token. Before uploading, each publish job
+   checks that all eleven artifacts carry exactly the tag's version (ssik#364).
+   - **publish-testpypi:** on an rc tag, or on a dispatch with `publish_testpypi`. It runs in the
+     `testpypi-release` environment.
+   - **publish:** on a release tag. It runs in the `release` environment, after its required
+     reviewer approves.
+6. **smoke:**
+   - **smoke-testpypi:** downloads the candidate's wheel from TestPyPI, installs it with its
+     dependencies from PyPI on both OSes, and runs the quickstart.
+   - **smoke:** installs `mj-franka==<version>` from PyPI on both OSes and runs the quickstart.
+7. **github-release:** after a PyPI release, the GitHub Release `mj-franka vX.Y.Z`, with notes
+   generated from the merged pull requests.
 
 Each job uploads its report: `report-inspect` holds every artifact's sha256, and
 `report-qualify-*` holds each cell's wheel, sha256, Python and results.
 
-## Procedure
+## The version
 
-Each numbered step that changes something outside the repository needs the maintainer's explicit
-approval.
+`pyproject.toml`'s `version` is the release's version, and `mj_franka.__version__` reads it from
+the installed metadata. `project(... VERSION X.Y.Z)` in CMakeLists.txt is the C++ package's
+version: set it to the release's `X.Y.Z`, with no rc suffix, which CMake versions cannot carry.
 
-1. **Candidate.** A pull request that changes the packaging runs the workflow, and so does
-   `gh workflow run release.yml --ref <branch>`. Review, for the release commit:
-   - the artifacts and their sha256 (`report-inspect`);
-   - every qualify cell;
-   - the rendered description.
-2. **One-time setup** (repository and PyPI settings):
-   - Create a GitHub environment named `pypi`, with a required reviewer and the deployment
-     branches and tags limited to `v*`.
-   - On PyPI, add a trusted publisher for project `mj-franka`: owner `personalrobotics`,
-     repository `mj_franka`, workflow `release.yml`, environment `pypi`.
-3. **Tag** the reviewed commit on `main`, with `pyproject.toml`'s version:
-   `git tag -a v0.1.0 -m "mj-franka 0.1.0" <sha> && git push origin v0.1.0`.
-   The workflow rebuilds and requalifies from the tag.
-4. **Approve** the `publish` job in the `pypi` environment. Compare its artifacts' sha256 with
-   the tag run's `report-inspect` first.
-5. **Check** that the `smoke` job passed and that https://pypi.org/project/mj-franka/ shows the
-   description and the files.
+## Checklist
 
-A published version cannot be replaced on PyPI. A broken release is yanked and fixed in a new
-version.
+Each step that changes something outside the repository needs the maintainer's explicit approval:
+- the TestPyPI and PyPI settings;
+- the GitHub environments;
+- every tag;
+- the approval of `publish`;
+- edits to the GitHub Release.
+
+**A. One-time setup** (maintainer, about 20 minutes, no code):
+- [ ] A PyPI account and a TestPyPI account (they are separate), each with 2FA.
+- [ ] On both, a pending trusted publisher for project `mj-franka`:
+  - owner `personalrobotics`;
+  - repository `mj_franka`;
+  - workflow `release.yml`;
+  - environment `release` on PyPI (https://pypi.org/manage/account/publishing/) and
+    `testpypi-release` on TestPyPI (https://test.pypi.org/manage/account/publishing/).
+- [ ] GitHub environments:
+  - `release`, with a required reviewer and deployments limited to tags `v*`;
+  - `testpypi-release`, with deployments limited to tags `v*` and the branch `main`.
+- [ ] Optional, for a DOI per release: turn the repository on in Zenodo's GitHub integration.
+  The GitHub Release triggers its archive.
+
+**B. The candidate:**
+- [ ] The release pull request:
+  - sets `version` to `X.Y.Zrc1` and CMakeLists.txt to `X.Y.Z`;
+  - updates the README's support table;
+  - gets a green candidate run. Review the artifacts and their sha256 (`report-inspect`),
+    every qualify cell, and the rendered description.
+- [ ] `tools/release_precheck.sh` passes locally on the merge commit. It builds a wheel, installs
+  it in a fresh venv, and runs the README's commands and the franky offline check.
+- [ ] Tag the merge commit `vX.Y.Zrc1` and push the tag:
+  `git tag -a vX.Y.Zrc1 -m "mj-franka X.Y.Zrc1" <sha> && git push origin vX.Y.Zrc1`.
+- [ ] Check that `publish-testpypi` and `smoke-testpypi` passed, and that
+  https://test.pypi.org/project/mj-franka/ shows the description and the files.
+- [ ] Someone outside the implementation team installs the candidate and runs the README
+  without coaching. Fix the first point of friction in a new rc.
+
+**C. The release:**
+- [ ] A pull request sets `version` to `X.Y.Z`. The release tag must go on a commit that carries
+  no other `v*` tag (ssik#364); this pull request is that commit.
+- [ ] Tag its merge commit `vX.Y.Z` and push the tag.
+- [ ] Before approving `publish` in the `release` environment, compare its artifacts' sha256 with
+  the tag run's `report-inspect`.
+- [ ] Check that `smoke` passed, and that https://pypi.org/project/mj-franka/ shows the
+  description and the files.
+- [ ] Edit the GitHub Release notes, as ssik's are written:
+  - a one-line headline;
+  - what is new, with a short code example;
+  - what changed for existing users;
+  - **Known limitations**, linking their issues.
+
+A published version cannot be replaced on PyPI or TestPyPI. A broken release is yanked and fixed in
+a new version.

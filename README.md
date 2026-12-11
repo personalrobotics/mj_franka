@@ -1,5 +1,9 @@
 # mj_franka
 
+[![PyPI](https://img.shields.io/pypi/v/mj-franka.svg)](https://pypi.org/project/mj-franka/)
+[![Python](https://img.shields.io/pypi/pyversions/mj-franka.svg)](https://pypi.org/project/mj-franka/)
+[![License: MIT and Apache-2.0](https://img.shields.io/badge/license-MIT%20%2B%20Apache--2.0-blue.svg)](https://github.com/personalrobotics/mj_franka/blob/main/LICENSE)
+
 Many robotics applications need to simulate a Franka Panda forward more than once from the
 same instant. A motion planner tries several actions from a search node. A model predictive
 controller compares the next few seconds of motion before choosing what to do now. A learned
@@ -250,6 +254,8 @@ not been tested.
   reference that the library is checked against.
 - [docs/releasing.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/releasing.md): for maintainers, the supported
   platforms, the compatibility policy and the release procedure.
+- [docs/semver_policy.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md): what is public, and what
+  each part of the version number allows.
 
 ## License
 
