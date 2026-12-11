@@ -1,29 +1,29 @@
 # mj_franka
 
-When a Franka Panda meets an obstacle, should it keep pushing, slide along the surface, or
-back off and go around? With `mj_franka`, you can save the current MuJoCo scene and controller
-state, even in contact, and try all three motions from exactly that instant. Run the candidates
-in one native C++ batch from Python or C++, compare what happens, then restore the checkpoint
-and execute the first part of the motion you choose.
+Many robotics applications need to simulate a Franka Panda forward more than once from the
+same instant. A motion planner tries several actions from a search node. A model predictive
+controller compares the next few seconds of motion before choosing what to do now. A learned
+policy might specify a path for the hand while leaving the elbow free: given several joint
+trajectories for that same hand path, which one keeps the forearm clear of the table?
 
-Each rollout runs the Panda in closed loop. The shipped Cartesian impedance controller follows
-libfranka 0.9.2’s example law: every millisecond it reads that candidate’s arm state and
-computes joint torques. MuJoCo resolves contact, and the modeled collision reflex can stop the
-motion. In the sphere demo below, every executed segment reproduced its selected rollout bit
-for bit on the same build, including five segments in contact.
-[Controller and fidelity checks](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md)
-· [Rollout and replay results](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)
+A fair comparison starts every candidate with the same scene, joint velocities, and controller
+history, even if the arm is already pressing against an object. Each candidate then needs its
+own feedback loop: as contact changes the arm’s motion, the controller changes its torque.
+`mj_franka` packages the Panda model, controllers, and a native C++ rollout pool for Python
+and C++. Capture one checkpoint, simulate a batch of joint or Cartesian target sequences,
+and score what the arm actually did. Restore the checkpoint to reproduce the selected motion
+in MuJoCo or try another decision from exactly that state.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/13be36a/docs/assets/mpc_sphere.jpg">
   <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/13be36a/docs/assets/mpc_sphere.webp" width="100%" alt="Simulation: a Panda reaches past a sphere. At each decision, colored trails and translucent arms show 15 simulated futures, some stopping against the sphere, some sliding over it, some clearing it; the arm then follows the selected one, slides over the sphere and reaches the goal.">
 </picture>
 
-*Simulation.* At each decision the ghosts are 15 futures simulated from the arm's current state in
-one batched native call, and scored on what happened in them. Some stop against the sphere, some
-slide over it, some clear it; the arm executes the start of the best one and decides again
-([examples/mpc_sphere.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/mpc_sphere.py),
-[docs/mpc.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)).
+*Reaching past a sphere in simulation.* Each ghost is one of 15 futures scored by MPC. A
+direct reach trips the collision reflex, a grazing reach slides over the sphere, and a wider
+reach clears it. The solid arm executes the first half-second of the selected motion and
+plans again. Across 11 decisions, its execution reproduced the selected trace bit for bit
+on the same build, including five segments in contact. [Replay results and timing](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)
 
 ## Install
 
@@ -42,6 +42,37 @@ pip install "mj-franka @ git+https://github.com/personalrobotics/mj_franka"
 
 It installs two dependencies: `mujoco==3.14.0` (pinned exactly, because the extension links that
 build of MuJoCo) and `numpy`. CI checks the commands below on Linux x86-64 and macOS arm64.
+
+## Try the decision in the animation
+
+With the package installed, run these commands from the repository checkout. The first runs
+headless and prints each decision. The second increases the arm’s stiffness from 300 to
+400 N/m: more direct reaches trip the reflex and the first decision selects a wider slide.
+
+```sh
+python examples/mpc_sphere.py
+python examples/mpc_sphere.py --stiffness 400
+```
+
+The example supplies the sphere, candidate paths, and scoring rule. The library handles
+branching and execution. With the controller and worker pool initialized, the calls at one
+decision are:
+
+```python
+checkpoint = control.capture(data)
+batch = pool.rollout(checkpoint, targets, trace=True)  # one call for all 15 paths
+# The example scores the returned traces and picks the lowest-cost feasible index, winner.
+control.restore(data, checkpoint)
+control.run(data, targets[winner, :500])              # execute 0.5 s at 1 kHz
+```
+
+Here `targets` holds one sequence of tool poses per candidate. Each rollout uses the shipped
+Cartesian impedance controller, which follows libfranka 0.9.2’s example law and recomputes torque
+from its own simulated arm state every millisecond. For candidate joint trajectories, the
+joint-target pool offers the same checkpoint-and-branch workflow.
+[Sphere example and optional browser viewer](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)
+· [Joint-target branching example](https://github.com/personalrobotics/mj_franka/blob/main/examples/press.py)
+· [Controller fidelity checks](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md)
 
 ## Move one joint
 
@@ -162,7 +193,7 @@ not been tested.
 | External Cartesian impedance controller (`mj_franka.CartesianImpedance`, `mj_franka.ImpedancePool`) | the wheel ([impedance.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md#the-controller)) | Simulation model: libfranka 0.9.2's example law, computed natively on `TorqueControl`; batched candidates bitwise equal to standalone runs (CI). No hardware frontend. Physical evidence: none (#7) |
 | The robot's internal Cartesian impedance controller | none | Not modeled; refused ([motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations)) |
 | Simulator server for franky clients (franky-sim) | none | Deferred prototype work (#24–25); not part of this release |
-| Viewer | None: mj_franka is headless | Use MuJoCo's own viewer on your `MjData` |
+| Viewer | Optional `ssmjviser` browser viewer for the sphere demo | The rollouts run headless. You can also use MuJoCo’s viewer on your `MjData`. |
 
 ## Next
 
