@@ -1,255 +1,166 @@
-"""Model-predictive control around a sphere with the native Cartesian impedance controller
-(docs/mpc.md, issue #38). Simulation only.
+"""Model-predictive control around a sphere while the arm moves (docs/mpc.md, issues #38, #52).
+Simulation only.
 
     python examples/mpc_sphere.py                      # prints one line per decision
     python examples/mpc_sphere.py --stiffness 400      # the same scene with stiffer gains
-    python examples/mpc_sphere.py --out run.json       # also writes the log (and run.npz: traces)
+    python examples/mpc_sphere.py --w-contact 0.5      # contact costs ten times more
+    python examples/mpc_sphere.py --realtime           # 1 ms ticks on the wall clock
+    python examples/mpc_sphere.py --out run.json       # also the log, and run.npz: every
+                                                       # candidate's trace, for the viewer
 
-A Panda reaches toward a goal on the far side of a fixed sphere. At each decision, one
-ImpedancePool batch branches CANDIDATES tool-reference arcs from the same checkpoint (the whole
-simulator and controller state): from the current reference toward the goal, bulging sideways by
-OFFSETS. Every candidate runs the same controller (mj_franka.CartesianImpedance, libfranka 0.9.2's
-example law, one gain setting) for HORIZON periods of 1 ms and is scored on its realized states.
-The arm executes the winner's first PREFIX periods, standalone, from the same checkpoint, and every
-executed period must equal the scored trace bitwise. Then it decides again, until the tool is
-within GOAL_TOLERANCE of the goal. Exits 1 unless it reaches the goal, every replay is bitwise, at
-least one executed prefix is in contact, and some decision shows a collision-reflex stop, a slide
-and a clear among its candidates.
+A Panda reaches toward a goal on the far side of a fixed sphere, and keeps moving while it plans.
+mj_franka.SphereMpc runs two native threads. The executor steps the arm every 1 ms tick, applying
+one committed target per tick. The planner takes the executor's state at a snapshot tick k,
+predicts the state at the handoff tick T = k + lead by running the committed targets once in
+private, branches 15 candidate arcs there in one ImpedancePool batch (each running the same
+CartesianImpedance controller for a 3.5 s horizon), scores what happened in each, and delivers the
+winner's targets to start at T. The executor switches to them at T only if they arrived by then
+and the state it measures at T is the predicted one, bit for bit; otherwise it keeps its committed
+targets. The next snapshot is taken as soon as a decision is resolved.
 
-Each candidate's behavior is read from its trace:
-  stop    the control ended: the collision reflex, or another stop (its reason is logged)
-  slide   a contact episode (arm contacts, gaps under CONTACT_GAP periods merged) of at least
-          SLIDE_PERIODS, during which the tool advanced SLIDE_PROGRESS along the reach
-  touch   contact, but not a slide
-  clear   no contact over the horizon
-Score (lower is better), on the realized states:
-  goal     the tool's distance to the goal at the horizon's end / 0.1 m
-  contact  W_CONTACT * mean |estimated external force| over the horizon / 1 N
-  motion   W_MOTION * the tool's path length over the horizon / 1 m
-Rejected, whatever the score: a stop, and a stall (the tool ends less than STALL closer to the goal
-while it is still outside the goal tolerance).
+The planner's time is a declared delay in ticks by default (the deterministic clock: the same run
+on any host); --realtime makes it the host's. Each candidate's behavior is read from its trace
+(stop: the control ended, e.g. the collision reflex; slide: a long contact during which the tool
+advanced; touch: other contact; clear: no contact), and its score is the distance left to the goal,
+the mean contact force and the tool's path length; stops and stalls are rejected
+(tests/mpc_reference.py holds the rule in numpy).
+
+Exits 1 unless it reaches the goal, every switched plan's executed ticks equal its scored trace
+bitwise (at least one of them in contact), some decision shows a reflex stop, a slide and a clear
+among its candidates, and (on the deterministic clock) every decision handed off before the end
+switched.
 """
 
 import argparse
 import json
 import sys
-import time
 from pathlib import Path
 
-import mujoco
 import numpy as np
 
-import mj_franka
+import mj_franka as mf
 
-DT = 0.001
-CENTER = np.array([0.55, 0.0, 0.40])  # the sphere, between the start and the goal (m)
-RADIUS = 0.09
-SPHERE_SOLREF = (0.05, 1.0)  # a soft sphere: contact time constant 50 ms (see docs/mpc.md)
-SPHERE_FRICTION = 0.1
-HALF = 0.25  # start and goal: CENTER -/+ HALF along the reach's heading
-HEADING = np.radians(90.0)  # the reach's direction in the horizontal plane, from +x
-SPEED = 0.10  # the reference's speed along a candidate (m/s)
-STIFFNESS = 300.0  # translational, N/m; rotational 10 N m/rad; damping 2 sqrt(k)
-OFFSETS = np.array([0.0, 0.03, -0.03, 0.06, -0.06, 0.09, -0.09, 0.12, -0.12, 0.16, -0.16,
-                    0.20, -0.20, 0.25, -0.25])  # sideways bulge of each arc at its middle (m)
-HORIZON, PREFIX = 3500, 500  # periods
-GOAL_TOLERANCE = 0.01  # m
-CONTACT_GAP, SLIDE_PERIODS, SLIDE_PROGRESS = 50, 300, 0.03
-STALL = 0.02
-W_CONTACT, W_MOTION = 0.05, 1.0
-MAX_DECISIONS = 40
-LOAD, EE, CONTACT = slice(12, 25), slice(8, 11), 11  # trace columns
+BEHAVIORS = ("stop", "slide", "touch", "clear")
+TRACE_COLUMNS = 12  # kept for the viewer: time, q, tool position, arm contact
 
 
-def scene():
-    spec = mujoco.MjSpec.from_file(str(mj_franka.models.path("panda")))
-    g = spec.worldbody.add_geom(name="sphere", type=mujoco.mjtGeom.mjGEOM_SPHERE,
-                                size=[RADIUS, 0, 0], pos=CENTER, rgba=[0.85, 0.35, 0.25, 1])
-    g.contype, g.conaffinity = 1, 2  # the arm's collision geoms: contype 2, conaffinity 1
-    g.priority = 1  # its own contact parameters, not a mix with the arm's
-    g.solref = list(SPHERE_SOLREF)
-    g.friction = [SPHERE_FRICTION, 0.005, 0.0001]
-    return spec.compile()
+def config(args):
+    c = mf.MpcConfig()
+    c.impedance.stiffness, c.impedance.damping = mf.compliance_gains([args.stiffness] * 3,
+                                                                     [10.0] * 3)
+    c.task.w_contact = args.w_contact
+    c.timing.lead = args.lead
+    if args.realtime:
+        c.clock = mf.MpcClock.REAL_TIME
+    if args.out:  # every candidate's trace, drained as the run goes (each about 10 MB)
+        c.record_traces, c.decision_log = True, 16
+    return c
 
 
-class Demo:
-    def __init__(self, stiffness=STIFFNESS, heading=HEADING, speed=SPEED, workers=None):
-        self.m = scene()
-        self.d = mujoco.MjData(self.m)
-        self.speed = speed
-        self.panda = mj_franka.Panda(self.m, mj_franka.models.config("panda"))
-        self.config = mj_franka.ImpedanceConfig()
-        self.config.stiffness, self.config.damping = mj_franka.compliance_gains(
-            [stiffness] * 3, [10.0] * 3)
-        self.control = mj_franka.CartesianImpedance(self.panda, self.config)
-        self.pool = mj_franka.ImpedancePool(self.panda, self.config,
-                                            workers or min(16, len(OFFSETS)))
-        u = np.array([np.cos(heading), np.sin(heading), 0.0])
-        self.start_p, self.goal = CENTER - HALF * u, CENTER + HALF * u
+def collect(mpc):
+    """Run until the end, copying the bounded logs out as they fill."""
+    ticks, events, decisions, traces = [], [], [], []
 
-    def start(self):
-        """From the home keyframe, the reference moves to the start (sin^2, 1.5 s) and holds 2 s.
-        Returns the checkpoint there."""
-        mujoco.mj_resetDataKeyframe(self.m, self.d, self.m.key("home").id)
-        mujoco.mj_forward(self.m, self.d)
-        self.control.start(self.d)
-        self.T0 = self.control.forward(self.d.qpos[:7].copy())
-        k = np.arange(1, 3501)
-        s = np.sin(np.pi / 2 * np.minimum(k, 1500) / 1500) ** 2
-        targets = np.repeat(self.T0[None], len(k), 0)
-        targets[:, :3, 3] = self.T0[:3, 3] + s[:, None] * (self.start_p - self.T0[:3, 3])
-        self.control.run(self.d, targets)
-        if self.control.status != mj_franka.MotionStatus.RUNNING:
-            raise RuntimeError(f"reaching the start: {self.control.reason}")
-        self.reference = self.start_p.copy()
-        return self.control.capture(self.d)
+    def drain():
+        ticks.append(mpc.ticks())
+        events.append(mpc.events())
+        for d in mpc.decisions():
+            if "traces" in d:
+                traces.append(d.pop("traces")[:, :, :TRACE_COLUMNS].astype(np.float32))
+            decisions.append(d)
 
-    def candidates(self, r0):
-        """Each offset's arc from reference r0 to the goal, at SPEED, then held: n x HORIZON x 4x4."""
-        chord = self.goal - r0
-        u = chord / max(np.linalg.norm(chord), 1e-12)
-        normal = np.array([-u[1], u[0], 0.0]) / max(np.hypot(u[0], u[1]), 1e-12)
-        x = np.linspace(0.0, 1.0, 201)
-        out = np.repeat(self.T0[None, None], len(OFFSETS), 0).repeat(HORIZON, 1).copy()
-        for i, b in enumerate(OFFSETS):
-            path = r0 + x[:, None] * chord + (b * np.sin(np.pi * x))[:, None] * normal
-            length = np.linalg.norm(np.diff(path, axis=0), axis=1).sum()
-            s = np.minimum(np.arange(1, HORIZON + 1) * DT * self.speed / max(length, 1e-12), 1.0)
-            out[i, :, :3, 3] = (r0 + s[:, None] * chord +
-                                (b * np.sin(np.pi * s))[:, None] * normal)
-        return out
-
-    def judge(self, trace, status, periods, start):
-        """Behavior, score terms and rejection of one candidate from its trace."""
-        t = trace[:periods]
-        p = t[:, EE]
-        c = t[:, CONTACT] == 1.0
-        reach = self.goal - start
-        reach /= np.linalg.norm(reach)
-        out = {"status": mj_franka.MotionStatus(status).name.lower(), "periods": int(periods)}
-        episode, first, last = None, None, None  # the longest merged contact episode
-        for k in np.flatnonzero(c):
-            if last is not None and k - last <= CONTACT_GAP:
-                last = k
-            else:
-                first = last = k
-            if episode is None or last - first > episode[1] - episode[0]:
-                episode = (int(first), int(last))
-        if episode:
-            out["contact"] = {"first": episode[0], "last": episode[1],
-                              "periods": episode[1] - episode[0] + 1,
-                              "progress_m": float((p[episode[1]] - p[episode[0]]) @ reach),
-                              "point": p[episode[0]].tolist()}
-        if status != int(mj_franka.MotionStatus.RUNNING):
-            out["behavior"] = "stop"
-        elif episode is None:
-            out["behavior"] = "clear"
-        elif (out["contact"]["periods"] >= SLIDE_PERIODS and
-              out["contact"]["progress_m"] >= SLIDE_PROGRESS):
-            out["behavior"] = "slide"
-        else:
-            out["behavior"] = "touch"
-        force = np.linalg.norm(t[:, LOAD][:, 7:10], axis=1)
-        end = np.linalg.norm(p[-1] - self.goal)
-        terms = {"goal": end / 0.1, "contact": W_CONTACT * force.mean(),
-                 "motion": W_MOTION * np.linalg.norm(np.diff(p, axis=0), axis=1).sum()}
-        out["terms"] = {k: float(v) for k, v in terms.items()}
-        out["score"] = float(sum(terms.values()))
-        gained = np.linalg.norm(start - self.goal) - end
-        out["rejected"] = ("stop" if out["behavior"] == "stop" else
-                           "stall" if end > GOAL_TOLERANCE and gained < STALL else None)
-        return out
-
-    def decide(self, checkpoint, ee):
-        targets = self.candidates(self.reference)
-        t = time.perf_counter()
-        batch = self.pool.rollout(checkpoint, targets, trace=True)
-        planning = time.perf_counter() - t
-        judged = [self.judge(batch["trace"][i], int(batch["status"][i]),
-                             int(batch["periods"][i]), ee) for i in range(len(OFFSETS))]
-        ok = [i for i, j in enumerate(judged) if j["rejected"] is None]
-        winner = min(ok, key=lambda i: judged[i]["score"]) if ok else None
-        return targets, batch, judged, winner, planning
-
-    def execute(self, checkpoint, targets, row):
-        """The winner's prefix, standalone from the checkpoint; True if every period equals the
-        scored trace bitwise."""
-        self.control.restore(self.d, checkpoint)
-        run = self.control.run(self.d, targets[:PREFIX])
-        n = len(run["q"])
-        ee = np.array([self.control.forward(q)[:3, 3] for q in run["q"]])
-        same = bool(n == PREFIX and np.array_equal(run["time"], row[:n, 0]) and
-                    np.array_equal(run["q"], row[:n, 1:8]) and
-                    np.array_equal(ee, row[:n, EE]) and
-                    np.array_equal(run["load"], row[:n, LOAD]))
-        return run, ee, same
+    mpc.start()
+    while not mpc.wait(0.01):
+        drain()
+    drain()
+    if mpc.dropped_ticks or mpc.dropped_events or mpc.dropped_decisions:
+        raise RuntimeError("a log dropped entries")
+    cat = lambda parts: {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}  # noqa: E731
+    return cat(ticks), cat(events), decisions, traces
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--stiffness", type=float, default=STIFFNESS)
-    ap.add_argument("--out", type=Path)
+    ap.add_argument("--stiffness", type=float, default=300.0, help="translational, N/m")
+    ap.add_argument("--w-contact", type=float, default=mf.SphereTask().w_contact,
+                    help="the contact term's weight")
+    ap.add_argument("--lead", type=int, default=mf.MpcTiming().lead,
+                    help="ticks from a snapshot to its handoff: the planner's time")
+    ap.add_argument("--realtime", action="store_true", help="the wall clock, 1 ms ticks")
+    ap.add_argument("--out", type=Path, help="write the log (JSON) and the traces (.npz)")
     args = ap.parse_args(argv)
-    demo = Demo(args.stiffness)
-    checkpoint = demo.start()
-    ee = demo.control.forward(demo.d.qpos[:7].copy())[:3, 3]
-    log = {"scene": {"center": CENTER.tolist(), "radius": RADIUS, "solref": SPHERE_SOLREF,
-                     "friction": SPHERE_FRICTION, "start": demo.start_p.tolist(),
-                     "goal": demo.goal.tolist()},
-           "controller": {"stiffness": args.stiffness, "rotational": 10.0, "speed": demo.speed},
-           "plan": {"candidates": len(OFFSETS), "offsets": OFFSETS.tolist(), "horizon": HORIZON,
-                    "prefix": PREFIX, "timestep": DT, "workers": demo.pool.workers},
+
+    c = config(args)
+    task = c.task
+    panda = mf.Panda(mf.sphere_scene(task), mf.models.config("panda"))
+    mpc = mf.SphereMpc(panda, c)
+    T, E, D, traces = collect(mpc)
+    status, end = mpc.status, len(T["tick"])
+
+    outcome = {}  # per generation: its event (a republished stale copy aside)
+    for i in range(len(E["kind"])):
+        kind = mf.MpcEventKind(int(E["kind"][i]))
+        if kind != mf.MpcEventKind.STALE:
+            outcome[int(E["generation"][i])] = (kind.name.lower(), int(E["tick"][i]))
+    log = {"scene": {"center": list(task.center), "radius": task.radius,
+                     "start": list(task.start()), "goal": list(task.goal())},
+           "controller": {"stiffness": args.stiffness, "rotational": 10.0},
+           "plan": {"candidates": len(task.offsets), "offsets": list(task.offsets),
+                    "horizon": task.horizon, "lead": c.timing.lead, "w_contact": task.w_contact,
+                    "clock": "realtime" if args.realtime else "deterministic",
+                    "workers": c.workers},
            "decisions": []}
-    traces, ok, dist = [], True, np.inf
-    for n in range(MAX_DECISIONS):
-        targets, batch, judged, winner, planning = demo.decide(checkpoint, ee)
-        traces.append(batch["trace"])
-        entry = {"decision": n, "time": float(demo.d.time), "reference": demo.reference.tolist(), "tool": ee.tolist(),
-                 "planning_ms": planning * 1000, "selected": winner,
-                 "candidates": [dict(id=i, offset=float(OFFSETS[i]), **j)
-                                for i, j in enumerate(judged)]}
-        log["decisions"].append(entry)
-        kinds = ", ".join(f"{sum(j['behavior'] == b for j in judged)} {b}"
-                          for b in ("stop", "slide", "touch", "clear"))
-        if winner is None:
-            print(f"decision {n}: every candidate rejected ({kinds})")
-            ok = False
-            break
-        run, executed, same = demo.execute(checkpoint, targets[winner],
-                                           batch["trace"][winner])
-        entry["executed"] = {"q": run["q"].tolist(), "tool": executed.tolist(),
-                             "contact_periods": int(batch["trace"][winner, :PREFIX,
-                                                                   CONTACT].sum()),
-                             "replay_bitwise": same}
-        ok &= same
-        checkpoint = demo.control.capture(demo.d)
-        demo.reference = targets[winner, PREFIX - 1, :3, 3].copy()
-        ee = executed[-1]
-        dist = float(np.linalg.norm(ee - demo.goal))
-        print(f"decision {n}: {kinds}; selected {winner} ({judged[winner]['behavior']}, offset "
-              f"{OFFSETS[winner]:+.2f}, score {judged[winner]['score']:.3f}), planning "
-              f"{planning * 1000:.0f} ms, contact {entry['executed']['contact_periods']} of "
-              f"{PREFIX} periods, replay {'bitwise' if same else 'DIFFERENT'}, "
-              f"goal {dist * 1000:.1f} mm")
-        if dist <= GOAL_TOLERANCE:
-            break
-    reached = bool(log["decisions"][-1].get("executed")) and dist <= GOAL_TOLERANCE
-    three = [e["decision"] for e in log["decisions"]
-             if {"reflex", "running"} <= {c["status"] for c in e["candidates"]} and
-             {"slide", "clear"} <= {c["behavior"] for c in e["candidates"]} and
-             any(c["status"] == "reflex" for c in e["candidates"])]
-    in_contact = [e["decision"] for e in log["decisions"]
-                  if e.get("executed", {}).get("contact_periods", 0) > 0]
-    log.update(reached=reached, replays_bitwise=ok, three_behaviors=three,
-               executed_in_contact=in_contact)
-    print(f"{'reached' if reached else 'did not reach'} the goal within "
-          f"{GOAL_TOLERANCE * 1000:.0f} mm after {len(log['decisions'])} decisions; replays "
-          f"{'all bitwise' if ok else 'NOT all bitwise'}, {len(in_contact)} of them in contact; "
-          f"reflex, slide and clear together at decisions {three}")
+    bitwise, in_contact, three = True, [], []
+    for d in D:
+        g, w = int(d["generation"]), int(d["winner"])
+        kind, tick = outcome.get(g, ("pending", None))
+        executed = None
+        if kind == "switched":  # its ticks until the next switch: the winner's trace, bitwise
+            k = np.flatnonzero(T["generation"] == g)
+            executed = len(k)
+            bitwise &= bool(np.array_equal(T["row"][k], d["winner_trace"][:len(k)]))
+            if T["row"][k, 11].any():
+                in_contact.append(g)
+        behaviors = [BEHAVIORS[b] for b in d["behavior"]]
+        reflex = any(s == int(mf.MotionStatus.REFLEX) for s in d["status"])
+        if reflex and {"slide", "clear"} <= set(behaviors):
+            three.append(g)
+        log["decisions"].append({
+            "decision": g, "snapshot": int(d["snapshot"]), "handoff": int(d["handoff"]),
+            "delivered": int(d["delivered"]), "outcome": kind, "outcome_tick": tick,
+            "executed_ticks": executed, "selected": w if w >= 0 else None,
+            "planning_ms": (d["wall_ready_ns"] - d["wall_snapshot_ns"]) * 1e-6,
+            "candidates": [{"id": i, "offset": task.offsets[i], "behavior": behaviors[i],
+                            "status": mf.MotionStatus(int(d["status"][i])).name.lower(),
+                            "periods": int(d["periods"][i]), "score": float(d["score"][i]),
+                            "rejected": [None, "stop", "stall"][int(d["rejected"][i])]}
+                           for i in range(len(behaviors))]})
+        kinds = ", ".join(f"{behaviors.count(b)} {b}" for b in BEHAVIORS if b in behaviors)
+        chosen = (f"selected {behaviors[w]} {task.offsets[w] * 100:+.0f} cm "
+                  f"(score {d['score'][w]:.3f})" if w >= 0 else "every candidate rejected")
+        when = "" if tick is None else f" at {tick}"
+        print(f"decision {g}: snapshot {int(d['snapshot'])}, handoff {int(d['handoff'])} | "
+              f"{kinds} | {chosen} | {kind}{when}")
+
+    switched = sum(k == "switched" for k, _ in outcome.values())
+    late = sum(k == "late" for k, _ in outcome.values())
+    due = sum(int(d["handoff"]) < end for d in D)
+    on_time = args.realtime or (switched == due and late == 0)
+    reached = status == mf.MpcStatus.REACHED
+    goal = np.linalg.norm(T["row"][-1, 8:11] - np.array(task.goal()))
+    print(f"{'reached' if reached else 'did not reach (' + status.name.lower() + ')'} the goal "
+          f"({goal * 1000:.1f} mm) at tick {end}: {len(D)} decisions, {switched} switched, "
+          f"{late} late; executed ticks {'all equal' if bitwise else 'DO NOT all equal'} the "
+          f"scored traces bitwise, {len(in_contact)} plans in contact; reflex, slide and clear "
+          f"together at decisions {three}")
+    log.update(status=status.name.lower(), ticks=end, switched=switched, late=late,
+               executed_bitwise=bitwise, executed_in_contact=in_contact, three_behaviors=three)
     if args.out:
         args.out.write_text(json.dumps(log) + "\n")
-        np.savez_compressed(args.out.with_suffix(".npz"), *traces)
-    return 0 if reached and ok and three and in_contact else 1
+        np.savez_compressed(args.out.with_suffix(".npz"), ticks=T["row"],
+                            generation=T["generation"], flags=T["flags"], target=T["target"],
+                            traces=np.stack(traces) if traces else np.zeros((0,)))
+    return 0 if reached and bitwise and in_contact and three and on_time else 1
 
 
 if __name__ == "__main__":

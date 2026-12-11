@@ -1,16 +1,19 @@
-"""See examples/mpc_sphere.py's decisions in the browser (docs/mpc.md, issue #38). Simulation.
+"""See examples/mpc_sphere.py's run in the browser: the arm keeps moving while it plans
+(docs/mpc.md, issues #38, #52). Simulation.
 
-    pip install "mj-franka[viewer] @ git+https://github.com/personalrobotics/mj_franka"  # ssmjviser
-    python examples/mpc_sphere_view.py               # runs the demo, then serves the viewer
-    python examples/mpc_sphere_view.py --run run.json   # a saved run (and its run.npz)
+    pip install "mj-franka[viewer]"                          # ssmjviser, Python 3.11+
+    python examples/mpc_sphere_view.py                       # runs the demo, then serves it
+    python examples/mpc_sphere_view.py --run run.json        # a saved run (and its run.npz)
+    python examples/mpc_sphere_view.py --speed 0.25          # slower than real time
 
-Everything drawn comes from the run's log and its scored traces; nothing is simulated here. The
-solid arm is the executed motion, moving in real time without pausing. At each decision the view
-shows every candidate the batch scored while the arm executes the selected one's prefix: a thin
-trail of the tool's realized path, colored and labelled by behavior (stop, slide, touch, clear),
-with a marker where its contact began or where it stopped; translucent arms for one candidate of
-each behavior; and the selected future drawn thick. When the prefix ends, the next decision's
-candidates fan out from there.
+Everything drawn comes from the run's log and traces; nothing is simulated here. The solid arm is
+the executed motion, at the run's own 1 ms ticks. When a decision's plan is delivered, the view
+shows every candidate it scored, from the predicted state at its handoff tick: a thin trail of the
+tool's realized path, colored by behavior (stop, slide, touch, clear), with a marker where its
+contact began or where it stopped; translucent arms for one candidate of each behavior; and the
+selected future drawn thick. A black dot marks the predicted start of the plan until it switches;
+a purple dot is the target the arm is following; the black trail is the executed tool path since
+planning began. The next decision's futures replace them when it is delivered.
 """
 
 import argparse
@@ -26,6 +29,8 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+
+import mj_franka as mf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mpc_sphere as demo  # noqa: E402
@@ -45,7 +50,9 @@ CACHE = (Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mj_fr
 COLOR = {"stop": (220, 50, 40), "slide": (235, 160, 20), "touch": (150, 130, 110),
          "clear": (40, 120, 220)}
 SELECTED = (30, 170, 70)
-FPS = 20  # 50 periods a frame: every prefix ends on its last period
+TARGET, PREDICTED, TRAIL = (120, 60, 200), (20, 20, 20), (20, 20, 20)
+FPS = 20
+APPROACH = 3500  # ticks: the reach to the start and the hold, before the first handoff
 
 
 def _sha256(data):
@@ -162,20 +169,28 @@ def representatives(decision):
 
 
 def ghost_period(c, trace, center):
-    """Where a candidate's ghost stands: its stop, its contact episode's middle, else where its tool
-    passes the sphere."""
+    """Where a candidate's ghost stands: its stop, its contact's middle, else where its tool passes
+    the sphere."""
     n = c["periods"]
+    touching = np.flatnonzero(trace[:n, 11] == 1.0)
     if c["behavior"] == "stop":
         return n - 1
-    if "contact" in c:
-        return (c["contact"]["first"] + c["contact"]["last"]) // 2
+    if len(touching):
+        return int(touching[0] + touching[-1]) // 2
     return int(np.argmin(np.linalg.norm(trace[:n, 8:10] - center[:2], axis=1)))
 
 
+def shown_at(d):
+    """The tick a decision's futures appear: its delivery (on the wall clock, its handoff)."""
+    return d["delivered"] if d["delivered"] > d["snapshot"] else d["handoff"]
+
+
 class Player:
-    def __init__(self, log, traces, port, visual=True):
-        self.log, self.traces = log, traces
-        self.model, self.group = demo.scene(), 3
+    def __init__(self, log, run, port, visual=True, speed=1.0):
+        self.log, self.speed = log, speed
+        self.ticks, self.generation = run["ticks"], run["generation"]
+        self.flags, self.target, self.traces = run["flags"], run["target"], run["traces"]
+        self.model, self.group = mf.sphere_scene(), 3
         if visual:
             try:
                 self.model, self.group = visual_scene(self.model), 2
@@ -202,6 +217,9 @@ class Player:
         scene.add_icosphere("/goal", 0.015, SELECTED, position=goal)
         scene.add_label("/goal_label", "goal", position=goal - [0, 0, 0.03], anchor="top-center")
         self.ghosts = {b: Ghost(scene, self.model, b, COLOR[b], self.group) for b in COLOR}
+        self.marker = scene.add_icosphere("/target", 0.011, TARGET, position=(0, 0, 0))
+        self.predicted = scene.add_icosphere("/predicted", 0.012, PREDICTED, position=(0, 0, 0),
+                                             visible=False)
         return url
 
     def pose(self, q):
@@ -222,8 +240,9 @@ class Player:
             segments = np.stack([p[:-1], p[1:]], axis=1)
             handles[c["id"]] = scene.add_line_segments(
                 f"/futures/{c['id']}", segments, color, thickness=0.009 if chosen else 0.003)
+            touching = np.flatnonzero(trace[c["id"], :c["periods"], 11] == 1.0)
             mark = (p[-1] if c["behavior"] == "stop" else
-                    np.array(c["contact"]["point"]) if "contact" in c else None)
+                    trace[c["id"], touching[0], 8:11] if len(touching) else None)
             if mark is not None:
                 scene.add_icosphere(f"/futures/{c['id']}/mark", 0.008, COLOR[c["behavior"]],
                                     position=mark)
@@ -235,29 +254,63 @@ class Player:
             self.ghosts[behavior].show(trace[i, ghost_period(c, trace[i], self.center), 1:8])
         return handles
 
+    def clear(self, handles):
+        for h in handles.values():
+            h.remove()
+        for g in self.ghosts.values():
+            g.hide()
+
     def frames(self, fps=FPS):
         """Show the run one frame at a time: after each change, yield how long it stays (s)."""
+        stride = max(1, int(round(1000 / fps * self.speed)))
         decisions = self.log["decisions"]
-        self.pose(self.traces[0][decisions[0]["selected"], 0, 1:8])
-        stride = int(round(1 / fps / demo.DT))
-        for n, d in enumerate(decisions):
-            count = {b: sum(c["behavior"] == b for c in d["candidates"]) for b in COLOR}
-            sel = d["candidates"][d["selected"]]
-            self.viewer.set_hud("decision", (
-                f"decision {n}: {len(d['candidates'])} futures scored in "
-                f"{d['planning_ms']:.0f} ms  |  " +
-                ", ".join(f"{v} {k}" for k, v in count.items() if v) +
-                f"  |  selected: {sel['behavior']}"), "top-left")
-            handles = self.candidates(n)  # shown while the arm executes the selected prefix
-            executed = np.array(d["executed"]["q"])
-            for k in range(stride - 1, len(executed), stride):  # real time, no pause
-                self.pose(executed[k])
-                yield stride * demo.DT
-            for h in handles.values():
-                h.remove()
-            for g in self.ghosts.values():
-                g.hide()
-        self.viewer.set_hud("decision", "goal reached", "top-left")
+        scene = self.viewer.server.scene
+        handles, trail, trail_handle = {}, [], None
+        status, plan, next_n = "approach to the start (1.5 s reach, 2 s hold)", "", 0
+        for k in range(0, len(self.ticks), stride):
+            window = range(k, min(k + stride, len(self.ticks)))
+            while next_n < len(decisions) and shown_at(decisions[next_n]) <= window[-1]:
+                d = decisions[next_n]
+                self.clear(handles)
+                handles = self.candidates(next_n) if d["selected"] is not None else {}
+                tail = {"switched": f"switches at {d['handoff']}",
+                        "late": f"LATE for {d['handoff']}: refused",
+                        "invalid": f"INVALID at {d['handoff']}: not the predicted state",
+                        "no_winner": "every candidate rejected",
+                        "pending": "still pending at the end"}[d["outcome"]]
+                status = (f"decision {d['decision']}: snapshot {d['snapshot']}, "
+                          f"delivered {shown_at(d)}  |  {tail}")
+                if d["selected"] is not None and d["outcome"] == "switched":
+                    self.predicted.position = self.traces[next_n][d["selected"], 0, 8:11]
+                    self.predicted.visible = True
+                next_n += 1
+            for t in window:
+                if self.flags[t] & mf.MPC_SWITCH:
+                    self.predicted.visible = False
+                    plan = f"executing plan {int(self.generation[t])} (from {t})"
+            last = window[-1]
+            held = ("  |  targets ran out: holding the last"
+                    if self.flags[last] & mf.MPC_EXHAUSTED else "")
+            line = "  |  ".join(x for x in (f"tick {last} ({self.speed:g}x)",
+                                            status, plan + held) if x)
+            self.viewer.set_hud("decision", line, "top-left")
+            self.marker.position = self.target[last]
+            if last >= APPROACH:  # the executed path once planning starts, not the approach
+                trail.append(self.ticks[last, 8:11].copy())
+            if len(trail) >= 2:
+                if trail_handle is not None:
+                    trail_handle.remove()
+                p = np.array(trail)
+                trail_handle = scene.add_line_segments("/executed", np.stack([p[:-1], p[1:]], 1),
+                                                       TRAIL, thickness=0.004)
+            self.pose(self.ticks[last, 1:8])
+            yield len(window) / 1000 / self.speed
+        self.clear(handles)
+        if trail_handle is not None:
+            trail_handle.remove()
+        self.predicted.visible = False
+        self.viewer.set_hud("decision", f"{self.log['status']} the goal at tick "
+                            f"{len(self.ticks)}", "top-left")
         yield 2.0
 
     def play(self, loop):
@@ -267,10 +320,20 @@ class Player:
             if not loop:
                 return
 
+
+def load(path):
+    """A run written by mpc_sphere.py --out: its log and its arrays (.npz beside it)."""
+    log = json.loads(path.read_text())
+    with np.load(path.with_suffix(".npz")) as z:
+        run = {k: z[k] for k in z.files}
+    return log, run
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--run", type=Path, help="a log from mpc_sphere.py --out (with its .npz)")
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--speed", type=float, default=1.0, help="playback speed (1: real time)")
     ap.add_argument("--once", action="store_true", help="play once and exit (default: loop)")
     ap.add_argument("--collision", action="store_true",
                     help="draw the packaged collision geometry, not Menagerie's visual model")
@@ -279,10 +342,7 @@ def main():
         args.run = Path("mpc_sphere_run.json")
         if demo.main(["--out", str(args.run)]) != 0:
             return 1
-    log = json.loads(args.run.read_text())
-    npz = np.load(args.run.with_suffix(".npz"))
-    traces = [npz[f"arr_{i}"] for i in range(len(npz.files))]
-    player = Player(log, traces, args.port, visual=not args.collision)
+    player = Player(*load(args.run), args.port, visual=not args.collision, speed=args.speed)
     print("Open", player.open())
     player.play(loop=not args.once)
     return 0
