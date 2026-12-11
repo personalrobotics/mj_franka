@@ -22,7 +22,7 @@ python examples/mpc_sphere.py                    # headless: one line per decisi
 python examples/mpc_sphere.py --out run.json     # also the log (run.json) and traces (run.npz)
 python examples/mpc_sphere.py --stiffness 400    # the same scene with stiffer gains
 
-pip install "mj-franka[viewer] @ git+https://github.com/personalrobotics/mj_franka"  # ssmjviser, 3.11+
+pip install "mj-franka[viewer]"  # ssmjviser, Python 3.11+
 python examples/mpc_sphere_view.py               # runs the demo, then serves it in the browser
 ```
 

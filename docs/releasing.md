@@ -18,6 +18,8 @@ Other platforms are not built. Windows, Linux arm64 and Intel macOS install from
 and are not tested.
 
 **Compatibility policy.**
+- Versions are `0.MINOR.PATCH` until the API is declared stable. A minor release may change the
+  public API; a patch release does not, and does not change any simulated result bitwise.
 - MuJoCo is pinned exactly. The extension loads the `mujoco` wheel's own `libmujoco`, never a copy
   of its own. Bitwise results depend on that build.
 - A MuJoCo upgrade is a new mj-franka release. Even a minor MuJoCo bump may change results
