@@ -1,17 +1,18 @@
 # mj_franka
 
-Loading a Panda model into MuJoCo gives you an arm. To drive it from a planner or policy,
-you still have to decide how a target becomes a torque, how often to update it, and when
-contact should stop a motion. If planning and replay implement those decisions separately,
-the same sequence of joint targets can produce two different pushes.
+When a Franka Panda meets an obstacle, should it keep pushing, slide along the surface, or
+back off and go around? With `mj_franka`, you can save the current MuJoCo scene and controller
+state, even in contact, and try all three motions from exactly that instant. Run the candidates
+in one native C++ batch from Python or C++, compare what happens, then restore the checkpoint
+and execute the first part of the motion you choose.
 
-`mj_franka` packages the Panda model and its joint impedance controller for Python and C++.
-After installation, run `python -m mj_franka.quickstart` to move a joint and compare its
-commanded and measured positions. In your own MuJoCo scene, pass seven joint angles to
-`controller.tick(data, target)`. The controller interpolates the target, computes the arm
-torques, and advances the scene. A planner can use that same controller to
-[try several motions from one contact state](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md) in a single native call and
-replay the motion it selects.
+Each rollout runs the Panda in closed loop. The shipped Cartesian impedance controller follows
+libfranka 0.9.2’s example law: every millisecond it reads that candidate’s arm state and
+computes joint torques. MuJoCo resolves contact, and the modeled collision reflex can stop the
+motion. In the sphere demo below, every executed segment reproduced its selected rollout bit
+for bit on the same build, including five segments in contact.
+[Controller and fidelity checks](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md)
+· [Rollout and replay results](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/13be36a/docs/assets/mpc_sphere.jpg">
