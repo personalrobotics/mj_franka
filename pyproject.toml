@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "mj-franka"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 description = "Franka Panda controllers that match libfranka, with batched contact rollouts, in MuJoCo"
 readme = "README.md"
 requires-python = ">=3.10"
