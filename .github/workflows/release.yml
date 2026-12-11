@@ -1,12 +1,20 @@
-# Build, inspect and qualify the release artifacts (#15); publish them to PyPI only from a v* tag,
-# through the protected `pypi` environment. docs/releasing.md is the procedure.
-#   workflow_dispatch, or a pull request that changes the packaging: a candidate (build, inspect,
-#                       qualify); nothing is published
-#   push of a v* tag    the same, then publish (after the environment's approval) and smoke-test
+# Build, inspect and qualify the release artifacts (#15), and publish them from a tag. The protocol
+# follows ssik's; docs/releasing.md is the procedure.
+#   pull request that changes the packaging, or workflow_dispatch: a candidate (build, inspect,
+#                       qualify); a dispatch with publish_testpypi also uploads it to TestPyPI
+#   push of a vX.Y.ZrcN tag: the same, then TestPyPI (environment testpypi-release) and its smoke
+#   push of a vX.Y.Z tag:    the same, then PyPI (environment release, a required reviewer), its
+#                            smoke, and the GitHub Release
+# Every upload first checks that each artifact carries exactly the expected version (ssik#364).
 name: release
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_testpypi:
+        description: "Also upload the candidate to TestPyPI"
+        type: boolean
+        default: false
   pull_request:
     paths:
       - pyproject.toml
@@ -207,24 +215,114 @@ jobs:
           name: report-qualify-sdist-${{ matrix.os }}
           path: ${{ runner.temp }}/qualify-sdist.txt
 
-  publish:
-    # Only from a v* tag, and only after the `pypi` environment's required reviewer approves.
-    # PyPI trusted publishing: no stored token.
-    if: startsWith(github.ref, 'refs/tags/v')
+  publish-testpypi:
+    # A vX.Y.ZrcN tag, or a dispatch that asks for it: TestPyPI only.
+    if: >-
+      (startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, 'rc')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish_testpypi)
     needs: [qualify, qualify-sdist]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:
-      name: pypi
-      url: https://pypi.org/project/mj-franka/
+      name: testpypi-release
+      url: https://test.pypi.org/project/mj-franka/
     permissions:
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           pattern: dist-*
           merge-multiple: true
           path: dist
+      - name: Check every artifact is the expected version
+        # The tag's version on a tag (inspect has checked it names pyproject's), else pyproject's.
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then want="${GITHUB_REF_NAME#v}"
+          else want=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/pyproject.toml"); fi
+          ls -1 dist
+          test -f "dist/mj_franka-$want.tar.gz" || { echo "::error::no sdist for version '$want'"; exit 1; }
+          n=0
+          for f in dist/*; do
+            case "$(basename "$f")" in
+              "mj_franka-$want.tar.gz"|"mj_franka-$want-"*.whl) n=$((n + 1)) ;;
+              *) echo "::error::$(basename "$f") is not version $want"; exit 1 ;;
+            esac
+          done
+          test "$n" -eq 11 || { echo "::error::$n artifacts, expected 11"; exit 1; }
+          echo "OK: 11 artifacts, all version $want"
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  smoke-testpypi:
+    # The uploaded candidate, from TestPyPI, in a fresh venv; its dependencies come from PyPI.
+    needs: publish-testpypi
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.0"
+      - name: Install mj-franka from TestPyPI and run the quickstart
+        run: |
+          want=$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml)
+          uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/venv"
+          # Only mj-franka's own wheel comes from TestPyPI, so no dependency can resolve there.
+          for _ in 1 2 3 4 5 6 7 8 9 10; do  # the index can take a minute to serve a new upload
+            uvx --from pip==25.3 pip download --no-deps --only-binary :all: --python-version 3.12 \
+              --index-url https://test.pypi.org/simple/ "mj-franka==$want" -d "$RUNNER_TEMP/dl" && break
+            sleep 30
+          done
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$RUNNER_TEMP"/dl/mj_franka-"$want"-*.whl
+          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/python" -I -m mj_franka.quickstart
+
+  publish:
+    # A vX.Y.Z tag (no rc), only after the `release` environment's required reviewer approves.
+    # PyPI trusted publishing: no stored token.
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, 'rc')
+    needs: [qualify, qualify-sdist]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: release
+      url: https://pypi.org/project/mj-franka/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Check every artifact is the expected version
+        # The tag's version on a tag (inspect has checked it names pyproject's), else pyproject's.
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then want="${GITHUB_REF_NAME#v}"
+          else want=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/pyproject.toml"); fi
+          ls -1 dist
+          test -f "dist/mj_franka-$want.tar.gz" || { echo "::error::no sdist for version '$want'"; exit 1; }
+          n=0
+          for f in dist/*; do
+            case "$(basename "$f")" in
+              "mj_franka-$want.tar.gz"|"mj_franka-$want-"*.whl) n=$((n + 1)) ;;
+              *) echo "::error::$(basename "$f") is not version $want"; exit 1 ;;
+            esac
+          done
+          test "$n" -eq 11 || { echo "::error::$n artifacts, expected 11"; exit 1; }
+          echo "OK: 11 artifacts, all version $want"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
 
   smoke:
@@ -248,3 +346,20 @@ jobs:
             sleep 30
           done
           cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/python" -I -m mj_franka.quickstart
+
+  github-release:
+    # After a PyPI release: the GitHub Release for the tag, with notes generated from the merged
+    # pull requests. The maintainer then edits them (docs/releasing.md). Only this job can write.
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: mj-franka ${{ github.ref_name }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false

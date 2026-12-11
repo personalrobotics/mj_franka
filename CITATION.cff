@@ -1,0 +1,27 @@
+# Citation File Format 1.2.0 (https://citation-file-format.github.io). As in ssik, the version and
+# release date are left out: the Git tag and the GitHub Release carry them, and a Zenodo DOI is
+# added here once the repository is archived there (docs/releasing.md).
+cff-version: 1.2.0
+title: "mj_franka: Franka Panda controllers that match libfranka, with batched contact rollouts, in MuJoCo"
+message: "If you use mj_franka in academic work, please cite it using this metadata."
+type: software
+authors:
+  - given-names: Siddhartha
+    family-names: Srinivasa
+    orcid: "https://orcid.org/0000-0002-5091-106X"
+repository-code: "https://github.com/personalrobotics/mj_franka"
+license: MIT
+keywords:
+  - robotics
+  - franka-panda
+  - mujoco
+  - libfranka
+  - simulation
+  - model-predictive-control
+abstract: >
+  mj_franka brings the Franka Panda's command interfaces into MuJoCo. Its native C++
+  implementation reproduces libfranka 0.9.2's command processing for joint and Cartesian motion
+  generators, external torque commands and an external Cartesian impedance controller, and
+  MuJoCo simulates the arm's response. From Python or C++, a caller captures the scene and
+  controller state, rolls out a batch of candidates from it on a worker pool, and restores that
+  checkpoint to execute the chosen one, bitwise equal to its rollout.

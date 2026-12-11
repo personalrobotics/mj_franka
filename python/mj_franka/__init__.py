@@ -10,6 +10,8 @@
 See docs/api.md and docs/contract.md.
 """
 
+from importlib import metadata as _metadata
+
 import mujoco  # noqa: F401  (loads libmujoco before the extension that links it)
 
 from ._core import (
@@ -89,4 +91,5 @@ __all__ = [
     "compliance_gains",
     "models",
 ]
-__version__ = "0.1.0"
+# pyproject.toml is the one place the version is written (docs/releasing.md).
+__version__ = _metadata.version("mj-franka")
