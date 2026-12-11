@@ -20,6 +20,7 @@
 #include "mj_franka/hardware.hpp"
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/motion.hpp"
+#include "mj_franka/cartesian_session.hpp"
 #include "mj_franka/motion_session.hpp"
 #include "mj_franka/pool.hpp"
 #include "mj_franka/torque.hpp"
@@ -1041,6 +1042,146 @@ void bind_motion_session(nb::module_ &h) {
       "periods, as Motion.run does. Releases the GIL.");
 }
 
+// The Cartesian session's trace (docs/hardware.md): poses n x 4 x 4 (row-major), twists n x 6.
+nb::dict cartesian_session_trace_of(const std::vector<CartesianTraceRow> &r, bool pose) {
+  using R = CartesianTraceRow;
+  const size_t n = r.size();
+  nb::dict t;
+  t["time"] = column_of<double>(r, [](const R &x) { return x.time; });
+  t["step"] = column_of<std::int64_t>(r, [](const R &x) { return x.step; });
+  t["index"] = column_of<std::int64_t>(r, [](const R &x) { return x.index; });
+  t["period_steps"] = column_of<std::int32_t>(r, [](const R &x) { return x.period_steps; });
+  t["flags"] = column_of<std::uint32_t>(r, [](const R &x) { return x.flags; });
+  const auto poses = [&](std::array<double, 16> R::*f) {
+    auto a = owned<double>({n, 4, 4});
+    for (size_t i = 0; i < n; ++i) to_row_major((r[i].*f).data(), a.data() + 16 * i);
+    return a;
+  };
+  if (pose) {
+    t["values"] = poses(&R::values);
+  } else {
+    auto a = owned<double>({n, 6});
+    for (size_t i = 0; i < n; ++i)
+      std::copy(r[i].values.begin(), r[i].values.begin() + 6, a.data() + 6 * i);
+    t["values"] = a;
+  }
+  t["elbow"] = rows_of<2>(r, &R::elbow);
+  t["has_elbow"] = column_of<bool>(r, [](const R &x) { return x.has_elbow; });
+  t["q"] = rows_of<7>(r, &R::q);
+  t["dq"] = rows_of<7>(r, &R::dq);
+  t["q_d"] = rows_of<7>(r, &R::q_d);
+  t["dq_d"] = rows_of<7>(r, &R::dq_d);
+  t["tau_J"] = rows_of<7>(r, &R::tau_J);
+  t["tau_ext"] = rows_of<7>(r, &R::tau_ext);
+  t["O_T_EE"] = poses(&R::O_T_EE);
+  t["O_T_EE_c"] = poses(&R::O_T_EE_c);
+  t["O_dP_EE_c"] = rows_of<6>(r, &R::O_dP_EE_c);
+  t["wrench_ext"] = rows_of<6>(r, &R::wrench_ext);
+  t["elbow_c"] = rows_of<2>(r, &R::elbow_c);
+  t["delbow_c"] = column_of<double>(r, [](const R &x) { return x.delbow_c; });
+  t["robot_mode"] = column_of<std::int32_t>(r, [](const R &x) { return x.robot_mode; });
+  t["joint_collision"] = column_of<bool>(r, [](const R &x) { return x.joint_collision; });
+  t["cartesian_collision"] = column_of<bool>(r, [](const R &x) { return x.cartesian_collision; });
+  t["success_rate"] = column_of<double>(r, [](const R &x) { return x.success_rate; });
+  return t;
+}
+
+void bind_cartesian_session(nb::module_ &h) {
+  h.attr("FRAME_TOLERANCE") = kFrameTolerance;
+  nb::class_<CartesianSessionConfig>(h, "CartesianSessionConfig")
+      .def(nb::init<>())
+      .def(
+          "__init__",
+          [](CartesianSessionConfig *c, CartesianConfig motion, bool elbow) {
+            new (c) CartesianSessionConfig{};
+            c->motion = motion;
+            c->elbow = elbow;
+          },
+          "motion"_a, "elbow"_a = false)
+      .def_rw("motion", &CartesianSessionConfig::motion)
+      .def_rw("elbow", &CartesianSessionConfig::elbow)
+      .def_rw("alignment_translation", &CartesianSessionConfig::alignment_translation)
+      .def_rw("alignment_rotation", &CartesianSessionConfig::alignment_rotation)
+      .def_rw("joint_reflex_nm", &CartesianSessionConfig::joint_reflex_nm)
+      .def_rw("cartesian_reflex", &CartesianSessionConfig::cartesian_reflex)
+      .def_rw("joint_impedance", &CartesianSessionConfig::joint_impedance)
+      .def_rw("max_commands", &CartesianSessionConfig::max_commands)
+      .def_rw("trace_steps", &CartesianSessionConfig::trace_steps);
+
+  nb::class_<CartesianSession>(h, "CartesianSession")
+      .def(nb::init<const CartesianSessionConfig &>(), "config"_a = CartesianSessionConfig{})
+      .def_prop_ro("config", &CartesianSession::config)
+      .def(
+          "submit",
+          [](CartesianSession &s, In commands, std::optional<In> elbows) {
+            const bool pose = s.config().motion.type == CartesianType::kPose;
+            std::vector<double> flat;
+            int n;
+            if (pose) {
+              check_shape(commands, {-1, 4, 4}, "commands");
+              n = static_cast<int>(commands.shape(0));
+              flat.resize(16 * size_t(n));
+              for (int k = 0; k < n; ++k)
+                to_column_major(commands.data() + 16 * k, flat.data() + 16 * k);
+            } else {
+              check_shape(commands, {-1, 6}, "commands");
+              n = static_cast<int>(commands.shape(0));
+              flat.assign(commands.data(), commands.data() + 6 * size_t(n));
+            }
+            if (elbows) {
+              check_shape(*elbows, {-1, 2}, "elbows");
+              if (static_cast<int>(elbows->shape(0)) != n)
+                throw nb::value_error("elbows must have one row per command");
+            }
+            return s.submit(flat.data(), elbows ? elbows->data() : nullptr, n);
+          },
+          "commands"_a, "elbows"_a = nb::none(),
+          "Queue n x 4 x 4 poses or n x 6 twists, one per control period, with n x 2 elbows when "
+          "config.elbow. False (nothing queued) if the queue lacks room; ValueError for a "
+          "non-finite value, a pose that is not a homogeneous transform, a bad elbow sign, or "
+          "elbows given or missing against config.elbow.")
+      .def("finish", &CartesianSession::finish, "After the queued commands, end at rest.")
+      .def("stop", &CartesianSession::stop, "Stop from the next control period.")
+      .def("fail", &CartesianSession::fail, "status"_a, "reason"_a,
+           "The backend's report of a robot error that ended control: status REFLEX or FAULT.")
+      .def_prop_ro("status", &CartesianSession::status)
+      .def_prop_ro("reason", &CartesianSession::reason)
+      .def_prop_ro("dropped_rows", &CartesianSession::dropped_rows)
+      .def(
+          "drain",
+          [](CartesianSession &s) {
+            std::vector<CartesianTraceRow> rows;
+            constexpr int kChunk = 4096;
+            for (;;) {
+              const size_t at = rows.size();
+              rows.resize(at + kChunk);
+              const int got = s.drain(rows.data() + at, kChunk);
+              rows.resize(at + got);
+              if (got < kChunk) break;
+            }
+            return cartesian_session_trace_of(rows,
+                                              s.config().motion.type == CartesianType::kPose);
+          },
+          "The trace rows not yet drained, oldest first, as a dict of arrays (docs/hardware.md).");
+
+  h.def(
+      "run_simulated",
+      [](CartesianSession &s, PyCartesian &m, nb::object data, int stop_at) {
+        mjData *d = address_of<mjData>(data, "MjData");
+        std::vector<CartesianPeriod> trace;
+        {
+          nb::gil_scoped_release release;
+          run_simulated(s, m.motion, d, stop_at, &trace);
+        }
+        return cartesian_trace_dict(trace, m.motion.config().type == CartesianType::kPose);
+      },
+      "session"_a, "motion"_a, "data"_a, "stop_at"_a = -1,
+      "libfranka and the robot, simulated by motion (mj_franka.CartesianMotion, docs/cartesian.md): "
+      "starts the session at data's state and runs it to its end, each period's command taken by "
+      "motion.step. stop_at >= 0 calls session.stop() before that period. Returns the motion's "
+      "periods, as CartesianMotion.run does. Releases the GIL.");
+}
+
 void bind_hardware(nb::module_ &h) {
   h.doc() = "The real Panda's command path without libfranka: sessions, recorded observations, "
             "traces (docs/hardware.md)";
@@ -1187,6 +1328,7 @@ NB_MODULE(_core, m) {
   bind_motion(m);
   bind_motion_session(hw);
   bind_cartesian(m);
+  bind_cartesian_session(hw);
   bind_torque(m);
   bind_impedance(m);
 
