@@ -26,6 +26,10 @@ The torque is libfranka's: **link-side joint torque without gravity**, in N m, o
 So a controller computes `tau = tau_task + control.coriolis(data)` and calls `step(data, tau)`.
 Nothing is added to it.
 
+A law written in C++ as a `TorqueLaw` runs the same way on a robot, in a `TorqueSession` through
+libfranka's torque control ([hardware.md](hardware.md#torque-laws-on-a-robot), #49). The session
+adds the robot's Coriolis (`franka::Model`), and the robot adds gravity.
+
 ## What happens to a torque
 
 Each period, in order:

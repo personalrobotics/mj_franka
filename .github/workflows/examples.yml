@@ -59,6 +59,7 @@ jobs:
           "$RUNNER_TEMP/build-downstream/timed_targets" > "$RUNNER_TEMP/timed-cpp.txt"
           "$RUNNER_TEMP/build-downstream/joint_motion" > "$RUNNER_TEMP/joint-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/cartesian_motion" > "$RUNNER_TEMP/cartesian-motion-cpp.txt"
+          "$RUNNER_TEMP/build-downstream/torque_law" > "$RUNNER_TEMP/torque-law-cpp.txt"
 
       - name: Run the documented commands and programs
         run: |
@@ -113,7 +114,7 @@ jobs:
         # docs/impedance.md: libfranka's example controller through the torque path, one axis,
         # then a compliance frame rotated by 90 degrees; docs/torque.md: the same controller
         # through the public torque step, against that reference; the native controller and its
-        # batches, against both.
+        # batches, against both; the same law as a TorqueLaw through a TorqueSession (#49).
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir -p "$RUNNER_TEMP/impedance" && cd "$RUNNER_TEMP/impedance"
@@ -125,6 +126,9 @@ jobs:
             "$RUNNER_TEMP/torque-report.json" | tee -a "$RUNNER_TEMP/impedance.txt"
           python -I "$GITHUB_WORKSPACE/tests/test_impedance_native.py" \
             "$RUNNER_TEMP/impedance-native-report.json" | tee -a "$RUNNER_TEMP/impedance.txt"
+          python -I "$GITHUB_WORKSPACE/tests/test_torque_session.py" \
+            "$RUNNER_TEMP/torque-session-report.json" | tee -a "$RUNNER_TEMP/impedance.txt"
+          cat "$RUNNER_TEMP/torque-law-cpp.txt" | tee -a "$RUNNER_TEMP/impedance.txt"
 
       - name: Run the MPC demo around a sphere (#38)
         # docs/mpc.md: exits 1 unless it reaches the goal, every executed prefix replays bitwise
@@ -156,6 +160,7 @@ jobs:
             ${{ runner.temp }}/impedance-frame-report.json
             ${{ runner.temp }}/torque-report.json
             ${{ runner.temp }}/impedance-native-report.json
+            ${{ runner.temp }}/torque-session-report.json
             ${{ runner.temp }}/mpc-sphere.json
             ${{ runner.temp }}/mpc-sphere.txt
             ${{ runner.temp }}/impedance.txt

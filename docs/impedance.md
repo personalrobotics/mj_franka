@@ -10,6 +10,11 @@ state, sending torques through [`TorqueControl`](torque.md) as the example sends
 `ImpedancePool` runs batches of candidate target sequences from one checkpoint. This page
 documents the controller first, then the reference experiments it is checked against.
 
+On a robot, the same law runs as `CartesianImpedanceLaw` in a `TorqueSession` through libfranka's
+torque control ([hardware.md](hardware.md#torque-laws-on-a-robot), #49). Both call one function
+(`src/impedance_law.hpp`), and on #29's contact trace the session requests the native
+controller's torque bitwise. No torque law has run on a robot yet.
+
 ## The controller
 
 ```python

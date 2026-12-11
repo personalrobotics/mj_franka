@@ -34,3 +34,10 @@ add_executable(cartesian_motion cartesian_motion.cpp)
 target_link_libraries(cartesian_motion PRIVATE mj_franka::mj_franka)
 target_compile_definitions(cartesian_motion PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(cartesian_motion)
+
+# A user's own torque law (JointHoldLaw) natively and through the TorqueSession (docs/hardware.md);
+# offline.
+add_executable(torque_law torque_law.cpp)
+target_link_libraries(torque_law PRIVATE mj_franka::mj_franka)
+target_compile_definitions(torque_law PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(torque_law)

@@ -61,6 +61,11 @@ out-of-tree program.
   state. **`ImpedancePool(panda, config, workers)`** runs batches of candidate target sequences
   from one checkpoint, each item with its own feedback and, optionally, its own gains:
   [impedance.md](impedance.md#the-controller).
+- **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
+  TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation
+  with `run_simulated` or on a robot with `FrankaRobot::run`. A `TorqueLaw` is your own law in
+  C++; `CartesianImpedanceLaw` is `CartesianImpedance`'s law:
+  [hardware.md](hardware.md#torque-laws-on-a-robot).
 - The **model** must outlive every object built from it. Construction throws if a named
   element is missing, an actuator does not drive its joint, or `tick != substeps * timestep`.
 

@@ -17,6 +17,7 @@ not yet identified. See [What has been checked](#what-has-been-checked).
 | `FrankyRun` ([franky_io.py](../python/mj_franka/franky_io.py)), `mj_franka.franky_io` | in the wheel | through franky, only when run | runs a session in franky's torque-motion callback ([below](#the-franky-frontend)) |
 | `MotionSession` ([motion_session.hpp](../include/mj_franka/motion_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms joint positions or velocities to libfranka's motion generators ([below](#joint-motion-generators-on-a-robot)) |
 | `CartesianSession` ([cartesian_session.hpp](../include/mj_franka/cartesian_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms poses or twists to libfranka's Cartesian motion generators ([below](#cartesian-motion-generators-on-a-robot)) |
+| `TorqueSession` ([torque_session.hpp](../include/mj_franka/torque_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | runs a native `TorqueLaw`, such as Cartesian impedance, in libfranka's torque control ([below](#torque-laws-on-a-robot)) |
 
 ```sh
 cmake -S . -B build -DMJF_LIBFRANKA=ON -DFranka_DIR=<libfranka>/lib/cmake/Franka
@@ -480,6 +481,142 @@ runs `--hardware HOST --case pose|velocity` on a robot.
 - how an elbow appearing in a stop is treated;
 - how errors arrive.
 
+## Torque laws on a robot
+
+A `TorqueSession` ([torque_session.hpp](../include/mj_franka/torque_session.hpp), #49) runs a
+native torque law on a Panda through libfranka's torque control. A `TorqueLaw`
+([torque_law.hpp](../include/mj_franka/torque_law.hpp)) is the entry point for your own law: it
+maps one period's observation and one period's target to a task torque. The shipped
+`CartesianImpedanceLaw` is libfranka 0.9.2's Cartesian impedance example, the same function that
+`CartesianImpedance` ([impedance.md](impedance.md)) runs in simulation.
+
+```cpp
+mj_franka::CartesianImpedanceLaw law(mj_franka::compliance_gains({600, 600, 150}, {10, 10, 10}));
+mj_franka::TorqueSessionConfig config;               // libfranka's filter and limiter on
+config.NE_T_EE = tool;                               // set on the robot with setEE
+mj_franka::TorqueSession session(law, config);
+session.submit(targets.data(), 16, n);               // n targets O_T_EE_d, 16 column-major each
+session.finish();
+mj_franka::FrankaRobot robot(host);
+mj_franka::SessionStatus status = robot.run(session);
+```
+
+**Writing a law.** Derive from `TorqueLaw`:
+- `target_width()`: the doubles in one period's target, 1 to 32;
+- `torque(observation, target, tau)`: the task torque, 7 values in N m. It runs inside the
+  real-time loop once per period, so it must not allocate, lock, throw, call Python or block;
+- optionally `rest_target` (what to hold while ending; by default the last target),
+  `check_target` (rejects a target at `submit`) and `check_start` (refuses the start).
+
+[examples/downstream/torque_law.cpp](../examples/downstream/torque_law.cpp) defines
+`JointHoldLaw`, a joint-space PD law with libfranka's joint impedance example's gains. A Python program can configure and queue targets for a C++ law, but cannot be the law:
+the law runs in libfranka's real-time loop, where Python cannot.
+
+**The observation**, the same in simulation and on a robot. Frames are `CartesianMotion`'s: O is
+the base and EE = F · `F_T_NE` · `NE_T_EE`. Matrices are column-major.
+
+| Field | Meaning | On a robot | In simulation (`run_simulated`) |
+|---|---|---|---|
+| `q`, `dq` | measured joints (rad, rad/s) | `RobotState` | the arm's state |
+| `O_T_EE` | the end effector pose | `RobotState::O_T_EE` | the robot model's kinematics (`src/panda_kinematics.hpp`) |
+| `O_J_EE` | the zero Jacobian, 6 × 7: rows [v; ω], at the EE origin, in O | `Model::zeroJacobian(Frame::kEndEffector)` | the same kinematics |
+| `coriolis` | Coriolis and centrifugal torque (N m) | `Model::coriolis` | `TorqueControl::coriolis` |
+| `tau_J`, `tau_J_d`, `tau_ext` | measured, last published, external torque, without gravity | `RobotState` | `TorqueControl`'s applied and published torque, the reflex's load |
+| `wrench_ext` | the external wrench estimate | `O_F_ext_hat_K` | the reflex's load |
+
+**Who adds what.**
+- **Gravity:** the robot. In simulation, the model's gravity compensation ([torque.md](torque.md)).
+- **Coriolis:** the session adds `observation.coriolis` to the law's torque when `add_coriolis`
+  (the default), as libfranka's examples do.
+- **Payload:** the robot's, set in Desk or with `setLoad`. The session does not set it.
+- **Filtering and rate limiting:** libfranka's, from `config.torque.limit_rate` and
+  `cutoff_frequency` (its defaults: on, 100 Hz), passed to `robot.control`. `TorqueControl` models
+  them bitwise ([torque.md](torque.md)).
+
+There are three torques:
+- **requested:** what `step` returns, the law's torque plus Coriolis;
+- **published:** libfranka's filter and limiter output, which the robot reports as `tau_J_d` the
+  next period;
+- **applied:** what the robot's joints produce, measured as `tau_J`.
+
+**The libfranka call.** `FrankaRobot::run(TorqueSession&)` uses `run_torque_session`:
+1. it reads the robot's state and starts the session; a refused start changes nothing on the
+   robot;
+2. it calls `setCollisionBehavior` with `joint_reflex_nm` and `cartesian_reflex`, then
+   `setEE(NE_T_EE)`;
+3. it runs `robot.control(callback, limit_rate, cutoff_frequency)`, the callback returning
+   `franka::Torques`. Each period it builds the observation from `RobotState` and `franka::Model`.
+
+A libfranka exception ends the session with `reflex` or `fault` and its message, as for the other
+sessions.
+
+**Starting.** A session refuses to start:
+- with no target queued;
+- with a non-finite observation;
+- when the robot's `F_T_NE` differs from `config.F_T_NE` by more than 1e-9 in any element;
+- when the law's `check_start` refuses. It sees the observation with `O_T_EE` taken under the
+  session's `NE_T_EE`, since `setEE` comes after the start. `CartesianImpedanceLaw` refuses a
+  first target more than `alignment_translation` (1 cm) or `alignment_rotation` (0.01 rad) from
+  the measured pose; `JointHoldLaw` refuses one more than 0.05 rad from a measured joint.
+
+`submit` refuses, queueing nothing: a width other than the law's, a non-finite value, and a target
+the law's `check_target` rejects (for `CartesianImpedanceLaw`, one that is not a homogeneous
+transform).
+
+**Ending.** Each period uses the next queued target until `stop()` is called or the queue runs
+out, with or without `finish()`. From then on the session holds the law's rest target, computed
+once in that period. For `CartesianImpedanceLaw` that is the measured pose; by default it is the
+last target.
+- the session returns `franka::MotionFinished` in the first period in which every measured joint
+  speed is at most `rest_velocity` (0.01 rad/s);
+- the status is `finished` after `finish()`, or `stopped` after `stop()` or an underrun
+  (`MOTION_UNDERRUN`);
+- it ends with `fault` ("the stop did not reach rest") if rest takes more than
+  `max_stop_periods` (3000);
+- a non-finite torque from the law ends it at once with `fault` ("the law's torque is not
+  finite"). The last command repeats the previous finite torque, since libfranka rejects a
+  non-finite one.
+
+**The trace.** Each period gives one row (`drain()`):
+- **sent:** `target` (the first `target_width` values), `index` (the queued target, or -1 for the
+  rest target), `tau_task` (the law's) and `tau` (requested);
+- **reported by the robot:** `q`, `dq`, `coriolis`, `tau_J`, `tau_J_d`, `tau_ext`, `O_T_EE`,
+  `wrench_ext`, `robot_mode`, the collision flags and `success_rate`;
+- **flags:** `MOTION_REST` (the rest target), `MOTION_UNDERRUN`, `MOTION_PERIOD_GAP`,
+  `MOTION_LAST`.
+
+**Offline.** `hardware.run_simulated(session, torque_control, data)` (C++ `run_simulated`)
+stands in for libfranka and the robot. [tests/test_torque_session.py](../tests/test_torque_session.py)
+runs #29's frozen contact trace natively with `CartesianImpedance` and through a session of
+`CartesianImpedanceLaw` from the same state:
+- cases: d5 (5 cm past the plate), o45 (the oblique compliance frame) and the reflex case, with
+  #29's tool and with libfranka's filter and limiter off as in its reference; d5 again with
+  libfranka's defaults;
+- the requested torque must agree within 1e-12 N·m on all seven joints in every period; it is
+  bitwise equal;
+- published and applied torque, `q`, `dq` and the reflex's load must be equal bitwise;
+- lifecycle checks: finish, stop, underrun, the rest limit, refusals, invalid input, a mismatched
+  filter and trace drops.
+
+[tests/franka_adapters](../tests/franka_adapters/main.cpp) runs the code `FrankaRobot` runs each
+period against libfranka 0.9.2's own `RobotState` and `Torques`, with `franka::Model` replaced by
+the robot model's kinematics and the simulation's Coriolis (`franka::Model` needs a robot's model
+library):
+- the control and the session's trace must equal `run_simulated`'s bitwise, for Cartesian
+  impedance (finished, and stopped) and for a law that turns NaN (fault);
+- the observation, `step` and the command make no C++ allocation in any period;
+- start refusals and `run_torque_session`'s order and error handling are checked on a fake robot.
+
+[examples/downstream/torque_law.cpp](../examples/downstream/torque_law.cpp) checks `JointHoldLaw`
+natively and through a session in C++. Built with `-DMJF_LIBFRANKA=ON`, it is also
+`torque_law_franka`, which runs `--hardware HOST` on a robot.
+
+**What needs the robot (#7):**
+- the robot's `O_T_EE`, Jacobian and Coriolis against the model's;
+- how the arm responds to the applied torque, and the payload;
+- how long the end at rest takes;
+- how errors arrive.
+
 ## What has been checked
 
 | Claim | Robot | Versions | Evidence |
@@ -496,6 +633,9 @@ runs `--hardware HOST --case pose|velocity` on a robot.
 | A `CartesianSession` hands each command to libfranka unchanged, and run with `run_simulated` agrees bitwise with the native `CartesianMotion` on every case, including the tool, the elbow, stops, a second motion, underrun and finishing while moving; refusals, the rest limit, invalid input, robot errors and trace drops | simulated | MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/test_cartesian_session.py`; `examples/downstream/cartesian_motion.cpp` |
 | The Cartesian backend's per-period code (`src/franka_adapters.hpp`) carries state and commands through libfranka's own types bitwise; start refusals; `run_cartesian_session`'s order and errors | a fake robot, libfranka 0.9.2's types | libfranka 0.9.2 sources (control_types, duration, errors), macOS arm64 and Linux x86-64 | `tests/franka_adapters` |
 | The Cartesian backend (`FrankaRobot::run(CartesianSession&)`) builds, and `cartesian_motion_franka` links, loads and runs its offline path | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh run `20261211T055839Z-cartesian-session` |
+| A `TorqueSession` of `CartesianImpedanceLaw`, run with `run_simulated`, requests the native `CartesianImpedance`'s torque bitwise (tolerance 1e-12 N·m) on #29's contact trace with its tool, the oblique compliance frame and the reflex, filter and limiter off and on; published and applied torque, `q`, `dq` bitwise; finish, stop, underrun, the rest limit, refusals, invalid input and trace drops | simulated | MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/test_torque_session.py`; `examples/downstream/torque_law.cpp` (`JointHoldLaw`) |
+| The torque backend's per-period code (`src/franka_adapters.hpp`) carries state, the model's Jacobian and Coriolis, and the torque through libfranka's own types bitwise, with no allocation; start refusals; `run_torque_session`'s order and errors | a fake robot and model, libfranka 0.9.2's types | libfranka 0.9.2 sources (control_types, duration, errors), macOS arm64 and Linux x86-64 | `tests/franka_adapters` |
+| The torque backend (`FrankaRobot::run(TorqueSession&)`) builds, and `torque_law_franka` links, loads and runs its offline path | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh run `20261211T061650Z-torque-law` |
 | Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
 Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start
