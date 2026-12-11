@@ -63,3 +63,11 @@ target_compile_options(impedance_bench PRIVATE -ffp-contract=off)
 target_compile_definitions(impedance_bench PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
 mjf_link_mujoco(impedance_bench)
+
+# SphereMpc on the wall clock: decision latency, handoff slack, executor tick lateness
+# (docs/mpc.md); timing.
+add_executable(mpc_timing ${PROJECT_SOURCE_DIR}/bench/mpc_timing.cpp)
+target_link_libraries(mpc_timing PRIVATE mj_franka)
+target_compile_definitions(mpc_timing PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+mjf_link_mujoco(mpc_timing)
