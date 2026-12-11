@@ -513,7 +513,7 @@ void SphereMpc::planner() {
                       s.periods.data(), n, s.children, s.results.data(), nullptr, s.trace.data(),
                       static_cast<size_t>(H) * kImpedanceTraceWidth);
       r.wall_rolled_ns = since(s.t0);
-      // Judge each candidate on its realized states (examples/mpc_sphere.py's judge).
+      // Judge each candidate on its realized states (#38's, tests/mpc_reference.py's judge).
       const std::array<double, 16> P = s.predictor->forward(r.q);
       const double start[3] = {P[12], P[13], P[14]};
       double reach[3] = {goal[0] - start[0], goal[1] - start[1], goal[2] - start[2]};

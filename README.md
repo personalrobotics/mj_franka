@@ -24,15 +24,16 @@ joint impedance law on measured Panda state through libfranka’s torque callbac
 [Command modes and hardware support](#panda-command-modes)
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/13be36a/docs/assets/mpc_sphere.jpg">
-  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/13be36a/docs/assets/mpc_sphere.webp" width="100%" alt="Simulation: a Panda reaches past a sphere. At each decision, colored trails and translucent arms show 15 simulated futures, some stopping against the sphere, some sliding over it, some clearing it; the arm then follows the selected one, slides over the sphere and reaches the goal.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.jpg">
+  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.webp" width="100%" alt="Simulation: a Panda reaches past a sphere without stopping to plan. At each decision, colored trails and translucent arms show 15 simulated futures from where the arm will be when the plan takes over, some stopping against the sphere, some sliding over it, some clearing it; the arm switches to the selected one, slides over the sphere and reaches the goal.">
 </picture>
 
-*Reaching past a sphere in simulation.* Each ghost is one of 15 futures scored by MPC. A
-direct reach trips the collision reflex, a grazing reach slides over the sphere, and a wider
-reach clears it. The solid arm executes the first half-second of the selected motion and
-plans again. Across 11 decisions, its execution reproduced the selected trace bit for bit
-on the same build, including five segments in contact. [Replay results and timing](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)
+*Reaching past a sphere in simulation, planning while the arm moves.* Each ghost is one of 15
+futures scored by MPC, branched from the state the arm is predicted to reach when the plan takes
+over. A direct reach trips the collision reflex, a grazing reach slides over the sphere, and a
+wider reach clears it. The arm never stops to plan: it switches to each new plan at its handoff
+tick. Across 52 plans, every executed tick matched its scored trace bit for bit on the same
+build, including 20 plans in contact. [Replay results and timing](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)
 
 ## Install
 
@@ -63,16 +64,18 @@ python examples/mpc_sphere.py
 python examples/mpc_sphere.py --stiffness 400
 ```
 
-The example supplies the sphere, candidate paths, and scoring rule. The library handles
-branching and execution. With the controller and worker pool initialized, the calls at one
-decision are:
+`mj_franka.SphereMpc` runs the loop on two native threads, with the sphere, candidate paths and
+scoring rule as its configuration: an executor steps the arm every millisecond, and a planner
+decides from a snapshot of its state. Each decision makes the calls the library also offers in
+Python:
 
 ```python
-checkpoint = control.capture(data)
-batch = pool.rollout(checkpoint, targets, trace=True)  # one call for all 15 paths
-# The example scores the returned traces and picks the lowest-cost feasible index, winner.
-control.restore(data, checkpoint)
-control.run(data, targets[winner, :500])              # execute 0.5 s at 1 kHz
+checkpoint = control.capture(data)                       # the arm at tick k
+control.restore(scratch, checkpoint)
+control.run(scratch, committed[:100])                    # the arm at the handoff, T = k + 100
+batch = pool.rollout(control.capture(scratch), targets, trace=True)  # all 15 paths, from T
+# Score the traces and deliver the winner. The executor switches to it at T if it arrived by
+# then and the arm's state at T is the predicted one, bit for bit.
 ```
 
 Here `targets` holds one sequence of tool poses per candidate. Each rollout uses the shipped
