@@ -175,13 +175,13 @@ the first decision selects a slide 9 cm wide; with `--w-contact 0.5`, a 16 cm de
 [tests/test_mpc.py](../tests/test_mpc.py) runs on the installed wheel in CI, after the C++
 example. Its tolerances were declared before its first run:
 
-| Check | Declared | macOS arm64 |
+| Check | Declared | macOS arm64 / Linux x86-64 (CI) |
 |---|---|---|
-| Candidates | the native targets equal the reference's for the start and every decision's reference: positions within 1e-12 m, orientations bitwise | 54 references, within 1.8e-15 m, bitwise |
-| Judge | on every candidate's recorded trace in the nominal run, the reference gives the same behavior, rejection and winner; scores within 1e-9 | 53 × 15 candidates, 0 differences, scores within 2.2e-15 |
-| Parity | nominal, schedule, stale and perturbed from Python equal the C++ example's log: status, ticks, the tick digest, events and decisions | all four equal, bitwise |
-| GIL | real-time clock, lead 500: while Python holds the GIL for 1 s, the executor keeps ticking (no gap over 50 ms), a decision completes and a plan switches; a Python thread stalls at least 0.9 s | no gap over 11.6 ms, 2 decisions, 2 switches; the Python thread stalled 1.0 s |
-| Late | real-time clock, lead 500: a decision delayed 700 ms is refused as late, the committed targets continue through its handoff, and the next decision switches | as declared |
+| Candidates | the native targets equal the reference's for the start and every decision's reference: positions within 1e-12 m, orientations bitwise | 54 references, within 1.8e-15 m, bitwise (both) |
+| Judge | on every candidate's recorded trace in the nominal run, the reference gives the same behavior, rejection and winner; scores within 1e-9 | 53 × 15 candidates, 0 differences, scores within 2.2e-15 / 2.7e-15 |
+| Parity | nominal, schedule, stale and perturbed from Python equal the C++ example's log: status, ticks, the tick digest, events and decisions | all four equal, bitwise (each platform against its own C++ build; the digests differ across platforms) |
+| GIL | real-time clock, lead 500: while Python holds the GIL for 1 s, the executor keeps ticking (no gap over 50 ms), a decision completes and a plan switches; a Python thread stalls at least 0.9 s | largest gap 11.6 ms / 3.7 ms; 2 decisions and 2 switches; the Python thread stalled 1.0 s (both) |
+| Late | real-time clock, lead 500: a decision delayed 700 ms is refused as late, the committed targets continue through its handoff, and the next decision switches | as declared (both) |
 
 ## How the scene was chosen
 
