@@ -14,8 +14,8 @@ torques, and advances the scene. A planner can use that same controller to
 replay the motion it selects.
 
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/main/docs/assets/mpc_sphere.jpg">
-  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/main/docs/assets/mpc_sphere.webp" width="100%" alt="Simulation: a Panda reaches past a sphere. At each decision, colored trails and translucent arms show 15 simulated futures, some stopping against the sphere, some sliding over it, some clearing it; the arm then follows the selected one, slides over the sphere and reaches the goal.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/13be36a/docs/assets/mpc_sphere.jpg">
+  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/13be36a/docs/assets/mpc_sphere.webp" width="100%" alt="Simulation: a Panda reaches past a sphere. At each decision, colored trails and translucent arms show 15 simulated futures, some stopping against the sphere, some sliding over it, some clearing it; the arm then follows the selected one, slides over the sphere and reaches the goal.">
 </picture>
 
 *Simulation.* At each decision the ghosts are 15 futures simulated from the arm's current state in
@@ -26,16 +26,21 @@ slide over it, some clear it; the arm executes the start of the best one and dec
 
 ## Install
 
-Until the first PyPI release (#15), install from GitHub. This builds the native extension, so it
-needs a C++20 compiler:
+```sh
+pip install mj-franka
+```
+
+Prebuilt wheels cover CPython 3.10 to 3.14 on Linux x86-64 (glibc 2.28 or later) and macOS arm64
+(11.0 or later). Elsewhere pip builds the native extension from the source distribution, which
+needs CMake 3.24 or later and a C++20 compiler; those platforms are not tested. To install the
+current development version from GitHub, which also builds from source:
 
 ```sh
 pip install "mj-franka @ git+https://github.com/personalrobotics/mj_franka"
 ```
 
-It needs Python 3.10 or later, and installs its two dependencies: `mujoco==3.14.0` (pinned exactly,
-because the extension links that build of MuJoCo) and `numpy`. CI checks the commands below on
-Linux x86-64 and macOS arm64.
+It installs two dependencies: `mujoco==3.14.0` (pinned exactly, because the extension links that
+build of MuJoCo) and `numpy`. CI checks the commands below on Linux x86-64 and macOS arm64.
 
 ## Move one joint
 
