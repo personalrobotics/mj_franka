@@ -48,6 +48,9 @@ class Log {
   std::atomic<std::int64_t> written_{0}, read_{0};
 };
 
+// The approach to the start (#38's): 1.5 s to the start, then 2 s holding it. Generation 0.
+constexpr int kApproach = 3500;
+
 double norm3(const double *a) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
 
 }  // namespace
@@ -101,7 +104,6 @@ const char *to_string(MpcEventKind k) {
     case MpcEventKind::kStale: return "stale";
     case MpcEventKind::kInvalid: return "invalid";
     case MpcEventKind::kNoWinner: return "no_winner";
-    case MpcEventKind::kSuperseded: return "superseded";
   }
   return "?";
 }
@@ -119,10 +121,10 @@ struct SphereMpc::Plan {
 };
 
 // The executor's snapshot for one decision: the state at the start of tick k and the committed
-// targets over [k, k + lead).
+// targets over [k, k + lead). One at a time: the next is taken once this decision is resolved.
 struct SphereMpc::Snapshot {
   std::atomic<std::int64_t> seq{0};  // n + 1 once decision n's snapshot is written
-  std::int64_t tick = 0;
+  std::int64_t tick = 0, handoff = 0;
   Checkpoint state;
   std::vector<double> committed;  // lead x 16
   std::array<double, 3> reference{};
@@ -137,7 +139,7 @@ struct SphereMpc::Impl {
   std::array<double, 16> T0{};  // the tool pose at home: every target's orientation
   int link7 = -1;
   Plan slots[kSlots];
-  Snapshot snap[2];
+  Snapshot snap;
   std::atomic<std::int64_t> planner_done{0};  // decisions completed (published or abandoned)
   std::atomic<bool> executor_done{false};
   Clock::time_point t0;
@@ -145,13 +147,13 @@ struct SphereMpc::Impl {
   Log<MpcEvent> events;
   Log<MpcDecision> decisions;
   // The planner's buffers.
-  Checkpoint branch, local;
-  std::vector<double> committed, candidates, trace;
+  Checkpoint branch;
+  std::vector<double> candidates, trace;
   std::vector<int> periods;
   std::vector<Checkpoint> children;
   std::vector<ImpedanceResult> results;
   MpcDecision record;
-  std::vector<double> previous;  // the previous winner's prefix (a republished stale copy)
+  std::vector<double> previous;  // the previous winner's targets (a republished stale copy)
   int previous_length = 0;
   ~Impl() {
     if (d) mj_deleteData(d);
@@ -164,10 +166,8 @@ SphereMpc::SphereMpc(const PandaModel &panda, MpcConfig config)
   const MpcTiming &t = c_.timing;
   const int n = static_cast<int>(c_.task.offsets.size());
   if (n < 1 || c_.task.horizon < 1) throw std::invalid_argument("no candidates");
-  if (t.lead < 1 || t.cutoff < 0 || t.cutoff >= t.lead || t.switch_every <= t.lead ||
-      t.prefix_ticks < t.switch_every || t.prefix_ticks > c_.task.horizon || t.max_decisions < 1)
-    throw std::invalid_argument(
-        "timing needs 0 <= cutoff < lead < switch_every <= prefix_ticks <= horizon");
+  if (t.lead < 1 || t.lead > kApproach || t.max_decisions < 1)
+    throw std::invalid_argument("timing needs 1 <= lead <= 3500 and max_decisions >= 1");
   if (c_.clock == MpcClock::kDeterministic &&
       (c_.default_delay_ticks < 1 ||
        std::any_of(c_.delay.begin(), c_.delay.end(), [](int x) { return x < 1; })))
@@ -188,7 +188,7 @@ SphereMpc::SphereMpc(const PandaModel &panda, MpcConfig config)
   }
   s.link7 = mj_name2id(m, mjOBJ_BODY, "link7");
   if (s.link7 < 0) throw std::invalid_argument("the model has no link7");
-  const int capacity = std::max(t.prefix_ticks, 3500);
+  const int capacity = std::max(c_.task.horizon, kApproach);
   for (Plan &p : s.slots) p.targets.assign(static_cast<size_t>(capacity) * 16, 0.0);
   mj_resetDataKeyframe(m, s.d, mj_name2id(m, mjOBJ_KEY, "home"));
   mj_forward(m, s.d);
@@ -198,25 +198,22 @@ SphereMpc::SphereMpc(const PandaModel &panda, MpcConfig config)
     for (int j = 0; j < 7; ++j) q[j] = s.d->qpos[panda.qadr[j]];
     s.T0 = s.control->forward(q);
   }
-  for (Snapshot &sn : s.snap) {
-    sn.state = s.control->capture(s.d);
-    sn.committed.assign(static_cast<size_t>(t.lead) * 16, 0.0);
-  }
+  s.snap.state = s.control->capture(s.d);
+  s.snap.committed.assign(static_cast<size_t>(t.lead) * 16, 0.0);
   s.branch = s.control->capture(s.d);
-  s.local = s.control->capture(s.d);
-  s.committed.assign(static_cast<size_t>(t.lead) * 16, 0.0);
   s.candidates.assign(static_cast<size_t>(n) * c_.task.horizon * 16, 0.0);
   s.trace.assign(static_cast<size_t>(n) * c_.task.horizon * kImpedanceTraceWidth, 0.0);
   s.periods.assign(n, c_.task.horizon);
   s.children.assign(n, s.control->capture(s.d));
   s.results.assign(n, {});
-  s.previous.assign(static_cast<size_t>(t.prefix_ticks) * 16, 0.0);
+  s.previous.assign(static_cast<size_t>(c_.task.horizon) * 16, 0.0);
   MpcDecision shape;
   shape.branched.assign(s.branch.world().size(), 0.0);
   shape.behavior.assign(n, 0), shape.rejected.assign(n, 0), shape.status.assign(n, 0);
   shape.periods.assign(n, 0), shape.score.assign(n, 0.0);
-  shape.winner_trace.assign(static_cast<size_t>(t.prefix_ticks) * kImpedanceTraceWidth, 0.0);
+  shape.winner_trace.assign(static_cast<size_t>(c_.task.horizon) * kImpedanceTraceWidth, 0.0);
   s.record = shape;
+  if (c_.record_traces) shape.traces.assign(s.trace.size(), 0.0);
   s.ticks.init(c_.tick_log, MpcTick{});
   s.events.init(c_.event_log, MpcEvent{});
   s.decisions.init(c_.decision_log, shape);
@@ -226,10 +223,6 @@ SphereMpc::~SphereMpc() {
   stop();
   if (executor_.joinable()) executor_.join();
   if (planner_.joinable()) planner_.join();
-}
-
-std::int64_t SphereMpc::handoff_tick(int n) const {
-  return 3500 + static_cast<std::int64_t>(n) * c_.timing.switch_every;  // after the approach
 }
 
 bool SphereMpc::arm_contact(const mjData *d) const {
@@ -282,14 +275,14 @@ void SphereMpc::start() {
   // The approach (#38's): the reference moves to the start (sin^2, 1.5 s) and holds 2 s.
   Plan &a = s.slots[0];
   const std::array<double, 3> p = c_.task.start();
-  for (int k = 1; k <= 3500; ++k) {
+  for (int k = 1; k <= kApproach; ++k) {
     const double v = std::sin(std::numbers::pi / 2 * std::min(k, 1500) / 1500);
     const double f = v * v;
     double *T = a.targets.data() + 16 * (k - 1);
     std::copy(s.T0.begin(), s.T0.end(), T);
     for (int i = 0; i < 3; ++i) T[12 + i] = s.T0[12 + i] + f * (p[i] - s.T0[12 + i]);
   }
-  a.length = 3500, a.generation = 0;
+  a.length = kApproach, a.generation = 0;
   a.state.store(Plan::kActive);
   status_.store(MpcStatus::kRunning, std::memory_order_release);
   s.t0 = Clock::now();
@@ -322,7 +315,10 @@ void SphereMpc::executor() {
   if (c_.on_executor_start) c_.on_executor_start();
   Plan *active = &s.slots[0], *pending = nullptr;
   std::int64_t index = 0, max_seen = 0;
-  int next_snapshot = 0, next_handoff = 0, next_delivery = 0;
+  // The decision the planner is working on (-1: none), its delivery tick (deterministic), and
+  // how many decisions have been requested.
+  int awaited = -1, requested = 0;
+  std::int64_t delivery = -1;
   std::array<double, kImpedanceTraceWidth> row{};
   for (int j = 0; j < 7; ++j) row[1 + j] = s.d->qpos[panda_.qadr[j]];
   {
@@ -338,77 +334,55 @@ void SphereMpc::executor() {
         }))
       event_dropped_.fetch_add(1);
   };
-  auto delivery = [&](int n) {
-    const int delay = n < static_cast<int>(c_.delay.size()) ? c_.delay[n] : c_.default_delay_ticks;
-    return snapshot_tick(n) + delay;
+  // A plan is resolved (switched, late, invalid, or without a winner): the next snapshot may be
+  // taken this tick.
+  auto resolve = [&](const Plan &p) {
+    if (p.generation == awaited + 1) awaited = -1;
   };
+  const std::array<double, 3> goal = c_.task.goal();
   MpcStatus end = MpcStatus::kStopped;
   for (std::int64_t tick = 0;; ++tick) {
     if (stop_.load(std::memory_order_acquire)) break;
     if (!det) std::this_thread::sleep_until(s.t0 + std::chrono::milliseconds(tick));
     const std::int64_t wall = since(s.t0);
     std::uint32_t flags = 0;
-    // The deterministic clock: decision n arrives at its delivery tick, once it is done.
-    while (det && next_delivery < t.max_decisions && next_delivery < next_snapshot &&
-           delivery(next_delivery) == tick) {
-      for (std::int64_t v; (v = s.planner_done.load(std::memory_order_acquire)) <
-                               next_delivery + 1 &&
+    // The deterministic clock: the awaited decision arrives at its delivery tick, once it is done.
+    if (det && awaited >= 0 && tick == delivery)
+      for (std::int64_t v; (v = s.planner_done.load(std::memory_order_acquire)) < awaited + 1 &&
                            !stop_.load(std::memory_order_acquire);)
         s.planner_done.wait(v);
-      ++next_delivery;
-    }
     // New plans.
     for (Plan &p : s.slots) {
       if (p.state.load(std::memory_order_acquire) != Plan::kReady) continue;
       if (det && p.delivered > tick) continue;
       if (!det) p.delivered = tick;
-      if (p.winner < 0) {
-        event(MpcEventKind::kNoWinner, p, tick, 0, 0);
-        p.state.store(Plan::kFree, std::memory_order_release);
-      } else if (p.generation <= max_seen) {
+      if (p.generation <= max_seen) {  // not the awaited decision: nothing to resolve
         event(MpcEventKind::kStale, p, tick, 0, 0);
         p.state.store(Plan::kFree, std::memory_order_release);
-      } else {
-        max_seen = p.generation;
-        if (p.delivered > p.handoff - t.cutoff) {
-          event(MpcEventKind::kLate, p, tick, 0, 0);
-          p.state.store(Plan::kFree, std::memory_order_release);
-        } else {
-          if (pending) {
-            event(MpcEventKind::kSuperseded, *pending, tick, 0, 0);
-            pending->state.store(Plan::kFree, std::memory_order_release);
-          }
-          pending = &p;
-          p.state.store(Plan::kPending, std::memory_order_release);
-        }
+        continue;
       }
+      max_seen = p.generation;
+      if (p.winner >= 0 && p.delivered <= p.handoff) {
+        pending = &p;  // at most one: the next snapshot waits for it to resolve
+        p.state.store(Plan::kPending, std::memory_order_release);
+        continue;
+      }
+      event(p.winner < 0 ? MpcEventKind::kNoWinner : MpcEventKind::kLate, p, tick, 0, 0);
+      resolve(p);
+      p.state.store(Plan::kFree, std::memory_order_release);
     }
-    // A scheduled handoff: the goal, then the pending plan.
-    if (next_handoff <= t.max_decisions && tick == handoff_tick(next_handoff)) {
-      const std::array<double, 3> goal = c_.task.goal();
-      const double dd[3] = {row[8] - goal[0], row[9] - goal[1], row[10] - goal[2]};
-      if (next_handoff > 0 && norm3(dd) <= c_.task.goal_tolerance) {
-        end = MpcStatus::kReached;
-        break;
-      }
-      if (next_handoff == t.max_decisions) {
-        end = MpcStatus::kExhausted;
-        break;
-      }
-      ++next_handoff;
-    }
-    if (pending && pending->handoff <= tick) {
+    // Its handoff: switch if the state is the one predicted.
+    if (pending && pending->handoff == tick) {
       double qe = 0.0, dqe = 0.0;
+      bool same = row[11] == (pending->contact ? 1.0 : 0.0);
       for (int j = 0; j < 7; ++j) {
-        qe = std::max(qe, std::abs(s.d->qpos[panda_.qadr[j]] - pending->q[j]));
-        dqe = std::max(dqe, std::abs(s.d->qvel[panda_.dadr[j]] - pending->dq[j]));
+        const double q = s.d->qpos[panda_.qadr[j]], dq = s.d->qvel[panda_.dadr[j]];
+        qe = std::max(qe, std::abs(q - pending->q[j]));
+        dqe = std::max(dqe, std::abs(dq - pending->dq[j]));
+        same = same && q == pending->q[j] && dq == pending->dq[j];
       }
-      const bool contact = row[11] == 1.0;
-      if (pending->handoff < tick) {
-        event(MpcEventKind::kLate, *pending, tick, qe, dqe);
-        pending->state.store(Plan::kFree, std::memory_order_release);
-      } else if (pending->validate &&
-                 !(qe <= c_.validate_q && dqe <= c_.validate_dq && contact == pending->contact)) {
+      resolve(*pending);
+      if (pending->validate && !same) {
         event(MpcEventKind::kInvalid, *pending, tick, qe, dqe);
         pending->state.store(Plan::kFree, std::memory_order_release);
       } else {
@@ -421,27 +395,36 @@ void SphereMpc::executor() {
       }
       pending = nullptr;
     }
+    // The goal, once a decision has been executed.
+    if (active->generation > 0) {
+      const double dd[3] = {row[8] - goal[0], row[9] - goal[1], row[10] - goal[2]};
+      if (norm3(dd) <= c_.task.goal_tolerance) {
+        end = MpcStatus::kReached;
+        break;
+      }
+    }
     auto target = [&](std::int64_t i) {
       return active->targets.data() + 16 * std::min<std::int64_t>(i, active->length - 1);
     };
-    // The planner's snapshot: the state now and the committed targets over [k, k + lead).
-    if (next_snapshot < t.max_decisions && tick == snapshot_tick(next_snapshot)) {
-      Snapshot &sn = s.snap[next_snapshot % 2];
-      // Deterministic: the planner has copied out the snapshot this one overwrites.
-      for (std::int64_t v; det && (v = s.planner_done.load(std::memory_order_acquire)) <
-                                      next_snapshot - 1 &&
-                           !stop_.load(std::memory_order_acquire);)
-        s.planner_done.wait(v);
+    // The next decision: as soon as none is outstanding, and the approach is lead ticks from its
+    // end. Its handoff is lead ticks later; the committed targets until then are the active plan's.
+    if (awaited < 0 && !pending && requested < t.max_decisions &&
+        tick >= kApproach - t.lead) {
+      Snapshot &sn = s.snap;
       s.control->capture_into(s.d, sn.state);
       for (int j = 0; j < t.lead; ++j)
         std::copy(target(index + j), target(index + j) + 16, sn.committed.begin() + 16 * j);
       std::copy(target(index + t.lead - 1) + 12, target(index + t.lead - 1) + 15,
                 sn.reference.begin());
-      sn.tick = tick;
-      sn.seq.store(next_snapshot + 1, std::memory_order_release);
-      sn.seq.notify_all();
-      ++next_snapshot;
+      sn.tick = tick, sn.handoff = tick + t.lead;
+      awaited = requested++;
+      delivery = tick + delay(awaited);
+      sn.seq.store(awaited + 1, std::memory_order_release);
       flags |= kMpcSnapshot;
+    }
+    if (awaited < 0 && !pending && requested == t.max_decisions && index >= active->length) {
+      end = MpcStatus::kExhausted;  // every decision made, and the last plan has run out
+      break;
     }
     // One period.
     if (index >= active->length) flags |= kMpcExhausted;
@@ -477,6 +460,10 @@ void SphereMpc::executor() {
   stop_.store(true, std::memory_order_release);
 }
 
+int SphereMpc::delay(int n) const {
+  return n < static_cast<int>(c_.delay.size()) ? c_.delay[n] : c_.default_delay_ticks;
+}
+
 void SphereMpc::planner() {
   Impl &s = *s_;
   const MpcTiming &t = c_.timing;
@@ -489,32 +476,25 @@ void SphereMpc::planner() {
     s.planner_done.notify_all();
   };
   for (int d = 0; d < t.max_decisions; ++d) {
-    Snapshot &sn = s.snap[d % 2];
+    Snapshot &sn = s.snap;
     while (sn.seq.load(std::memory_order_acquire) < d + 1) {
       if (stop_.load(std::memory_order_acquire)) return finish(t.max_decisions);
       std::this_thread::sleep_for(std::chrono::microseconds(200));  // and notice stop()
     }
+    // The executor writes the next snapshot only once this decision is resolved, after it is
+    // published: the snapshot is the planner's until then.
     const std::int64_t wall_snapshot = since(s.t0);
-    // Copy it out; the executor writes the other buffer next.
-    s.local = sn.state;  // same shape: reuses the buffer
-    std::copy(sn.committed.begin(), sn.committed.end(), s.committed.begin());
-    const std::array<double, 3> reference = sn.reference;
-    const std::int64_t k = sn.tick, T = handoff_tick(d);
-    if (sn.seq.load(std::memory_order_acquire) != d + 1) {  // overwritten while copying
-      finish(d);
-      continue;
-    }
+    const std::int64_t k = sn.tick, T = sn.handoff;
     // The state at T: the committed targets over [k, T) once, in private (stale: k's state).
-    s.predictor->restore(s.pd, s.local);
+    s.predictor->restore(s.pd, sn.state);
     if (!c_.stale)
       for (int j = 0; j < t.lead && s.predictor->status() == MotionStatus::kRunning; ++j)
-        s.predictor->step(s.pd, s.committed.data() + 16 * j);
+        s.predictor->step(s.pd, sn.committed.data() + 16 * j);
     MpcDecision &r = s.record;
     r.generation = d + 1, r.snapshot = k, r.handoff = T;
-    const int delay = d < static_cast<int>(c_.delay.size()) ? c_.delay[d] : c_.default_delay_ticks;
-    r.delivered = det ? k + delay : 0;
+    r.delivered = det ? k + delay(d) : 0;
     r.wall_snapshot_ns = wall_snapshot;
-    r.reference = reference;
+    r.reference = sn.reference;
     r.winner = -1;
     if (s.predictor->status() != MotionStatus::kRunning) {  // the committed targets end in a stop
       r.wall_predicted_ns = r.wall_rolled_ns = r.wall_ready_ns = since(s.t0);
@@ -527,7 +507,7 @@ void SphereMpc::planner() {
       }
       r.contact = arm_contact(s.pd);
       r.wall_predicted_ns = since(s.t0);
-      const std::vector<double> targets = candidates(reference);
+      const std::vector<double> targets = candidates(r.reference);
       std::copy(targets.begin(), targets.end(), s.candidates.begin());
       s.pool->rollout(s.branch, s.candidates.data(), static_cast<size_t>(H) * 16,
                       s.periods.data(), n, s.children, s.results.data(), nullptr, s.trace.data(),
@@ -589,20 +569,19 @@ void SphereMpc::planner() {
       }
       if (r.winner >= 0)
         std::copy(s.trace.begin() + static_cast<size_t>(r.winner) * H * kImpedanceTraceWidth,
-                  s.trace.begin() + (static_cast<size_t>(r.winner) * H + t.prefix_ticks) *
-                                        kImpedanceTraceWidth,
+                  s.trace.begin() + static_cast<size_t>(r.winner + 1) * H * kImpedanceTraceWidth,
                   r.winner_trace.begin());
     }
     if (!det && d < static_cast<int>(c_.delay.size()) && c_.delay[d] > 0)
       std::this_thread::sleep_for(std::chrono::milliseconds(c_.delay[d]));
-    // Publish into a free slot.
+    // Publish into a free slot: the winner's whole horizon.
     auto publish = [&](std::int64_t generation, int winner, const double *targets) {
       for (Plan &p : s.slots) {
         if (p.state.load(std::memory_order_acquire) != Plan::kFree) continue;
         p.generation = generation, p.handoff = T, p.delivered = r.delivered;
-        p.winner = winner, p.length = t.prefix_ticks;
+        p.winner = winner, p.length = H;
         p.validate = !c_.stale, p.contact = r.contact, p.q = r.q, p.dq = r.dq;
-        if (targets) std::copy(targets, targets + 16 * t.prefix_ticks, p.targets.begin());
+        if (targets) std::copy(targets, targets + 16 * static_cast<size_t>(H), p.targets.begin());
         p.state.store(Plan::kReady, std::memory_order_release);
         return true;
       }
@@ -611,15 +590,7 @@ void SphereMpc::planner() {
     const double *winner_targets =
         r.winner >= 0 ? s.candidates.data() + static_cast<size_t>(r.winner) * H * 16 : nullptr;
     r.wall_ready_ns = since(s.t0);
-    publish(r.generation, r.winner, winner_targets);
-    if (std::find(c_.republish_stale_after.begin(), c_.republish_stale_after.end(), d) !=
-            c_.republish_stale_after.end() &&
-        s.previous_length > 0)
-      publish(r.generation - 1, 0, s.previous.data());
-    if (winner_targets) {
-      std::copy(winner_targets, winner_targets + 16 * t.prefix_ticks, s.previous.begin());
-      s.previous_length = t.prefix_ticks;
-    }
+    // Record first: once published, the executor may resolve it and request the next snapshot.
     if (!s.decisions.push([&](MpcDecision &out) {
           out.generation = r.generation, out.snapshot = r.snapshot, out.handoff = r.handoff;
           out.delivered = r.delivered, out.wall_snapshot_ns = r.wall_snapshot_ns;
@@ -633,8 +604,20 @@ void SphereMpc::planner() {
           std::copy(r.periods.begin(), r.periods.end(), out.periods.begin());
           std::copy(r.score.begin(), r.score.end(), out.score.begin());
           std::copy(r.winner_trace.begin(), r.winner_trace.end(), out.winner_trace.begin());
+          if (c_.record_traces) std::copy(s.trace.begin(), s.trace.end(), out.traces.begin());
         }))
       decision_dropped_.fetch_add(1);
+    // A republished copy of the previous plan (an injected fault) goes first, so the executor
+    // sees it no later than this decision's.
+    if (std::find(c_.republish_stale_after.begin(), c_.republish_stale_after.end(), d) !=
+            c_.republish_stale_after.end() &&
+        s.previous_length > 0)
+      publish(r.generation - 1, 0, s.previous.data());
+    if (winner_targets) {
+      std::copy(winner_targets, winner_targets + 16 * static_cast<size_t>(H), s.previous.begin());
+      s.previous_length = H;
+    }
+    publish(r.generation, r.winner, winner_targets);
     finish(d);
   }
 }

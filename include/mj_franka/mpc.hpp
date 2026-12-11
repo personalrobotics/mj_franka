@@ -1,17 +1,17 @@
 // Model-predictive control while the arm moves (docs/mpc.md, issue #52). Simulation only.
 //
-// SphereMpc runs #38's sphere reach (examples/mpc_sphere.py) with two native threads that never
-// wait for each other:
+// SphereMpc runs #38's sphere reach (examples/mpc_sphere.py) with two native threads:
 //   - the executor steps its own simulated arm (CartesianImpedance on its own mjData) every 1 ms
 //     tick, applying the committed target;
-//   - the planner, for each scheduled handoff tick T, takes the executor's snapshot at
-//     k = T - lead, advances the committed targets over [k, T) once in private to predict the
-//     state at T, branches every candidate there (ImpedancePool), scores them, and delivers the
-//     winner's target prefix to start at T.
-// The executor switches to a plan only at its handoff tick, only if it was delivered by the
-// cutoff, only if it is newer than every plan it has seen, and only if the state it measures at T
-// matches the plan's prediction. Otherwise it keeps the committed targets (holding the last one
-// when they run out). A reflex ends the run; nothing restarts it.
+//   - the planner replans continuously: for each decision it takes the executor's snapshot at
+//     tick k, advances the committed targets over [k, T = k + lead) once in private to predict
+//     the state at T, branches every candidate there (ImpedancePool), scores them, and delivers
+//     the winner's whole horizon of targets to start at T.
+// The executor takes the next snapshot as soon as the previous decision is resolved. It switches
+// to a plan only at its handoff tick T, only if it arrived by T, only if it is newer than every
+// plan it has seen, and only if the state it measures at T equals the plan's prediction (joints,
+// velocities and the arm-contact flag). Otherwise it keeps the committed targets (holding the
+// last one when they run out). A reflex ends the run; nothing restarts it.
 //
 // The executor's per-tick path does not allocate, take a lock or wait on the planner, except in
 // the deterministic clock, where planner completion is a declared delay in ticks and the executor
@@ -64,11 +64,10 @@ enum class MpcClock : int {
 };
 
 struct MpcTiming {
-  int switch_every = 500;  // ticks between scheduled handoffs
-  int lead = 100;          // the snapshot for handoff T is taken at k = T - lead
-  int cutoff = 10;         // a plan must arrive by tick T - cutoff (inclusive)
-  int prefix_ticks = 1000;  // targets delivered per plan (>= switch_every)
-  int max_decisions = 40;
+  // The planner's time: a decision's snapshot is taken at tick k and its plan starts at
+  // T = k + lead, if it arrives by T. The bound on planning time, not a tuning knob.
+  int lead = 100;
+  int max_decisions = 100;  // the run's budget (the sphere reach takes about 55)
 };
 
 struct MpcConfig {
@@ -90,9 +89,6 @@ struct MpcConfig {
   // The stale-observation baseline: branch at the snapshot's state (k) as if it were T's. Plans
   // are then not validated against a prediction.
   bool stale = false;
-  // Validation at T: |q - q_pred| <= validate_q (rad), |dq - dq_pred| <= validate_dq (rad/s),
-  // and the same arm-contact flag.
-  double validate_q = 1e-6, validate_dq = 1e-4;
   // Injected faults, for tests: decisions whose plan is followed by a republished copy of the
   // previous plan (an older generation); and a force (N, in the base frame) on link7 of the
   // executor's arm alone over ticks [perturb_from, perturb_to).
@@ -101,6 +97,7 @@ struct MpcConfig {
   std::int64_t perturb_from = -1, perturb_to = -1;
   // Bounded logs; a full log drops and counts.
   int tick_log = 1 << 17, event_log = 1024, decision_log = 64;
+  bool record_traces = false;  // keep every candidate's trace per decision (about 10 MB each)
   // Called once on the executor thread before its first tick (e.g. to set its affinity).
   std::function<void()> on_executor_start;
 };
@@ -119,7 +116,7 @@ struct MpcTick {
   std::int64_t tick = 0;
   std::int64_t wall_ns = 0;  // since start(), when the tick began
   std::int64_t generation = 0;  // the committed plan (0: the approach to the start)
-  std::int64_t index = 0;       // into its prefix
+  std::int64_t index = 0;       // into its targets
   std::uint32_t flags = 0;
   std::array<double, 3> target{};  // the target's position (its orientation is the task's)
   std::array<double, kImpedanceTraceWidth> row{};
@@ -127,11 +124,10 @@ struct MpcTick {
 
 enum class MpcEventKind : int {
   kSwitched = 0,    // the plan started at its handoff tick
-  kLate = 1,        // it arrived after the cutoff: discarded
+  kLate = 1,        // it arrived after its handoff tick: discarded
   kStale = 2,       // its generation was not newer than one already seen: discarded
-  kInvalid = 3,     // the state at T did not match its prediction: discarded
+  kInvalid = 3,     // the state at T did not equal its prediction: discarded
   kNoWinner = 4,    // every candidate was rejected
-  kSuperseded = 5,  // a newer plan arrived before its handoff
 };
 
 struct MpcEvent {
@@ -157,7 +153,8 @@ struct MpcDecision {
   // 2 stall), status and periods.
   std::vector<int> behavior, rejected, status, periods;
   std::vector<double> score;
-  std::vector<double> winner_trace;  // prefix_ticks x kImpedanceTraceWidth
+  std::vector<double> winner_trace;  // horizon x kImpedanceTraceWidth
+  std::vector<double> traces;  // record_traces: every candidate's, n x horizon x width
 };
 
 enum class MpcStatus : int {
@@ -196,9 +193,6 @@ class SphereMpc {
   std::int64_t dropped_events() const { return event_dropped_.load(); }
   std::int64_t dropped_decisions() const { return decision_dropped_.load(); }
 
-  // The handoff and snapshot tick of decision n.
-  std::int64_t handoff_tick(int n) const;
-  std::int64_t snapshot_tick(int n) const { return handoff_tick(n) - c_.timing.lead; }
   // The candidate targets for reference r0 (n x horizon x 16, column-major poses), as
   // examples/mpc_sphere.py's candidates().
   std::vector<double> candidates(const std::array<double, 3> &r0) const;
@@ -210,6 +204,7 @@ class SphereMpc {
   void executor();
   void planner();
   bool arm_contact(const mjData *d) const;
+  int delay(int n) const;
 
   const PandaModel &panda_;
   MpcConfig c_;

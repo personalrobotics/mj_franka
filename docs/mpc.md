@@ -155,35 +155,39 @@ first of these runs.
 Above, simulated time stops while the candidates roll out. On a robot it does not: the arm
 keeps executing its committed targets, and may touch the sphere, while the planner works.
 `SphereMpc` ([mpc.hpp](../include/mj_franka/mpc.hpp), #52; C++ for now) runs the same reach,
-candidates and scoring with two native threads:
+candidates and scoring with two native threads, replanning continuously:
 
 - **The executor** steps its own simulated arm (`CartesianImpedance` on its own `mjData`) every
   1 ms tick, applying one committed target per tick.
-- **The planner** handles one handoff tick T every `switch_every` ticks (500), starting where
-  the approach to the start ends. At the snapshot tick k = T − `lead` (100) it takes the
-  executor's checkpoint and the committed targets over [k, T). It runs those targets once, in
-  private, to predict the state at T, branches every candidate there and scores it. It then
-  delivers the winner's first `prefix_ticks` (1000) targets, to start at T.
+- **The planner** works on one decision at a time. At a snapshot tick k it takes the executor's
+  checkpoint and the committed targets over [k, T), where T = k + `lead` (100 ticks). It runs
+  those targets once, in private, to predict the state at T, branches every candidate there and
+  scores it. It then delivers the winner's whole scored horizon (3500 targets), to start at T.
+- **The next snapshot** is taken at the tick the previous decision is resolved: when its plan
+  switches, or is refused. The first is taken `lead` ticks before the approach to the start ends.
+  There is no replanning period to choose: the arm replans as fast as the lead allows.
 
-The executor switches to a delivered plan only at its handoff tick T. It does so only if every
-one of these holds:
+`lead` is the one timing parameter: it is the bound on planning time. The executor switches to a
+delivered plan only at its handoff tick T, and only if every one of these holds:
 
-- the plan arrived by T − `cutoff` (10 ticks; arriving exactly at the cutoff counts);
+- the plan arrived by T;
 - it is newer than every plan the executor has seen;
-- the state it measures at T matches the plan's prediction: joints within 1e-6 rad, velocities
-  within 1e-4 rad/s, and the same arm-contact flag.
+- the state it measures at T equals the plan's prediction: the same joints and velocities, bit
+  for bit, and the same arm-contact flag.
 
 Otherwise it logs the plan as `late`, `stale` or `invalid` and keeps its committed targets. When
-those run out it holds the last one. A reflex ends the run, and nothing restarts it. The
-executor's tick never allocates or takes a lock, and it never waits for the planner. The one
-exception is the deterministic clock, where each decision's completion is a declared delay in
-ticks after its snapshot. There, the executor waits at the delivery tick until the planner has
-actually finished, so a run does not depend on the host's speed.
+those run out, after a whole horizon, it holds the last one. A reflex ends the run, and nothing
+restarts it. The executor's tick never allocates or takes a lock, and it never waits for the
+planner. The one exception is the deterministic clock, where each decision's completion is a
+declared delay in ticks after its snapshot. There, the executor waits at the delivery tick until
+the planner has actually finished, so a run does not depend on the host's speed.
 
-The prediction is exact: it runs the same targets from the same checkpoint. With matched models
-and on-time plans, the state the candidates branched from is the executor's state at T, bitwise.
-The executed ticks are then the winner's rollout trace, bitwise. A run therefore does not depend
-on `lead`: decisions taken 100 or 357 ticks ahead give the same run.
+A plan cannot start before its T: its targets were scored from the state predicted at T. The
+prediction is exact, because it runs the same targets from the same checkpoint. With matched
+models and on-time plans, the state the candidates branched from is the executor's state at T,
+bitwise, and the executed ticks are the winner's rollout trace, bitwise. A real robot's state
+will not match a prediction exactly; what it should accept there is for the hardware trials
+(#7).
 
 [examples/downstream/mpc_handoff.cpp](../examples/downstream/mpc_handoff.cpp) checks these rules
 on the deterministic clock and writes a JSON log. CI runs it, and two runs on one host give the
@@ -194,13 +198,12 @@ mpc_handoff --out mpc-handoff.json        # exits 1 on a failed check
 mpc_handoff --realtime                    # also the nominal run on the wall clock (1 ms ticks)
 ```
 
-| Run | What it shows (macOS arm64) |
+| Run | What it shows (macOS arm64 and Linux x86-64) |
 |---|---|
-| schedule | Decisions on time, exactly at the cutoff, one tick late, and late twice in a row. Each switches exactly at T, or never. A republished older plan is refused as stale. After two late plans the prefix runs out at the next handoff, and its last target is held for 500 ticks. Reaches the goal. |
-| nominal | Every decision on time: 11 switches, every prediction exact. The arm first starts a tick in contact at 5163. |
-| onset | The nominal run with lead 357, so that the contact begins between a snapshot (5143) and its handoff (5500). The plan predicts it and switches, and the run equals the nominal run bitwise. |
-| stale | The baseline that branches from the snapshot's state as if it were T's: its largest state error at T is 0.040 rad and 0.081 rad/s. It also reaches the goal here. |
-| perturbed | A 20 N push on the executor's link7 alone, between a snapshot and its handoff: that plan is refused as invalid, and the next decision switches. |
+| nominal | Every decision on time (40 ticks): a new plan every 100 ticks, 52 switches, every prediction exact. Contact begins between a snapshot and its handoff twice, and is predicted. Reaches the goal at tick 8653. |
+| schedule | Decisions on time, exactly at T, one tick late, then three plans late by 1200 ticks each. Each switches exactly at T, or never. A republished older plan is refused as stale. The plan that last switched runs out of targets after its 3500 and its last target is held for 200 ticks, until the next plan switches. Reaches the goal. |
+| stale | The baseline that branches from the snapshot's state as if it were T's: its largest state error at T is 0.043 rad and 0.18 rad/s. It also reaches the goal here. |
+| perturbed | A 20 N push on the executor's link7 alone, between a snapshot and its handoff: that plan is refused as invalid, and the next decision, snapshotted at that tick, switches. |
 
 In every run, the executor thread allocated nothing.
 
