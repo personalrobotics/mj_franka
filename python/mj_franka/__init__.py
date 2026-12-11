@@ -49,9 +49,21 @@ from ._core import (
     TorqueConfig,
     TorqueControl,
     TorqueStep,
+    MPC_EXHAUSTED,
+    MPC_REFLEX,
+    MPC_SNAPSHOT,
+    MPC_SWITCH,
+    MpcClock,
+    MpcConfig,
+    MpcEventKind,
+    MpcStatus,
+    MpcTiming,
+    SphereMpc,
+    SphereTask,
     compliance_gains,
 )
 from . import models
+from .mpc import sphere_scene
 
 __all__ = [
     "MOTION_FILTERED",
@@ -88,8 +100,20 @@ __all__ = [
     "TorqueConfig",
     "TorqueControl",
     "TorqueStep",
+    "MPC_EXHAUSTED",
+    "MPC_REFLEX",
+    "MPC_SNAPSHOT",
+    "MPC_SWITCH",
+    "MpcClock",
+    "MpcConfig",
+    "MpcEventKind",
+    "MpcStatus",
+    "MpcTiming",
+    "SphereMpc",
+    "SphereTask",
     "compliance_gains",
     "models",
+    "sphere_scene",
 ]
 # pyproject.toml is the one place the version is written (docs/releasing.md).
 __version__ = _metadata.version("mj-franka")
