@@ -194,7 +194,7 @@ class SphereMpc {
   std::int64_t dropped_decisions() const { return decision_dropped_.load(); }
 
   // The candidate targets for reference r0 (n x horizon x 16, column-major poses), as
-  // examples/mpc_sphere.py's candidates().
+  // tests/mpc_reference.py's candidates().
   std::vector<double> candidates(const std::array<double, 3> &r0) const;
 
  private:

@@ -61,10 +61,12 @@ out-of-tree program.
   state. **`ImpedancePool(panda, config, workers)`** runs batches of candidate target sequences
   from one checkpoint, each item with its own feedback and, optionally, its own gains:
   [impedance.md](impedance.md#the-controller).
-- **`SphereMpc(const PandaModel&, MpcConfig)`** (C++ only for now) runs #38's sphere reach with an
-  executor thread that steps the arm every 1 ms and a planner thread that replans continuously:
-  it branches the candidates from the predicted state at the next handoff and delivers the
-  winner to start there: [mpc.md](mpc.md#planning-while-the-arm-moves).
+- **`SphereMpc(const PandaModel&, MpcConfig)`** (Python `SphereMpc(panda, MpcConfig())`, on the
+  model `sphere_scene(task)` builds) runs #38's sphere reach with an executor thread that steps
+  the arm every 1 ms and a planner thread that replans continuously: it branches the candidates
+  from the predicted state at the next handoff and delivers the winner to start there. Neither
+  thread takes the GIL; `wait()` releases it, and `ticks()`, `events()` and `decisions()` copy
+  the bounded logs out as arrays: [mpc.md](mpc.md#planning-while-the-arm-moves).
 - **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
   TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation
   with `run_simulated` or on a robot with `FrankaRobot::run`. A `TorqueLaw` is your own law in

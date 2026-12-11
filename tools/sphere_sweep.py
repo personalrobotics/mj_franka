@@ -2,11 +2,12 @@
 
     python tools/sphere_sweep.py <out.json>
 
-For each reach heading, reference speed and translational stiffness, it builds the demo's start
-checkpoint (examples/mpc_sphere.py), runs its first decision's batch (every candidate from that
-one checkpoint, one gain setting), and counts the candidates by behavior: stop (by cause), slide,
-touch, clear. A configuration qualifies when at least one candidate ends in the collision reflex,
-one slides and one clears. The scene, candidates, horizon and classification are the demo's.
+For each reach heading, reference speed and translational stiffness, it runs mj_franka.SphereMpc
+(the deterministic clock) until its first decision: every candidate branched from the state at the
+end of the approach to the start, one gain setting. It counts the candidates by behavior: stop (by
+cause), slide, touch, clear. A configuration qualifies when at least one candidate ends in the
+collision reflex, one slides and one clears. The scene, candidates, horizon and classification are
+the demo's (examples/mpc_sphere.py).
 """
 
 import itertools
@@ -16,35 +17,48 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
-import mpc_sphere as demo  # noqa: E402
+import mj_franka as mf
 
 HEADINGS = (30, 45, 60, 75, 90, 105, 120)  # degrees from +x
 SPEEDS = (0.04, 0.08, 0.10, 0.12)  # m/s
 STIFFNESSES = (100.0, 200.0, 300.0, 400.0)  # N/m
+BEHAVIORS = ("stop", "slide", "touch", "clear")
+
+
+def first_decision(heading, speed, k):
+    c = mf.MpcConfig()
+    c.task.heading, c.task.speed = np.radians(heading), speed
+    c.impedance.stiffness, c.impedance.damping = mf.compliance_gains([k] * 3, [10.0] * 3)
+    c.timing.max_decisions = 1
+    mpc = mf.SphereMpc(mf.Panda(mf.sphere_scene(c.task), mf.models.config("panda")), c)
+    mpc.start()
+    decisions = []
+    while not decisions and not mpc.wait(0.01):
+        decisions += mpc.decisions()
+    mpc.stop()
+    mpc.wait()
+    decisions += mpc.decisions()
+    return (decisions[0] if decisions else None), mpc.status
 
 
 def main():
     rows = []
     for heading, speed, k in itertools.product(HEADINGS, SPEEDS, STIFFNESSES):
-        d = demo.Demo(k, np.radians(heading), speed)
-        try:
-            checkpoint = d.start()
-        except RuntimeError as e:
-            rows.append(dict(heading=heading, speed=speed, stiffness=k, error=str(e)))
-            print(f"heading {heading:3d}, speed {speed:.2f}, K {k:3.0f}: {e}")
+        d, status = first_decision(heading, speed, k)
+        if d is None:
+            rows.append(dict(heading=heading, speed=speed, stiffness=k,
+                             error=f"no decision: {status.name.lower()}"))
+            print(f"heading {heading:3d}, speed {speed:.2f}, K {k:3.0f}: {rows[-1]['error']}")
             continue
-        ee = d.control.forward(d.d.qpos[:7].copy())[:3, 3]
-        _, _, judged, winner, _ = d.decide(checkpoint, ee)
-        count = {b: sum(j["behavior"] == b for j in judged)
-                 for b in ("stop", "slide", "touch", "clear")}
-        count["reflex"] = sum(j["status"] == "reflex" for j in judged)
+        behaviors = [BEHAVIORS[b] for b in d["behavior"]]
+        count = {b: behaviors.count(b) for b in BEHAVIORS}
+        count["reflex"] = int(sum(s == int(mf.MotionStatus.REFLEX) for s in d["status"]))
         ok = count["reflex"] > 0 and count["slide"] > 0 and count["clear"] > 0
+        w = int(d["winner"])
         rows.append(dict(heading=heading, speed=speed, stiffness=k, qualifies=ok, **count,
-                         selected=winner,
-                         selected_behavior=None if winner is None
-                         else judged[winner]["behavior"],
-                         behaviors=[j["behavior"] for j in judged]))
+                         selected=w if w >= 0 else None,
+                         selected_behavior=behaviors[w] if w >= 0 else None,
+                         behaviors=behaviors))
         print(f"heading {heading:3d}, speed {speed:.2f}, K {k:3.0f}: {count['reflex']} reflex, "
               f"{count['stop'] - count['reflex']} other stop, {count['slide']} slide, "
               f"{count['touch']} touch, {count['clear']} clear"

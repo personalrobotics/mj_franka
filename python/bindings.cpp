@@ -22,6 +22,7 @@
 #include "mj_franka/motion.hpp"
 #include "mj_franka/cartesian_session.hpp"
 #include "mj_franka/motion_session.hpp"
+#include "mj_franka/mpc.hpp"
 #include "mj_franka/pool.hpp"
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
@@ -840,6 +841,204 @@ void bind_impedance(nb::module_ &m) {
           "n x 6 x 6 each. Releases the GIL.");
 }
 
+// ---- model-predictive control while the arm moves (docs/mpc.md) ----
+
+// SphereMpc and the Panda it runs on: the native threads never take the GIL, and the destructor
+// (which stops and joins them) runs without it.
+struct PySphereMpc {
+  PySphereMpc(Panda &p, MpcConfig c) : mpc(std::make_unique<SphereMpc>(p.panda, std::move(c))) {}
+  ~PySphereMpc() {
+    nb::gil_scoped_release release;
+    mpc.reset();
+  }
+  std::unique_ptr<SphereMpc> mpc;
+};
+
+template <class T>
+nb::ndarray<nb::numpy, T> array_of(const std::vector<T> &v, std::initializer_list<size_t> shape) {
+  auto a = owned<T>(shape);
+  std::copy(v.begin(), v.end(), a.data());
+  return a;
+}
+
+nb::dict decision_dict(const MpcDecision &d, int n, int H) {
+  nb::dict o;
+  o["generation"] = d.generation, o["snapshot"] = d.snapshot, o["handoff"] = d.handoff;
+  o["delivered"] = d.delivered;
+  o["wall_snapshot_ns"] = d.wall_snapshot_ns, o["wall_predicted_ns"] = d.wall_predicted_ns;
+  o["wall_rolled_ns"] = d.wall_rolled_ns, o["wall_ready_ns"] = d.wall_ready_ns;
+  o["winner"] = d.winner;
+  o["reference"] = array_of(std::vector<double>(d.reference.begin(), d.reference.end()), {3});
+  o["branched"] = array_of(d.branched, {d.branched.size()});
+  o["q"] = array_of(std::vector<double>(d.q.begin(), d.q.end()), {7});
+  o["dq"] = array_of(std::vector<double>(d.dq.begin(), d.dq.end()), {7});
+  o["contact"] = d.contact;
+  const size_t N = static_cast<size_t>(n), W = kImpedanceTraceWidth;
+  o["behavior"] = array_of(d.behavior, {N}), o["rejected"] = array_of(d.rejected, {N});
+  o["status"] = array_of(d.status, {N}), o["periods"] = array_of(d.periods, {N});
+  o["score"] = array_of(d.score, {N});
+  o["winner_trace"] = array_of(d.winner_trace, {size_t(H), W});
+  if (!d.traces.empty()) o["traces"] = array_of(d.traces, {N, size_t(H), W});
+  return o;
+}
+
+void bind_mpc(nb::module_ &m) {
+  m.attr("MPC_SWITCH") = static_cast<std::uint32_t>(kMpcSwitch);
+  m.attr("MPC_EXHAUSTED") = static_cast<std::uint32_t>(kMpcExhausted);
+  m.attr("MPC_SNAPSHOT") = static_cast<std::uint32_t>(kMpcSnapshot);
+  m.attr("MPC_REFLEX") = static_cast<std::uint32_t>(kMpcReflex);
+  nb::enum_<MpcClock>(m, "MpcClock", nb::is_arithmetic())
+      .value("REAL_TIME", MpcClock::kRealTime)
+      .value("DETERMINISTIC", MpcClock::kDeterministic);
+  nb::enum_<MpcStatus>(m, "MpcStatus", nb::is_arithmetic())
+      .value("IDLE", MpcStatus::kIdle)
+      .value("RUNNING", MpcStatus::kRunning)
+      .value("REACHED", MpcStatus::kReached)
+      .value("EXHAUSTED", MpcStatus::kExhausted)
+      .value("REFLEX", MpcStatus::kReflex)
+      .value("STOPPED", MpcStatus::kStopped);
+  nb::enum_<MpcEventKind>(m, "MpcEventKind", nb::is_arithmetic())
+      .value("SWITCHED", MpcEventKind::kSwitched)
+      .value("LATE", MpcEventKind::kLate)
+      .value("STALE", MpcEventKind::kStale)
+      .value("INVALID", MpcEventKind::kInvalid)
+      .value("NO_WINNER", MpcEventKind::kNoWinner);
+
+  nb::class_<SphereTask>(m, "SphereTask", "#38's sphere reach: scene, candidates and scoring.")
+      .def(nb::init<>())
+      .def_rw("center", &SphereTask::center)
+      .def_rw("radius", &SphereTask::radius)
+      .def_rw("half", &SphereTask::half)
+      .def_rw("heading", &SphereTask::heading)
+      .def_rw("speed", &SphereTask::speed)
+      .def_rw("offsets", &SphereTask::offsets)
+      .def_rw("horizon", &SphereTask::horizon)
+      .def_rw("goal_tolerance", &SphereTask::goal_tolerance)
+      .def_rw("contact_gap", &SphereTask::contact_gap)
+      .def_rw("slide_periods", &SphereTask::slide_periods)
+      .def_rw("slide_progress", &SphereTask::slide_progress)
+      .def_rw("stall", &SphereTask::stall)
+      .def_rw("w_contact", &SphereTask::w_contact)
+      .def_rw("w_motion", &SphereTask::w_motion)
+      .def("start", &SphereTask::start)
+      .def("goal", &SphereTask::goal);
+
+  nb::class_<MpcTiming>(m, "MpcTiming")
+      .def(nb::init<>())
+      .def_rw("lead", &MpcTiming::lead)
+      .def_rw("max_decisions", &MpcTiming::max_decisions);
+
+  nb::class_<MpcConfig>(m, "MpcConfig")
+      .def(nb::init<>())
+      .def_rw("impedance", &MpcConfig::impedance)
+      .def_rw("task", &MpcConfig::task)
+      .def_rw("timing", &MpcConfig::timing)
+      .def_rw("clock", &MpcConfig::clock)
+      .def_rw("workers", &MpcConfig::workers)
+      .def_rw("pin", &MpcConfig::pin)
+      .def_rw("delay", &MpcConfig::delay)
+      .def_rw("default_delay_ticks", &MpcConfig::default_delay_ticks)
+      .def_rw("stale", &MpcConfig::stale)
+      .def_rw("republish_stale_after", &MpcConfig::republish_stale_after)
+      .def_rw("perturb_force", &MpcConfig::perturb_force)
+      .def_rw("perturb_from", &MpcConfig::perturb_from)
+      .def_rw("perturb_to", &MpcConfig::perturb_to)
+      .def_rw("tick_log", &MpcConfig::tick_log)
+      .def_rw("event_log", &MpcConfig::event_log)
+      .def_rw("decision_log", &MpcConfig::decision_log)
+      .def_rw("record_traces", &MpcConfig::record_traces);
+
+  nb::class_<PySphereMpc>(m, "SphereMpc")
+      .def(nb::init<Panda &, MpcConfig>(), "panda"_a, "config"_a = MpcConfig{},
+           nb::keep_alive<1, 2>(),
+           "#38's sphere reach with an executor and a planner thread (docs/mpc.md). The panda's "
+           "model must be the sphere scene (mj_franka.sphere_scene).")
+      .def_prop_ro("config", [](const PySphereMpc &p) { return p.mpc->config(); })
+      .def("start", [](PySphereMpc &p) { p.mpc->start(); },
+           "Start both threads from the home keyframe. Once.")
+      .def("stop", [](PySphereMpc &p) { p.mpc->stop(); })
+      .def(
+          "wait",
+          [](PySphereMpc &p, std::optional<double> timeout) {
+            nb::gil_scoped_release release;
+            return p.mpc->wait(timeout ? *timeout : -1.0);
+          },
+          "timeout"_a = nb::none(),
+          "Wait for the run to end (None: forever); True if it ended. Releases the GIL.")
+      .def_prop_ro("status", [](const PySphereMpc &p) { return p.mpc->status(); })
+      .def(
+          "ticks",
+          [](PySphereMpc &p) {
+            const std::vector<MpcTick> t = p.mpc->ticks();
+            const size_t n = t.size(), W = kImpedanceTraceWidth;
+            auto tick = owned<std::int64_t>({n}), wall = owned<std::int64_t>({n});
+            auto gen = owned<std::int64_t>({n}), index = owned<std::int64_t>({n});
+            auto flags = owned<std::uint32_t>({n});
+            auto target = owned<double>({n, 3}), row = owned<double>({n, W});
+            for (size_t i = 0; i < n; ++i) {
+              tick.data()[i] = t[i].tick, wall.data()[i] = t[i].wall_ns;
+              gen.data()[i] = t[i].generation, index.data()[i] = t[i].index;
+              flags.data()[i] = t[i].flags;
+              std::copy(t[i].target.begin(), t[i].target.end(), target.data() + 3 * i);
+              std::copy(t[i].row.begin(), t[i].row.end(), row.data() + W * i);
+            }
+            nb::dict o;
+            o["tick"] = tick, o["wall_ns"] = wall, o["generation"] = gen, o["index"] = index;
+            o["flags"] = flags, o["target"] = target, o["row"] = row;
+            return o;
+          },
+          "The ticks logged since the last call, oldest first, as arrays: tick, wall_ns, "
+          "generation, index, flags (MPC_*), target (n x 3) and row (n x IMPEDANCE_TRACE_WIDTH: "
+          "time, q, tool position, arm contact, load).")
+      .def(
+          "events",
+          [](PySphereMpc &p) {
+            const std::vector<MpcEvent> e = p.mpc->events();
+            const size_t n = e.size();
+            auto kind = owned<int>({n});
+            auto gen = owned<std::int64_t>({n}), tick = owned<std::int64_t>({n});
+            auto handoff = owned<std::int64_t>({n}), delivered = owned<std::int64_t>({n});
+            auto qe = owned<double>({n}), dqe = owned<double>({n});
+            for (size_t i = 0; i < n; ++i) {
+              kind.data()[i] = static_cast<int>(e[i].kind);
+              gen.data()[i] = e[i].generation, tick.data()[i] = e[i].tick;
+              handoff.data()[i] = e[i].handoff, delivered.data()[i] = e[i].delivered;
+              qe.data()[i] = e[i].q_error, dqe.data()[i] = e[i].dq_error;
+            }
+            nb::dict o;
+            o["kind"] = kind, o["generation"] = gen, o["tick"] = tick, o["handoff"] = handoff;
+            o["delivered"] = delivered, o["q_error"] = qe, o["dq_error"] = dqe;
+            return o;
+          },
+          "The plan events logged since the last call (kind: MpcEventKind), as arrays.")
+      .def(
+          "decisions",
+          [](PySphereMpc &p) {
+            const std::vector<MpcDecision> ds = p.mpc->decisions();
+            const int n = static_cast<int>(p.mpc->config().task.offsets.size());
+            const int H = p.mpc->config().task.horizon;
+            nb::list out;
+            for (const MpcDecision &d : ds) out.append(decision_dict(d, n, H));
+            return out;
+          },
+          "The planner's decisions logged since the last call, one dict each.")
+      .def_prop_ro("dropped_ticks", [](const PySphereMpc &p) { return p.mpc->dropped_ticks(); })
+      .def_prop_ro("dropped_events", [](const PySphereMpc &p) { return p.mpc->dropped_events(); })
+      .def_prop_ro("dropped_decisions",
+                   [](const PySphereMpc &p) { return p.mpc->dropped_decisions(); })
+      .def(
+          "candidates",
+          [](const PySphereMpc &p, std::array<double, 3> r0) {
+            const std::vector<double> c = p.mpc->candidates(r0);
+            const size_t n = p.mpc->config().task.offsets.size();
+            const size_t H = static_cast<size_t>(p.mpc->config().task.horizon);
+            auto out = owned<double>({n, H, 4, 4});
+            for (size_t k = 0; k < n * H; ++k) to_row_major(c.data() + 16 * k, out.data() + 16 * k);
+            return out;
+          },
+          "r0"_a, "The candidate targets from reference r0: n x horizon x 4 x 4.");
+}
+
 // ---- the hardware session (docs/hardware.md) ----
 
 template <size_t N>
@@ -1485,6 +1684,7 @@ NB_MODULE(_core, m) {
   bind_torque_session(hw);
   bind_torque(m);
   bind_impedance(m);
+  bind_mpc(m);
 
   nb::enum_<TargetMapping>(m, "TargetMapping", nb::is_arithmetic())
       .value("DIRECT", TargetMapping::kDirect)
