@@ -196,8 +196,11 @@ arm straightens. A twist of 1.85 m/s passes libfranka's limiter (cap 1.96 m/s) a
 - the robot's start-pose check (`cartesian_position_motion_generator_start_pose_invalid`): the
   motion starts from the measured pose;
 - torque-based checks;
-- the Cartesian impedance controller (#29);
-- a hardware frontend: `MotionSession` is joint-only, and no Cartesian motion has run on a robot.
+- the Cartesian impedance controller (#29).
+
+On a robot, a `CartesianSession` sends the same commands through libfranka
+([hardware.md](hardware.md#cartesian-motion-generators-on-a-robot), #50). No Cartesian motion has
+run on a Panda (#7).
 
 The flags are the joint motions' (`MOTION_FILTERED`, `MOTION_LIMITED`, `MOTION_STOPPING`,
 `MOTION_LAST`). `MOTION_LIMITED` means libfranka's rate limiter changed the twist.

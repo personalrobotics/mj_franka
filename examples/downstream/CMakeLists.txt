@@ -27,3 +27,10 @@ add_executable(joint_motion joint_motion.cpp)
 target_link_libraries(joint_motion PRIVATE mj_franka::mj_franka)
 target_compile_definitions(joint_motion PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(joint_motion)
+
+# examples/cartesian_motion.py's kind of pose and velocity motion natively and through the
+# CartesianSession (docs/hardware.md); offline.
+add_executable(cartesian_motion cartesian_motion.cpp)
+target_link_libraries(cartesian_motion PRIVATE mj_franka::mj_franka)
+target_compile_definitions(cartesian_motion PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(cartesian_motion)

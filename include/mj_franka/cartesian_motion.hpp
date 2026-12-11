@@ -99,6 +99,7 @@ class CartesianMotion {
   CartesianMotion &operator=(const CartesianMotion &) = delete;
 
   const CartesianConfig &config() const { return c_; }
+  const PandaModel &panda() const { return panda_; }
 
   // Start at d's state: q_d the measured joints, O_T_EE_c = forward(q_d), at rest, the elbow
   // (q3, the sign of q4). Allowed when idle or after the previous motion ended.
@@ -128,6 +129,13 @@ class CartesianMotion {
   const std::string &reason() const { return reason_; }
   const CartesianPeriod &last() const { return p_; }
   const std::array<double, 7> &q_d() const { return q_d_; }
+  // The robot's desired state now: after start() or the last period.
+  const std::array<double, 7> &dq_d() const { return dq_d_; }
+  const std::array<double, 16> &O_T_EE_c() const { return O_T_EE_c_; }
+  const std::array<double, 6> &O_dP_EE_c() const { return O_dP_EE_c_; }
+  const std::array<double, 6> &O_ddP_EE_c() const { return O_ddP_EE_c_; }
+  const std::array<double, 2> &elbow_c() const { return elbow_c_; }
+  double delbow_c() const { return delbow_c_; }
 
  private:
   void end(MotionStatus status, const char *reason);

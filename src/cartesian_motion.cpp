@@ -6,6 +6,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "cartesian_stop.hpp"
 #include "franka_rate.hpp"
 #include "joint_impedance.hpp"
 #include "panda_kinematics.hpp"
@@ -14,6 +15,10 @@ namespace mj_franka {
 
 namespace fr = franka_rate;
 namespace pk = panda_kinematics;
+namespace cs = cartesian_stop;
+using cs::at_rest;
+using cs::integrate;
+using cs::norm3;
 
 namespace {
 
@@ -22,8 +27,6 @@ namespace {
 constexpr double kTransVel = 1.7, kTransAcc = 13.0, kTransJerk = 6500.0;
 constexpr double kRotVel = 2.5, kRotAcc = 25.0, kRotJerk = 12500.0;
 constexpr double kElbowVel = 2.175, kElbowAcc = 10.0, kElbowJerk = 5000.0;
-
-double norm3(const double *v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
 
 bool finite(const double *v, int n) {
   for (int k = 0; k < n; ++k)
@@ -44,37 +47,6 @@ std::array<double, 6> twist_between(const std::array<double, 16> &pose,
   std::array<double, 6> out{};
   Eigen::Map<Eigen::Matrix<double, 6, 1>>(out.data()) = dx;
   return out;
-}
-
-// last moved by the twist for one period, as libfranka's limitRate integrates it.
-std::array<double, 16> integrate(const std::array<double, 16> &last,
-                                 const std::array<double, 6> &twist) {
-  Eigen::Matrix<double, 6, 1> dx(twist.data());
-  Eigen::Affine3d last_commanded_pose(Eigen::Matrix4d::Map(last.data()));
-  Eigen::Affine3d pose = Eigen::Affine3d::Identity();
-  pose.translation() << last_commanded_pose.translation() + dx.head(3) * fr::kDeltaT;
-  pose.linear() << last_commanded_pose.rotation();
-  if (dx.tail(3).norm() > fr::kNormEps) {
-    Eigen::Matrix3d omega_skew;
-    Eigen::Vector3d w_norm(dx.tail(3) / dx.tail(3).norm());
-    double theta = fr::kDeltaT * dx.tail(3).norm();
-    omega_skew << 0, -w_norm(2), w_norm(1), w_norm(2), 0, -w_norm(0), -w_norm(1), w_norm(0), 0;
-    Eigen::Matrix3d R = Eigen::Matrix3d::Identity() + sin(theta) * omega_skew +
-                        (1.0 - cos(theta)) * (omega_skew * omega_skew);
-    pose.linear() << R * last_commanded_pose.rotation();
-  }
-  std::array<double, 16> out{};
-  Eigen::Map<Eigen::Matrix4d>(out.data()) = pose.matrix();
-  return out;
-}
-
-bool at_rest(const std::array<double, 6> &twist, double delbow, const std::array<double, 7> &dq,
-             double rest) {
-  if (!(norm3(twist.data()) <= rest && norm3(twist.data() + 3) <= rest)) return false;
-  if (!(std::abs(delbow) <= rest)) return false;
-  for (double v : dq)
-    if (!(std::abs(v) <= rest)) return false;
-  return true;
 }
 
 // The motion's state in a checkpoint: status and counters, the desired Cartesian and joint state,
@@ -152,38 +124,16 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   p_.command.fill(0.0);
   if (stopping_) {
     p_.flags |= kMotionStopping;
-    if (stop_periods_ == 0) {
-      if (pose) {
-        stop_twist_ = O_dP_EE_c_;
-        stop_pose_ = last_command_;
-      } else {
-        std::copy(last_command_.begin(), last_command_.begin() + 6, stop_twist_.begin());
-      }
-      stop_delbow_ = delbow_c_, stop_elbow_ = last_elbow_[0];
-      const std::array<double, 3> &a = c_.stop_deceleration;
-      const double t =
-          M_PI / 2 *
-          std::max({norm3(stop_twist_.data()) / a[0], norm3(stop_twist_.data() + 3) / a[1],
-                    std::abs(stop_delbow_) / a[2]});
-      stop_ramp_ = static_cast<int>(std::ceil(t / fr::kDeltaT));
-    }
-    ++stop_periods_;
-    double scale = 0.0;
-    if (stop_periods_ <= stop_ramp_) {
-      const double c = std::cos(M_PI / 2 * stop_periods_ / stop_ramp_);
-      scale = c * c;
-    }
-    std::array<double, 6> twist;
-    for (int i = 0; i < 6; ++i) twist[i] = stop_twist_[i] * scale;
-    stop_elbow_ += stop_delbow_ * scale * fr::kDeltaT;
-    if (pose) {
-      stop_pose_ = integrate(stop_pose_, twist);
-      p_.command = stop_pose_;
-    } else {
-      std::copy(twist.begin(), twist.end(), p_.command.begin());
-    }
+    cs::Ramp r{stop_periods_, stop_ramp_, stop_twist_, stop_delbow_, stop_elbow_, stop_pose_};
+    if (r.periods == 0)
+      cs::begin(r, pose, O_dP_EE_c_, last_command_, delbow_c_, last_elbow_[0],
+                c_.stop_deceleration);
+    double e;
+    cs::next(r, pose, p_.command, e);
+    stop_periods_ = r.periods, stop_ramp_ = r.length, stop_twist_ = r.twist;
+    stop_delbow_ = r.delbow, stop_elbow_ = r.elbow, stop_pose_ = r.pose;
     p_.elbow = true;
-    p_.elbow_command = {stop_elbow_, elbow_c_[1]};
+    p_.elbow_command = {e, elbow_c_[1]};
   } else {
     std::copy(command, command + width, p_.command.begin());
     p_.elbow = elbow != nullptr;

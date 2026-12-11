@@ -6,6 +6,8 @@
 #include <franka/model.h>
 #include <franka/robot.h>
 
+#include "franka_adapters.hpp"
+
 #ifndef MJF_LIBFRANKA_VERSION
 #define MJF_LIBFRANKA_VERSION "unknown"
 #endif
@@ -139,6 +141,58 @@ class LibfrankaMotionOps final : public MotionOps {
 };
 
 }  // namespace
+
+namespace {
+
+// libfranka's side of run_cartesian_session.
+class LibfrankaCartesianOps final : public CartesianOps {
+ public:
+  explicit LibfrankaCartesianOps(franka::Robot &robot) : robot_(robot) {}
+  CartesianObservation state() override {
+    return franka_adapters::observe_cartesian(robot_.readOnce(), franka::Duration(0));
+  }
+  void set_collision_behavior(const CartesianSessionConfig &c) override {
+    robot_.setCollisionBehavior(c.joint_reflex_nm, c.joint_reflex_nm, c.cartesian_reflex,
+                                c.cartesian_reflex);
+  }
+  void set_joint_impedance(const CartesianSessionConfig &c) override {
+    robot_.setJointImpedance(c.joint_impedance);
+  }
+  void set_ee(const CartesianSessionConfig &c) override { robot_.setEE(c.motion.NE_T_EE); }
+  void control(CartesianSession &session) override {
+    const CartesianConfig &m = session.config().motion;
+    if (m.type == CartesianType::kPose) {
+      robot_.control(
+          [&session](const franka::RobotState &s, franka::Duration period) -> franka::CartesianPose {
+            return franka_adapters::cartesian_pose(
+                session.step(franka_adapters::observe_cartesian(s, period)));
+          },
+          franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
+    } else {
+      robot_.control(
+          [&session](const franka::RobotState &s,
+                     franka::Duration period) -> franka::CartesianVelocities {
+            return franka_adapters::cartesian_velocities(
+                session.step(franka_adapters::observe_cartesian(s, period)));
+          },
+          franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
+    }
+  }
+  bool reflex_stopped() override {
+    const franka::Errors errors = robot_.readOnce().last_motion_errors;
+    return errors.joint_reflex || errors.cartesian_reflex;
+  }
+
+ private:
+  franka::Robot &robot_;
+};
+
+}  // namespace
+
+SessionStatus FrankaRobot::run(CartesianSession &session) {
+  LibfrankaCartesianOps ops(*robot_);
+  return run_cartesian_session(session, ops);
+}
 
 SessionStatus FrankaRobot::run(MotionSession &session) {
   LibfrankaMotionOps ops(*robot_);

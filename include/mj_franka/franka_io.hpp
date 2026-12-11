@@ -17,6 +17,17 @@
 //                 config.motion.cutoff_frequency)
 // libfranka filters and rate-limits each command itself; the session only chooses it.
 //
+// A CartesianSession (cartesian_session.hpp, issue #50) runs as libfranka's Cartesian pose or
+// Cartesian velocity motion generator, on the same internal joint impedance controller, after
+// setting the end effector (NE_T_EE; F_T_NE is Desk's, and the session checks it at start):
+//   robot.setJointImpedance(config.joint_impedance)
+//   robot.setEE(config.motion.NE_T_EE)
+//   robot.control(callback -> franka::CartesianPose or franka::CartesianVelocities,
+//                 ControllerMode::kJointImpedance, config.motion.limit_rate,
+//                 config.motion.cutoff_frequency)
+// Each period's state and command pass through src/franka_adapters.hpp, which
+// tests/franka_adapters runs against libfranka's own types without a robot.
+//
 // Untested on a robot: the supported robot, firmware and libfranka pair is not yet identified.
 // It is written against libfranka 0.9.2's API and records the versions it actually runs with.
 #pragma once
@@ -25,6 +36,7 @@
 #include <memory>
 #include <string>
 
+#include "mj_franka/cartesian_session.hpp"
 #include "mj_franka/hardware.hpp"
 #include "mj_franka/motion_session.hpp"
 
@@ -60,6 +72,9 @@ class FrankaRobot {
   // Run the motion session to its end with run_motion_session (motion_session.hpp), blocking,
   // with the same outcomes as run(Session&).
   SessionStatus run(MotionSession &session);
+  // Run the Cartesian session to its end with run_cartesian_session (cartesian_session.hpp),
+  // blocking, with the same outcomes.
+  SessionStatus run(CartesianSession &session);
 
  private:
   FrankaInfo info_;

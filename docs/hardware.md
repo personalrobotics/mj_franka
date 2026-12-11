@@ -16,6 +16,7 @@ not yet identified. See [What has been checked](#what-has-been-checked).
 | `FrankaRobot` ([franka_io.hpp](../include/mj_franka/franka_io.hpp)), library `mj_franka_hardware` | only with `-DMJF_LIBFRANKA=ON` | yes, 0.9 or later | runs a session as libfranka's torque callback |
 | `FrankyRun` ([franky_io.py](../python/mj_franka/franky_io.py)), `mj_franka.franky_io` | in the wheel | through franky, only when run | runs a session in franky's torque-motion callback ([below](#the-franky-frontend)) |
 | `MotionSession` ([motion_session.hpp](../include/mj_franka/motion_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms joint positions or velocities to libfranka's motion generators ([below](#joint-motion-generators-on-a-robot)) |
+| `CartesianSession` ([cartesian_session.hpp](../include/mj_franka/cartesian_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms poses or twists to libfranka's Cartesian motion generators ([below](#cartesian-motion-generators-on-a-robot)) |
 
 ```sh
 cmake -S . -B build -DMJF_LIBFRANKA=ON -DFranka_DIR=<libfranka>/lib/cmake/Franka
@@ -352,6 +353,133 @@ controller tracks it, how long a stop takes, and how errors arrive. The trace re
 `q_d`, `dq_d` and `ddq_d` as the robot reports them, against the command sent, for that
 comparison.
 
+## Cartesian motion generators on a robot
+
+A `CartesianSession` ([cartesian_session.hpp](../include/mj_franka/cartesian_session.hpp), #50)
+takes the 1 ms Cartesian pose or Cartesian velocity commands of [cartesian.md](cartesian.md) to a
+Panda through libfranka, with the same command sequence, period and optional elbow as
+`CartesianMotion`. On the robot, libfranka filters and rate-limits each command, and the robot
+solves its inverse kinematics and tracks the result with its internal joint impedance controller.
+The session chooses each period's command, runs the stop, ends the motion and records what the
+robot reports.
+
+```cpp
+mj_franka::CartesianSessionConfig config;            // motion: type, limit_rate, cutoff, tool
+config.motion.type = mj_franka::CartesianType::kPose;
+config.motion.NE_T_EE = tool;                        // set on the robot with setEE
+mj_franka::CartesianSession session(config);
+session.submit(poses.data(), nullptr, n);            // n x 16 column-major (or n x 6 twists)
+session.finish();
+mj_franka::FrankaRobot robot(host);
+mj_franka::SessionStatus status = robot.run(session);
+```
+
+**Frames and units** are `CartesianMotion`'s:
+- O is the robot base and F the flange; the end effector is EE = F · `F_T_NE` · `NE_T_EE`;
+- a pose is `O_T_EE`, 16 values, column-major, in metres;
+- a twist is [v; ω] of the EE origin in O, in m/s and rad/s;
+- an elbow is [q3 in rad, the sign of q4 − q_elbow_flip]. With `config.elbow`, every queued
+  command carries one; without it, none does.
+
+**Who owns what.**
+- **The end effector:** `F_T_NE` is set in Desk. The session refuses to start if the robot's
+  differs from `config.motion.F_T_NE` by more than 1e-9 in any element. `NE_T_EE` is the
+  session's: `run_cartesian_session` sets it with `setEE` before control.
+- **Filtering and rate limiting:** libfranka's, from `limit_rate` and `cutoff_frequency`, as
+  `CartesianMotion` models them bitwise.
+- **The robot:** inverse kinematics, its checks, and the joint impedance controller, with stiffness
+  `joint_impedance`. These are simulation models in `CartesianMotion`.
+- **The stop:** the session's (below).
+
+**The libfranka call.** `FrankaRobot::run(CartesianSession&)` uses `run_cartesian_session`:
+1. it reads the robot's state and starts the session; a refused start changes nothing on the
+   robot;
+2. it calls `setCollisionBehavior` with `joint_reflex_nm` and `cartesian_reflex`, then
+   `setJointImpedance(joint_impedance)`, then `setEE(motion.NE_T_EE)`;
+3. it runs `robot.control(callback, ControllerMode::kJointImpedance, limit_rate,
+   cutoff_frequency)`. The callback returns `franka::CartesianPose` or
+   `franka::CartesianVelocities`, with the elbow when the command carries one.
+
+A libfranka exception ends the session with `reflex` or `fault` and its message, as for the other
+sessions.
+
+**Starting.** A session refuses to start:
+- with no command queued;
+- with a non-finite measured state;
+- when the robot's `F_T_NE` is not the session's;
+- for a pose motion, when the first command is more than `alignment_translation` (1 cm) or
+  `alignment_rotation` (0.01 rad) from the measured end effector pose. The measured pose is taken
+  under the session's `NE_T_EE`, since `setEE` comes after the start.
+
+`submit` refuses, queueing nothing: a non-finite value, a pose that is not a homogeneous
+transform, an elbow sign other than ±1, and elbows given or missing against `config.elbow`. On a
+robot, libfranka would only find these inside the control loop.
+
+**Ending.** Each period sends the next queued command until `stop()` is called or the queue runs
+out, with or without `finish()`. From then on the session runs `CartesianMotion::stop()`'s ramp
+([cartesian.md](cartesian.md#stopping-mj_frankas-policy)). Both classes call one implementation,
+fed from the robot's reported desired twist `O_dP_EE_c`, elbow `elbow_c` and its rate `delbow_c`,
+and from the last command sent. A stop is therefore the same computation in simulation and on the
+robot:
+- the session returns `franka::MotionFinished` in the first period whose reported desired state
+  is at rest (`rest_velocity`);
+- the status is `finished` after `finish()`, or `stopped` after `stop()` or an underrun
+  (`MOTION_UNDERRUN`);
+- it ends with `fault` ("the stop did not reach rest") if rest takes more than
+  `max_stop_periods` after the ramp;
+- a queue that ends at rest gives an empty ramp: the motion finishes one period later.
+
+Unlike `CartesianMotion.run(..., finish=True)`, which faults when its last command leaves the arm
+moving, a session stops a moving arm and then finishes.
+
+The stop commands the elbow, continuing the desired one, even in a motion that commanded none, as
+`CartesianMotion::stop()` does. libfranka 0.9.2 accepts an elbow per message (`valid_elbow`); how
+the robot treats one appearing mid-motion is a question for #7.
+
+**The trace.** Each period gives one row (`drain()`):
+- **sent:** `values` (a pose, or a twist in the first 6), `elbow` and `has_elbow`, and `index`,
+  the queued command, or -1 for a stop's command;
+- **reported by the robot:** `q`, `dq`, `q_d`, `dq_d`, `O_T_EE`, `O_T_EE_c`, `O_dP_EE_c`,
+  `elbow_c`, `delbow_c`, `tau_J`, `tau_ext`, `wrench_ext`, `robot_mode`, the collision flags and
+  `success_rate`;
+- **flags:** `MOTION_REST` (a stop's command), `MOTION_UNDERRUN`, `MOTION_PERIOD_GAP`,
+  `MOTION_LAST`.
+
+**Offline.** `hardware.run_simulated(session, cartesian_motion, data)` (C++ `run_simulated`)
+stands in for libfranka and the robot, as for joint motions.
+[tests/test_cartesian_session.py](../tests/test_cartesian_session.py) runs each case natively and
+through a session from the same state. In every native period the command, published command,
+published elbow, `O_T_EE_c`, `q_d`, `q` and `dq` must be equal bitwise; a mismatch names the
+first differing field and period. Cases:
+- pose and velocity, translation and rotation, with the tool translated and rotated;
+- a twist and its reverse;
+- an elbow sweep;
+- stops followed by a second motion;
+- underrun and finishing while moving, each equal to a native stop at that period;
+- refusals, the rest limit, invalid input, a robot fault and trace drops.
+
+[tests/franka_adapters](../tests/franka_adapters/main.cpp) runs the code `FrankaRobot` runs each
+period ([src/franka_adapters.hpp](../src/franka_adapters.hpp)) against libfranka 0.9.2's own
+`RobotState`, `CartesianPose` and `CartesianVelocities`, compiled from the release tarball:
+- every period's simulated state is written into a `RobotState`, read back, and each command
+  built into libfranka's type;
+- the motion and the session's trace must equal `run_simulated`'s bitwise (time within 1e-9 s);
+- every pose passes libfranka's `isHomogeneousTransformation` and every elbow its
+  `isValidElbow`;
+- start refusals and `run_cartesian_session`'s order and error handling are checked on a fake
+  robot.
+
+[examples/downstream/cartesian_motion.cpp](../examples/downstream/cartesian_motion.cpp) checks the
+agreement in C++. Built with `-DMJF_LIBFRANKA=ON`, it is also `cartesian_motion_franka`, which
+runs `--hardware HOST --case pose|velocity` on a robot.
+
+**What needs the robot (#7):**
+- the robot's own `O_T_EE` and inverse kinematics against the model's;
+- how its joint impedance controller tracks the desired joints;
+- how long a stop takes;
+- how an elbow appearing in a stop is treated;
+- how errors arrive.
+
 ## What has been checked
 
 | Claim | Robot | Versions | Evidence |
@@ -365,6 +493,9 @@ comparison.
 | The motions the franky frontend builds have its declared settings | none (no robot connected) | franky-control 2.1.0+libfranka.0.9.2, Linux x86-64 | `tests/test_franky.py`, `franky` section |
 | A `MotionSession` hands each command to libfranka unchanged, and run with `run_simulated` agrees bitwise with the native `Motion` on every case; underrun, refused start, finishing while moving, rest limit, robot errors and trace drops | simulated | MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/test_motion_session.py`; `examples/downstream/joint_motion.cpp` |
 | The motion session's libfranka backend (`FrankaRobot::run(MotionSession&)`) builds, and `joint_motion_franka` links, loads and runs its offline path | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh run `20261210T024832Z-motion-session` |
+| A `CartesianSession` hands each command to libfranka unchanged, and run with `run_simulated` agrees bitwise with the native `CartesianMotion` on every case, including the tool, the elbow, stops, a second motion, underrun and finishing while moving; refusals, the rest limit, invalid input, robot errors and trace drops | simulated | MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/test_cartesian_session.py`; `examples/downstream/cartesian_motion.cpp` |
+| The Cartesian backend's per-period code (`src/franka_adapters.hpp`) carries state and commands through libfranka's own types bitwise; start refusals; `run_cartesian_session`'s order and errors | a fake robot, libfranka 0.9.2's types | libfranka 0.9.2 sources (control_types, duration, errors), macOS arm64 and Linux x86-64 | `tests/franka_adapters` |
+| The Cartesian backend (`FrankaRobot::run(CartesianSession&)`) builds, and `cartesian_motion_franka` links, loads and runs its offline path | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh run `20261211T055839Z-cartesian-session` |
 | Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
 Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start

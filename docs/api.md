@@ -49,6 +49,8 @@ out-of-tree program.
 - **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
   `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
+  On a robot, `MotionSession` and `CartesianSession` hand the same commands to libfranka
+  ([hardware.md](hardware.md)).
 - **`TorqueControl(const PandaModel&, TorqueConfig)`** (Python `TorqueControl(panda,
   TorqueConfig())`) runs libfranka-style external torque control: seven joint torques per 1 ms
   period through libfranka's filter and torque rate limiter, then one physics step and the

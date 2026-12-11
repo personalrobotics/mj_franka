@@ -246,6 +246,12 @@ with the elbow (joint 3). `mj_franka.CartesianMotion` runs those in simulation:
 [cartesian.md](cartesian.md) gives the frames and units, the tool transform, the elbow, and which
 part is which.
 
+On a robot, the same commands go to libfranka through a `CartesianSession`
+([hardware.md](hardware.md#cartesian-motion-generators-on-a-robot)), with the same stop.
+[examples/downstream/cartesian_motion.cpp](../examples/downstream/cartesian_motion.cpp) runs a pose
+and a velocity motion natively and through a session, with libfranka and the robot simulated by
+`run_simulated`.
+
 [examples/cartesian_motion.py](../examples/cartesian_motion.py) runs recorded sequences from
 `home`, with a tool both offset and turned from the hand's frame, so a frame mistake would show:
 - **pose, velocity:** linear and angular motion of the end effector;

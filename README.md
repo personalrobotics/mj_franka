@@ -191,7 +191,7 @@ tracking, and collision response are simulation models. Physical Panda validatio
 |---|---|---|
 | Timed joint targets tracked by the shipped joint impedance law | `Controller` | Torque callback through C++ libfranka or Python franky |
 | Joint position or joint velocity each period | `Motion` | `JointPositions` or `JointVelocities` through C++ libfranka |
-| Cartesian pose or Cartesian velocity each period | `CartesianMotion` | Simulation only |
+| Cartesian pose or Cartesian velocity each period | `CartesianMotion` | `CartesianPose` or `CartesianVelocities` through C++ libfranka |
 | Seven user-computed joint torques each period | `TorqueControl` | Simulation only for this API |
 | Tool pose and stiffness tracked by libfranka’s external Cartesian impedance example law | `CartesianImpedance` | Simulation only, including the sphere demo |
 
