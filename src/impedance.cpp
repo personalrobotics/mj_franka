@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "franka_rate.hpp"
+#include "impedance_law.hpp"
 #include "panda_kinematics.hpp"
 
 namespace mj_franka {
@@ -41,9 +42,9 @@ std::array<double, 16> CartesianImpedance::forward(const std::array<double, 7> &
   return pk::to_array(pk::forward(q, pk::from_array(F_T_EE_)));
 }
 
-// libfranka 0.9.2's examples/cartesian_impedance_control.cpp callback, operation for operation,
-// without Coriolis (added by the caller of this function) and with the target per period instead
-// of the initial pose.
+// libfranka 0.9.2's examples/cartesian_impedance_control.cpp callback (impedance_law.hpp), without
+// Coriolis (added by the caller of this function) and with the target per period instead of the
+// initial pose.
 std::array<double, 7> CartesianImpedance::torque(const std::array<double, 7> &q_array,
                                                  const std::array<double, 7> &dq_array,
                                                  const double *target,
@@ -51,29 +52,10 @@ std::array<double, 7> CartesianImpedance::torque(const std::array<double, 7> &q_
   pk::Pose pose;
   const Eigen::Matrix<double, 6, 7> jacobian =
       pk::jacobian(q_array, pk::from_array(F_T_EE_), &pose);
-  Eigen::Map<const Eigen::Matrix<double, 7, 1>> dq(dq_array.data());
-  Eigen::Map<const Eigen::Matrix<double, 6, 6>> stiffness(c_.gains.stiffness.data());
-  Eigen::Map<const Eigen::Matrix<double, 6, 6>> damping(c_.gains.damping.data());
-  Eigen::Affine3d desired(Eigen::Matrix4d::Map(target));
-  Eigen::Vector3d position_d(desired.translation());
-  Eigen::Quaterniond orientation_d(desired.linear());
-  Eigen::Affine3d transform(pose.matrix());
-  Eigen::Vector3d position(transform.translation());
-  Eigen::Quaterniond orientation(transform.linear());
-  // compute error to desired equilibrium pose
-  Eigen::Matrix<double, 6, 1> error;
-  error.head(3) << position - position_d;
-  if (orientation_d.coeffs().dot(orientation.coeffs()) < 0.0) {
-    orientation.coeffs() << -orientation.coeffs();
-  }
-  Eigen::Quaterniond error_quaternion(orientation.inverse() * orientation_d);
-  error.tail(3) << error_quaternion.x(), error_quaternion.y(), error_quaternion.z();
-  error.tail(3) << -transform.linear() * error.tail(3);
-  Eigen::Matrix<double, 7, 1> tau_task;
-  tau_task << jacobian.transpose() * (-stiffness * error - damping * (jacobian * dq));
-  if (O_T_EE) *O_T_EE = pk::to_array(pose);
   std::array<double, 7> out;
-  Eigen::Map<Eigen::Matrix<double, 7, 1>>(out.data()) = tau_task;
+  impedance_law::task_torque(pose.matrix(), jacobian, dq_array.data(), target, c_.gains,
+                             out.data());
+  if (O_T_EE) *O_T_EE = pk::to_array(pose);
   return out;
 }
 

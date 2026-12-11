@@ -187,11 +187,50 @@ class LibfrankaCartesianOps final : public CartesianOps {
   franka::Robot &robot_;
 };
 
+// libfranka's side of run_torque_session: torque control with no motion generator, libfranka's
+// filter and limiter as the session's configuration says.
+class LibfrankaTorqueOps final : public TorqueOps {
+ public:
+  LibfrankaTorqueOps(franka::Robot &robot, const franka::Model &model)
+      : robot_(robot), model_(model) {}
+  TorqueObservation state() override {
+    return franka_adapters::observe_torque(robot_.readOnce(), franka::Duration(0), model_);
+  }
+  void set_collision_behavior(const TorqueSessionConfig &c) override {
+    robot_.setCollisionBehavior(c.joint_reflex_nm, c.joint_reflex_nm, c.cartesian_reflex,
+                                c.cartesian_reflex);
+  }
+  void set_ee(const TorqueSessionConfig &c) override { robot_.setEE(c.NE_T_EE); }
+  void control(TorqueSession &session) override {
+    const franka::Model &model = model_;
+    const TorqueConfig &t = session.config().torque;
+    robot_.control(
+        [&session, &model](const franka::RobotState &s, franka::Duration period) -> franka::Torques {
+          return franka_adapters::torques(
+              session.step(franka_adapters::observe_torque(s, period, model)));
+        },
+        t.limit_rate, t.cutoff_frequency);
+  }
+  bool reflex_stopped() override {
+    const franka::Errors errors = robot_.readOnce().last_motion_errors;
+    return errors.joint_reflex || errors.cartesian_reflex;
+  }
+
+ private:
+  franka::Robot &robot_;
+  const franka::Model &model_;
+};
+
 }  // namespace
 
 SessionStatus FrankaRobot::run(CartesianSession &session) {
   LibfrankaCartesianOps ops(*robot_);
   return run_cartesian_session(session, ops);
+}
+
+SessionStatus FrankaRobot::run(TorqueSession &session) {
+  LibfrankaTorqueOps ops(*robot_, *model_);
+  return run_torque_session(session, ops);
 }
 
 SessionStatus FrankaRobot::run(MotionSession &session) {

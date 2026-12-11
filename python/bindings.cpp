@@ -24,6 +24,8 @@
 #include "mj_franka/motion_session.hpp"
 #include "mj_franka/pool.hpp"
 #include "mj_franka/torque.hpp"
+#include "mj_franka/torque_law.hpp"
+#include "mj_franka/torque_session.hpp"
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -1182,6 +1184,157 @@ void bind_cartesian_session(nb::module_ &h) {
       "periods, as CartesianMotion.run does. Releases the GIL.");
 }
 
+// ---- torque laws on a robot (docs/hardware.md, issue #49) ----
+
+nb::dict torque_session_trace_of(const std::vector<TorqueTraceRow> &r, int width) {
+  using R = TorqueTraceRow;
+  const size_t n = r.size();
+  nb::dict t;
+  t["time"] = column_of<double>(r, [](const R &x) { return x.time; });
+  t["step"] = column_of<std::int64_t>(r, [](const R &x) { return x.step; });
+  t["index"] = column_of<std::int64_t>(r, [](const R &x) { return x.index; });
+  t["period_steps"] = column_of<std::int32_t>(r, [](const R &x) { return x.period_steps; });
+  t["flags"] = column_of<std::uint32_t>(r, [](const R &x) { return x.flags; });
+  auto target = owned<double>({n, size_t(width)});
+  for (size_t i = 0; i < n; ++i)
+    std::copy(r[i].target.begin(), r[i].target.begin() + width, target.data() + width * i);
+  t["target"] = target;
+  t["tau_task"] = rows_of<7>(r, &R::tau_task);
+  t["tau"] = rows_of<7>(r, &R::tau);
+  t["q"] = rows_of<7>(r, &R::q);
+  t["dq"] = rows_of<7>(r, &R::dq);
+  t["coriolis"] = rows_of<7>(r, &R::coriolis);
+  t["tau_J"] = rows_of<7>(r, &R::tau_J);
+  t["tau_J_d"] = rows_of<7>(r, &R::tau_J_d);
+  t["tau_ext"] = rows_of<7>(r, &R::tau_ext);
+  auto poses = owned<double>({n, 4, 4});
+  for (size_t i = 0; i < n; ++i) to_row_major(r[i].O_T_EE.data(), poses.data() + 16 * i);
+  t["O_T_EE"] = poses;
+  t["wrench_ext"] = rows_of<6>(r, &R::wrench_ext);
+  t["robot_mode"] = column_of<std::int32_t>(r, [](const R &x) { return x.robot_mode; });
+  t["joint_collision"] = column_of<bool>(r, [](const R &x) { return x.joint_collision; });
+  t["cartesian_collision"] = column_of<bool>(r, [](const R &x) { return x.cartesian_collision; });
+  t["success_rate"] = column_of<double>(r, [](const R &x) { return x.success_rate; });
+  return t;
+}
+
+void bind_torque_session(nb::module_ &h) {
+  h.attr("MAX_TARGET_WIDTH") = kMaxTargetWidth;
+  nb::class_<TorqueLaw>(h, "TorqueLaw", "A native torque law (C++ only; docs/hardware.md).")
+      .def_prop_ro("target_width", &TorqueLaw::target_width);
+  nb::class_<CartesianImpedanceLaw, TorqueLaw>(h, "CartesianImpedanceLaw")
+      .def(
+          "__init__",
+          [](CartesianImpedanceLaw *l, std::optional<In> K, std::optional<In> D) {
+            new (l) CartesianImpedanceLaw();
+            if (K.has_value() != D.has_value())
+              throw nb::value_error("give both stiffness and damping, or neither");
+            if (K) l->set_gains({cols6(*K, "stiffness"), cols6(*D, "damping")});
+          },
+          "stiffness"_a = nb::none(), "damping"_a = nb::none(),
+          "libfranka's Cartesian impedance example as a torque law: the same function as "
+          "CartesianImpedance. Gains 6 x 6 (default: 150 N/m, 10 N m/rad, damping 2 sqrt(k)).")
+      .def_prop_ro(
+          "stiffness", [](const CartesianImpedanceLaw &l) { return square6(l.gains().stiffness); },
+          nb::rv_policy::move)
+      .def_prop_ro(
+          "damping", [](const CartesianImpedanceLaw &l) { return square6(l.gains().damping); },
+          nb::rv_policy::move)
+      .def(
+          "set_gains",
+          [](CartesianImpedanceLaw &l, In K, In D) {
+            l.set_gains({cols6(K, "stiffness"), cols6(D, "damping")});
+          },
+          "stiffness"_a, "damping"_a, "Between sessions, never while one using this law runs.")
+      .def_rw("alignment_translation", &CartesianImpedanceLaw::alignment_translation)
+      .def_rw("alignment_rotation", &CartesianImpedanceLaw::alignment_rotation);
+
+  nb::class_<TorqueSessionConfig>(h, "TorqueSessionConfig")
+      .def(nb::init<>())
+      .def_rw("torque", &TorqueSessionConfig::torque)
+      .def_rw("add_coriolis", &TorqueSessionConfig::add_coriolis)
+      .def_rw("rest_velocity", &TorqueSessionConfig::rest_velocity)
+      .def_rw("max_stop_periods", &TorqueSessionConfig::max_stop_periods)
+      .def_prop_rw(
+          "F_T_NE", [](const TorqueSessionConfig &c) { return matrix_of(c.F_T_NE); },
+          [](TorqueSessionConfig &c, In a) { c.F_T_NE = transform_of(a, "F_T_NE"); })
+      .def_prop_rw(
+          "NE_T_EE", [](const TorqueSessionConfig &c) { return matrix_of(c.NE_T_EE); },
+          [](TorqueSessionConfig &c, In a) { c.NE_T_EE = transform_of(a, "NE_T_EE"); })
+      .def_rw("joint_reflex_nm", &TorqueSessionConfig::joint_reflex_nm)
+      .def_rw("cartesian_reflex", &TorqueSessionConfig::cartesian_reflex)
+      .def_rw("max_commands", &TorqueSessionConfig::max_commands)
+      .def_rw("trace_steps", &TorqueSessionConfig::trace_steps);
+
+  nb::class_<TorqueSession>(h, "TorqueSession")
+      .def(nb::init<TorqueLaw &, const TorqueSessionConfig &>(), "law"_a,
+           "config"_a = TorqueSessionConfig{}, nb::keep_alive<1, 2>())
+      .def_prop_ro("config", &TorqueSession::config)
+      .def(
+          "submit",
+          [](TorqueSession &s, In targets) {
+            const int width = s.law().target_width();
+            std::vector<double> flat;
+            int n;
+            if (targets.ndim() == 3) {  // poses, n x 4 x 4, for a law whose target is one
+              check_shape(targets, {-1, 4, 4}, "targets");
+              if (width != 16) throw nb::value_error("this law's targets are not poses");
+              n = static_cast<int>(targets.shape(0));
+              flat.resize(16 * size_t(n));
+              for (int k = 0; k < n; ++k)
+                to_column_major(targets.data() + 16 * k, flat.data() + 16 * k);
+            } else {
+              check_shape(targets, {-1, width}, "targets");
+              n = static_cast<int>(targets.shape(0));
+              flat.assign(targets.data(), targets.data() + width * size_t(n));
+            }
+            return s.submit(flat.data(), width, n);
+          },
+          "targets"_a,
+          "Queue targets, one per control period: n x target_width, or n x 4 x 4 poses for a law "
+          "whose target is O_T_EE_d. False (nothing queued) if the queue lacks room; ValueError "
+          "for a wrong width, a non-finite value or a target the law rejects.")
+      .def("finish", &TorqueSession::finish, "After the queued targets, end at rest.")
+      .def("stop", &TorqueSession::stop, "Hold the law's rest target from the next period, then end at rest.")
+      .def("fail", &TorqueSession::fail, "status"_a, "reason"_a,
+           "The backend's report of a robot error that ended control: status REFLEX or FAULT.")
+      .def_prop_ro("status", &TorqueSession::status)
+      .def_prop_ro("reason", &TorqueSession::reason)
+      .def_prop_ro("dropped_rows", &TorqueSession::dropped_rows)
+      .def(
+          "drain",
+          [](TorqueSession &s) {
+            std::vector<TorqueTraceRow> rows;
+            constexpr int kChunk = 4096;
+            for (;;) {
+              const size_t at = rows.size();
+              rows.resize(at + kChunk);
+              const int got = s.drain(rows.data() + at, kChunk);
+              rows.resize(at + got);
+              if (got < kChunk) break;
+            }
+            return torque_session_trace_of(rows, s.law().target_width());
+          },
+          "The trace rows not yet drained, oldest first, as a dict of arrays (docs/hardware.md).");
+
+  h.def(
+      "run_simulated",
+      [](TorqueSession &s, PyTorque &c, nb::object data, int stop_at) {
+        mjData *d = address_of<mjData>(data, "MjData");
+        std::vector<TorqueStep> trace;
+        {
+          nb::gil_scoped_release release;
+          run_simulated(s, c.control, d, stop_at, &trace);
+        }
+        return torque_trace_dict(trace);
+      },
+      "session"_a, "control"_a, "data"_a, "stop_at"_a = -1,
+      "libfranka and the robot, simulated by control (mj_franka.TorqueControl, docs/torque.md): "
+      "starts the session at data's state and runs it to its end, each period's requested torque "
+      "taken by control.step. stop_at >= 0 calls session.stop() before that period. Returns the "
+      "control's periods, as TorqueControl.run does. Releases the GIL.");
+}
+
 void bind_hardware(nb::module_ &h) {
   h.doc() = "The real Panda's command path without libfranka: sessions, recorded observations, "
             "traces (docs/hardware.md)";
@@ -1329,6 +1482,7 @@ NB_MODULE(_core, m) {
   bind_motion_session(hw);
   bind_cartesian(m);
   bind_cartesian_session(hw);
+  bind_torque_session(hw);
   bind_torque(m);
   bind_impedance(m);
 

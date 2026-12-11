@@ -28,6 +28,14 @@
 // Each period's state and command pass through src/franka_adapters.hpp, which
 // tests/franka_adapters runs against libfranka's own types without a robot.
 //
+// A TorqueSession (torque_session.hpp, issue #49) runs its law as libfranka's torque-control
+// callback, with no motion generator, after setting the end effector (as a CartesianSession):
+//   robot.setEE(config.NE_T_EE)
+//   robot.control(callback -> franka::Torques, config.torque.limit_rate,
+//                 config.torque.cutoff_frequency)
+// Each period the observation carries franka::Model's zeroJacobian(Frame::kEndEffector) and
+// coriolis at the reported state; the session adds Coriolis and the robot adds gravity.
+//
 // Untested on a robot: the supported robot, firmware and libfranka pair is not yet identified.
 // It is written against libfranka 0.9.2's API and records the versions it actually runs with.
 #pragma once
@@ -39,6 +47,7 @@
 #include "mj_franka/cartesian_session.hpp"
 #include "mj_franka/hardware.hpp"
 #include "mj_franka/motion_session.hpp"
+#include "mj_franka/torque_session.hpp"
 
 namespace franka {
 class Robot;
@@ -75,6 +84,9 @@ class FrankaRobot {
   // Run the Cartesian session to its end with run_cartesian_session (cartesian_session.hpp),
   // blocking, with the same outcomes.
   SessionStatus run(CartesianSession &session);
+  // Run the torque session to its end with run_torque_session (torque_session.hpp), blocking,
+  // with the same outcomes.
+  SessionStatus run(TorqueSession &session);
 
  private:
   FrankaInfo info_;

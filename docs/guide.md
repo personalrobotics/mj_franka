@@ -318,6 +318,14 @@ reflex: reflex at 73.167 s, plate F_z 20 N, tripped by F_z
 checkpoint: at 35.500 s, plate F_z 7.5 N; deeper ends at 10.5 N, lift at 0 N; deeper replayed from the checkpoint: bitwise equal
 ```
 
+On a robot, a torque law written in C++ as a `TorqueLaw` runs once per period from the robot's
+state in a `TorqueSession` through libfranka
+([hardware.md](hardware.md#torque-laws-on-a-robot)). The example's law ships as
+`CartesianImpedanceLaw`.
+[examples/downstream/torque_law.cpp](../examples/downstream/torque_law.cpp) writes a joint-space
+law and runs it natively and through a session, with libfranka and the robot simulated by
+`run_simulated`.
+
 These are simulation references; no torque controller has run on a Panda (#7).
 
 ## One target sequence, three paths

@@ -71,6 +71,7 @@ class TorqueControl {
   TorqueControl &operator=(const TorqueControl &) = delete;
 
   const TorqueConfig &config() const { return c_; }
+  const PandaModel &panda() const { return panda_; }
 
   // Start at d's state, with no published torque yet (tau_J_d = 0), and make d current
   // (mj_forward). Allowed when idle or after the previous control ended (after a reflex, this is

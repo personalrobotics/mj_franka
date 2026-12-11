@@ -16,7 +16,8 @@ include(cmake/eigen.cmake)   # Eigen3::Eigen (build only)
 
 add_library(mj_franka src/model.cpp src/controller.cpp src/pool.cpp src/checkpoint.cpp
   src/hardware.cpp src/motion.cpp src/motion_session.cpp src/cartesian_motion.cpp
-  src/cartesian_session.cpp src/torque.cpp src/impedance.cpp)
+  src/cartesian_session.cpp src/torque.cpp src/impedance.cpp src/torque_law.cpp
+  src/torque_session.cpp)
 add_library(mj_franka::mj_franka ALIAS mj_franka)
 target_include_directories(mj_franka PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -78,6 +79,12 @@ if(MJF_LIBFRANKA)
   target_compile_definitions(cartesian_motion_franka PRIVATE MJF_WITH_FRANKA
     MJF_PANDA_XML="${CMAKE_CURRENT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
   mjf_link_mujoco(cartesian_motion_franka)
+  # The torque law example with --hardware (docs/hardware.md); never run by the build.
+  add_executable(torque_law_franka examples/downstream/torque_law.cpp)
+  target_link_libraries(torque_law_franka PRIVATE mj_franka_hardware)
+  target_compile_definitions(torque_law_franka PRIVATE MJF_WITH_FRANKA
+    MJF_PANDA_XML="${CMAKE_CURRENT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+  mjf_link_mujoco(torque_law_franka)
 endif()
 
 if(MJF_TESTS)

@@ -3,17 +3,20 @@
 // (docs/hardware.md). Internal, header-only, and needing only libfranka's headers and its
 // control_types and duration sources, so that tests/franka_adapters can run exactly the code
 // FrankaRobot runs (src/franka_io.cpp) without a robot. Everything here is real-time safe: no
-// allocation, lock or throw.
+// allocation, lock or throw. The torque observation takes franka::Model as a template parameter,
+// so that the test can stand in for it (franka::Model needs a robot's model library).
 #pragma once
 
 #include <franka/control_types.h>
 #include <franka/duration.h>
+#include <franka/model.h>
 #include <franka/robot_state.h>
 
 #include <algorithm>
 #include <array>
 
 #include "mj_franka/cartesian_session.hpp"
+#include "mj_franka/torque_session.hpp"
 
 namespace mj_franka::franka_adapters {
 
@@ -57,6 +60,34 @@ inline franka::CartesianVelocities cartesian_velocities(const CartesianCommand &
   std::copy(c.values.begin(), c.values.begin() + 6, v.begin());
   franka::CartesianVelocities out =
       c.has_elbow ? franka::CartesianVelocities(v, c.elbow) : franka::CartesianVelocities(v);
+  return c.finished ? franka::MotionFinished(out) : out;
+}
+
+// A torque law's observation: the pose and the robot's state as reported, the end effector's zero
+// Jacobian and Coriolis from the model (franka::Model, or a stand-in with its two methods).
+template <class Model>
+TorqueObservation observe_torque(const franka::RobotState &s, const franka::Duration &period,
+                                 const Model &model) {
+  TorqueObservation o;
+  o.time = s.time.toSec();
+  o.period_steps = static_cast<int>(period.toMSec());
+  o.q = s.q, o.dq = s.dq;
+  o.O_T_EE = s.O_T_EE;
+  o.O_J_EE = model.zeroJacobian(franka::Frame::kEndEffector, s);
+  o.coriolis = model.coriolis(s);
+  o.tau_J = s.tau_J, o.tau_J_d = s.tau_J_d, o.tau_ext = s.tau_ext_hat_filtered;
+  o.wrench_ext = s.O_F_ext_hat_K;
+  o.F_T_NE = s.F_T_NE, o.NE_T_EE = s.NE_T_EE;
+  o.robot_mode = static_cast<int>(s.robot_mode);
+  o.joint_collision = any(s.joint_collision);
+  o.cartesian_collision = any(s.cartesian_collision);
+  o.success_rate = s.control_command_success_rate;
+  return o;
+}
+
+// A torque session's command: the requested torque, which libfranka then filters and limits.
+inline franka::Torques torques(const TorqueCommand &c) {
+  franka::Torques out(c.tau);
   return c.finished ? franka::MotionFinished(out) : out;
 }
 
