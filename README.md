@@ -4,24 +4,25 @@
 [![Python](https://img.shields.io/pypi/pyversions/mj-franka.svg)](https://pypi.org/project/mj-franka/)
 [![License: MIT and Apache-2.0](https://img.shields.io/badge/license-MIT%20%2B%20Apache--2.0-blue.svg)](https://github.com/personalrobotics/mj_franka/blob/main/LICENSE)
 
-Many robotics applications need to simulate a Franka Panda forward more than once from the
+Many robotics applications need to simulate a Franka arm forward more than once from the
 same instant. A motion planner tries several actions from a search node. A model predictive
 controller compares the next few seconds of motion before choosing what to do now. A learned
 policy might specify a path for the hand while leaving the elbow free: given several joint
 trajectories for that same hand path, which one keeps the forearm clear of the table?
 
-On a Panda, sending seven joint positions to libfranka and returning seven joint torques
+On a Franka arm, sending seven joint positions to libfranka and returning seven joint torques
 from a control callback ask the robot to do different things. A useful rollout must capture
 what happens between the command and the motion: how the command is filtered and rate-limited,
 how the controller responds to contact, and when a collision reflex stops the arm.
 
-`mj_franka` brings those Panda command interfaces into MuJoCo. Its native C++ implementation
-reproduces libfranka 0.9.2’s command processing for the supported modes. MuJoCo simulates the
-arm’s response. From Python or C++, capture the scene and controller state, roll out a batch
+`mj_franka` brings those command interfaces into MuJoCo for the Franka Emika Panda and the
+Franka Research 3. Its native C++ implementation reproduces libfranka’s command processing for
+the supported modes. The Panda uses libfranka 0.9.2's processing. The FR3 uses 0.21.3's, whose
+joint velocity limits depend on joint position. MuJoCo simulates the arm’s response. From Python or C++, capture the scene and controller state, roll out a batch
 of candidates, then restore that exact checkpoint to execute the one you choose. For timed
 joint targets, you can also give the same sequence to the hardware adapter: it runs the shipped
 joint impedance law on measured Panda state through libfranka’s torque callback.
-[Command modes and hardware support](#panda-command-modes)
+[Command modes and hardware support](#command-modes)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.jpg">
@@ -52,6 +53,11 @@ pip install "mj-franka @ git+https://github.com/personalrobotics/mj_franka"
 
 It installs two dependencies: `mujoco==3.14.0` (pinned exactly, because the extension links that
 build of MuJoCo) and `numpy`. CI checks the commands below on Linux x86-64 and macOS arm64.
+
+The same install is enough for C++. Each wheel carries the headers, a static library and a CMake
+package. A program or a Python extension built against them uses the same MuJoCo as
+`import mujoco`. Give CMake `mj_franka.get_cmake_dir()`; without CMake, use `get_include()` and
+`get_library()`. [C++ from the wheel](https://github.com/personalrobotics/mj_franka/blob/main/docs/cpp.md)
 
 ## Try the decision in the animation
 
@@ -183,16 +189,17 @@ joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
   [FR3](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/fr3/NOTICE)) say what was changed, and their LICENSE files how
   they are licensed.
 
-## Panda command modes
+## Command modes
 
-The simulation runs in process without a robot connection or a libfranka installation. For
-joint and Cartesian motion generators and external torque commands, tests compare the outgoing
-commands against libfranka 0.9.2’s own filter and rate-limiter code. The arm dynamics, internal
+The simulation runs in process without a robot connection or a libfranka installation. Every mode
+below runs on both simulated arms. For joint and Cartesian motion generators and external torque
+commands, tests compare the outgoing commands against libfranka's own filter and rate-limiter
+code: 0.9.2's for the Panda, 0.21.3's for the FR3. The arm dynamics, internal
 tracking, and collision response are simulation models. Physical Panda validation is pending.
 [Command comparison](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md)
 · [Hardware validation](https://github.com/personalrobotics/mj_franka/issues/7)
 
-| What you command | MuJoCo interface | Panda hardware adapter |
+| What you command | MuJoCo interface | Panda hardware adapter (the FR3 has none yet, #18) |
 |---|---|---|
 | Timed joint targets tracked by the shipped joint impedance law | `Controller` | Torque callback through C++ libfranka or Python franky |
 | Joint position or joint velocity each period | `Motion` | `JointPositions` or `JointVelocities` through C++ libfranka |
@@ -220,12 +227,12 @@ not been tested.
 | Robot | Simulation tested | Hardware adapter build-tested | Physically validated |
 |---|---|---|---|
 | Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#what-has-been-checked), #19). The direct franky frontend is verified against recorded observations and native simulation; physical Panda validation pending. Its settings were checked against franky-control 2.1.0+libfranka.0.9.2 ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#the-franky-frontend), #26). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
-| FR3 (original revision, with hand) | Timed joint targets, checkpoints and batches: MuJoCo 3.14.0, Python 3.14 on macOS arm64; the examples workflow runs them on Linux x86-64 and macOS arm64 (`tests/test_profiles.py`, `press --robot fr3`). Motion generators and torque control: published commands equal libfranka 0.21.3's bitwise, on Linux x86-64 and macOS arm64 (`motion_libfranka_fr3`, [fr3.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/fr3.md#rate-limiting-libfranka-0213)). | **No** (#18). | **No** (#18). |
+| FR3 (original revision, with hand) | Timed joint targets, checkpoints and batches: MuJoCo 3.14.0, Python 3.14 on macOS arm64; the examples workflow runs them on Linux x86-64 and macOS arm64 (`tests/test_profiles.py`, `press --robot fr3`). Motion generators and torque control: published commands equal libfranka 0.21.3's bitwise, on Linux x86-64 and macOS arm64 (`motion_libfranka_fr3`, [fr3.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/fr3.md#rate-limiting-libfranka-0213)). Speed: a physics step in contact costs 5–10% more than the Panda's, and the Panda is no slower than in 0.1.0 ([fr3.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/fr3.md#timing-on-siddh)). | **No** (#18). | **No** (#18). |
 
 | Capability | How to get it | Status |
 |---|---|---|
 | Python package (`mj_franka`, `mj_franka.models`, `mj_franka.hardware`) | `pip install`, above | Linux x86-64 and macOS arm64, checked in CI |
-| C++ package (headers, static library, CMake config, models) | the wheel: `mj_franka.get_cmake_dir()`, `get_include()`, `get_library()` ([cpp.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cpp.md)); or `cmake --install` from a checkout ([guide](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI on every release wheel |
+| C++ package (headers, static library, CMake config, models) | the wheel: `mj_franka.get_cmake_dir()`, `get_include()`, `get_library()` ([cpp.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cpp.md)); or `cmake --install` from a checkout ([guide](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI on every release wheel: programs built from the wheel alone match the source build's output, and an extension matches the Python API bitwise. The wheel's library is as fast as a source build ([cpp.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cpp.md#what-is-checked)). |
 | libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)) | Build-tested only; never run on a robot |
 | franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#the-franky-frontend)) | Verified against recorded observations and native simulation (CI, `tests/test_franky.py`); physical Panda validation pending (#7) |
 | Simulator server for franky clients (franky-sim) | none | Deferred prototype work (#24–25); not part of this release |
@@ -268,6 +275,6 @@ not been tested.
 
 ## License
 
-mj_franka is MIT-licensed ([LICENSE](https://github.com/personalrobotics/mj_franka/blob/main/LICENSE)). The packaged Panda model
-keeps its Apache-2.0 license, as above, and so does `src/franka_rate.hpp`, which ports libfranka's
-joint rate limiter and low-pass filter.
+mj_franka is MIT-licensed ([LICENSE](https://github.com/personalrobotics/mj_franka/blob/main/LICENSE)). The packaged Panda and FR3
+models keep their Apache-2.0 licenses, as above. So does `src/franka_rate.hpp`, which ports
+libfranka's joint rate limiter and low-pass filter (0.9.2 and 0.21.3).
