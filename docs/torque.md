@@ -8,7 +8,8 @@ same seven torques per period and advances the simulation by one physics step.
 **What is reference and what is model.**
 - **libfranka 0.9.2 (reference).** It turns each torque into the published torque the robot
   receives (`tau_J_d`): its low-pass filter, then its torque rate limiter, against the last
-  published torque. A `TorqueControl` reproduces this bitwise.
+  published torque. A `TorqueControl` reproduces this bitwise. The FR3 profile follows libfranka
+  0.21.3, whose torque path is the same ([fr3.md](fr3.md#rate-limiting-libfranka-0213)).
 - **The robot (simulation model).** It applies the published torque, compensates gravity and runs
   the collision reflex. The arm's response to the torque is a simulation model, and so is every
   trajectory a torque controller produces here. None has been compared with a Panda (#7).

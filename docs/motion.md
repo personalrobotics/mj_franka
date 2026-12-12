@@ -7,7 +7,8 @@ returns `franka::JointPositions` or `franka::JointVelocities` from its control c
 
 **What is reference and what is model.**
 - **libfranka 0.9.2 (reference).** It turns each command into the published command the robot
-  receives. A `Motion` reproduces this bitwise.
+  receives. A `Motion` reproduces this bitwise. The FR3 profile follows libfranka 0.21.3 instead,
+  with position-based velocity limits ([fr3.md](fr3.md#rate-limiting-libfranka-0213)).
 - **The robot (simulation model).** Its firmware decides how the desired state follows that
   command, which checks it applies, how its internal controller tracks the desired state, and how
   it stops. It is closed. Everything below that the robot does is a simulation model, chosen to

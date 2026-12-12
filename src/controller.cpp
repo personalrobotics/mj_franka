@@ -113,15 +113,20 @@ double Controller::limit_use(const mjData *d) {
 void Controller::external(const mjData *d, std::array<double, 13> &out) {
   Eigen::Matrix<double, 7, 1> t;
   for (int j = 0; j < 7; ++j) t[j] = d->qfrc_constraint[p_.dadr[j]];
-  const int first = d->ne + d->nf;  // rows: equality, friction, limit, contact
-  for (int r = first; r < first + d->nl; ++r) {
-    if (d->efc_type[r] != mjCNSTR_LIMIT_JOINT) continue;  // tendon limits name no joint
-    const int dof = m_->jnt_dofadr[d->efc_id[r]];
+  // Rows: equality, friction, limit, contact. Joint friction (frictionloss: the FR3's, #17) acts
+  // before the robot's link-side torque sensors and a joint limit is the robot's own, so neither
+  // is external: their shares are removed.
+  for (int r = d->ne; r < d->ne + d->nf + d->nl; ++r) {
+    int dof;
+    if (d->efc_type[r] == mjCNSTR_FRICTION_DOF) dof = d->efc_id[r];
+    else if (d->efc_type[r] == mjCNSTR_LIMIT_JOINT) dof = m_->jnt_dofadr[d->efc_id[r]];
+    else continue;  // tendon friction and limits name no joint
     const int j = dof_arm_[dof];
     if (j < 0) continue;
-    // The limit's share of qfrc_constraint is J^T f: its Jacobian entry is +1 at a lower limit
-    // and -1 at an upper one (issue #42; mj_assembly subtracts f at both, wrong at an upper
-    // limit). At a lower limit 1.0 * f is exact, so that case is mj_assembly's bitwise.
+    // The row's share of qfrc_constraint is J^T f: a friction row's Jacobian entry is +1, a
+    // limit's +1 at a lower limit and -1 at an upper one (issue #42; mj_assembly subtracts f at
+    // both, wrong at an upper limit). At a lower limit 1.0 * f is exact, so that case is
+    // mj_assembly's bitwise.
     double jac = 0.0;
     if (mj_isSparse(m_)) {
       const int adr = d->efc_J_rowadr[r];

@@ -12,8 +12,20 @@
 // velocity sequences and its interrupted position motion, and seeded sequences that saturate the
 // limiter (position jumps, velocity steps beyond the velocity limit), each with the filter on and
 // off. Every case must run all its periods, without a fault or a reflex. Exits 1 at the first difference, naming the case, period and joint.
+//
+// Built with MJF_FR3 (motion_libfranka_fr3; docs/fr3.md, issue #17), the same cases run on the
+// packaged FR3 with its profile against libfranka 0.21.3, whose ControlLoop differs in two ways:
+// the joint velocity limits are position-based, read from the robot's URDF (here written from
+// franka_description's robots/fr3/joint_limits.yaml) and evaluated at the reference position;
+// and a joint-position or Cartesian-pose motion's first command is its own reference
+// (initialized_filter_). Added FR3 cases drive joints toward their range ends, where the
+// position-based limits shape the command, and start a position motion 2 mrad off the desired
+// position, which libfranka 0.21.3 sends unlimited and the robot's checks (model) refuse.
 #include <franka/lowpass_filter.h>
 #include <franka/rate_limiting.h>
+#ifdef MJF_FR3
+#include <franka/joint_velocity_limits.h>
+#endif
 
 #include <mj_franka/cartesian_motion.hpp>
 #include <mj_franka/motion.hpp>
@@ -23,13 +35,23 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <numbers>
+#include <sstream>
 #include <random>
 #include <string>
 #include <vector>
 
-#ifndef MJF_PANDA_XML
-#define MJF_PANDA_XML ""
+#ifdef MJF_FR3
+constexpr bool kFr3 = true;
+#define MJF_XML MJF_FR3_XML
+#define MJF_PROFILE PandaConfig::fr3()
+#define MJF_LIBFRANKA "0.21.3"
+#else
+constexpr bool kFr3 = false;
+#define MJF_XML MJF_PANDA_XML
+#define MJF_PROFILE PandaConfig::panda()
+#define MJF_LIBFRANKA "0.9.2"
 #endif
 
 using namespace mj_franka;
@@ -73,6 +95,10 @@ Rows saturating(MotionType type, const std::array<double, 7> &q0, std::uint64_t 
   for (int k = 0; k < 3000; ++k) {
     if (type == MotionType::kJointPosition && k % 200 == 0)
       for (int j = 0; j < 7; ++j) c[j] = q0[j] + 0.3 * u(rng);
+#ifdef MJF_FR3
+    // libfranka 0.21.3 sends a position motion's first command unlimited: it starts at q0.
+    if (type == MotionType::kJointPosition && k < 200) c = q0;
+#endif
     if (type == MotionType::kJointVelocity && k % 100 == 0) {
       if (k % 200 == 0)
         for (int j = 0; j < 7; ++j) c[j] = 3.0 * u(rng);
@@ -84,21 +110,80 @@ Rows saturating(MotionType type, const std::array<double, 7> &q0, std::uint64_t 
   return out;
 }
 
+double profile(int k, int move) {
+  const double s = std::sin(std::numbers::pi / 2 * std::min(k, move) / move);
+  return s * s;
+}
+
 struct Case {
   std::string name;
   MotionConfig config;
   Rows commands;
   int stop_at = -1;     // stop() after this many periods
   bool finish = true;   // the last command finishes the motion (the saturating ones end moving)
+  // The FR3's: libfranka 0.21.3's command may exceed the robot's documented acceleration or jerk
+  // limit (docs/fr3.md), and the robot's checks (model) end the motion; every period up to that
+  // end must still be libfranka's.
+  bool may_fault = false;
 };
 
-// libfranka's published command for one period.
+#ifdef MJF_FR3
+// The FR3's joint velocity limits as libfranka 0.21.3 reads them from the robot's URDF: a URDF
+// with franka_description's joint_limits.yaml values, as its xacro writes them.
+franka::JointVelocityLimitsConfig fr3_limits() {
+  std::ifstream in(MJF_FR3_JOINT_LIMITS);
+  std::string line, urdf = "<robot name=\"fr3\">", joint;
+  std::string lower, upper, velocity, offset, deceleration;
+  auto close = [&] {
+    if (joint.empty()) return;
+    urdf += "<joint name=\"fr3_" + joint + "\" type=\"revolute\"><limit lower=\"" + lower +
+            "\" upper=\"" + upper + "\" velocity=\"" + velocity +
+            "\"/><position_based_velocity_limits velocity_offset=\"" + offset +
+            "\" deceleration_limit=\"" + deceleration + "\"/></joint>";
+  };
+  while (std::getline(in, line)) {
+    std::istringstream words(line);
+    std::string key, value;
+    words >> key >> value;
+    if (key.empty()) continue;
+    key.pop_back();  // the colon
+    if (line[0] != ' ') close(), joint = key;
+    else if (key == "lower") lower = value;
+    else if (key == "upper") upper = value;
+    else if (key == "velocity") velocity = value;
+    else if (key == "velocity_offset") offset = value;
+    else if (key == "deceleration_limit") deceleration = value;
+  }
+  close();
+  return franka::JointVelocityLimitsConfig(urdf + "</robot>");
+}
+const franka::JointVelocityLimitsConfig kLimits = fr3_limits();
+#endif
+
+// libfranka's published command for one period, from the robot's desired state before it.
 std::array<double, 7> libfranka(const MotionConfig &c, const MotionPeriod &p,
                                 const std::array<double, 7> &q_d,
                                 const std::array<double, 7> &dq_d,
                                 const std::array<double, 7> &ddq_d) {
   const bool position = c.type == MotionType::kJointPosition;
   std::array<double, 7> cmd = p.command;
+#ifdef MJF_FR3
+  // ControlLoop<JointPositions>: the first command is its own reference, then q_d.
+  const std::array<double, 7> reference = position && p.period == 0 ? p.command : q_d;
+  if (c.cutoff_frequency < franka::kMaxCutoffFrequency)
+    for (size_t i = 0; i < 7; i++)
+      cmd[i] = franka::lowpassFilter(franka::kDeltaT, cmd[i], position ? reference[i] : dq_d[i],
+                                     c.cutoff_frequency);
+  if (c.limit_rate)
+    cmd = position ? franka::limitRate(kLimits.getUpperJointVelocityLimits(reference),
+                                       kLimits.getLowerJointVelocityLimits(reference),
+                                       franka::kMaxJointAcceleration, franka::kMaxJointJerk, cmd,
+                                       reference, dq_d, ddq_d)
+                   : franka::limitRate(kLimits.getUpperJointVelocityLimits(q_d),
+                                       kLimits.getLowerJointVelocityLimits(q_d),
+                                       franka::kMaxJointAcceleration, franka::kMaxJointJerk, cmd,
+                                       dq_d, ddq_d);
+#else
   if (c.cutoff_frequency < franka::kMaxCutoffFrequency)
     for (size_t i = 0; i < 7; i++)
       cmd[i] = franka::lowpassFilter(franka::kDeltaT, cmd[i], position ? q_d[i] : dq_d[i],
@@ -108,8 +193,52 @@ std::array<double, 7> libfranka(const MotionConfig &c, const MotionPeriod &p,
                                        franka::kMaxJointJerk, cmd, q_d, dq_d, ddq_d)
                    : franka::limitRate(franka::kMaxJointVelocity, franka::kMaxJointAcceleration,
                                        franka::kMaxJointJerk, cmd, dq_d, ddq_d);
+#endif
   return cmd;
 }
+
+#ifdef MJF_FR3
+// Whether the position-based limits changed this period's command: libfranka 0.21.3's limiter
+// with each joint's fixed limit, +-(max_velocity - tolerance), gives a different one.
+bool position_bound(const MotionConfig &c, const MotionPeriod &p, const std::array<double, 7> &q_d,
+                    const std::array<double, 7> &dq_d, const std::array<double, 7> &ddq_d) {
+  if (!c.limit_rate) return false;
+  MotionConfig unfiltered = c;
+  unfiltered.limit_rate = false;
+  const std::array<double, 7> cmd = libfranka(unfiltered, p, q_d, dq_d, ddq_d);
+  const bool position = c.type == MotionType::kJointPosition;
+  const std::array<double, 7> reference = position && p.period == 0 ? p.command : q_d;
+  std::array<double, 7> upper, lower;
+  for (int j = 0; j < 7; ++j) {
+    upper[j] = kLimits[j].max_velocity - franka::kJointVelocityLimitsTolerance[j];
+    lower[j] = -upper[j];
+  }
+  const std::array<double, 7> fixed =
+      position ? franka::limitRate(upper, lower, franka::kMaxJointAcceleration,
+                                   franka::kMaxJointJerk, cmd, reference, dq_d, ddq_d)
+               : franka::limitRate(upper, lower, franka::kMaxJointAcceleration,
+                                   franka::kMaxJointJerk, cmd, dq_d, ddq_d);
+  return fixed != p.published;
+}
+
+// Toward the range ends: joints 4, 6 and 7 at +speed, -speed and -speed (ramped up over 500
+// periods) for n periods, then 500 periods at rest; as velocities, or as the positions they
+// integrate to, which run past the ends.
+Rows toward_ends(MotionType type, const std::array<double, 7> &q0, double speed, int n) {
+  Rows out;
+  const std::array<double, 7> v{0, 0, 0, speed, 0, -speed, -speed};
+  std::array<double, 7> q = q0;
+  for (int k = 1; k <= n + 500; ++k) {
+    std::array<double, 7> c{};
+    for (int j = 0; j < 7; ++j) {
+      c[j] = k <= n ? v[j] * profile(k, 500) : 0.0;
+      q[j] += c[j] * 1e-3;
+    }
+    out.push_back(type == MotionType::kJointVelocity ? c : q);
+  }
+  return out;
+}
+#endif
 
 // ---- Cartesian (#28): libfranka's ControlLoop::convertMotion for CartesianPose and
 // CartesianVelocities, with the elbow: cartesianLowpassFilter or a per-component lowpassFilter
@@ -148,11 +277,6 @@ struct CartesianCase {
   bool finish = true;
 };
 
-double profile(int k, int move) {
-  const double s = std::sin(std::numbers::pi / 2 * std::min(k, move) / move);
-  return s * s;
-}
-
 std::vector<CartesianCase> cartesian_cases(const PandaModel &panda,
                                            const std::array<double, 7> &q0) {
   CartesianConfig pose, vel;
@@ -187,9 +311,13 @@ std::vector<CartesianCase> cartesian_cases(const PandaModel &panda,
     el.push_back(e), el.push_back(-1.0);
   }
   // The spin: the EE on the flange axis (no tool), turning about that axis at up to 3 rad/s
-  // commanded (libfranka caps it at 2.42 rad/s, 2.40 for a pose), with 0.013 rad/s steps every
-  // 5 periods from period 300: more jerk than libfranka allows (13000 rad/s^3 asked in one
-  // period), less acceleration than joint 7's limit. Unfinished, joint 7 in range.
+  // commanded (libfranka 0.9.2 caps it at 2.42 rad/s, 2.40 for a pose), with 0.013 rad/s steps
+  // every 5 periods from period 300: more jerk than libfranka allows (13000 rad/s^3 asked in one
+  // period), less acceleration than joint 7's limit. Unfinished, joint 7 in range. The FR3's
+  // joint 7 allows 10 rad/s^2, not 20, while libfranka 0.21.3 lets the rotation accelerate at
+  // 17 and change that by 8.5 in a period: a step that saturates its jerk limiter would break
+  // joint 7's limit, so its steps, 0.006 rad/s, come at periods 20 to 120, where the ramp
+  // accelerates at under 2 rad/s^2, and its spin holds only the velocity limiter at its cap.
   CartesianConfig spin_pose, spin_vel = vel;
   spin_vel.NE_T_EE = kIdentityTransform;
   const Pose s0 = CartesianMotion(panda, spin_pose).forward(q0);
@@ -197,7 +325,9 @@ std::vector<CartesianCase> cartesian_cases(const PandaModel &panda,
   std::vector<double> sp, sv;
   double theta = 0.0, jitter = 0.0;
   for (int k = 1; k <= 1100; ++k) {
-    if (k >= 300 && k % 5 == 0) jitter = (k / 5) % 2 ? 0.0065 : -0.0065;
+    const double step = kFr3 ? 0.003 : 0.0065;
+    const int from = kFr3 ? 20 : 300, to = kFr3 ? 120 : 1100;
+    if (k >= from && k % 5 == 0) jitter = k >= to ? 0.0 : (k / 5) % 2 ? step : -step;
     const double w = 3.0 * profile(k, 800) + jitter;
     for (int i = 0; i < 3; ++i) sv.push_back(0.0);
     for (int i = 0; i < 3; ++i) sv.push_back(w * z[i]);
@@ -233,15 +363,25 @@ struct CartesianState {
 bool same_as_libfranka(const CartesianConfig &c, const CartesianPeriod &p,
                        const CartesianState &s, std::string &what) {
   char buf[200];
+  // libfranka 0.21.3's ControlLoop<CartesianPose>: the first command, and its elbow, are their own
+  // reference; then the desired pose and elbow, as in 0.9.2.
+  Pose reference = s.T;
+  double reference_elbow = s.elbow[0];
+#ifdef MJF_FR3
+  if (c.type == CartesianType::kPose && p.period == 0) {
+    std::copy(p.command.begin(), p.command.begin() + 16, reference.begin());
+    if (p.elbow) reference_elbow = p.elbow_command[0];
+  }
+#endif
   if (c.type == CartesianType::kPose) {
     Pose y = p.command;
     if (c.cutoff_frequency < franka::kMaxCutoffFrequency)
-      y = franka::cartesianLowpassFilter(franka::kDeltaT, y, s.T, c.cutoff_frequency);
+      y = franka::cartesianLowpassFilter(franka::kDeltaT, y, reference, c.cutoff_frequency);
     if (c.limit_rate)
       y = franka::limitRate(franka::kMaxTranslationalVelocity,
                             franka::kMaxTranslationalAcceleration, franka::kMaxTranslationalJerk,
                             franka::kMaxRotationalVelocity, franka::kMaxRotationalAcceleration,
-                            franka::kMaxRotationalJerk, y, s.T, s.dP, s.ddP);
+                            franka::kMaxRotationalJerk, y, reference, s.dP, s.ddP);
     for (int i = 0; i < 16; ++i)
       if (p.published[i] != y[i]) {
         std::snprintf(buf, sizeof buf, "O_T_EE_c[%d] %.17g, libfranka %.17g", i, p.published[i],
@@ -269,10 +409,16 @@ bool same_as_libfranka(const CartesianConfig &c, const CartesianPeriod &p,
   if (p.elbow) {
     double e = p.elbow_command[0];
     if (c.cutoff_frequency < franka::kMaxCutoffFrequency)
-      e = franka::lowpassFilter(franka::kDeltaT, e, s.elbow[0], c.cutoff_frequency);
+      e = franka::lowpassFilter(franka::kDeltaT, e, reference_elbow, c.cutoff_frequency);
     if (c.limit_rate)
+#ifdef MJF_FR3
+      e = franka::limitRate(franka::kMaxElbowVelocity, franka::kMinElbowVelocity,
+                            franka::kMaxElbowAcceleration, franka::kMaxElbowJerk, e,
+                            reference_elbow, s.delbow, s.ddelbow);
+#else
       e = franka::limitRate(franka::kMaxElbowVelocity, franka::kMaxElbowAcceleration,
-                            franka::kMaxElbowJerk, e, s.elbow[0], s.delbow, s.ddelbow);
+                            franka::kMaxElbowJerk, e, reference_elbow, s.delbow, s.ddelbow);
+#endif
     if (p.elbow_published[0] != e) {
       std::snprintf(buf, sizeof buf, "elbow %.17g, libfranka %.17g", p.elbow_published[0], e);
       return what = buf, false;
@@ -293,9 +439,9 @@ bool same_as_libfranka(const CartesianConfig &c, const CartesianPeriod &p,
 // torque there (the remainder goes into qfrc_applied); nothing touches the arm, so the reflex's
 // tau_ext, which leaves out joint-limit forces, must stay within 1e-9 N m on every joint, every
 // period, and the reflex must not trip (issue #42: an upper limit's force was counted twice).
-// The joint must reach its limit (within 1 mm rad) for at least 2000 periods. The arm must
-// receive the published torque clamped to its limits (actuator force plus qfrc_applied;
-// 1e-9 N m, model).
+// The joint must reach its limit (within 1 mrad, or pressed past it) for at least 2000 periods.
+// The arm must receive the published torque clamped to its limits (actuator force plus
+// qfrc_applied; 1e-9 N m, model).
 
 struct TorqueCase {
   std::string name;
@@ -314,14 +460,14 @@ std::array<double, 7> pulse(std::mt19937_64 &rng, bool saturate) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  const char *xml = argc > 1 ? argv[1] : MJF_PANDA_XML;
+  const char *xml = argc > 1 ? argv[1] : MJF_XML;
   char error[1000] = "";
   mjModel *m = mj_loadXML(xml, nullptr, error, sizeof error);
   if (!m) {
     std::fprintf(stderr, "FAIL: %s\n", error);
     return 1;
   }
-  PandaModel panda(m, PandaConfig::panda());
+  PandaModel panda(m, MJF_PROFILE);
   mjData *d = mj_makeData(m);
   const int home = mj_name2id(m, mjOBJ_KEY, "home");
   auto reset = [&] {
@@ -341,13 +487,59 @@ int main(int argc, char **argv) {
     MotionConfig p = pos, v = vel;
     p.cutoff_frequency = v.cutoff_frequency = cutoff;
     const std::string tag = cutoff < 1000 ? " (filter on)" : " (filter off)";
-    cases.push_back(
-        {"saturating position" + tag, p, saturating(MotionType::kJointPosition, q0, 1), -1, false});
-    cases.push_back(
-        {"saturating velocity" + tag, v, saturating(MotionType::kJointVelocity, q0, 2), -1, false});
+    cases.push_back({"saturating position" + tag, p,
+                     saturating(MotionType::kJointPosition, q0, 1), -1, false, kFr3});
+    cases.push_back({"saturating velocity" + tag, v,
+                     saturating(MotionType::kJointVelocity, q0, 2), -1, false, kFr3});
   }
+#ifdef MJF_FR3
+  // The model's joint ranges are the URDF's, bitwise.
+  for (int j = 0; j < 7; ++j)
+    if (panda.joint_lo[j] != kLimits[j].lower_position_limit ||
+        panda.joint_hi[j] != kLimits[j].upper_position_limit) {
+      std::printf("FAIL: joint %d's range [%.17g, %.17g], the URDF's [%.17g, %.17g]\n", j + 1,
+                  panda.joint_lo[j], panda.joint_hi[j], kLimits[j].lower_position_limit,
+                  kLimits[j].upper_position_limit);
+      return 1;
+    }
+  for (double cutoff : {100.0, 1000.0}) {
+    MotionConfig p = pos, v = vel;
+    p.cutoff_frequency = v.cutoff_frequency = cutoff;
+    const std::string tag = cutoff < 1000 ? " (filter on)" : " (filter off)";
+    // At 0.5 rad/s the position-based limits stop each joint short of its end; at 1.5 rad/s
+    // libfranka's command exceeds the robot's documented limits on the way.
+    for (MotionType type : {MotionType::kJointPosition, MotionType::kJointVelocity}) {
+      MotionConfig c = type == MotionType::kJointPosition ? p : v;
+      const std::string kind = type == MotionType::kJointPosition ? "position" : "velocity";
+      cases.push_back({"toward the ends at 0.5 rad/s, " + kind + tag, c,
+                       toward_ends(type, q0, 0.5, 5500), -1, false});
+      cases.push_back({"toward the ends at 1.5 rad/s, " + kind + tag, c,
+                       toward_ends(type, q0, 1.5, 2500), -1, false, true});
+    }
+  }
+  {  // The first command 2 mrad off on joint 1: sent as it is, then refused (model).
+    reset();
+    Motion motion(panda, pos);
+    motion.start(d);
+    std::array<double, 7> c = q0;
+    c[0] += 0.002;
+    const MotionPeriod &p = motion.step(d, c.data());
+    const std::array<double, 7> want = libfranka(pos, p, q0, {}, {});
+    double off = 0;  // from the command: the filter against itself rounds, at most
+    for (int j = 0; j < 7; ++j) off = std::max(off, std::abs(p.published[j] - c[j]));
+    if (p.published != want || !(off <= 1e-15) || motion.status() != MotionStatus::kFault ||
+        motion.reason() != "joint_motion_generator_velocity_discontinuity") {
+      std::printf("FAIL first command off: published %.17g (libfranka %.17g, %.3g from the "
+                  "command), %s (%s)\n",
+                  p.published[0], want[0], off, to_string(motion.status()),
+                  motion.reason().c_str());
+      return 1;
+    }
+    std::printf("first command 2 mrad off: sent unlimited, then %s\n", motion.reason().c_str());
+  }
+#endif
 
-  long long periods = 0, limited = 0;
+  long long periods = 0, limited = 0, bound = 0;
   for (const Case &c : cases) {
     reset();
     Motion motion(panda, c.config);
@@ -363,13 +555,18 @@ int main(int argc, char **argv) {
         trace.push_back(motion.last());
       }
     }
-    if (motion.status() == MotionStatus::kFault || motion.status() == MotionStatus::kReflex ||
-        static_cast<int>(trace.size()) < (c.stop_at >= 0 ? c.stop_at : n)) {
+    const bool robot_check = c.may_fault && motion.status() == MotionStatus::kFault &&
+                             motion.reason().rfind("joint_motion_generator_", 0) == 0;
+    if (!robot_check &&
+        (motion.status() == MotionStatus::kFault || motion.status() == MotionStatus::kReflex ||
+         static_cast<int>(trace.size()) < (c.stop_at >= 0 ? c.stop_at : n))) {
       std::printf("FAIL %s: %s (%s) after %zu periods\n", c.name.c_str(),
                   to_string(motion.status()), motion.reason().c_str(), trace.size());
       return 1;
     }
     std::array<double, 7> q_d = q0, dq_d{}, ddq_d{};
+    long long case_bound = 0;
+    double closest = 1e9;  // the desired joints' closest approach to a range end
     for (const MotionPeriod &p : trace) {
       const std::array<double, 7> want = libfranka(c.config, p, q_d, dq_d, ddq_d);
       for (int j = 0; j < 7; ++j) {
@@ -380,12 +577,22 @@ int main(int argc, char **argv) {
           return 1;
         }
       }
+#ifdef MJF_FR3
+      case_bound += position_bound(c.config, p, q_d, dq_d, ddq_d);
+#endif
       q_d = p.q_d, dq_d = p.dq_d, ddq_d = p.ddq_d;
+      for (int j = 0; j < 7; ++j)
+        closest = std::min({closest, q_d[j] - panda.joint_lo[j], panda.joint_hi[j] - q_d[j]});
       limited += (p.flags & kMotionLimited) != 0;
     }
     periods += static_cast<long long>(trace.size());
-    std::printf("%s: %zu periods, %s\n", c.name.c_str(), trace.size(),
-                to_string(motion.status()));
+    bound += case_bound;
+    std::printf("%s: %zu periods, %s", c.name.c_str(), trace.size(), to_string(motion.status()));
+    if (robot_check) std::printf(" (%s, model)", motion.reason().c_str());
+    if (kFr3)
+      std::printf("; the position-based limits shaped %lld; closest to a range end %.4f rad",
+                  case_bound, closest);
+    std::printf("\n");
   }
   long long cperiods = 0, climited = 0;
   const std::vector<CartesianCase> ccases = cartesian_cases(panda, q0);
@@ -496,7 +703,8 @@ int main(int argc, char **argv) {
                         c.name.c_str(), k, j + 1, p.load[j]);
             return 1;
           }
-        pressed += std::abs(d->qpos[panda.qadr[3]] - bound) <= 1e-3;
+        // At the limit, or pressed past it (the soft limit gives).
+        pressed += c.limit * (d->qpos[panda.qadr[3]] - bound) >= -1e-3;
       }
       tau_J_d = p.published;
       tremainder += d->qfrc_applied[panda.dadr[3]] != 0.0;
@@ -516,7 +724,15 @@ int main(int argc, char **argv) {
                                                                        : "needed qfrc_applied");
     return 1;
   }
-  std::printf("PASS: every published command equals libfranka 0.9.2's, bitwise: %lld periods in "
+#ifdef MJF_FR3
+  if (bound == 0) {
+    std::printf("FAIL: the position-based limits never shaped a command\n");
+    return 1;
+  }
+  std::printf("the position-based velocity limits shaped %lld periods\n", bound);
+#endif
+  std::printf("PASS: every published command equals libfranka " MJF_LIBFRANKA
+              "'s, bitwise: %lld periods in "
               "%zu joint motions, %lld of them rate-limited; %lld periods in %zu Cartesian "
               "motions, %lld of them rate-limited; %lld periods in %zu torque controls, %lld of "
               "them rate-limited, %lld saturated and %lld beyond a servo's control range, every "

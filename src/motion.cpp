@@ -37,7 +37,6 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 Motion::Motion(const PandaModel &panda, MotionConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
       controller_(one_) {
-  fr::require_panda_limits(panda.config(), "Motion");
   servo_gains(panda, stiffness_, damping_);
 }
 
@@ -89,7 +88,13 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
         return p_;
       }
     }
-    const std::array<double, 7> &last = position ? q_d_ : dq_d_;
+    // The reference the command is filtered and limited against: the desired state, except
+    // that libfranka 0.21.3 (the FR3) takes a position motion's first command as its own
+    // reference (ControlLoop's initialized_filter_).
+    const fr::Limits &lim = fr::limits(panda_.config());
+    const std::array<double, 7> &reference_position =
+        lim.first_reference_is_command && position && p_.period == 0 ? p_.command : q_d_;
+    const std::array<double, 7> &last = position ? reference_position : dq_d_;
     out = p_.command;
     if (c_.cutoff_frequency < fr::kMaxCutoffFrequency) {
       p_.flags |= kMotionFiltered;
@@ -98,14 +103,17 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
     }
     if (c_.limit_rate) {
       for (int j = 0; j < 7; ++j) {
+        // The velocity bounds at the reference position (a velocity motion's is q_d).
+        double upper, lower;
+        fr::joint_velocity_bounds(lim, j, reference_position[j], &upper, &lower);
         // limitRate's position form is last + limitRate(velocity form)(...) * kDeltaT; written
         // out here so that the limiter's velocity can be compared with what it was asked for.
-        const double v = position ? (out[j] - q_d_[j]) / fr::kDeltaT : out[j];
+        const double v = position ? (out[j] - reference_position[j]) / fr::kDeltaT : out[j];
         const double limited =
-            fr::limit_velocity(fr::kMaxJointVelocity[j], fr::kMaxJointAcceleration[j],
-                               fr::kMaxJointJerk[j], v, dq_d_[j], ddq_d_[j]);
+            fr::limit_velocity(upper, lower, lim.joint_acceleration[j], lim.joint_jerk[j], v,
+                               dq_d_[j], ddq_d_[j]);
         if (limited != v) p_.flags |= kMotionLimited;
-        out[j] = position ? q_d_[j] + limited * fr::kDeltaT : limited;
+        out[j] = position ? reference_position[j] + limited * fr::kDeltaT : limited;
       }
     }
   }
@@ -124,7 +132,7 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
     ddq_d[j] = (dq_d[j] - dq_d_[j]) / fr::kDeltaT;
   }
 
-  // 3. The robot's continuity checks on the command (model), at the nominal Panda limits,
+  // 3. The robot's continuity checks on the command (model), at the profile's nominal limits,
   // named as libfranka names the errors.
   for (int j = 0; j < 7; ++j) {
     const double jerk = (ddq_d[j] - ddq_d_[j]) / fr::kDeltaT;

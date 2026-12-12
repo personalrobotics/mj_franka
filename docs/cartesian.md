@@ -10,7 +10,8 @@ elbow. A `CartesianMotion` takes the same command per period.
 [joint motion generators](motion.md), with one more modeled part:
 - **libfranka 0.9.2 (reference).** It turns each command into the published command the robot
   receives: its Cartesian low-pass filter and rate limiter. A `CartesianMotion` reproduces this
-  bitwise.
+  bitwise. The FR3 profile follows libfranka 0.21.3 instead
+  ([fr3.md](fr3.md#rate-limiting-libfranka-0213)).
 - **The robot (simulation model).** Its firmware turns the published pose into desired joints with
   its own inverse kinematics, checks them, tracks them with its internal controller, and stops.
   All of that is closed. Everything below that the robot does is a simulation model, chosen to be
