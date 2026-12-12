@@ -1,0 +1,15 @@
+This directory is derived from MuJoCo Menagerie
+(https://github.com/google-deepmind/mujoco_menagerie), licensed under the Apache License,
+Version 2.0 (LICENSE in this directory): the arm from franka_fr3 at commit
+526cc497b73413ecd990200b926be9357c6e6b26, and the Franka Hand from franka_emika_panda at commit
+feadf76d42f8a2162426f7d226a3b539556b3bf5. Menagerie derives both from Franka Robotics' franka_description
+(Apache-2.0).
+
+Modified by mj_franka (tools/make_fr3_model.py): the visual geometry and the meshes and
+materials only it uses are removed; the arm's elements are renamed (fr3_jointN to jointN,
+fr3_linkN to linkN); the Franka Hand, its collision geometry and finger equality are attached at
+the flange; the actuators and keyframes are replaced by joint position servos (actuator1-7),
+finger force motors (finger1, finger2) and a keyframe "home"; finger armature and damping,
+gravity compensation, contact filtering and contact parameters are set; a site "grasp", a floor,
+simulation options and a text "mj_franka.robot" are added. The remaining mesh files are
+unmodified copies.

@@ -58,6 +58,7 @@ constexpr int kExtra = 4 + 16 + 6 + 6 + 2 + 2 + 21 + 1 + 6 + 2 + 16 + 16 + 2;
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
       controller_(one_) {
+  fr::require_panda_limits(panda.config(), "CartesianMotion");
   if (!fr::is_homogeneous(c_.F_T_NE) || !fr::is_homogeneous(c_.NE_T_EE))
     throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
   F_T_EE_ = pk::to_array(pk::from_array(c_.F_T_NE) * pk::from_array(c_.NE_T_EE));

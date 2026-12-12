@@ -13,12 +13,25 @@
 
 #include <Eigen/Dense>
 
+#include "mj_franka/config.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
+#include <string>
+#include <stdexcept>
 
 namespace mj_franka::franka_rate {
+
+// The constants below are libfranka 0.9.2's, the Panda's. The FR3's (libfranka 0.21.3, with
+// position-based velocity limits) are #17's second part: until then its profile is refused
+// wherever they would shape a command, rather than run silently under the Panda's limits.
+inline void require_panda_limits(const PandaConfig &c, const char *who) {
+  if (c.robot != "panda")
+    throw std::invalid_argument(std::string(who) + " applies libfranka 0.9.2's Panda rate limits; "
+                                "the " + c.robot + " profile's are not implemented yet (#17)");
+}
 
 constexpr double kDeltaT = 1e-3;
 constexpr double kLimitEps = 1e-3;

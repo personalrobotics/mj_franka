@@ -19,6 +19,11 @@ enum class TargetMapping {
 };
 
 struct PandaConfig {
+  // The robot profile: "panda" (the Panda, FER) or "fr3" (the Franka Research 3, docs/fr3.md).
+  // It selects the robot's limits and libfranka semantics, is part of config_id, and must equal
+  // the model's text "mj_franka.robot" when the model has one (the packaged FR3's does).
+  std::string robot = "panda";
+
   // Model elements, by name. Joint i is driven by actuator i.
   std::array<std::string, 7> joints{"joint1", "joint2", "joint3", "joint4",
                                     "joint5", "joint6", "joint7"};
@@ -69,6 +74,18 @@ struct PandaConfig {
     PandaConfig c;
     c.substeps = 10;
     c.interpolate = true;
+    return c;
+  }
+
+  // The Franka Research 3 as the real robot runs it, as panda(), with the FR3's joint limits
+  // (frankarobotics/docs, control-parameters-joint-fr3.csv; docs/fr3.md). Needs a 1 ms model
+  // timestep, as the packaged model (models/fr3) has.
+  static PandaConfig fr3() {
+    PandaConfig c = panda();
+    c.robot = "fr3";
+    c.max_velocity = {2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26};
+    c.max_acceleration = {10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0};
+    c.max_jerk = {5000.0, 5000.0, 5000.0, 5000.0, 5000.0, 5000.0, 5000.0};
     return c;
   }
 };

@@ -56,6 +56,8 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
           cmake --build "$RUNNER_TEMP/build-downstream" -j
           "$RUNNER_TEMP/build-downstream/press" > "$RUNNER_TEMP/press-cpp.txt"
+          # docs/fr3.md (#17): the same contact split, sibling batch and replays on the FR3.
+          "$RUNNER_TEMP/build-downstream/press" --robot fr3 > "$RUNNER_TEMP/press-fr3-cpp.txt"
           "$RUNNER_TEMP/build-downstream/timed_targets" > "$RUNNER_TEMP/timed-cpp.txt"
           "$RUNNER_TEMP/build-downstream/joint_motion" > "$RUNNER_TEMP/joint-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/cartesian_motion" > "$RUNNER_TEMP/cartesian-motion-cpp.txt"
@@ -133,6 +135,16 @@ jobs:
             "$RUNNER_TEMP/torque-session-report.json" | tee -a "$RUNNER_TEMP/impedance.txt"
           cat "$RUNNER_TEMP/torque-law-cpp.txt" | tee -a "$RUNNER_TEMP/impedance.txt"
 
+      - name: Run the Panda and FR3 profiles through the same API (#17)
+        # docs/fr3.md: per profile, the quickstart, a split inside sustained contact, 25 siblings in
+        # one batch, the selected one replayed bitwise, and restores across profiles refused.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP"
+          python -I -m mj_franka.quickstart --robot fr3 | tee "$RUNNER_TEMP/quickstart-fr3.txt"
+          python -I "$GITHUB_WORKSPACE/tests/test_profiles.py" "$RUNNER_TEMP/profiles.json" \
+            | tee "$RUNNER_TEMP/profiles.txt"
+
       - name: Run the MPC demo around a sphere while the arm moves, and check it from Python (#38, #52)
         # docs/mpc.md: the demo exits 1 unless it reaches the goal, every switched plan executes its
         # scored trace bitwise (one or more in contact), a decision shows a reflex stop, a slide and
@@ -157,6 +169,10 @@ jobs:
             ${{ runner.temp }}/doc_check.txt
             ${{ runner.temp }}/quickstart.txt
             ${{ runner.temp }}/press-cpp.txt
+            ${{ runner.temp }}/press-fr3-cpp.txt
+            ${{ runner.temp }}/quickstart-fr3.txt
+            ${{ runner.temp }}/profiles.json
+            ${{ runner.temp }}/profiles.txt
             ${{ runner.temp }}/mpc-handoff.json
             ${{ runner.temp }}/mpc-handoff.txt
             ${{ runner.temp }}/joint-motion-cpp.txt

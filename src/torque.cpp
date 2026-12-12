@@ -30,6 +30,7 @@ TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config)
     : panda_(panda), c_(config),
       one_(panda.model(), one_period(panda, InternalController::kJointImpedance)),
       controller_(one_) {
+  fr::require_panda_limits(panda.config(), "TorqueControl");
   servo_gains(panda, kp_, kv_);
   const mjModel *m = panda.model();
   for (int j = 0; j < 7; ++j) {

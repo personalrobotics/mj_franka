@@ -5,4 +5,5 @@ include(${CMAKE_CURRENT_LIST_DIR}/mujoco.cmake)
 include(${CMAKE_CURRENT_LIST_DIR}/mj_franka-targets.cmake)
 # The packaged Panda (MuJoCo Menagerie's, modified: models/panda/NOTICE), with its meshes beside it.
 set_and_check(mj_franka_PANDA_XML "@PACKAGE_MJF_MODELS_DIR@/panda/panda.xml")
+set_and_check(mj_franka_FR3_XML "@PACKAGE_MJF_MODELS_DIR@/fr3/fr3.xml")
 check_required_components(mj_franka)

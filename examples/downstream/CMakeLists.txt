@@ -12,7 +12,8 @@ mjf_link_mujoco(hold_and_step)
 # examples/press.py in C++ (docs/guide.md), on the installed package's Panda by default.
 add_executable(press press.cpp)
 target_link_libraries(press PRIVATE mj_franka::mj_franka)
-target_compile_definitions(press PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+target_compile_definitions(press PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}"
+  MJF_FR3_XML="${mj_franka_FR3_XML}")
 mjf_link_mujoco(press)
 
 # One timed target sequence natively and through the hardware Session (docs/guide.md); offline.

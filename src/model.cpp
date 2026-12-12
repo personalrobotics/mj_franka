@@ -46,6 +46,7 @@ std::uint64_t hash_model(const mjModel *m) {
 
 std::uint64_t hash_config(const PandaConfig &c) {
   Fnv f;
+  f.text(c.robot);
   f.array(c.joints), f.array(c.actuators), f.array(c.fingers), f.value(c.grasp_force);
   f.value(c.tick), f.value(c.substeps), f.value(c.mapping), f.value(c.interpolate);
   f.value(c.feedforward);
@@ -58,6 +59,16 @@ std::uint64_t hash_config(const PandaConfig &c) {
 
 PandaModel::PandaModel(const mjModel *model, PandaConfig config) : m_(model), c_(std::move(config)) {
   if (!m_) throw std::invalid_argument("no model");
+  if (c_.robot != "panda" && c_.robot != "fr3")
+    throw std::invalid_argument("unknown robot profile '" + c_.robot + "' (panda or fr3)");
+  // A model that names its robot (the packaged FR3's text "mj_franka.robot") takes only that
+  // profile; an unnamed model (a caller's scene, the packaged Panda) takes either.
+  if (const int t = mj_name2id(m_, mjOBJ_TEXT, "mj_franka.robot"); t >= 0) {
+    const std::string robot(m_->text_data + m_->text_adr[t]);
+    if (robot != c_.robot)
+      throw std::invalid_argument("the model is the " + robot + "'s, the profile the " +
+                                  c_.robot + "'s");
+  }
   if (c_.substeps < 1 || std::abs(c_.substeps * m_->opt.timestep - c_.tick) > 1e-12)
     throw std::invalid_argument("a tick must be substeps physics steps of the model's timestep");
   for (int j = 0; j < 7; ++j) {

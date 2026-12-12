@@ -1,0 +1,263 @@
+"""Write the packaged headless FR3 model (python/mj_franka/models/fr3/).
+
+    python tools/make_fr3_model.py [--check]
+
+The Franka Research 3 (the original revision, not FR3 v2) with the Franka Hand (#17,
+docs/fr3.md). Sources, each fetched at a pinned commit and checked against its digest:
+  - the arm: MuJoCo Menagerie's franka_fr3 (fr3.xml, its LICENSE and the meshes it names);
+  - the hand: Menagerie's franka_emika_panda, as tools/make_panda_model.py pins it. The Franka
+    Hand is one product on both arms; franka_description composes fr3 with franka_hand the same
+    way, at the flange (link7 + 0.107 m, -45 degrees about z).
+The edits, so that the profile runs through the same API as the Panda:
+  - names as the Panda's: fr3_jointN -> jointN, fr3_linkN -> linkN (the collision geoms too);
+  - the arm's joint armature, damping and frictionloss as Menagerie writes them (identified in
+    torque control, Menagerie's changelog 2025-04-25), not the Panda's;
+  - the arm's position servos actuator1..7 with libfranka's joint impedance K and D (the
+    Panda's), the joint ranges as ctrlrange and the FR3's torque limits (87, 12 N m) as forcerange;
+  - the hand as the packaged Panda's: its bodies, collision geometry and finger equality from the
+    Panda source, finger force motors finger1, finger2, armature 0.1, no damping or friction, and
+    the grasp site 107 mm along the hand;
+  - gravity compensation on every body, robot geoms colliding with the scene and not each other
+    (contype 2, conaffinity 1) with the Panda's contact parameters, a floor, the Panda's options
+    (implicitfast, elliptic cone, impratio 10, 1 ms), the keyframe "home" (Menagerie's, fingers
+    open), and the text "mj_franka.robot" = "fr3", which PandaModel checks against the profile.
+Visual geoms and the meshes and materials only they use are removed. The XML is edited as
+elements, so every number Menagerie states is kept as written.
+
+--check writes to a temporary directory and exits 1 unless the result equals the committed files
+byte for byte. Needs mujoco==3.14.0.
+"""
+
+import argparse
+import copy
+import re
+import shutil
+import sys
+import tempfile
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import mujoco
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import make_panda_model as panda  # noqa: E402  (the hand's source, constants and helpers)
+
+ROOT = panda.ROOT
+OUT = ROOT / "python" / "mj_franka" / "models" / "fr3"
+CACHE = ROOT / ".cache" / "menagerie-fr3"
+
+# Menagerie's franka_fr3: fr3.xml, its LICENSE and the mesh files it names, and the SHA-256 of
+# the lines "<path> <sha256>\n" over them.
+MENAGERIE_COMMIT = "526cc497b73413ecd990200b926be9357c6e6b26"
+MENAGERIE_RAW = (
+    f"https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/{MENAGERIE_COMMIT}"
+    "/franka_fr3"
+)
+FR3_DIGEST = "84a92f27e8b849bcb93950131948c58872a86ed4a89e83b43e4e62b83be0e5ea"
+
+JOINTS = [f"joint{i}" for i in range(1, 8)]
+# Franka's FR3 joint torque limits (frankarobotics/docs control-parameters-joint-fr3.csv), the
+# same as the Panda's.
+ARM_EFFORT = (87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0)
+
+NOTICE = f"""\
+This directory is derived from MuJoCo Menagerie
+(https://github.com/google-deepmind/mujoco_menagerie), licensed under the Apache License,
+Version 2.0 (LICENSE in this directory): the arm from franka_fr3 at commit
+{MENAGERIE_COMMIT}, and the Franka Hand from franka_emika_panda at commit
+{panda.MENAGERIE_COMMIT}. Menagerie derives both from Franka Robotics' franka_description
+(Apache-2.0).
+
+Modified by mj_franka (tools/make_fr3_model.py): the visual geometry and the meshes and
+materials only it uses are removed; the arm's elements are renamed (fr3_jointN to jointN,
+fr3_linkN to linkN); the Franka Hand, its collision geometry and finger equality are attached at
+the flange; the actuators and keyframes are replaced by joint position servos (actuator1-7),
+finger force motors (finger1, finger2) and a keyframe "home"; finger armature and damping,
+gravity compensation, contact filtering and contact parameters are set; a site "grasp", a floor,
+simulation options and a text "mj_franka.robot" are added. The remaining mesh files are
+unmodified copies.
+"""
+
+
+def fr3_files(xml):
+    names = set(re.findall(r'file="([^"]+)"', xml))
+    return ["fr3.xml", "LICENSE", *sorted(f"assets/{n}" for n in names)]
+
+
+def digest(d):
+    files = fr3_files((d / "fr3.xml").read_text())
+    return panda.sha256(
+        "".join(f"{f} {panda.sha256((d / f).read_bytes())}\n" for f in files).encode())
+
+
+def fetch():
+    """The pinned Menagerie FR3 in CACHE, fetched once and refused unless its digest matches."""
+    if (CACHE / "fr3.xml").exists() and digest(CACHE) == FR3_DIGEST:
+        return CACHE
+    part = CACHE.with_name(CACHE.name + ".part")
+    shutil.rmtree(part, ignore_errors=True)
+
+    def get(rel):
+        print(f"fetching {MENAGERIE_RAW}/{rel}", file=sys.stderr)
+        with urllib.request.urlopen(f"{MENAGERIE_RAW}/{rel}", timeout=120) as response:
+            data = response.read()
+        (part / rel).parent.mkdir(parents=True, exist_ok=True)
+        (part / rel).write_bytes(data)
+        return data
+
+    for rel in fr3_files(get("fr3.xml").decode())[1:]:
+        get(rel)
+    if digest(part) != FR3_DIGEST:
+        raise SystemExit(f"Menagerie FR3 digest {digest(part)} does not match {FR3_DIGEST}")
+    shutil.rmtree(CACHE, ignore_errors=True)
+    part.replace(CACHE)
+    return CACHE
+
+
+def build(src, hand_src):
+    """Edit Menagerie's XML as text elements, so every number it states is kept as written."""
+    numbers = panda.numbers
+    root = ET.fromstring((src / "fr3.xml").read_text())
+    proot = ET.fromstring((hand_src / "panda.xml").read_text())
+
+    # The Panda's names.
+    def rename(name):
+        return re.sub(r"^fr3_", "", name)
+
+    for element in root.iter():
+        for attr in ("name", "joint", "body1", "body2"):
+            if element.get(attr, "").startswith("fr3_"):
+                element.set(attr, rename(element.get(attr)))
+    spec = mujoco.MjSpec.from_string(ET.tostring(root, encoding="unicode"))
+    ranges = {name: list(spec.joint(name).range) for name in JOINTS}
+
+    # The Franka Hand from the Panda source: its default classes, meshes, bodies and equality.
+    pdefaults = next(d for d in proot.iter("default") if d.get("class") == "panda")
+    fr3_class = next(d for d in root.iter("default") if d.get("class") == "fr3")
+    fr3_class.append(copy.deepcopy(next(d for d in pdefaults if d.get("class") == "finger")))
+    collision = next(d for d in fr3_class if d.get("class") == "collision")
+    pcollision = next(d for d in pdefaults if d.get("class") == "collision")
+    for pad in [d for d in pcollision if d.tag == "default"]:
+        collision.append(copy.deepcopy(pad))
+    phand = copy.deepcopy(next(b for b in proot.iter("body") if b.get("name") == "hand"))
+    hand_meshes = {g.get("mesh") for g in phand.iter("geom")
+                   if g.get("mesh") and g.get("class") == "collision"}
+    asset = root.find("asset")
+    for mesh in proot.find("asset").iter("mesh"):
+        name = mesh.get("name") or Path(mesh.get("file")).stem
+        if name in hand_meshes:
+            asset.append(copy.deepcopy(mesh))
+    link7 = next(b for b in root.iter("body") if b.get("name") == "link7")
+    flange = link7.find("site[@name='attachment_site']")
+    assert flange is not None and flange.get("pos") == "0 0 0.107" == phand.get("pos")
+    link7.remove(flange)
+    link7.append(phand)
+    root.insert(list(root).index(root.find("contact")), copy.deepcopy(proot.find("equality")))
+
+    # Headless: drop the visual geoms (class "visual"), and the meshes and materials only they use.
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for geom in [g for g in root.iter("geom") if g.get("class") == "visual"]:
+        parents[geom].remove(geom)
+    used = {g.get("mesh") for g in root.iter("geom") if g.get("mesh")}
+    for element in list(asset):
+        name = element.get("name") or Path(element.get("file", "")).stem
+        if element.tag != "mesh" or name not in used:
+            asset.remove(element)
+    for tag in ("actuator", "keyframe"):
+        root.remove(root.find(tag))
+    root.find("compiler").set("autolimits", "true")
+
+    # The hand as the packaged Panda's; gravcomp, contact and the grasp site.
+    joints = {j.get("name"): j for j in root.iter("joint") if j.get("name")}
+    for name in ("finger_joint1", "finger_joint2"):
+        joints[name].set("armature", repr(panda.FINGER_ARMATURE))
+        joints[name].set("damping", "0")
+        joints[name].set("frictionloss", "0")
+    for body in root.iter("body"):
+        body.set("gravcomp", "1")
+    g = collision.find("geom")
+    g.set("contype", "2"), g.set("conaffinity", "1")
+    g.set("friction", numbers(panda.CONTACT_FRICTION))
+    g.set("solref", numbers(panda.CONTACT_SOLREF)), g.set("solimp", numbers(panda.CONTACT_SOLIMP))
+    hand = next(b for b in root.iter("body") if b.get("name") == "hand")
+    site = ET.Element("site", name="grasp", pos=numbers((0, 0, panda.GRASP_OFFSET)),
+                      quat=numbers((0, 0, 1, 0)), size="0.002")
+    hand.insert(list(hand).index(hand.find("body")), site)
+
+    # The scene, as the packaged Panda's.
+    option = root.find("option")
+    option.attrib.clear()
+    option.attrib.update(timestep="0.001", integrator="implicitfast", cone="elliptic",
+                         impratio="10")
+    world = root.find("worldbody")
+    world.insert(0, ET.Element(
+        "geom", name="floor", type="plane", size="0 0 0.05",
+        friction=numbers(panda.CONTACT_FRICTION), solref=numbers(panda.CONTACT_SOLREF),
+        solimp=numbers(panda.CONTACT_SOLIMP)))
+
+    actuator = ET.SubElement(root, "actuator")
+    for i, name in enumerate(JOINTS):
+        ET.SubElement(
+            actuator, "general", name=f"actuator{i + 1}", joint=name, gaintype="fixed",
+            biastype="affine", gainprm=repr(panda.ARM_KP[i]),
+            biasprm=numbers((0.0, -panda.ARM_KP[i], -panda.ARM_KD[i])),
+            ctrlrange=numbers(ranges[name]), forcerange=numbers((-ARM_EFFORT[i], ARM_EFFORT[i])))
+    for i, name in enumerate(("finger_joint1", "finger_joint2")):
+        ET.SubElement(actuator, "general", name=f"finger{i + 1}", joint=name, gaintype="fixed",
+                      biastype="none", gainprm="1",
+                      ctrlrange=numbers((-panda.GRASP_FORCE, panda.GRASP_FORCE)))
+    keyframe = ET.SubElement(root, "keyframe")
+    ET.SubElement(keyframe, "key", name="home", qpos=numbers(panda.HOME),
+                  ctrl=numbers((*panda.HOME[:7], 0.0, 0.0)))
+    custom = ET.SubElement(root, "custom")
+    ET.SubElement(custom, "text", name="mj_franka.robot", data="fr3")
+
+    ET.indent(root, "  ")
+    xml = ET.tostring(root, encoding="unicode") + "\n"
+    files = sorted(m.get("file") for m in root.find("asset"))
+    return xml, files
+
+
+def write(out, src, hand_src):
+    xml, files = build(src, hand_src)
+    out.mkdir(parents=True)
+    (out / "assets").mkdir()
+    (out / "fr3.xml").write_text(xml)
+    for f in files:
+        origin = src / "assets" / f
+        if not origin.exists():  # the hand's
+            origin = hand_src / "assets" / f
+        shutil.copyfile(origin, out / "assets" / f)
+    # Both are the Apache License 2.0: the arm's copy adds the license's own appendix.
+    if (hand_src / "LICENSE").read_text().strip() not in (src / "LICENSE").read_text():
+        raise SystemExit("the two Menagerie LICENSE files differ in their terms: ship both")
+    shutil.copyfile(src / "LICENSE", out / "LICENSE")
+    (out / "NOTICE").write_text(NOTICE)
+    mujoco.MjModel.from_xml_path(str(out / "fr3.xml"))  # it compiles
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--check", action="store_true", help="compare with the committed model")
+    args = ap.parse_args()
+    if mujoco.__version__ != panda.MUJOCO:
+        raise SystemExit(f"needs mujoco=={panda.MUJOCO}, found {mujoco.__version__}")
+    src, hand_src = fetch(), panda.fetch()
+    with tempfile.TemporaryDirectory() as tmp:
+        new = Path(tmp) / "fr3"
+        write(new, src, hand_src)
+        if args.check:
+            want, got = panda.tree(OUT), panda.tree(new)
+            if want != got:
+                diff = sorted(k for k in want.keys() | got.keys() if want.get(k) != got.get(k))
+                raise SystemExit(f"FAIL: the committed model differs in {diff}")
+            print(f"model reproduced byte for byte: {len(got)} files")
+            return
+        shutil.rmtree(OUT, ignore_errors=True)
+        shutil.copytree(new, OUT)
+    print(f"wrote {OUT.relative_to(ROOT)}: {len(panda.tree(OUT))} files")
+
+
+if __name__ == "__main__":
+    main()
