@@ -1,9 +1,12 @@
-// examples/press.py in C++, against the installed package (docs/guide.md): press the Panda's
+// examples/press.py in C++, against the installed package (docs/guide.md): press the arm's
 // fingertips on a table, capture a contact checkpoint, try eight press depths in one
 // Pool::rollout call, replay the deepest press that held library-stepped and caller-stepped,
 // and read back the shallowest press the reflex stopped. It prints what press.py prints.
 //
-//   press [<panda.xml>]     default: the installed package's model (mj_franka_PANDA_XML)
+//   press [--robot panda|fr3] [<model.xml>]
+//
+// The robot profile (default panda) selects the configuration and the default model: the
+// installed package's (mj_franka_PANDA_XML, mj_franka_FR3_XML).
 //
 // Exits 1 if a replay differs from the batch's result.
 #include <mj_franka/checkpoint.hpp>
@@ -32,7 +35,7 @@ std::string load_name(int i) {
   return std::string(i < 10 ? "force " : "moment ") + axis[(i - 7) % 3] + " at the grasp site";
 }
 
-// The packaged Panda and a table whose top is 1.2 cm below the fingertips at home.
+// The packaged arm and a table whose top is 1.2 cm below the fingertips at home.
 mjModel *scene(const char *path) {
   char err[1000] = "";
   mjSpec *spec = mj_parseXML(path, nullptr, err, sizeof(err));
@@ -70,9 +73,24 @@ bool equals(const mjModel *m, const mjData *d, const mjf::Controller &c,
 }  // namespace
 
 int main(int argc, char **argv) {
-  mjModel *m = scene(argc > 1 ? argv[1] : MJF_PANDA_XML);
+  std::string robot = "panda";
+  const char *path = nullptr;
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--robot") == 0 && i + 1 < argc)
+      robot = argv[++i];
+    else if (argv[i][0] != '-')
+      path = argv[i];
+    else
+      robot.clear();
+  }
+  if (robot != "panda" && robot != "fr3") {
+    std::fprintf(stderr, "usage: press [--robot panda|fr3] [<model.xml>]\n");
+    return 2;
+  }
+  mjModel *m = scene(path ? path : robot == "fr3" ? MJF_FR3_XML : MJF_PANDA_XML);
   if (!m) return 1;
-  const mjf::PandaModel panda(m, mjf::PandaConfig::panda());
+  const mjf::PandaModel panda(m, robot == "fr3" ? mjf::PandaConfig::fr3()
+                                                : mjf::PandaConfig::panda());
   const int table = mj_name2id(m, mjOBJ_GEOM, "table");
   mjData *d = mj_makeData(m);
 

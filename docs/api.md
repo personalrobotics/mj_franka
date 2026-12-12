@@ -41,8 +41,11 @@ out-of-tree program.
     tick's last physics step, instead of stepping to it at the tick's start (off by default);
   - switches for the feedforward, the reflex and the limits, with their thresholds.
 
-  `PandaConfig::assembly_m1()` is mj_assembly's controller. The model owns the servo gains: the
-  library reads them and never sets them.
+  `PandaConfig::assembly_m1()` is mj_assembly's controller. `PandaConfig::panda()` and
+  `PandaConfig::fr3()` are the robots as they run (Python `mj_franka.models.config("panda")` and
+  `"fr3"`); `robot` names the profile, and a model that names its robot takes only that profile
+  ([fr3.md](fr3.md#the-profile)). The model owns the servo gains: the library reads them and never
+  sets them.
 - **`Motion(const PandaModel&, MotionConfig)`** (Python `Motion(panda, MotionConfig(type))`)
   runs libfranka-style joint-position and joint-velocity motions, one 1 ms period per command:
   [motion.md](motion.md).

@@ -40,7 +40,8 @@ REQUIRES = {"mujoco==3.14.0", "numpy>=1.24",
             'ssmjviser<2,>=1.3.0; python_version >= "3.11" and extra == "viewer"'}
 LICENSE = "MIT AND Apache-2.0"
 LICENSE_FILES = {"LICENSE", "python/mj_franka/models/panda/LICENSE",
-                 "python/mj_franka/models/panda/NOTICE"}
+                 "python/mj_franka/models/panda/NOTICE", "python/mj_franka/models/fr3/LICENSE",
+                 "python/mj_franka/models/fr3/NOTICE"}
 HOST_PATHS = ("/" + "Users/", "/" + "home/")  # split, so this file does not match itself
 TEXT = {".py", ".md", ".txt", ".xml", ".toml", ".cmake", ".cpp", ".hpp", ".h", ".json", ""}
 SDIST_REQUIRED = ["LICENSE", "README.md", "pyproject.toml", "CMakeLists.txt", "PKG-INFO",
@@ -81,8 +82,9 @@ def check_text(name, path, data, errors, forbidden):
             errors.append(f"{name}: {path} contains {s!r}")
 
 
-def check_model(name, files, prefix, errors):
-    xml = f"{prefix}panda.xml"
+def check_model(name, files, prefix, errors, robot="panda"):
+    prefix = f"{prefix}{robot}/"
+    xml = f"{prefix}{robot}.xml"
     if xml not in files:
         errors.append(f"{name}: no {xml}")
         return
@@ -92,7 +94,7 @@ def check_model(name, files, prefix, errors):
     for mesh in root.iter("mesh"):
         path = f"{prefix}{meshdir.rstrip('/') + '/' if meshdir else ''}{mesh.get('file')}"
         if path not in files:
-            errors.append(f"{name}: panda.xml names {path}, which is missing")
+            errors.append(f"{name}: {robot}.xml names {path}, which is missing")
     for f in ("LICENSE", "NOTICE"):
         if f"{prefix}{f}" not in files:
             errors.append(f"{name}: no {prefix}{f}")
@@ -124,7 +126,8 @@ def check_wheel(path, errors):
             errors.append(f"{name}: no {dist_info}licenses/{lic}")
     if not any(re.fullmatch(r"mj_franka/_core\..*(so|pyd)", f) for f in files):
         errors.append(f"{name}: no extension module")
-    check_model(name, files, "mj_franka/models/panda/", errors)
+    for robot in ("panda", "fr3"):
+        check_model(name, files, "mj_franka/models/", errors, robot)
     for f, data in files.items():
         top = f.split("/")[0]
         if top not in ("mj_franka", dist_info.rstrip("/")):
@@ -150,7 +153,8 @@ def check_sdist(path, errors):
     for d in ("src/", "include/mj_franka/", "python/mj_franka/"):
         if not any(f.startswith(d) for f in rel):
             errors.append(f"{name}: no {d}")
-    check_model(name, rel, "python/mj_franka/models/panda/", errors)
+    for robot in ("panda", "fr3"):
+        check_model(name, rel, "python/mj_franka/models/", errors, robot)
     for f, data in rel.items():
         if f.split("/")[0] in SDIST_FORBIDDEN:
             errors.append(f"{name}: ships the repository-only {f}")

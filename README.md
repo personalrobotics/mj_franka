@@ -175,11 +175,13 @@ joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
   (`mj_step1`, the control law, `mj_step2`, ten times, then `mj_forward`) and returns. Nothing
   runs in the background. To step physics yourself instead, see the embedding path in
   [docs/api.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md).
-- **The robot.** `ROBOT` selects a profile in `mj_franka.models.ROBOTS`. Today that is only the
-  Panda (Franka Emika Panda, with its hand); the FR3 is #17. The packaged model is MuJoCo
-  Menagerie's Panda with collision geometry only. Its
-  [NOTICE](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/panda/NOTICE) and
-  [LICENSE](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/panda/LICENSE) say what was changed and how it is licensed.
+- **The robot.** `ROBOT` selects a profile in `mj_franka.models.ROBOTS`: `"panda"` (Franka Emika
+  Panda) or `"fr3"` (Franka Research 3), each with the Franka Hand. The FR3 takes timed joint
+  targets, checkpoints and batches today; its motion generators are still to come
+  ([docs/fr3.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/fr3.md)). The packaged models are MuJoCo Menagerie's with collision
+  geometry only. Their NOTICE files ([Panda](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/panda/NOTICE),
+  [FR3](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/fr3/NOTICE)) say what was changed, and their LICENSE files how
+  they are licensed.
 
 ## Panda command modes
 
@@ -218,7 +220,7 @@ not been tested.
 | Robot | Simulation tested | Hardware adapter build-tested | Physically validated |
 |---|---|---|---|
 | Panda (FER, with hand) | Yes: MuJoCo 3.14.0, Python 3.12, on Linux x86-64 (Ubuntu 24.04) and macOS arm64. The [examples workflow](https://github.com/personalrobotics/mj_franka/actions/workflows/examples.yml) runs the quickstart, the guide's examples and the C++ package; `tests/test_python.py` checks the packaged arm against the reference arm. | Yes: libfranka 0.9.2 and Poco 1.12.5p2 built from source, Ubuntu 24.04 x86-64, gcc 13.3. It compiles, links and loads; it has never connected to a robot ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#what-has-been-checked), #19). The direct franky frontend is verified against recorded observations and native simulation; physical Panda validation pending. Its settings were checked against franky-control 2.1.0+libfranka.0.9.2 ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#the-franky-frontend), #26). | **No.** The lab arm's system image and libfranka are not yet identified (#7). |
-| FR3 | **No:** not modeled (#17). | **No** (#18). | **No** (#18). |
+| FR3 (original revision, with hand) | Timed joint targets, checkpoints and batches: MuJoCo 3.14.0, Python 3.14 on macOS arm64; the examples workflow runs them on Linux x86-64 and macOS arm64 (`tests/test_profiles.py`, `press --robot fr3`). Motion generators: **no**, their FR3 rate limits are still to come ([fr3.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/fr3.md)). | **No** (#18). | **No** (#18). |
 
 | Capability | How to get it | Status |
 |---|---|---|
@@ -233,6 +235,8 @@ not been tested.
 
 - [docs/guide.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md): stepping physics yourself, a contact checkpoint with sibling
   actions in one batch call, replaying the selected one, and reading a rollout the reflex stopped.
+- [docs/fr3.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/fr3.md): the Franka Research 3: what is modeled, from which sources,
+  and what has been checked.
 - [docs/api.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md): attaching the controller to your own scene, batches of rollouts
   on a worker pool, checkpoints, threading, and C++ use.
 - [docs/motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md): joint-position and joint-velocity motion generators
