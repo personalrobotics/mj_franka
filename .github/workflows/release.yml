@@ -23,6 +23,7 @@ on:
       - python/**
       - LICENSE
       - tests/inspect_dist.py
+      - examples/wheel_consumer/**
       - .github/workflows/release.yml
   push:
     tags: ["v*"]
@@ -116,8 +117,9 @@ jobs:
 
   qualify:
     # Each wheel in a fresh venv outside the checkout: the documented commands and programs
-    # (README.md, docs/guide.md, with the C++ package built against the venv's mujoco), the franky
-    # frontend's offline check and its example.
+    # (README.md, docs/guide.md, with the C++ package built against the venv's mujoco), C++ built
+    # against the wheel alone (examples/wheel_consumer, docs/cpp.md), the franky frontend's
+    # offline check and its example.
     needs: inspect
     strategy:
       fail-fast: false
@@ -160,8 +162,17 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
           cmake --build "$RUNNER_TEMP/build-downstream" -j
           "$RUNNER_TEMP/build-downstream/press" > "$RUNNER_TEMP/press-cpp.txt"
+          "$RUNNER_TEMP/build-downstream/press" --robot fr3 > "$RUNNER_TEMP/press-fr3-cpp.txt"
           "$RUNNER_TEMP/build-downstream/timed_targets" > "$RUNNER_TEMP/timed-cpp.txt"
           "$RUNNER_TEMP/build-downstream/joint_motion" > "$RUNNER_TEMP/joint-motion-cpp.txt"
+      - name: Build C++ against the installed wheel alone (#61)
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          mkdir -p "$RUNNER_TEMP/wheel-consumer-run" && cd "$RUNNER_TEMP/wheel-consumer-run"
+          python -I "$GITHUB_WORKSPACE/examples/wheel_consumer/check.py" --expect "$RUNNER_TEMP" \
+            --work "$RUNNER_TEMP/wheel-consumer" --report "$RUNNER_TEMP/wheel-consumer.json" \
+            | tee "$RUNNER_TEMP/wheel-consumer.txt"
+          tail -1 "$RUNNER_TEMP/wheel-consumer.txt" >> "$RUNNER_TEMP/qualify.txt"
       - name: Run the documented commands and programs, and the franky offline check
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
@@ -180,6 +191,8 @@ jobs:
             ${{ runner.temp }}/qualify.txt
             ${{ runner.temp }}/requirements.txt
             ${{ runner.temp }}/franky-report.json
+            ${{ runner.temp }}/wheel-consumer.json
+            ${{ runner.temp }}/wheel-consumer.txt
 
   qualify-sdist:
     # A source build from the sdist in a fresh venv (it fetches Eigen; docs/releasing.md).
