@@ -20,7 +20,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=<prefix>
 cmake --build build -j && cmake --install build
 ```
 
-A downstream project uses `find_package(mj_franka 0.1 REQUIRED)`, then
+A downstream project uses `find_package(mj_franka 0.2 REQUIRED)`, then
 `target_link_libraries(<t> PRIVATE mj_franka::mj_franka)` and `mjf_link_mujoco(<t>)`, which
 sets the rpath to MuJoCo. [examples/downstream/](../examples/downstream/) is a complete
 out-of-tree program.

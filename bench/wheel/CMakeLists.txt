@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.24)
 project(mj_franka_wheel_bench LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(mj_franka 0.1 CONFIG REQUIRED)
+find_package(mj_franka 0.2 CONFIG REQUIRED)
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/eigen.cmake)  # Eigen3::Eigen, as tests/ uses it
 add_executable(core_bench ${CMAKE_CURRENT_LIST_DIR}/../core_bench.cpp)
 target_link_libraries(core_bench PRIVATE mj_franka::mj_franka Eigen3::Eigen)

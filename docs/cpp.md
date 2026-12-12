@@ -35,7 +35,7 @@ cmake -S . -B build -DCMAKE_PREFIX_PATH="$(python -c 'import mj_franka; print(mj
 ```
 
 ```cmake
-find_package(mj_franka 0.1 CONFIG REQUIRED)
+find_package(mj_franka 0.2 CONFIG REQUIRED)
 add_executable(press press.cpp)
 target_link_libraries(press PRIVATE mj_franka::mj_franka)
 mjf_link_mujoco(press)  # the rpath to the mujoco wheel's libmujoco
