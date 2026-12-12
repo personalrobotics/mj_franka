@@ -33,8 +33,9 @@ QUALITY, KMAX = 70, 8
 def main():
     run, out = Path(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
-    player = view.Player(*view.load(run), 0)
-    robot = player.log.get("robot", "panda")
+    log, arrays = view.load(run)
+    robot = log.get("robot", "panda")
+    player = view.Player({robot: (log, arrays)}, 0)
     stem = "mpc_sphere" if robot == "panda" else f"mpc_sphere_{robot}"
     url = player.open()
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:

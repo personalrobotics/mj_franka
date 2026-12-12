@@ -28,7 +28,8 @@ python examples/mpc_sphere.py --realtime         # the planner's time is the hos
 python examples/mpc_sphere.py --robot fr3        # the same scene with the FR3 (docs/fr3.md)
 
 pip install "mj-franka[viewer]"  # ssmjviser, Python 3.11+
-python examples/mpc_sphere_view.py               # runs the demo, then serves it in the browser
+python examples/mpc_sphere_view.py               # runs the demo with each robot, then serves
+                                                 # them; a Robot control switches Panda and FR3
 ```
 
 The headless run exits 1 unless:
@@ -329,7 +330,9 @@ bitwise.
 
 ## The viewer and the clip
 
-`examples/mpc_sphere_view.py` draws only from a run's log and traces. It simulates nothing, and
+`examples/mpc_sphere_view.py` draws only from a run's log and traces. Given runs of both robots
+(by default it makes them), its Robot control switches between them: the other arm is hidden and
+the chosen robot's run plays from its start. It simulates nothing, and
 rendering is never inside the planning. The solid arm moves at the run's own ticks (`--speed`
 scales them). When a decision's plan is delivered, the view shows its scored futures:
 - every scored future as a thin trail of the tool's realized path, colored and labelled by
