@@ -2,8 +2,12 @@
 (docs/mpc.md, issues #38, #52). Simulation.
 
     pip install "mj-franka[viewer]"                          # ssmjviser, Python 3.11+
-    python examples/mpc_sphere_view.py                       # runs the demo, then serves it
+    python examples/mpc_sphere_view.py                       # runs the demo with each robot,
+                                                             # then serves them: a Robot control
+                                                             # switches between the Panda and FR3
+    python examples/mpc_sphere_view.py --robot fr3           # only the FR3
     python examples/mpc_sphere_view.py --run run.json        # a saved run (and its run.npz)
+    python examples/mpc_sphere_view.py --run a.json --run b.json   # saved runs, one per robot
     python examples/mpc_sphere_view.py --speed 0.25          # slower than real time
 
 Everything drawn comes from the run's log and traces; nothing is simulated here. The solid arm is
@@ -37,15 +41,17 @@ import mpc_sphere as demo  # noqa: E402
 
 from mj_viser import MujocoViewer  # noqa: E402  the viewer extra
 
-# The arm's appearance: MuJoCo Menagerie's Panda with its visual meshes, at the commit the packaged
-# model was derived from (tools/make_panda_model.py: the same pin and digest), fetched once and
-# cached. Display only: it has the packaged model's bodies and joints, and simulates nothing.
-MENAGERIE_COMMIT = "feadf76d42f8a2162426f7d226a3b539556b3bf5"
-MENAGERIE_RAW = (f"https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/"
-                 f"{MENAGERIE_COMMIT}/franka_emika_panda")
-PANDA_DIGEST = "750a61ea427dc31948e54af2e28b0ba752713e5bb21d9f0041e99518b8ff8c3d"
-CACHE = (Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mj_franka" /
-         f"menagerie-panda-{MENAGERIE_COMMIT[:7]}")
+# The arm's appearance: MuJoCo Menagerie's model with its visual meshes, at the commit the packaged
+# model was derived from (tools/make_panda_model.py, tools/make_fr3_model.py: the same pins and
+# digests), fetched once and cached. The FR3 wears the Panda source's Franka Hand, as the packaged
+# FR3 does. Display only: it has the packaged model's bodies and joints, and simulates nothing.
+MENAGERIE = {  # robot: (Menagerie directory, its XML, commit, digest)
+    "panda": ("franka_emika_panda", "panda.xml", "feadf76d42f8a2162426f7d226a3b539556b3bf5",
+              "750a61ea427dc31948e54af2e28b0ba752713e5bb21d9f0041e99518b8ff8c3d"),
+    "fr3": ("franka_fr3", "fr3.xml", "526cc497b73413ecd990200b926be9357c6e6b26",
+            "84a92f27e8b849bcb93950131948c58872a86ed4a89e83b43e4e62b83be0e5ea"),
+}
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mj_franka"
 
 COLOR = {"stop": (220, 50, 40), "slide": (235, 160, 20), "touch": (150, 130, 110),
          "clear": (40, 120, 220)}
@@ -59,53 +65,140 @@ def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _digest(d):
-    names = set(re.findall(r'file="([^"]+)"', (d / "panda.xml").read_text()))
-    files = ["panda.xml", "LICENSE", *sorted(f"assets/{n}" for n in names)]
+def _digest(d, xml):
+    names = set(re.findall(r'file="([^"]+)"', (d / xml).read_text()))
+    files = [xml, "LICENSE", *sorted(f"assets/{n}" for n in names)]
     return _sha256("".join(f"{f} {_sha256((d / f).read_bytes())}\n" for f in files).encode())
 
 
-def menagerie_panda():
-    """The pinned Menagerie Panda, from the cache or fetched (about 33 MB) and digest-checked."""
-    if (CACHE / "panda.xml").exists() and _digest(CACHE) == PANDA_DIGEST:
-        return CACHE
-    part = CACHE.with_name(CACHE.name + ".part")
+def menagerie(robot):
+    """The pinned Menagerie model, from the cache or fetched (about 33 MB each) and
+    digest-checked. Returns its directory and XML file name."""
+    folder, xml, commit, pin = MENAGERIE[robot]
+    cache = CACHE / f"menagerie-{robot}-{commit[:7]}"
+    if (cache / xml).exists() and _digest(cache, xml) == pin:
+        return cache, xml
+    part = cache.with_name(cache.name + ".part")
     shutil.rmtree(part, ignore_errors=True)
+    raw = f"https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/{commit}/{folder}"
 
     def get(rel):
-        with urllib.request.urlopen(f"{MENAGERIE_RAW}/{rel}", timeout=120) as response:
+        with urllib.request.urlopen(f"{raw}/{rel}", timeout=120) as response:
             data = response.read()
         (part / rel).parent.mkdir(parents=True, exist_ok=True)
         (part / rel).write_bytes(data)
         return data
 
-    print(f"fetching the Panda's visual meshes (Menagerie {MENAGERIE_COMMIT[:7]}) into {CACHE}")
-    names = sorted(set(re.findall(r'file="([^"]+)"', get("panda.xml").decode())))
+    print(f"fetching the {robot} visual meshes (Menagerie {commit[:7]}) into {cache}")
+    names = sorted(set(re.findall(r'file="([^"]+)"', get(xml).decode())))
     for rel in ["LICENSE", *(f"assets/{n}" for n in names)]:
         get(rel)
-    if _digest(part) != PANDA_DIGEST:
-        raise RuntimeError(f"Menagerie Panda digest {_digest(part)} does not match the pin")
-    shutil.rmtree(CACHE, ignore_errors=True)
-    part.replace(CACHE)
-    return CACHE
+    if _digest(part, xml) != pin:
+        raise RuntimeError(f"Menagerie {robot} digest {_digest(part, xml)} does not match the pin")
+    shutil.rmtree(cache, ignore_errors=True)
+    part.replace(cache)
+    return cache, xml
 
 
-def visual_scene(physics):
-    """Menagerie's Panda with the demo's sphere and floor, for display. Its joints must be the
-    packaged model's (physics), so the traces pose it."""
-    spec = mujoco.MjSpec.from_file(str(menagerie_panda() / "panda.xml"))
+def _menagerie_spec(robot, physics):
+    d, xml = menagerie(robot)
+    spec = mujoco.MjSpec.from_file(str(d / xml))
+    if robot == "panda":
+        return spec
+    # The FR3 as tools/make_fr3_model.py composes it: the Panda's names, and the Panda source's
+    # Franka Hand (with its visual meshes) on link7, in the hand body's own frame.
+    for element in (*spec.actuators, *spec.keys):  # display only: nothing drives it
+        spec.delete(element)
+    for element in (*spec.bodies, *spec.joints, *spec.geoms, *spec.sites):
+        if element.name.startswith("fr3_"):
+            element.name = element.name[len("fr3_"):]
+    for exclude in spec.excludes:
+        exclude.bodyname1 = exclude.bodyname1.removeprefix("fr3_")
+        exclude.bodyname2 = exclude.bodyname2.removeprefix("fr3_")
+    link7 = spec.body("link7")
+    spec.delete(spec.site("attachment_site"))
+    source = _menagerie_spec("panda", physics)
+    for element in (*source.actuators, *source.tendons, *source.equalities, *source.keys):
+        source.delete(element)
+    hand = source.body("hand")
+    link7.add_frame().attach_body(hand, "hand:", "")  # prefixed: both files have "black"
+    for element in (*spec.bodies, *spec.joints, *spec.geoms, *spec.sites):
+        if element.name.startswith("hand:"):  # the packaged names; materials keep the prefix
+            element.name = element.name[len("hand:"):]
+    spec.add_key(name="home", qpos=physics.key("home").qpos)
+    return spec
+
+
+def _scene_spec(physics, robot, visual):
+    """The robot for display with the demo's sphere (and, for Menagerie's model, a floor)."""
+    if not visual:  # the packaged model: collision geometry (group 3) and its own floor
+        spec = mujoco.MjSpec.from_file(str(mf.models.path(robot)))
+    else:
+        spec = _menagerie_spec(robot, physics)
+        floor = physics.geom("floor")
+        spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=floor.size,
+                                pos=floor.pos, rgba=[0.82, 0.82, 0.84, 1], contype=0,
+                                conaffinity=0)
     sphere = physics.geom("sphere")
     spec.worldbody.add_geom(name="sphere", type=mujoco.mjtGeom.mjGEOM_SPHERE,
                             size=sphere.size, pos=sphere.pos, rgba=sphere.rgba,
                             contype=0, conaffinity=0)
-    floor = physics.geom("floor")
-    spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=floor.size,
-                            pos=floor.pos, rgba=[0.82, 0.82, 0.84, 1], contype=0, conaffinity=0)
-    model = spec.compile()
-    names = [[m.joint(j).name for j in range(m.njnt)] for m in (model, physics)]
-    if names[0] != names[1] or model.nq != physics.nq:
-        raise RuntimeError(f"Menagerie's joints {names[0]} are not the packaged model's")
+    return spec
+
+
+def _check_joints(model, physics, prefix=""):
+    names = [physics.joint(j).name for j in range(physics.njnt)]
+    shown = [model.joint(prefix + n).qposadr[0] for n in names]  # raises if one is missing
+    if shown != list(range(shown[0], shown[0] + physics.nq)):
+        raise RuntimeError(f"the display model's joints {names} are not the packaged model's")
+    return shown[0]
+
+
+def visual_scene(physics, robot="panda"):
+    """Menagerie's arm with the demo's sphere and floor, for display. Its joints must be the
+    packaged model's (physics), so the traces pose it."""
+    model = _scene_spec(physics, robot, True).compile()
+    if _check_joints(model, physics) != 0 or model.nq != physics.nq:
+        raise RuntimeError("the display model has joints the packaged model does not")
     return model
+
+
+GROUPS = {"panda": (2, 3), "fr3": (4, 5)}  # each robot's (visual, collision) geom groups
+
+
+def display_scene(robots, visual=True):
+    """One model holding every robot in robots, for one viewer: the first as visual_scene builds
+    it, each other attached at the origin under the prefix "<robot>/", with its geoms moved to its
+    own groups (GROUPS) so that the viewer shows one robot at a time. Returns the model and, per
+    robot, its first qpos index and its geom group."""
+    physics = {r: mf.sphere_scene(robot=r) for r in robots}
+    spec = _scene_spec(physics[robots[0]], robots[0], visual)
+    for key in list(spec.keys):
+        spec.delete(key)
+    for r in robots[1:]:
+        child = _scene_spec(physics[r], r, visual)
+        for element in (*child.keys, *child.actuators, *child.tendons, *child.equalities,
+                        *child.excludes, *child.pairs):  # display only: nothing drives it
+            child.delete(element)
+        spec.worldbody.add_frame().attach_body(child.worldbody.first_body(), f"{r}/", "")
+    model = spec.compile()
+    shown = 2 if visual else 3
+    owner = {}  # body -> robot
+    for b in range(1, model.nbody):
+        name = model.body(b).name
+        owner[b] = next((r for r in robots[1:] if name.startswith(f"{r}/")), robots[0])
+    for g in range(model.ngeom):
+        b = model.geom_bodyid[g]
+        if b and model.geom_group[g] in (2, 3):
+            model.geom_group[g] = GROUPS[owner[b]][model.geom_group[g] - 2]
+    if not visual:  # the packaged collision geometry, light gray
+        for r in robots:
+            model.geom_rgba[model.geom_group == GROUPS[r][1]] = (0.86, 0.87, 0.9, 1.0)
+    robot_view = {}
+    for i, r in enumerate(robots):
+        adr = _check_joints(model, physics[r], "" if i == 0 else f"{r}/")
+        robot_view[r] = (adr, GROUPS[r][shown - 2])
+    return model, robot_view, physics
 
 
 class Ghost:
@@ -185,28 +278,57 @@ def shown_at(d):
     return d["delivered"] if d["delivered"] > d["snapshot"] else d["handoff"]
 
 
+NAMES = {"panda": "Panda", "fr3": "FR3"}
+
+
 class Player:
-    def __init__(self, log, run, port, visual=True, speed=1.0):
-        self.log, self.speed = log, speed
-        self.ticks, self.generation = run["ticks"], run["generation"]
-        self.flags, self.target, self.traces = run["flags"], run["target"], run["traces"]
-        self.model, self.group = mf.sphere_scene(), 3
-        if visual:
-            try:
-                self.model, self.group = visual_scene(self.model), 2
-            except (OSError, RuntimeError) as e:  # offline, or a changed download
-                print(f"drawing the collision geometry instead of the visual model: {e}")
-        if self.group == 3:  # the packaged Panda's collision geometry, light gray
-            self.model.geom_rgba[self.model.geom_group == 3] = (0.86, 0.87, 0.9, 1.0)
+    """Plays saved runs ({robot: (log, arrays)}) in one viewer. With more than one, a Robot
+    control switches between them; the new robot's run starts from its beginning."""
+
+    def __init__(self, runs, port, visual=True, speed=1.0):
+        self.runs, self.speed = runs, speed
+        self.robots = list(runs)
+        scenes = {json.dumps(log["scene"]) for log, _ in runs.values()}
+        if len(scenes) != 1:
+            raise ValueError("the runs are of different scenes")
+        try:
+            self.model, self.view, physics = display_scene(self.robots, visual)
+            self.visual = visual
+        except (OSError, RuntimeError) as e:  # offline, or a changed download
+            if not visual:
+                raise
+            print(f"drawing the collision geometry instead of the visual model: {e}")
+            self.model, self.view, physics = display_scene(self.robots, False)
+            self.visual = False
+        group = 2 if self.visual else 3
+        self.ghost_models = {r: visual_scene(physics[r], r) if self.visual else physics[r]
+                             for r in self.robots}
+        self.ghost_group = group
         self.data = mujoco.MjData(self.model)
-        mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key("home").id)
+        for r, (adr, _) in self.view.items():  # each robot at its packaged home
+            self.data.qpos[adr:adr + physics[r].nq] = physics[r].key("home").qpos
+        mujoco.mj_forward(self.model, self.data)
         self.viewer = MujocoViewer(self.model, port=port, label="mj_franka: MPC around a sphere",
                                    show_visibility=False)
-        self.center = np.array(log["scene"]["center"])
+        self.requested = self.robots[0]
+        self._select(self.robots[0])
+
+    def _select(self, robot):
+        self.robot = robot
+        self.log, run = self.runs[robot]
+        self.ticks, self.generation = run["ticks"], run["generation"]
+        self.flags, self.target, self.traces = run["flags"], run["target"], run["traces"]
+        self.center = np.array(self.log["scene"]["center"])
+
+    def _show(self, robot):
+        for ghosts in getattr(self, "ghost_sets", {}).values():
+            for g in ghosts.values():
+                g.hide()
+        self.viewer.set_visible_groups(geoms={0, self.view[robot][1]})
+        self.ghosts = self.ghost_sets[robot]
 
     def open(self):
         url = self.viewer.open()
-        self.viewer.set_visible_groups(geoms={0, self.group})
         self.viewer.set_hud("decision", "mj_franka: MPC around a sphere (simulation)", "top-left")
         camera = self.viewer.server.initial_camera
         camera.position = self.center + np.array([0.95, -0.05, 0.5])  # in front of the robot
@@ -216,14 +338,26 @@ class Player:
         goal = np.array(self.log["scene"]["goal"])
         scene.add_icosphere("/goal", 0.015, SELECTED, position=goal)
         scene.add_label("/goal_label", "goal", position=goal - [0, 0, 0.03], anchor="top-center")
-        self.ghosts = {b: Ghost(scene, self.model, b, COLOR[b], self.group) for b in COLOR}
+        self.ghost_sets = {r: {b: Ghost(scene, self.ghost_models[r], f"{r}/{b}", COLOR[b],
+                                        self.ghost_group) for b in COLOR}
+                           for r in self.robots}
         self.marker = scene.add_icosphere("/target", 0.011, TARGET, position=(0, 0, 0))
         self.predicted = scene.add_icosphere("/predicted", 0.012, PREDICTED, position=(0, 0, 0),
                                              visible=False)
+        if len(self.robots) > 1:
+            choice = self.viewer.server.gui.add_dropdown(
+                "Robot", options=tuple(NAMES[r] for r in self.robots),
+                initial_value=NAMES[self.robot])
+
+            @choice.on_update
+            def _(_event):
+                self.requested = next(r for r in self.robots if NAMES[r] == choice.value)
+        self._show(self.robot)
         return url
 
     def pose(self, q):
-        self.data.qpos[:7] = q
+        adr = self.view[self.robot][0]
+        self.data.qpos[adr:adr + 7] = q
         self.viewer.update(self.data)
 
     def candidates(self, n):
@@ -268,6 +402,8 @@ class Player:
         handles, trail, trail_handle = {}, [], None
         status, plan, next_n = "approach to the start (1.5 s reach, 2 s hold)", "", 0
         for k in range(0, len(self.ticks), stride):
+            if self.requested != self.robot:  # the Robot control changed: stop here
+                break
             window = range(k, min(k + stride, len(self.ticks)))
             while next_n < len(decisions) and shown_at(decisions[next_n]) <= window[-1]:
                 d = decisions[next_n]
@@ -291,7 +427,7 @@ class Player:
             last = window[-1]
             held = ("  |  targets ran out: holding the last"
                     if self.flags[last] & mf.MPC_EXHAUSTED else "")
-            line = "  |  ".join(x for x in (f"tick {last} ({self.speed:g}x)",
+            line = "  |  ".join(x for x in (f"{NAMES[self.robot]}: tick {last} ({self.speed:g}x)",
                                             status, plan + held) if x)
             self.viewer.set_hud("decision", line, "top-left")
             self.marker.position = self.target[last]
@@ -309,14 +445,20 @@ class Player:
         if trail_handle is not None:
             trail_handle.remove()
         self.predicted.visible = False
-        self.viewer.set_hud("decision", f"{self.log['status']} the goal at tick "
-                            f"{len(self.ticks)}", "top-left")
+        if self.requested != self.robot:
+            return
+        self.viewer.set_hud("decision", f"{NAMES[self.robot]}: {self.log['status']} the goal at "
+                            f"tick {len(self.ticks)}", "top-left")
         yield 2.0
 
     def play(self, loop):
         while True:
             for hold in self.frames():
                 time.sleep(hold)
+            if self.requested != self.robot:
+                self._select(self.requested)
+                self._show(self.robot)
+                continue
             if not loop:
                 return
 
@@ -331,7 +473,10 @@ def load(path):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--run", type=Path, help="a log from mpc_sphere.py --out (with its .npz)")
+    ap.add_argument("--run", type=Path, action="append",
+                    help="a log from mpc_sphere.py --out (with its .npz); repeat for one per robot")
+    ap.add_argument("--robot", choices=mf.models.ROBOTS, action="append",
+                    help="without --run: run the demo for this robot (repeatable; default: all)")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--speed", type=float, default=1.0, help="playback speed (1: real time)")
     ap.add_argument("--once", action="store_true", help="play once and exit (default: loop)")
@@ -339,10 +484,18 @@ def main():
                     help="draw the packaged collision geometry, not Menagerie's visual model")
     args = ap.parse_args()
     if args.run is None:
-        args.run = Path("mpc_sphere_run.json")
-        if demo.main(["--out", str(args.run)]) != 0:
-            return 1
-    player = Player(*load(args.run), args.port, visual=not args.collision, speed=args.speed)
+        args.run = []
+        for robot in args.robot or mf.models.ROBOTS:
+            path = Path(f"mpc_sphere_run_{robot}.json")
+            print(f"running the demo with the {NAMES[robot]}")
+            if demo.main(["--robot", robot, "--out", str(path)]) != 0:
+                return 1
+            args.run.append(path)
+    runs = {}
+    for path in args.run:
+        log, run = load(path)
+        runs[log.get("robot", "panda")] = (log, run)  # runs saved before --robot: the Panda's
+    player = Player(runs, args.port, visual=not args.collision, speed=args.speed)
     print("Open", player.open())
     player.play(loop=not args.once)
     return 0

@@ -2,13 +2,14 @@
 Simulation only.
 
     python examples/mpc_sphere.py                      # prints one line per decision
+    python examples/mpc_sphere.py --robot fr3          # the same scene with the FR3 (docs/fr3.md)
     python examples/mpc_sphere.py --stiffness 400      # the same scene with stiffer gains
     python examples/mpc_sphere.py --w-contact 0.5      # contact costs ten times more
     python examples/mpc_sphere.py --realtime           # 1 ms ticks on the wall clock
     python examples/mpc_sphere.py --out run.json       # also the log, and run.npz: every
                                                        # candidate's trace, for the viewer
 
-A Panda reaches toward a goal on the far side of a fixed sphere, and keeps moving while it plans.
+A Panda (or, with --robot fr3, an FR3) reaches toward a goal on the far side of a fixed sphere, and keeps moving while it plans.
 mj_franka.SphereMpc runs two native threads. The executor steps the arm every 1 ms tick, applying
 one committed target per tick. The planner takes the executor's state at a snapshot tick k,
 predicts the state at the handoff tick T = k + lead by running the committed targets once in
@@ -81,6 +82,8 @@ def collect(mpc):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--robot", choices=mf.models.ROBOTS, default="panda",
+                    help="the robot profile and packaged model")
     ap.add_argument("--stiffness", type=float, default=300.0, help="translational, N/m")
     ap.add_argument("--w-contact", type=float, default=mf.SphereTask().w_contact,
                     help="the contact term's weight")
@@ -92,7 +95,7 @@ def main(argv=None):
 
     c = config(args)
     task = c.task
-    panda = mf.Panda(mf.sphere_scene(task), mf.models.config("panda"))
+    panda = mf.Panda(mf.sphere_scene(task, robot=args.robot), mf.models.config(args.robot))
     mpc = mf.SphereMpc(panda, c)
     T, E, D, traces = collect(mpc)
     status, end = mpc.status, len(T["tick"])
@@ -102,7 +105,7 @@ def main(argv=None):
         kind = mf.MpcEventKind(int(E["kind"][i]))
         if kind != mf.MpcEventKind.STALE:
             outcome[int(E["generation"][i])] = (kind.name.lower(), int(E["tick"][i]))
-    log = {"scene": {"center": list(task.center), "radius": task.radius,
+    log = {"robot": args.robot, "scene": {"center": list(task.center), "radius": task.radius,
                      "start": list(task.start()), "goal": list(task.goal())},
            "controller": {"stiffness": args.stiffness, "rotational": 10.0},
            "plan": {"candidates": len(task.offsets), "offsets": list(task.offsets),

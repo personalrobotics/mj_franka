@@ -1,12 +1,13 @@
 """Record the README clip of the sphere demo (docs/mpc.md, issues #38, #52) from a saved run.
 
-    python examples/mpc_sphere.py --out run.json
+    python examples/mpc_sphere.py [--robot fr3] --out run.json
     python tools/record_mpc_clip.py run.json <out_dir>
 
 It steps examples/mpc_sphere_view.py's viewer through the run frame by frame (real time), screenshots each
 frame in headless Chrome (Playwright) once it has rendered, and encodes the frames with their own
 durations as <out_dir>/mpc_sphere.webp (animated, 1920 px wide, looping) and <out_dir>/mpc_sphere.jpg
-(the first decision's futures, for readers who prefer reduced motion). The clip does not depend on how fast
+(the first decision's futures, for readers who prefer reduced motion); an FR3 run's are
+mpc_sphere_fr3.webp and mpc_sphere_fr3.jpg. The clip does not depend on how fast
 this machine runs. Needs the viewer extra, Playwright for Python with Google Chrome, and libwebp's
 img2webp. Rendering only: every frame comes from the run's log and traces.
 """
@@ -32,7 +33,10 @@ QUALITY, KMAX = 70, 8
 def main():
     run, out = Path(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
-    player = view.Player(*view.load(run), 0)
+    log, arrays = view.load(run)
+    robot = log.get("robot", "panda")
+    player = view.Player({robot: (log, arrays)}, 0)
+    stem = "mpc_sphere" if robot == "panda" else f"mpc_sphere_{robot}"
     url = player.open()
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
         tmp = Path(tmp)
@@ -59,12 +63,12 @@ def main():
             with Image.open(path) as im:
                 im.resize((WIDTH, round(WIDTH * im.height / im.width)), Image.LANCZOS).save(small)
             args += ["-d", str(round(hold * 1000)), str(small)]
-        subprocess.run(args + ["-o", str(out / "mpc_sphere.webp")], check=True,
+        subprocess.run(args + ["-o", str(out / f"{stem}.webp")], check=True,
                        capture_output=True)
         Image.open(frames[still or 0][0].with_suffix(".small.png")).convert("RGB").save(
-            out / "mpc_sphere.jpg", quality=85)
+            out / f"{stem}.jpg", quality=85)
     print(f"{k + 1} frames, {total:.1f} s")
-    for f in ("mpc_sphere.webp", "mpc_sphere.jpg"):
+    for f in (f"{stem}.webp", f"{stem}.jpg"):
         print(f"{f}: {(out / f).stat().st_size / 1024:.0f} KiB")
 
 

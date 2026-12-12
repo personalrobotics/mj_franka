@@ -36,6 +36,16 @@ wider reach clears it. The arm never stops to plan: it switches to each new plan
 tick. Across 52 plans, every executed tick matched its scored trace bit for bit on the same
 build, including 20 plans in contact. [Replay results and timing](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md)
 
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.jpg">
+  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp" width="100%" alt="Simulation: a Franka Research 3 reaches past the same sphere with the same planner. At the first decisions its futures again stop against the sphere, slide over it or clear it; it slides over the sphere for longer than the Panda, touches it once more, then clears it and reaches the goal.">
+</picture>
+
+*The same scene with the Franka Research 3 (`--robot fr3`), not retuned.* The FR3 slides over
+the sphere for longer, then clears it and reaches the goal at tick 9359; the Panda reaches it at
+8653. Across 59 plans, every executed tick again matched its scored trace bit for bit, including
+21 plans in contact. [The FR3 run](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#the-fr3)
+
 ## Install
 
 ```sh
@@ -63,11 +73,13 @@ package. A program or a Python extension built against them uses the same MuJoCo
 
 With the package installed, run these commands from the repository checkout. The first runs
 headless and prints each decision. The second increases the arm’s stiffness from 300 to
-400 N/m: more direct reaches trip the reflex and the first decision selects a wider slide.
+400 N/m: more direct reaches trip the reflex and the first decision selects a wider slide. The
+third runs the same scene with the FR3.
 
 ```sh
 python examples/mpc_sphere.py
 python examples/mpc_sphere.py --stiffness 400
+python examples/mpc_sphere.py --robot fr3
 ```
 
 `mj_franka.SphereMpc` runs the loop on two native threads, with the sphere, candidate paths and

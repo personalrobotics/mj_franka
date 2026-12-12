@@ -169,6 +169,9 @@ jobs:
           cd "$RUNNER_TEMP"
           python -I "$GITHUB_WORKSPACE/examples/mpc_sphere.py" \
             --out "$RUNNER_TEMP/mpc-sphere.json" | tee "$RUNNER_TEMP/mpc-sphere.txt"
+          # docs/mpc.md#the-fr3: the same scene, not retuned, with the FR3.
+          python -I "$GITHUB_WORKSPACE/examples/mpc_sphere.py" --robot fr3 \
+            --out "$RUNNER_TEMP/mpc-sphere-fr3.json" | tee "$RUNNER_TEMP/mpc-sphere-fr3.txt"
           python -I "$GITHUB_WORKSPACE/tests/test_mpc.py" "$RUNNER_TEMP/mpc-report.json" \
             --cpp "$RUNNER_TEMP/mpc-handoff.json" | tee -a "$RUNNER_TEMP/mpc-sphere.txt"
 
@@ -205,6 +208,8 @@ jobs:
             ${{ runner.temp }}/mpc-sphere.json
             ${{ runner.temp }}/mpc-report.json
             ${{ runner.temp }}/mpc-sphere.txt
+            ${{ runner.temp }}/mpc-sphere-fr3.json
+            ${{ runner.temp }}/mpc-sphere-fr3.txt
             ${{ runner.temp }}/impedance.txt
             ${{ runner.temp }}/motion.txt
           if-no-files-found: warn

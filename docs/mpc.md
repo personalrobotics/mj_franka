@@ -25,9 +25,11 @@ python examples/mpc_sphere.py --out run.json     # also the log (run.json) and t
 python examples/mpc_sphere.py --stiffness 400    # the same scene with stiffer gains
 python examples/mpc_sphere.py --w-contact 0.5    # contact costs ten times more
 python examples/mpc_sphere.py --realtime         # the planner's time is the host's
+python examples/mpc_sphere.py --robot fr3        # the same scene with the FR3 (docs/fr3.md)
 
 pip install "mj-franka[viewer]"  # ssmjviser, Python 3.11+
-python examples/mpc_sphere_view.py               # runs the demo, then serves it in the browser
+python examples/mpc_sphere_view.py               # runs the demo with each robot, then serves
+                                                 # them; a Robot control switches Panda and FR3
 ```
 
 The headless run exits 1 unless:
@@ -55,10 +57,11 @@ them (`dropped_ticks` and the like). The C++ class is the same, in
 
 ## The scene and the controller
 
-- **Robot:** the packaged Panda, unchanged. The packaged model has collision geometry only. For
-  display, the viewer fetches MuJoCo Menagerie's Panda with its visual meshes once (about 33 MB,
-  at the commit and digest the packaged model was derived from) and caches it in
-  `~/.cache/mj_franka`. It has the packaged model's bodies and joints, and simulates nothing.
+- **Robot:** the packaged Panda, unchanged, or with `--robot fr3` the packaged FR3 (below). The
+  packaged models have collision geometry only. For display, the viewer fetches MuJoCo
+  Menagerie's model with its visual meshes once (about 33 MB, at the commit and digest the
+  packaged model was derived from) and caches it in `~/.cache/mj_franka`. The FR3 wears the
+  Panda source's Franka Hand, as the packaged FR3 does. It has the packaged model's bodies and joints, and simulates nothing.
   The visual meshes are not the collision geometry, so a drawn contact can look slightly open or
   slightly deep. `--collision` draws the geometry that touches the sphere instead, as does an
   offline run.
@@ -310,9 +313,26 @@ goal after 11 decisions, every executed prefix equal to its scored trace bitwise
 15 rollouts over the 3.5 s horizon took a median 36.7 ms (p95 39.1 ms, 110 decisions, one process
 on 15 workers). `SphereMpc` replaced it: on a robot, time does not stop while the planner works.
 
+## The FR3
+
+`--robot fr3` runs the same scene, candidates, scoring rule and gains with the packaged FR3. None
+of them was retuned for it: the sweep that chose them ran on the Panda (below). The run meets
+every exit condition above:
+- it reaches the goal (10.0 mm) at tick 9359, against the Panda's 8653;
+- 60 decisions, 59 switched and none late;
+- every executed tick equals its scored trace bitwise, 21 plans of them in contact;
+- a reflex stop, a slide and a clear among the candidates at decisions 1–10.
+
+The route differs. Like the Panda, the FR3 first slides over the sphere. It slides longer, keeps
+touching it around decisions 33–39, then clears it on the far side. The examples workflow runs it
+on both runners. The Panda's run is unchanged by `--robot`: the same output, log and traces,
+bitwise.
+
 ## The viewer and the clip
 
-`examples/mpc_sphere_view.py` draws only from a run's log and traces. It simulates nothing, and
+`examples/mpc_sphere_view.py` draws only from a run's log and traces. Given runs of both robots
+(by default it makes them), its Robot control switches between them: the other arm is hidden and
+the chosen robot's run plays from its start. It simulates nothing, and
 rendering is never inside the planning. The solid arm moves at the run's own ticks (`--speed`
 scales them). When a decision's plan is delivered, the view shows its scored futures:
 - every scored future as a thin trail of the tool's realized path, colored and labelled by
@@ -325,6 +345,8 @@ scales them). When a decision's plan is delivered, the view shows its scored fut
 The next decision's futures replace them when it is delivered. The heads-up line names the
 decision, its snapshot and delivery ticks, its outcome, and the plan being executed.
 
-`tools/record_mpc_clip.py` records the README clip from a saved run. It steps the viewer one
+`tools/record_mpc_clip.py` records the README clip from a saved run (an FR3 run's as
+`mpc_sphere_fr3.webp` and `.jpg`). [docs/assets/mpc_sphere_fr3.webp](assets/mpc_sphere_fr3.webp) is the FR3 run
+above, recorded this way. It steps the viewer one
 frame at a time, screenshots each frame in headless Chrome, and encodes the frames with their
 intended durations. The clip therefore does not depend on how fast the recording machine runs.
