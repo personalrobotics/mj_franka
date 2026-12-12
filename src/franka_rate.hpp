@@ -2,13 +2,19 @@
 // Use of this source code is governed by the Apache-2.0 license (see the Apache License 2.0,
 // http://www.apache.org/licenses/LICENSE-2.0).
 //
-// libfranka 0.9.2's joint and Cartesian rate limiters and low-pass filters, and its transform
-// check (include/franka/rate_limiting.h, include/franka/control_tools.h, src/rate_limiting.cpp,
+// libfranka's joint and Cartesian rate limiters and low-pass filters, and its transform check
+// (include/franka/rate_limiting.h, include/franka/control_tools.h, src/rate_limiting.cpp,
 // src/lowpass_filter.cpp), ported operation for operation so that a motion's published command
-// equals what libfranka 0.9.2 sends the robot, bitwise (docs/motion.md, docs/cartesian.md;
-// tests/motion_libfranka checks it against libfranka's own source). Changes: the namespace,
-// constant and function names, and no exceptions: callers check for finite inputs and valid
-// transforms first. Internal to the library; not installed.
+// equals what libfranka sends the robot, bitwise (docs/motion.md, docs/cartesian.md, docs/fr3.md).
+// Two versions, by robot profile:
+//   - the Panda: libfranka 0.9.2 (tests/motion_libfranka checks it against libfranka's source);
+//   - the FR3: libfranka 0.21.3, whose joint velocity limits depend on the joint position
+//     (include/franka/joint_velocity_limits.h, src/joint_velocity_limits.cpp), with the values
+//     the robot serves in its URDF (tests/motion_libfranka_fr3).
+// The two versions' filter and limiter arithmetic is the same; 0.21.3's velocity limiter takes
+// an upper and a lower bound, which with the lower bound -max is 0.9.2's, bitwise. Changes: the
+// namespace, constant and function names, and no exceptions: callers check for finite inputs and
+// valid transforms first. Internal to the library; not installed.
 #pragma once
 
 #include <Eigen/Dense>
@@ -19,19 +25,10 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include <string>
-#include <stdexcept>
 
 namespace mj_franka::franka_rate {
 
-// The constants below are libfranka 0.9.2's, the Panda's. The FR3's (libfranka 0.21.3, with
-// position-based velocity limits) are #17's second part: until then its profile is refused
-// wherever they would shape a command, rather than run silently under the Panda's limits.
-inline void require_panda_limits(const PandaConfig &c, const char *who) {
-  if (c.robot != "panda")
-    throw std::invalid_argument(std::string(who) + " applies libfranka 0.9.2's Panda rate limits; "
-                                "the " + c.robot + " profile's are not implemented yet (#17)");
-}
+// ---- The Panda: libfranka 0.9.2 (rate_limiting.h) ----
 
 constexpr double kDeltaT = 1e-3;
 constexpr double kLimitEps = 1e-3;
@@ -64,6 +61,144 @@ constexpr double kMaxElbowJerk = 5000 - kLimitEps;
 constexpr double kMaxElbowAcceleration = 10.0000 - kLimitEps;
 constexpr double kMaxElbowVelocity =
     2.1750 - kLimitEps - kTolNumberPacketsLost * kDeltaT * kMaxElbowAcceleration;
+constexpr std::array<double, 7> kMaxTorqueRate{
+    {1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps,
+     1000 - kLimitEps, 1000 - kLimitEps}};
+
+// ---- The FR3: libfranka 0.21.3 (rate_limiting.h) ----
+
+namespace fr3 {
+constexpr double kTolNumberPacketsLost = 0.0;
+constexpr std::array<double, 7> kMaxTorqueRate{
+    {1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps,
+     1000 - kLimitEps, 1000 - kLimitEps}};
+constexpr std::array<double, 7> kMaxJointJerk{
+    {5000.0 - kLimitEps, 5000.0 - kLimitEps, 5000.0 - kLimitEps, 5000.0 - kLimitEps,
+     5000.0 - kLimitEps, 5000.0 - kLimitEps, 5000.0 - kLimitEps}};
+constexpr std::array<double, 7> kMaxJointAcceleration{
+    {10.0000 - kLimitEps, 10.0000 - kLimitEps, 10.0000 - kLimitEps, 10.0000 - kLimitEps,
+     10.0000 - kLimitEps, 10.0000 - kLimitEps, 10.0000 - kLimitEps}};
+constexpr std::array<double, 7> kJointVelocityLimitsTolerance{
+    kLimitEps + kTolNumberPacketsLost * kDeltaT * kMaxJointAcceleration[0],
+    kLimitEps + kTolNumberPacketsLost * kDeltaT * kMaxJointAcceleration[1],
+    kLimitEps + kTolNumberPacketsLost * kDeltaT * kMaxJointAcceleration[2],
+    kLimitEps + kTolNumberPacketsLost * kDeltaT * kMaxJointAcceleration[3],
+    kLimitEps + kTolNumberPacketsLost * kDeltaT * kMaxJointAcceleration[4],
+    kLimitEps + kTolNumberPacketsLost * kDeltaT * kMaxJointAcceleration[5],
+    kLimitEps + kTolNumberPacketsLost * kDeltaT * kMaxJointAcceleration[6]};
+constexpr double kMaxTranslationalJerk = 4500.0 - kLimitEps;
+constexpr double kMaxTranslationalAcceleration = 9.0000 - kLimitEps;
+constexpr double kMaxTranslationalVelocity =
+    3.0000 - kLimitEps - kTolNumberPacketsLost * kDeltaT * kMaxTranslationalAcceleration;
+constexpr double kMaxRotationalJerk = 8500.0 - kLimitEps;
+constexpr double kMaxRotationalAcceleration = 17.0000 - kLimitEps;
+constexpr double kMaxRotationalVelocity =
+    2.5000 - kLimitEps - kTolNumberPacketsLost * kDeltaT * kMaxRotationalAcceleration;
+constexpr double kMaxElbowJerk = 5000 - kLimitEps;
+constexpr double kMaxElbowAcceleration = 10.0000 - kLimitEps;
+constexpr double kMaxElbowVelocity =
+    1.5000 - kLimitEps - kTolNumberPacketsLost * kDeltaT * kMaxElbowAcceleration;
+}  // namespace fr3
+
+// One joint's position-based velocity limit (joint_velocity_limits.h).
+struct PositionBasedLimit {
+  double max_velocity, velocity_offset, deceleration_limit, upper_position_limit,
+      lower_position_limit;
+};
+
+// The FR3's, as its URDF states them: franka_description 2.9.0 (commit 404d84e),
+// robots/fr3/joint_limits.yaml (limit velocity, upper, lower; position_based_velocity_limits).
+// Franka's published table (frankarobotics/docs control-parameters-joint-fr3.csv) gives
+// velocity offsets up to 0.008 rad/s different (docs/fr3.md); the URDF is what libfranka reads.
+constexpr std::array<PositionBasedLimit, 7> kFr3PositionBasedLimits{{
+    {2.62, 0.6520, 6.0, 2.9007, -2.9007},
+    {2.62, 0.2500, 2.585, 1.8361, -1.8361},
+    {2.62, 0.2005, 3.5, 2.9007, -2.9007},
+    {2.62, 0.3542, 4.0, -0.1169, -3.0770},
+    {5.26, 0.5738, 17.0, 2.8763, -2.8763},
+    {4.18, 0.4885, 5.5, 4.6216, 0.4398},
+    {5.26, 0.4592, 17.0, 3.0508, -3.0508},
+}};
+
+// A robot's libfranka limits.
+struct Limits {
+  const char *libfranka;
+  std::array<double, 7> joint_acceleration, joint_jerk;
+  // 0.9.2: a fixed velocity limit per joint; 0.21.3: position-based limits.
+  const std::array<double, 7> *joint_velocity;
+  const std::array<PositionBasedLimit, 7> *position_based;
+  const std::array<double, 7> *position_based_tolerance;
+  double translational_velocity, translational_acceleration, translational_jerk;
+  double rotational_velocity, rotational_acceleration, rotational_jerk;
+  double elbow_velocity, elbow_acceleration, elbow_jerk;
+  std::array<double, 7> torque_rate;
+  // 0.21.3: a joint-position or Cartesian-pose motion's first command is filtered and limited
+  // against itself (ControlLoop's initialized_filter_), not against the desired state.
+  bool first_reference_is_command;
+};
+
+inline const Limits &limits(const PandaConfig &c) {
+  static const Limits panda{"0.9.2",
+                            kMaxJointAcceleration,
+                            kMaxJointJerk,
+                            &kMaxJointVelocity,
+                            nullptr,
+                            nullptr,
+                            kMaxTranslationalVelocity,
+                            kMaxTranslationalAcceleration,
+                            kMaxTranslationalJerk,
+                            kMaxRotationalVelocity,
+                            kMaxRotationalAcceleration,
+                            kMaxRotationalJerk,
+                            kMaxElbowVelocity,
+                            kMaxElbowAcceleration,
+                            kMaxElbowJerk,
+                            kMaxTorqueRate,
+                            false};
+  static const Limits fr3{"0.21.3",
+                          fr3::kMaxJointAcceleration,
+                          fr3::kMaxJointJerk,
+                          nullptr,
+                          &kFr3PositionBasedLimits,
+                          &fr3::kJointVelocityLimitsTolerance,
+                          fr3::kMaxTranslationalVelocity,
+                          fr3::kMaxTranslationalAcceleration,
+                          fr3::kMaxTranslationalJerk,
+                          fr3::kMaxRotationalVelocity,
+                          fr3::kMaxRotationalAcceleration,
+                          fr3::kMaxRotationalJerk,
+                          fr3::kMaxElbowVelocity,
+                          fr3::kMaxElbowAcceleration,
+                          fr3::kMaxElbowJerk,
+                          fr3::kMaxTorqueRate,
+                          true};
+  return c.robot == "fr3" ? fr3 : panda;
+}
+
+// Joint j's velocity bounds at joint position q: 0.9.2's fixed +-limit, or 0.21.3's
+// getUpperJointVelocityLimits / getLowerJointVelocityLimits.
+inline void joint_velocity_bounds(const Limits &l, int j, double q, double *upper,
+                                  double *lower) {
+  if (l.joint_velocity) {
+    *upper = (*l.joint_velocity)[j];
+    *lower = -(*l.joint_velocity)[j];
+    return;
+  }
+  const PositionBasedLimit &p = (*l.position_based)[j];
+  const double tolerance = (*l.position_based_tolerance)[j];
+  *upper = std::min(p.max_velocity,
+                    std::max(0.0, -p.velocity_offset +
+                                      std::sqrt(std::max(0.0, 2.0 * p.deceleration_limit *
+                                                                  (p.upper_position_limit - q))))) -
+           tolerance;
+  *lower =
+      std::max(-p.max_velocity,
+               std::min(0.0, p.velocity_offset -
+                                 std::sqrt(std::max(0.0, 2.0 * p.deceleration_limit *
+                                                             (-p.lower_position_limit + q))))) +
+      tolerance;
+}
+
 // lowpass_filter.h: at or above this cutoff the filter is off.
 constexpr double kMaxCutoffFrequency = 1000.0;
 
@@ -73,42 +208,43 @@ inline double lowpass(double sample_time, double y, double y_last, double cutoff
   return gain * y + (1 - gain) * y_last;
 }
 
-// limitRate(max_velocity, max_acceleration, max_jerk, commanded_velocity,
-//           last_commanded_velocity, last_commanded_acceleration).
-inline double limit_velocity(double max_velocity, double max_acceleration, double max_jerk,
-                             double commanded_velocity, double last_commanded_velocity,
-                             double last_commanded_acceleration) {
+// limitRate(upper_limits_velocity, lower_limits_velocity, max_acceleration, max_jerk,
+//           commanded_velocity, last_commanded_velocity, last_commanded_acceleration): 0.21.3's;
+// 0.9.2's is this with lower_limits_velocity = -max_velocity.
+inline double limit_velocity(double upper_limits_velocity, double lower_limits_velocity,
+                             double max_acceleration, double max_jerk, double commanded_velocity,
+                             double last_commanded_velocity, double last_commanded_acceleration) {
   double commanded_jerk =
       (((commanded_velocity - last_commanded_velocity) / kDeltaT) - last_commanded_acceleration) /
       kDeltaT;
   double commanded_acceleration = last_commanded_acceleration +
                                   std::max(std::min(commanded_jerk, max_jerk), -max_jerk) * kDeltaT;
-  double safe_max_acceleration = std::min(
-      (max_jerk / max_acceleration) * (max_velocity - last_commanded_velocity), max_acceleration);
-  double safe_min_acceleration = std::max(
-      (max_jerk / max_acceleration) * (-max_velocity - last_commanded_velocity), -max_acceleration);
+  double safe_max_acceleration =
+      std::min((max_jerk / max_acceleration) * (upper_limits_velocity - last_commanded_velocity),
+               max_acceleration);
+  double safe_min_acceleration =
+      std::max((max_jerk / max_acceleration) * (lower_limits_velocity - last_commanded_velocity),
+               -max_acceleration);
   return last_commanded_velocity +
          std::max(std::min(commanded_acceleration, safe_max_acceleration), safe_min_acceleration) *
              kDeltaT;
 }
 
-// limitRate(max_velocity, max_acceleration, max_jerk, commanded_position,
-//           last_commanded_position, last_commanded_velocity, last_commanded_acceleration).
-inline double limit_position(double max_velocity, double max_acceleration, double max_jerk,
-                             double commanded_position, double last_commanded_position,
-                             double last_commanded_velocity, double last_commanded_acceleration) {
+// limitRate(upper_limits_velocity, lower_limits_velocity, max_acceleration, max_jerk,
+//           commanded_position, last_commanded_position, last_commanded_velocity,
+//           last_commanded_acceleration).
+inline double limit_position(double upper_limits_velocity, double lower_limits_velocity,
+                             double max_acceleration, double max_jerk, double commanded_position,
+                             double last_commanded_position, double last_commanded_velocity,
+                             double last_commanded_acceleration) {
   return last_commanded_position +
-         limit_velocity(max_velocity, max_acceleration, max_jerk,
+         limit_velocity(upper_limits_velocity, lower_limits_velocity, max_acceleration, max_jerk,
                         (commanded_position - last_commanded_position) / kDeltaT,
                         last_commanded_velocity, last_commanded_acceleration) *
              kDeltaT;
 }
 
-// ---- Torque (rate_limiting.h, rate_limiting.cpp) ----
-
-constexpr std::array<double, 7> kMaxTorqueRate{
-    {1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps, 1000 - kLimitEps,
-     1000 - kLimitEps, 1000 - kLimitEps}};
+// ---- Torque (rate_limiting.cpp) ----
 
 // limitRate(max_derivatives, commanded_values, last_commanded_values). The caller has checked that
 // commanded_values is finite.

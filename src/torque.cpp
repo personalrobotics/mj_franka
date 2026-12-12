@@ -30,7 +30,6 @@ TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config)
     : panda_(panda), c_(config),
       one_(panda.model(), one_period(panda, InternalController::kJointImpedance)),
       controller_(one_) {
-  fr::require_panda_limits(panda.config(), "TorqueControl");
   servo_gains(panda, kp_, kv_);
   const mjModel *m = panda.model();
   for (int j = 0; j < 7; ++j) {
@@ -100,8 +99,8 @@ const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
     return p_;
   }
   if (c_.limit_rate) {
-    const std::array<double, 7> limited = fr::limit_torque(fr::kMaxTorqueRate, p_.published,
-                                                           tau_J_d_);
+    const std::array<double, 7> limited = fr::limit_torque(
+        fr::limits(panda_.config()).torque_rate, p_.published, tau_J_d_);
     if (limited != p_.published) p_.flags |= kTorqueLimited;
     p_.published = limited;
   }

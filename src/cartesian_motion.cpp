@@ -22,11 +22,19 @@ using cs::norm3;
 
 namespace {
 
-// The robot's Cartesian limits for the Panda (robot_specifications.rst, "Cartesian-space
-// limits"): translation, rotation, elbow; velocity, acceleration, jerk.
-constexpr double kTransVel = 1.7, kTransAcc = 13.0, kTransJerk = 6500.0;
-constexpr double kRotVel = 2.5, kRotAcc = 25.0, kRotJerk = 12500.0;
-constexpr double kElbowVel = 2.175, kElbowAcc = 10.0, kElbowJerk = 5000.0;
+// The robot's Cartesian limits: translation, rotation, elbow; velocity, acceleration, jerk.
+struct CartesianLimits {
+  double trans_vel, trans_acc, trans_jerk, rot_vel, rot_acc, rot_jerk, elbow_vel, elbow_acc,
+      elbow_jerk;
+};
+// The Panda's: robot_specifications.rst, "Cartesian-space limits".
+constexpr CartesianLimits kPandaLimits{1.7, 13.0, 6500.0, 2.5, 25.0, 12500.0, 2.175, 10.0, 5000.0};
+// The FR3's: frankarobotics/docs 5f28326, control-parameters-cartesian-fr3 (docs/fr3.md).
+constexpr CartesianLimits kFr3Limits{3.0, 9.0, 4500.0, 2.5, 17.0, 8500.0, 2.62, 10.0, 5000.0};
+
+const CartesianLimits &cartesian_limits(const PandaConfig &c) {
+  return c.robot == "fr3" ? kFr3Limits : kPandaLimits;
+}
 
 bool finite(const double *v, int n) {
   for (int k = 0; k < n; ++k)
@@ -58,7 +66,6 @@ constexpr int kExtra = 4 + 16 + 6 + 6 + 2 + 2 + 21 + 1 + 6 + 2 + 16 + 16 + 2;
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
       controller_(one_) {
-  fr::require_panda_limits(panda.config(), "CartesianMotion");
   if (!fr::is_homogeneous(c_.F_T_NE) || !fr::is_homogeneous(c_.NE_T_EE))
     throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
   F_T_EE_ = pk::to_array(pk::from_array(c_.F_T_NE) * pk::from_array(c_.NE_T_EE));
@@ -146,22 +153,33 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   }
 
   // 2. The published command: libfranka's ControlLoop::convertMotion against the robot's
-  // desired Cartesian state (reference, bitwise).
+  // desired Cartesian state (reference, bitwise), except that libfranka 0.21.3 (the FR3) takes a
+  // pose motion's first command, and its elbow, as their own reference (initialized_filter_).
+  const fr::Limits &lim = fr::limits(panda_.config());
+  const bool first_is_reference = lim.first_reference_is_command && pose && p_.period == 0;
+  std::array<double, 16> reference_pose = O_T_EE_c_;
+  double reference_elbow = elbow_c_[0];
+  if (first_is_reference) {
+    std::copy(p_.command.begin(), p_.command.begin() + 16, reference_pose.begin());
+    if (p_.elbow) reference_elbow = p_.elbow_command[0];
+  }
   p_.published.fill(0.0);
   bool limited = false;  // a bound of libfranka's rate limiter clipped the twist
   if (pose) {
     p_.published = p_.command;
     if (c_.cutoff_frequency < fr::kMaxCutoffFrequency) {
       p_.flags |= kMotionFiltered;
-      p_.published = fr::lowpass_pose(fr::kDeltaT, p_.published, O_T_EE_c_, c_.cutoff_frequency);
+      p_.published =
+          fr::lowpass_pose(fr::kDeltaT, p_.published, reference_pose, c_.cutoff_frequency);
     }
     if (c_.limit_rate) {
       if (!fr::is_homogeneous(p_.published))
         return fault(d, "O_T_EE_c is invalid transformation matrix. Has to be column major!");
-      p_.published = fr::limit_pose(
-          fr::kMaxTranslationalVelocity, fr::kMaxTranslationalAcceleration,
-          fr::kMaxTranslationalJerk, fr::kMaxRotationalVelocity, fr::kMaxRotationalAcceleration,
-          fr::kMaxRotationalJerk, p_.published, O_T_EE_c_, O_dP_EE_c_, O_ddP_EE_c_, &limited);
+      p_.published = fr::limit_pose(lim.translational_velocity, lim.translational_acceleration,
+                                    lim.translational_jerk, lim.rotational_velocity,
+                                    lim.rotational_acceleration, lim.rotational_jerk,
+                                    p_.published, reference_pose, O_dP_EE_c_, O_ddP_EE_c_,
+                                    &limited);
     }
     if (!finite(p_.published.data(), 16) || !fr::is_homogeneous(p_.published))
       return fault(d,
@@ -176,9 +194,9 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
         v[i] = fr::lowpass(fr::kDeltaT, v[i], O_dP_EE_c_[i], c_.cutoff_frequency);
     }
     if (c_.limit_rate) {
-      v = fr::limit_twist(fr::kMaxTranslationalVelocity, fr::kMaxTranslationalAcceleration,
-                          fr::kMaxTranslationalJerk, fr::kMaxRotationalVelocity,
-                          fr::kMaxRotationalAcceleration, fr::kMaxRotationalJerk, v, O_dP_EE_c_,
+      v = fr::limit_twist(lim.translational_velocity, lim.translational_acceleration,
+                          lim.translational_jerk, lim.rotational_velocity,
+                          lim.rotational_acceleration, lim.rotational_jerk, v, O_dP_EE_c_,
                           O_ddP_EE_c_, &limited);
     }
     std::copy(v.begin(), v.end(), p_.published.begin());
@@ -189,10 +207,10 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   if (p_.elbow) {
     double e = p_.elbow_command[0];
     if (c_.cutoff_frequency < fr::kMaxCutoffFrequency)
-      e = fr::lowpass(fr::kDeltaT, e, elbow_c_[0], c_.cutoff_frequency);
+      e = fr::lowpass(fr::kDeltaT, e, reference_elbow, c_.cutoff_frequency);
     if (c_.limit_rate)
-      e = fr::limit_position(fr::kMaxElbowVelocity, fr::kMaxElbowAcceleration, fr::kMaxElbowJerk,
-                             e, elbow_c_[0], delbow_c_, ddelbow_c_);
+      e = fr::limit_position(lim.elbow_velocity, -lim.elbow_velocity, lim.elbow_acceleration,
+                             lim.elbow_jerk, e, reference_elbow, delbow_c_, ddelbow_c_);
     p_.elbow_published = {e, p_.elbow_command[1]};
     if (!std::isfinite(e) || !(p_.elbow_published[1] == -1.0 || p_.elbow_published[1] == 1.0))
       return fault(d,
@@ -217,21 +235,22 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   const double del = (el[0] - elbow_c_[0]) / fr::kDeltaT;
   const double ddel = (del - delbow_c_) / fr::kDeltaT;
 
-  // 4. The robot's Cartesian checks (model), at the Panda's documented limits, named as
+  // 4. The robot's Cartesian checks (model), at the profile's documented limits, named as
   // libfranka names the errors.
   {
+    const CartesianLimits &cl = cartesian_limits(pc);
     std::array<double, 6> jerk;
     for (int i = 0; i < 6; ++i) jerk[i] = (ddP[i] - O_ddP_EE_c_[i]) / fr::kDeltaT;
     const double eljerk = (ddel - ddelbow_c_) / fr::kDeltaT;
     const char *error = nullptr;
-    if (!(norm3(dP.data()) <= kTransVel && norm3(dP.data() + 3) <= kRotVel))
+    if (!(norm3(dP.data()) <= cl.trans_vel && norm3(dP.data() + 3) <= cl.rot_vel))
       error = "cartesian_motion_generator_velocity_limits_violation";
-    else if (!(norm3(ddP.data()) <= kTransAcc && norm3(ddP.data() + 3) <= kRotAcc))
+    else if (!(norm3(ddP.data()) <= cl.trans_acc && norm3(ddP.data() + 3) <= cl.rot_acc))
       error = "cartesian_motion_generator_velocity_discontinuity";
-    else if (!(norm3(jerk.data()) <= kTransJerk && norm3(jerk.data() + 3) <= kRotJerk))
+    else if (!(norm3(jerk.data()) <= cl.trans_jerk && norm3(jerk.data() + 3) <= cl.rot_jerk))
       error = "cartesian_motion_generator_acceleration_discontinuity";
-    else if (!(std::abs(del) <= kElbowVel && std::abs(ddel) <= kElbowAcc &&
-               std::abs(eljerk) <= kElbowJerk))
+    else if (!(std::abs(del) <= cl.elbow_vel && std::abs(ddel) <= cl.elbow_acc &&
+               std::abs(eljerk) <= cl.elbow_jerk))
       error = "cartesian_motion_generator_elbow_limit_violation";
     if (error) return fault(d, error);
   }

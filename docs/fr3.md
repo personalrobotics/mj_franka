@@ -21,13 +21,9 @@ The class keeps the name `Panda` (`PandaModel` in C++) for both robots. The foll
 FR3 as they do on the Panda:
 - timed joint targets through `Controller`;
 - checkpoints;
-- `Pool` batches and replay.
-
-**Not yet available: the motion generators.** `Motion`, `CartesianMotion`, `TorqueControl` and
-`CartesianImpedance` refuse the FR3 profile, with a `ValueError`. They apply libfranka's rate
-limits, which are the Panda's (libfranka 0.9.2) today. The FR3's limits (libfranka 0.21.3, with
-position-based velocity limits) are #17's next part. Until then, the refusal keeps any result from
-silently using the Panda's limits.
+- `Pool` batches and replay;
+- the motion generators `Motion` and `CartesianMotion`, `TorqueControl` and `CartesianImpedance`,
+  with libfranka 0.21.3's rate limiting ([below](#rate-limiting-libfranka-0213)).
 
 ## What is modeled
 
@@ -117,6 +113,83 @@ site and stop the robot with nothing touching it.
 The C++ package does the same split, batch and replays: `press --robot fr3`
 ([examples/downstream/press.cpp](../examples/downstream/press.cpp)). CI runs it.
 
+## Rate limiting (libfranka 0.21.3)
+
+An FR3 needs libfranka 0.10 or later. The FR3 profile follows libfranka 0.21.3, the latest release,
+and the one franky's default wheel bundles. A motion's published command equals what libfranka
+0.21.3 sends the robot, bitwise, as the Panda's equals libfranka 0.9.2's. The filter and limiter
+arithmetic are the same in both versions; what differs:
+
+- **Position-based joint velocity limits.** At joint position q, joint j's velocity must stay within
+  - upper: min(q̇max, max(0, −q̇offset + √(2 q̈dec (q_upper − q)))) − 0.001;
+  - lower: max(−q̇max, min(0, q̇offset − √(2 q̈dec (q − q_lower)))) + 0.001.
+
+  So the velocity limit falls to zero, and then just past it, near each end of the range. libfranka
+  reads q̇max, the range, q̇offset and q̈dec from the URDF the robot serves. These are
+  `franka_description` 2.9.0's `robots/fr3/joint_limits.yaml` (commit 404d84e):
+
+  | Joint | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+  |---|---|---|---|---|---|---|---|
+  | q̇offset (rad/s) | 0.6520 | 0.2500 | 0.2005 | 0.3542 | 0.5738 | 0.4885 | 0.4592 |
+  | q̈dec (rad/s²) | 6.0 | 2.585 | 3.5 | 4.0 | 17.0 | 5.5 | 17.0 |
+
+  Franka's published table (`control-parameters-joint-fr3.csv`) gives q̇offset 0.6599, 0.2517,
+  0.2000, 0.3533, 0.5757, 0.4878 and 0.4628. That is up to 0.008 rad/s different. The model
+  follows the URDF, which libfranka reads. A real FR3's served URDF settles it (#18).
+- **The reference.** A joint-position motion is limited against the reference position, and its
+  velocity limits are evaluated there. A joint-velocity motion's limits are evaluated at `q_d`.
+  The first command of a joint-position or Cartesian-pose motion is its own reference (libfranka's
+  `initialized_filter_`). So libfranka 0.21.3 sends that command unfiltered and unlimited. A first
+  command off the desired state is a step, and the robot's checks (model) refuse it.
+- **The constants.** Joint acceleration 10 and jerk 5000. Cartesian translation 3.0 m/s, 9 m/s²,
+  4500 m/s³; rotation 2.5 rad/s, 17 rad/s², 8500 rad/s³; elbow 1.5 rad/s, 10 rad/s², 5000 rad/s³.
+  Each is less 0.001, with no allowance for lost packets (0.9.2 allows three periods). The elbow's
+  1.5 rad/s is libfranka's; Franka's table gives 2.62.
+- **The robot's checks (model).** These use Franka's documented FR3 limits: the joint limits of
+  [the profile](#the-profile), and Cartesian 3.0/9/4500, 2.5/17/8500, elbow 2.62/10/5000. The
+  joint velocity check uses the fixed q̇max, not the position-based limit.
+
+**What libfranka 0.21.3 can command beyond those limits.** libfranka clamps the acceleration
+between its two velocity bounds' safe values. When a joint moves faster than its position-based
+limit allows (the limit falls faster than 10 rad/s² can follow), that clamp can ask for more than
+10 rad/s², or change it faster than 5000 rad/s³. The robot's checks (model) then end the motion:
+
+| Case | Outcome (model) |
+|---|---|
+| Joints 4, 6 and 7 driven toward their range ends at 0.5 rad/s | Each stops 6.2 mrad short of its end. Runs to completion. |
+| The same at 1.5 rad/s | Ends after 1688 periods: `joint_motion_generator_acceleration_discontinuity`, or `velocity_discontinuity` with the filter off. |
+| Seeded position jumps of up to 0.3 rad | Ends after 2658 periods (filter on) and 2772 (off): `joint_motion_generator_acceleration_discontinuity`. |
+
+Every published command up to that end is libfranka's. Whether a real FR3 refuses such a command
+is for #18.
+
+**Joint 7 and Cartesian rotation.** libfranka 0.21.3 lets the rotation accelerate at 17 rad/s²,
+and change that by 8.5 in one period. The FR3's joint 7 allows 10 rad/s². A Cartesian motion that
+turns the flange at the rotational limits breaks joint 7's limit. The robot's checks (model) end
+it with `cartesian_motion_generator_joint_velocity_discontinuity`.
+
+**What has been checked.** `tests/motion_libfranka` builds `motion_libfranka_fr3` from pinned
+sources (SHA-256):
+- libfranka 0.21.3's own `rate_limiting.cpp`, `lowpass_filter.cpp` and
+  `joint_velocity_limits.cpp`;
+- tinyxml2 11.0.0, for the URDF parse;
+- `franka_description` 2.9.0's `joint_limits.yaml`, written into a URDF as the robot serves it.
+
+It runs the Panda check's cases on the packaged FR3 with its profile, plus the cases above. It
+compares every published command with libfranka's.
+
+| Claim | Result |
+|---|---|
+| The model's joint ranges equal the URDF's | bitwise |
+| Joint motions: 47,414 periods in 15 motions; 28,521 rate-limited, 17,355 shaped by the position-based limits | bitwise |
+| Cartesian motions: 20,549 periods in 12 motions; 2,072 rate-limited | bitwise |
+| Torque control: 18,000 periods in 6 controls; 1,401 rate-limited | bitwise |
+| A first command 2 mrad off: libfranka sends it as it is; the robot's checks (model) refuse it | bitwise; `velocity_discontinuity` |
+
+CI runs it on Linux x86-64 and macOS arm64, next to the Panda's check against 0.9.2, whose result
+is unchanged. The FR3's spin sizes its steps to joint 7's limit. Its steps do not saturate the
+rotational jerk limiter, which the Panda's do.
+
 ## What a reproduction needs (#58)
 
 To reproduce one native FR3 trajectory elsewhere, for example behind an FCI server:
@@ -127,5 +200,5 @@ To reproduce one native FR3 trajectory elsewhere, for example behind an FCI serv
 | Flange and tool | The flange is link7 + 0.107 m along z. `kFrankaHandF_T_NE` is −45° about z and 0.1034 m along z, libfranka's default for the Franka Hand. The grasp site is 0.107 m along the hand. |
 | Payload | Only the hand: 0.73 kg plus two 0.015 kg fingers, with the inertias in `fr3.xml`. Nothing is grasped. |
 | Initial state | The keyframe `home`: q = 0, 0, 0, −1.57079, 0, 1.57079, −0.7853, fingers 0.04 m, at rest |
-| Controller | `PandaConfig::fr3()`: 10 ms ticks over 10 steps of 1 ms, interpolated, Coriolis feed-forward, the reflex at 20 |
+| Controller | `PandaConfig::fr3()`: 10 ms ticks over 10 steps of 1 ms, interpolated, Coriolis feed-forward, the reflex at 20; motion generators with libfranka 0.21.3's rate limiting and `franka_description` 2.9.0's position-based limits |
 | Versions | MuJoCo 3.14.0, built as the wheel is (Release, `-ffp-contract=off`). Results are bitwise only on one platform. |
