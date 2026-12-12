@@ -84,7 +84,7 @@ and with nothing else.
 
 | Platform | Library built with | Consumers checked in CI |
 |---|---|---|
-| Linux x86-64 | manylinux_2_28's GCC, libstdc++, `_GLIBCXX_USE_CXX11_ABI=1` | Ubuntu 24.04, GCC 13, C++20 |
+| Linux x86-64 | manylinux_2_28's GCC 14.2.1 (gcc-toolset-14), libstdc++, `_GLIBCXX_USE_CXX11_ABI=1` | Ubuntu 24.04, GCC 13.3, C++20 |
 | macOS arm64 | Apple clang, libc++, deployment target 11.0 | macOS 15, Apple clang, C++20 |
 
 A consumer must use the same standard library as the library, and on Linux the same
@@ -114,3 +114,13 @@ the release workflow on each of the ten release wheels:
     state.
 - The headers compile with the library's ABI. On Linux, the other `_GLIBCXX_USE_CXX11_ABI`
   stops the compile with the guard's message.
+
+**Speed.** The wheel's library runs as fast as a source build, and computes the same results.
+`bench/siddh-wheel-job.sh` timed `core_bench` linked against the release workflow's cp312 Linux
+wheel against the source build at the same commit (9da8a50). Both were compiled by siddh's GCC
+13.3 and linked to the same `libmujoco`. The run used docs/benchmark.md's gate: 30 pairs on CPUs
+0-17; it passes when every upper bound is at most 1.05 and the outputs are equal.
+
+All six primary cases passed with equal outputs. Median ratios were 0.997 to 1.002; the highest
+upper bound was 1.0060 (`edge-free/w1`). Results: `results/wheel_gate_siddh.json`. Host load
+reached 6.8 during the run; the gate is paired, so both builds ran under it.
