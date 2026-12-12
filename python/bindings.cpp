@@ -10,6 +10,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <dlfcn.h>
+#include <stdexcept>
+#include <string>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1675,6 +1678,14 @@ void bind_hardware(nb::module_ &h) {
 NB_MODULE(_core, m) {
   m.doc() = "mj_franka: Franka Panda joint-target control and rollouts in MuJoCo";
   m.attr("STATE_SIZE") = kStateSize;
+  // The file of the MuJoCo library this extension calls (docs/cpp.md: one MuJoCo runtime per
+  // process); private, for tests/wheel_consumer.
+  m.def("_mujoco_library", [] {
+    Dl_info info{};
+    if (!dladdr(reinterpret_cast<void *>(&mj_step), &info) || !info.dli_fname)
+      throw std::runtime_error("dladdr found no library for mj_step");
+    return std::string(info.dli_fname);
+  });
   nb::module_ hw = m.def_submodule("hardware");
   bind_hardware(hw);
   bind_motion(m);

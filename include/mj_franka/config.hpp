@@ -5,12 +5,14 @@
 #include <array>
 #include <string>
 
+#include "mj_franka/abi.hpp"
+
 namespace mj_franka {
 
 // How a joint target becomes the arm servo's ctrl.
 enum class TargetMapping {
   // ctrl = q. The servo is a position actuator with gain K and bias (0, -K, -D), so ctrl is the
-  // joint target itself; MuJoCo clamps it to ctrlrange. mj_assembly's controller.
+  // joint target itself; MuJoCo clamps it to ctrlrange. The frozen reference's mapping.
   kDirect,
   // ctrl = clamp((-bias1 * gear * clamp(q, joint range) - bias0) / gain, ctrlrange): the general
   // affine servo of ssrobot, as mj_pusht maps its targets. An unlimited joint or control is not
@@ -41,7 +43,7 @@ struct PandaConfig {
   // Target interpolation: physics step s (0-based) of a tick drives
   // q_prev + (s + 1) / substeps * (q - q_prev), where q_prev is the previous tick's target, so
   // the target ramps to q over the tick and equals q at its last step. Off: q is held the whole
-  // tick (a step at the tick's start). Off is mj_assembly's controller.
+  // tick (a step at the tick's start). Off is the frozen reference's.
   bool interpolate = false;
 
   // Coriolis feedforward: qfrc_applied = qfrc_bias - qfrc_gravcomp on the arm dofs, written
@@ -64,7 +66,7 @@ struct PandaConfig {
   std::array<double, 7> max_torque{87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0};
   double max_torque_rate = 1000.0;
 
-  // mj_assembly's controller at the pinned commit (docs/contract.md): the defaults above.
+  // The frozen reference's controller (docs/contract.md): the defaults above.
   static PandaConfig assembly_m1() { return PandaConfig{}; }
 
   // The Panda as the real robot runs it: each tick's target interpolated over 10 physics steps

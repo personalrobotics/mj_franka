@@ -4,7 +4,7 @@ execute_process(COMMAND ${Python_EXECUTABLE} -m nanobind --cmake_dir
 find_package(nanobind CONFIG REQUIRED)
 
 nanobind_add_module(_core NB_STATIC bindings.cpp)
-target_link_libraries(_core PRIVATE mj_franka)
+target_link_libraries(_core PRIVATE mj_franka ${CMAKE_DL_LIBS})  # dladdr: _mujoco_library
 # The extension sits in site-packages/mj_franka/, the mujoco wheel's library in
 # site-packages/mujoco/: resolve it relative to the extension, so it is the file `import mujoco`
 # already loaded.
