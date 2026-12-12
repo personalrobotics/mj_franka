@@ -183,6 +183,97 @@ example. Its tolerances were declared before its first run:
 | GIL | real-time clock, lead 500: while Python holds the GIL for 1 s, the executor keeps ticking (no gap over 50 ms), a decision completes and a plan switches; a Python thread stalls at least 0.9 s | largest gap 11.6 ms / 3.7 ms; 2 decisions and 2 switches; the Python thread stalled 1.0 s (both) |
 | Late | real-time clock, lead 500: a decision delayed 700 ms is refused as late, the committed targets continue through its handoff, and the next decision switches | as declared (both) |
 
+## Timing on one host
+
+These are one host's numbers, on the real-time clock. They are not a contract.
+[bench/mpc_timing.cpp](../bench/mpc_timing.cpp) runs the nominal reach (lead 100 ms) on the wall
+clock and reads three things from the native logs:
+- **Latency:** from the start of a decision's snapshot tick to its plan being ready.
+- **Slack:** the time left before the handoff tick T is due.
+- **Tick lateness:** how late each 1 ms tick started after its schedule. An **overrun** is a tick
+  that starts 1 ms or more late, after the next one was already due.
+
+```sh
+mpc_timing --out mpc-timing.json        # built with the tests (MJF_TESTS); about 12 min
+```
+
+**The host and the protocol.**
+- siddh: AMD Threadripper PRO 7975WX, 32 cores and 64 threads, Linux 7.0, `powersave` governor,
+  commit 86007a1.
+- One process on a quiet host (load 0.5 at the start).
+- 10 repetitions, round-robin over the cases.
+- **Pinned** means the pool's workers run on the first CPUs and the executor on the last (CPU 63).
+  Nothing ran with real-time priority.
+- The raw data: [results/mpc_timing_siddh.json](../results/mpc_timing_siddh.json), which has every
+  decision and every tick's lateness.
+
+| Case | Snapshot to ready, median / p95 / max (ms) | Slack at T, min (ms) | Plans | Reached the goal |
+|---|---|---|---|---|
+| 15 workers | 36.4 / 40.1 / 42.2 | 57.8 | 520 switched, 0 late | 10 of 10, at 8.65 s |
+| 15, unpinned | 38.9 / 47.2 / 56.4 | 43.5 | 520 switched, 0 late | 10 of 10, at 8.65 s |
+| 8 workers | 58.0 / 64.1 / 67.7 | 32.2 | 520 switched, 0 late | 10 of 10, at 8.65 s |
+| 4 workers | 96.9 / 114 / 124 | −24.4 | 414 switched, 209 late | 10 of 10, mean 9.82 s |
+| 1 worker | 325 / 345 / 416 | −316 | 0 switched, 499 late | 0 of 10 in 20 s |
+
+Rolling out the 15 candidates is almost all of a decision:
+- with 15 workers, the rollout takes a median 35.0 ms;
+- predicting the state at T takes 0.8 ms;
+- judging and publishing take 0.6 ms;
+- the planner notices a snapshot within 0.26 ms.
+
+The lead is the bound on planning time. A late plan is refused and the arm keeps its committed
+targets, so 4 workers still reach the goal, only later. One worker never switches: the arm runs out
+the approach's targets and holds the last one.
+
+**Tick lateness.** In every case, the median tick starts 0.054 ms late (Linux's default timer
+slack is 0.05 ms), and p99 is under 0.064 ms.
+
+| Case | Ticks | Max lateness (ms) | Overruns |
+|---|---|---|---|
+| The executor alone, pinned (before the first decision) | 34,000 | 0.235 | 0 |
+| 15 workers, pinned | 86,530 | 3.07 | 4 |
+| 15 workers, unpinned | 86,530 | 0.415 | 0 |
+| 8, 4, 1 workers, pinned | 86,530 / 98,179 / 200,292 | 3.15 / 3.41 / 2.88 | 8 / 10 / 33 |
+
+Every overrun on siddh was a single stall of 2–3 ms, after which the next ticks catch up at about
+1 ms each. They happened only with the executor pinned, mostly while a decision was running.
+
+**Predictions vs. results.** Declared in the bench before its first run:
+
+| Prediction | Result |
+|---|---|
+| P1: with 15 workers, no plan is late, the median decision is under 50 ms, and every one is under the lead | Held |
+| P2: alone and with 15 workers, tick lateness p99 is under 0.1 ms, max under 1 ms, no overrun | Held alone. **Failed with 15 pinned workers.** |
+| P3: one worker is late and does not reach the goal | Held |
+
+**A diagnostic, declared after P2 failed (P4).** The hypothesis was that the process's own
+unpinned threads (the planner, and the caller draining the logs) ran on the executor's CPU. So P4
+reserved that CPU for the executor, keeping every other thread of the process off it, and
+predicted no overrun.
+
+**P4 failed.** The raw data are in
+[results/mpc_timing_siddh_reserved.json](../results/mpc_timing_siddh_reserved.json), commit
+5838a61:
+
+| Case | Overruns |
+|---|---|
+| 15 workers, reserved | 10 of 86,530, max 3.49 ms |
+| 15 workers, as before | 15 |
+| 1 worker, reserved | 29 |
+| 1 worker, as before | 24 |
+
+So the stalls come from outside the process. siddh is a shared desktop host:
+- it has no isolated CPUs;
+- other users' processes may run on every CPU;
+- it does not allow real-time priority (`ulimit -r` is 0).
+
+Which task takes CPU 63 was not traced. A real-time control loop, as libfranka's, runs at
+real-time priority on a CPU kept free of other work. These numbers do not show how SphereMpc's
+executor would behave there.
+
+Decision latency on this host is unaffected by any of this: the reserved runs' decisions match the
+first run's (15 workers: median 36.8 ms, max 44.2).
+
 ## How the scene was chosen
 
 `tools/sphere_sweep.py` runs the first decision across:
