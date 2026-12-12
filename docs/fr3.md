@@ -104,13 +104,15 @@ the same report byte for byte.
 |---|---|---|
 | Quickstart | exit 0 | exit 0 |
 | Contact before the split | 20 of 20 ticks, split at 1.39 s | 20 of 20 ticks, split at 1.59 s |
-| 25 siblings, 0.002 to 0.050 rad | 15 held, 10 stopped on the reflex; 1 and 4 workers give the same children | 9 held, 16 stopped on the reflex; the same children with 1 and 4 workers |
-| Replay of the deepest press that held | 0.030 rad: equal to its batch child bitwise, both ways | 0.018 rad: equal bitwise, both ways |
-| Replay of the first reflex stop | 0.032 rad: tick 43, step 10, as the batch | 0.020 rad: tick 46, step 9, as the batch |
+| 25 siblings, 0.002 to 0.050 rad | 15 held, 10 stopped on the reflex; 1 and 4 workers give the same children | 14 held, 11 stopped on the reflex; the same children with 1 and 4 workers |
+| Replay of the deepest press that held | 0.030 rad: equal to its batch child bitwise, both ways | 0.028 rad: equal bitwise, both ways |
+| Replay of the first reflex stop | 0.032 rad: tick 43, step 10, as the batch | 0.030 rad: tick 45, step 6, as the batch |
 | Refused | the FR3 model with the Panda profile; a Panda checkpoint into an FR3 controller | |
 
-The FR3 stops on the reflex at shallower presses than the Panda. Its joint friction and its lighter
-links change how the press loads the arm, and the reflex threshold is the same 20 on both.
+The reflex's load leaves out the FR3's joint friction, as it leaves out joint limits: friction acts
+before the robot's link-side torque sensors, so the robot does not see it as external. Near a
+singularity, counting it would turn a newton-metre of friction into a large wrench at the grasp
+site and stop the robot with nothing touching it.
 
 The C++ package does the same split, batch and replays: `press --robot fr3`
 ([examples/downstream/press.cpp](../examples/downstream/press.cpp)). CI runs it.

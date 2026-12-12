@@ -73,7 +73,7 @@ taken after each physics step.
 
 | Quantity | Treatment |
 |---|---|
-| Collision reflex | **Enforced.** After each physics step, the external load is computed (13 values): τ_ext from `qfrc_constraint` with the joint-limit rows' forces removed, at lower and upper limits alike (7; mj_assembly removed an upper limit's with the wrong sign, #42), then the wrench at the grasp site, pinv(Jᵀ) τ_ext (6). If any component's \|value\| / 20 > 1, the robot stops: the tick ends **at that physics step**, without its remaining steps, and `reflex` holds the world time. A stopped robot refuses further ticks. |
+| Collision reflex | **Enforced.** After each physics step, the external load is computed (13 values): τ_ext from `qfrc_constraint` with the joint-limit rows' forces removed, at lower and upper limits alike (7; mj_assembly removed an upper limit's with the wrong sign, #42), and the joint friction rows' too (frictionloss, which the FR3 model has: friction acts before the robot's link-side torque sensors), then the wrench at the grasp site, pinv(Jᵀ) τ_ext (6). If any component's \|value\| / 20 > 1, the robot stops: the tick ends **at that physics step**, without its remaining steps, and `reflex` holds the world time. A stopped robot refuses further ticks. |
 | Joint velocity, acceleration and jerk of the targets; measured velocity; torque; torque rate | **Monitored.** The largest fraction of a Panda limit over the tick (`limit_use`) becomes the verdict `limit` above 1. Nothing is clamped or slowed. `last_limits()` reports each term per joint (see "Limit channels"). |
 | Peg–fixture penetration, net fixture force, robot–fixture contact, grasp slip | Task judgements (assembly's `judge`). They are not part of the controller, and #2 separates them from it. |
 
