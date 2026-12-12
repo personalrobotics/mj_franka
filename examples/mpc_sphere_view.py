@@ -3,6 +3,7 @@
 
     pip install "mj-franka[viewer]"                          # ssmjviser, Python 3.11+
     python examples/mpc_sphere_view.py                       # runs the demo, then serves it
+    python examples/mpc_sphere_view.py --robot fr3           # the same with the FR3
     python examples/mpc_sphere_view.py --run run.json        # a saved run (and its run.npz)
     python examples/mpc_sphere_view.py --speed 0.25          # slower than real time
 
@@ -37,15 +38,17 @@ import mpc_sphere as demo  # noqa: E402
 
 from mj_viser import MujocoViewer  # noqa: E402  the viewer extra
 
-# The arm's appearance: MuJoCo Menagerie's Panda with its visual meshes, at the commit the packaged
-# model was derived from (tools/make_panda_model.py: the same pin and digest), fetched once and
-# cached. Display only: it has the packaged model's bodies and joints, and simulates nothing.
-MENAGERIE_COMMIT = "feadf76d42f8a2162426f7d226a3b539556b3bf5"
-MENAGERIE_RAW = (f"https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/"
-                 f"{MENAGERIE_COMMIT}/franka_emika_panda")
-PANDA_DIGEST = "750a61ea427dc31948e54af2e28b0ba752713e5bb21d9f0041e99518b8ff8c3d"
-CACHE = (Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mj_franka" /
-         f"menagerie-panda-{MENAGERIE_COMMIT[:7]}")
+# The arm's appearance: MuJoCo Menagerie's model with its visual meshes, at the commit the packaged
+# model was derived from (tools/make_panda_model.py, tools/make_fr3_model.py: the same pins and
+# digests), fetched once and cached. The FR3 wears the Panda source's Franka Hand, as the packaged
+# FR3 does. Display only: it has the packaged model's bodies and joints, and simulates nothing.
+MENAGERIE = {  # robot: (Menagerie directory, its XML, commit, digest)
+    "panda": ("franka_emika_panda", "panda.xml", "feadf76d42f8a2162426f7d226a3b539556b3bf5",
+              "750a61ea427dc31948e54af2e28b0ba752713e5bb21d9f0041e99518b8ff8c3d"),
+    "fr3": ("franka_fr3", "fr3.xml", "526cc497b73413ecd990200b926be9357c6e6b26",
+            "84a92f27e8b849bcb93950131948c58872a86ed4a89e83b43e4e62b83be0e5ea"),
+}
+CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "mj_franka"
 
 COLOR = {"stop": (220, 50, 40), "slide": (235, 160, 20), "touch": (150, 130, 110),
          "clear": (40, 120, 220)}
@@ -59,41 +62,74 @@ def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _digest(d):
-    names = set(re.findall(r'file="([^"]+)"', (d / "panda.xml").read_text()))
-    files = ["panda.xml", "LICENSE", *sorted(f"assets/{n}" for n in names)]
+def _digest(d, xml):
+    names = set(re.findall(r'file="([^"]+)"', (d / xml).read_text()))
+    files = [xml, "LICENSE", *sorted(f"assets/{n}" for n in names)]
     return _sha256("".join(f"{f} {_sha256((d / f).read_bytes())}\n" for f in files).encode())
 
 
-def menagerie_panda():
-    """The pinned Menagerie Panda, from the cache or fetched (about 33 MB) and digest-checked."""
-    if (CACHE / "panda.xml").exists() and _digest(CACHE) == PANDA_DIGEST:
-        return CACHE
-    part = CACHE.with_name(CACHE.name + ".part")
+def menagerie(robot):
+    """The pinned Menagerie model, from the cache or fetched (about 33 MB each) and
+    digest-checked. Returns its directory and XML file name."""
+    folder, xml, commit, pin = MENAGERIE[robot]
+    cache = CACHE / f"menagerie-{robot}-{commit[:7]}"
+    if (cache / xml).exists() and _digest(cache, xml) == pin:
+        return cache, xml
+    part = cache.with_name(cache.name + ".part")
     shutil.rmtree(part, ignore_errors=True)
+    raw = f"https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/{commit}/{folder}"
 
     def get(rel):
-        with urllib.request.urlopen(f"{MENAGERIE_RAW}/{rel}", timeout=120) as response:
+        with urllib.request.urlopen(f"{raw}/{rel}", timeout=120) as response:
             data = response.read()
         (part / rel).parent.mkdir(parents=True, exist_ok=True)
         (part / rel).write_bytes(data)
         return data
 
-    print(f"fetching the Panda's visual meshes (Menagerie {MENAGERIE_COMMIT[:7]}) into {CACHE}")
-    names = sorted(set(re.findall(r'file="([^"]+)"', get("panda.xml").decode())))
+    print(f"fetching the {robot} visual meshes (Menagerie {commit[:7]}) into {cache}")
+    names = sorted(set(re.findall(r'file="([^"]+)"', get(xml).decode())))
     for rel in ["LICENSE", *(f"assets/{n}" for n in names)]:
         get(rel)
-    if _digest(part) != PANDA_DIGEST:
-        raise RuntimeError(f"Menagerie Panda digest {_digest(part)} does not match the pin")
-    shutil.rmtree(CACHE, ignore_errors=True)
-    part.replace(CACHE)
-    return CACHE
+    if _digest(part, xml) != pin:
+        raise RuntimeError(f"Menagerie {robot} digest {_digest(part, xml)} does not match the pin")
+    shutil.rmtree(cache, ignore_errors=True)
+    part.replace(cache)
+    return cache, xml
 
 
-def visual_scene(physics):
-    """Menagerie's Panda with the demo's sphere and floor, for display. Its joints must be the
+def _menagerie_spec(robot, physics):
+    d, xml = menagerie(robot)
+    spec = mujoco.MjSpec.from_file(str(d / xml))
+    if robot == "panda":
+        return spec
+    # The FR3 as tools/make_fr3_model.py composes it: the Panda's names, and the Panda source's
+    # Franka Hand (with its visual meshes) on link7, in the hand body's own frame.
+    for element in (*spec.actuators, *spec.keys):  # display only: nothing drives it
+        spec.delete(element)
+    for element in (*spec.bodies, *spec.joints, *spec.geoms, *spec.sites):
+        if element.name.startswith("fr3_"):
+            element.name = element.name[len("fr3_"):]
+    for exclude in spec.excludes:
+        exclude.bodyname1 = exclude.bodyname1.removeprefix("fr3_")
+        exclude.bodyname2 = exclude.bodyname2.removeprefix("fr3_")
+    link7 = spec.body("link7")
+    spec.delete(spec.site("attachment_site"))
+    source = _menagerie_spec("panda", physics)
+    for element in (*source.actuators, *source.tendons, *source.equalities, *source.keys):
+        source.delete(element)
+    hand = source.body("hand")
+    link7.add_frame().attach_body(hand, "hand:", "")  # prefixed: both files have "black"
+    for element in (*spec.bodies, *spec.joints, *spec.geoms, *spec.sites):
+        if element.name.startswith("hand:"):  # the packaged names; materials keep the prefix
+            element.name = element.name[len("hand:"):]
+    spec.add_key(name="home", qpos=physics.key("home").qpos)
+    return spec
+
+
+def visual_scene(physics, robot="panda"):
+    """Menagerie's arm with the demo's sphere and floor, for display. Its joints must be the
     packaged model's (physics), so the traces pose it."""
-    spec = mujoco.MjSpec.from_file(str(menagerie_panda() / "panda.xml"))
+    spec = _menagerie_spec(robot, physics)
     sphere = physics.geom("sphere")
     spec.worldbody.add_geom(name="sphere", type=mujoco.mjtGeom.mjGEOM_SPHERE,
                             size=sphere.size, pos=sphere.pos, rgba=sphere.rgba,
@@ -188,12 +224,13 @@ def shown_at(d):
 class Player:
     def __init__(self, log, run, port, visual=True, speed=1.0):
         self.log, self.speed = log, speed
+        robot = log.get("robot", "panda")  # runs saved before --robot were the Panda's
         self.ticks, self.generation = run["ticks"], run["generation"]
         self.flags, self.target, self.traces = run["flags"], run["target"], run["traces"]
-        self.model, self.group = mf.sphere_scene(), 3
+        self.model, self.group = mf.sphere_scene(robot=robot), 3
         if visual:
             try:
-                self.model, self.group = visual_scene(self.model), 2
+                self.model, self.group = visual_scene(self.model, robot), 2
             except (OSError, RuntimeError) as e:  # offline, or a changed download
                 print(f"drawing the collision geometry instead of the visual model: {e}")
         if self.group == 3:  # the packaged Panda's collision geometry, light gray
@@ -332,6 +369,8 @@ def load(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--run", type=Path, help="a log from mpc_sphere.py --out (with its .npz)")
+    ap.add_argument("--robot", choices=mf.models.ROBOTS, default="panda",
+                    help="without --run: the robot the demo runs (a saved run names its own)")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--speed", type=float, default=1.0, help="playback speed (1: real time)")
     ap.add_argument("--once", action="store_true", help="play once and exit (default: loop)")
@@ -340,7 +379,7 @@ def main():
     args = ap.parse_args()
     if args.run is None:
         args.run = Path("mpc_sphere_run.json")
-        if demo.main(["--out", str(args.run)]) != 0:
+        if demo.main(["--robot", args.robot, "--out", str(args.run)]) != 0:
             return 1
     player = Player(*load(args.run), args.port, visual=not args.collision, speed=args.speed)
     print("Open", player.open())
