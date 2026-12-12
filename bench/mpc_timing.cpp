@@ -11,6 +11,8 @@
 //   w1, w4, w8,   the nominal reach with that many pool workers. Pinned (Linux): workers on the
 //   w15           first CPUs the process may use, the executor on the last.
 //   w15-unpinned  15 workers, nothing pinned.
+//   w1-reserved,  as w1 and w15, and the executor's CPU is reserved for it: the process's other
+//   w15-reserved  threads (the planner, the pool, the caller draining the logs) may not run there.
 // Each run ends at the goal, a reflex, the decision budget, or 20 s of wall time.
 // Repetitions go round-robin over the cases. Per run, from the native logs:
 //   - latency: a decision's snapshot tick's start to its plan published, split into noticed (the
@@ -29,6 +31,12 @@
 //   P3  w1: the median decision takes longer than the lead, so its plans are late and the arm
 //       does not reach the goal within 20 s.
 //   w4, w8 and w15-unpinned carry no prediction.
+// Declared after the first siddh run (runs/20261211T235653Z-mpc-timing), before the reserved
+// cases ran: P2 failed there with the executor pinned (w15: 4 overruns of 86530 ticks, max
+// 3.07 ms; w1: 33), and held unpinned (0, max 0.42 ms). Each overrun was one stall of 2-3 ms.
+// The hypothesis: the process's own unpinned threads ran on the executor's CPU, and the pinned
+// executor could not move away.
+//   P4  w1-reserved and w15-reserved: no overrun, and tick lateness max under 1 ms.
 // The program fails (exit 1) only when a run's logs are not usable: a log dropped entries, the
 // ticks are not consecutive, or the executor thread allocated.
 #include <mj_franka/mpc.hpp>
@@ -77,6 +85,7 @@ struct Case {
   int workers = 15;
   bool pin = true;
   bool decide = true;
+  bool reserve = false;  // keep the process's other threads off the executor's CPU
 };
 
 // The last CPU this process may run on (-1: none known, or not Linux).
@@ -140,6 +149,15 @@ Run run(const Case &c, int rep, const mjf::PandaModel &panda) {
     g_counting = true;
   };
   g_allocations = 0;
+#ifdef __linux__
+  cpu_set_t process;  // the caller's mask, restored after the run
+  sched_getaffinity(0, sizeof(process), &process);
+  if (c.reserve && cpu >= 0) {
+    cpu_set_t others = process;
+    CPU_CLR(cpu, &others);
+    sched_setaffinity(0, sizeof(others), &others);  // the threads created below inherit it
+  }
+#endif
   Run r{c.name, rep};
   std::vector<mjf::MpcTick> ticks;
   std::vector<mjf::MpcEvent> events;
@@ -166,6 +184,9 @@ Run run(const Case &c, int rep, const mjf::PandaModel &panda) {
     r.status = mpc.status();
     r.dropped = mpc.dropped_ticks() + mpc.dropped_events() + mpc.dropped_decisions();
   }
+#ifdef __linux__
+  sched_setaffinity(0, sizeof(process), &process);
+#endif
   r.allocations = g_allocations.load();
   r.pinned = pinned.load();
   r.ticks = static_cast<std::int64_t>(ticks.size());
@@ -268,7 +289,9 @@ int main(int argc, char **argv) {
   }
   std::vector<Case> cases = {{"alone", 15, true, false}, {"w1", 1, true, true},
                              {"w4", 4, true, true},      {"w8", 8, true, true},
-                             {"w15", 15, true, true},    {"w15-unpinned", 15, false, true}};
+                             {"w15", 15, true, true},    {"w15-unpinned", 15, false, true},
+                             {"w1-reserved", 1, true, true, true},
+                             {"w15-reserved", 15, true, true, true}};
   if (!only.empty()) {
     std::vector<Case> kept;
     for (const Case &c : cases)
