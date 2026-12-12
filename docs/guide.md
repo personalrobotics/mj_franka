@@ -135,6 +135,8 @@ against the installed C++ package. Its `CMakeLists.txt` is all a downstream proj
 `mjf_link_mujoco(...)`, which points the program at the MuJoCo library it was built against. The
 package also installs the Panda model, and `mj_franka_PANDA_XML` gives its path.
 
+With mj-franka installed from a wheel, `-DCMAKE_PREFIX_PATH` set to `mj_franka.get_cmake_dir()`
+is all the build needs ([cpp.md](cpp.md)). From a checkout, build and install the package first.
 To build it, you need CMake 3.24 or later, a C++20 compiler, and a Python with `mujoco==3.14.0`.
 The build links that wheel's MuJoCo library, so the C++ program and the Python package run the
 same MuJoCo:

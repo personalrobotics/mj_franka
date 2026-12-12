@@ -225,7 +225,7 @@ not been tested.
 | Capability | How to get it | Status |
 |---|---|---|
 | Python package (`mj_franka`, `mj_franka.models`, `mj_franka.hardware`) | `pip install`, above | Linux x86-64 and macOS arm64, checked in CI |
-| C++ package (headers, library, CMake config, Panda model) | `cmake --install` ([guide](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI |
+| C++ package (headers, static library, CMake config, models) | the wheel: `mj_franka.get_cmake_dir()`, `get_include()`, `get_library()` ([cpp.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cpp.md)); or `cmake --install` from a checkout ([guide](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)) | Linux x86-64 and macOS arm64, checked in CI on every release wheel |
 | libfranka hardware backend (`mj_franka_hardware`) | `-DMJF_LIBFRANKA=ON`, C++ only ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)) | Build-tested only; never run on a robot |
 | franky hardware frontend (`mj_franka.franky_io`) | the wheel, plus franky for a robot ([hardware.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#the-franky-frontend)) | Verified against recorded observations and native simulation (CI, `tests/test_franky.py`); physical Panda validation pending (#7) |
 | Simulator server for franky clients (franky-sim) | none | Deferred prototype work (#24–25); not part of this release |
@@ -239,6 +239,8 @@ not been tested.
   and what has been checked.
 - [docs/api.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md): attaching the controller to your own scene, batches of rollouts
   on a worker pool, checkpoints, threading, and C++ use.
+- [docs/cpp.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cpp.md): building C++ programs and Python extensions against the
+  installed wheel, and the supported compilers and C++ ABI.
 - [docs/motion.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md): joint-position and joint-velocity motion generators
   in simulation, and which parts are libfranka's and which are a model.
 - [docs/cartesian.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/cartesian.md): Cartesian-pose and Cartesian-velocity motion generators
