@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "mj_franka/abi.hpp"
+
 namespace mj_franka {
 
 struct HardwareConfig {

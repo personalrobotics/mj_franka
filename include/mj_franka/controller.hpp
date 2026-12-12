@@ -4,7 +4,7 @@
 // the joint targets held, the last joint torques, the reflex time, and the limit monitor's three
 // previous targets. The caller owns the world and its clock; a tick advances the whole world.
 //
-// The arithmetic is mj_assembly's planner/arm.hpp at the pinned commit, operation for operation,
+// The arithmetic is the frozen reference's controller (docs/contract.md), operation for operation,
 // so that a tick is bitwise equal to the reference on a pinned build: keep it that way. One
 // deliberate exception: external() leaves an upper joint limit's force out of tau_ext, where
 // arm.hpp doubles it (issue #42); every tick that loads no upper limit is unchanged. It lives
@@ -132,7 +132,7 @@ class Controller {
   const LimitUse &last_limits() const { return u_; }
 
   // Run n ticks of targets (n x 7, row-major), judging every tick after it, and stop at the
-  // first that fails. Per tick, in mj_assembly's order: the limit monitor advances; a reflex
+  // first that fails. Per tick, in the frozen reference's order: the limit monitor advances; a reflex
   // stops the run; then judge(d) (the task's own tests, 0 = ok) is called; then limit use over 1
   // stops it. The judge is any callable int(const mjData*); it runs inline, without a virtual
   // call. forward = false skips each tick's closing mj_forward (the judge then sees the state

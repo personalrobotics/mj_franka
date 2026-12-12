@@ -10,7 +10,10 @@ persistent worker pool.
 
 ## Building and installing
 
-**C++.** The library links the `libmujoco` of the pinned `mujoco==3.14.0` wheel:
+**C++.** Every wheel ships the headers, a static library and a CMake package:
+`mj_franka.get_cmake_dir()`, `get_include()` and `get_library()` find them
+([cpp.md](cpp.md)). From a checkout, build and install the same package; the library links the
+`libmujoco` of the pinned `mujoco==3.14.0` wheel:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=<prefix>

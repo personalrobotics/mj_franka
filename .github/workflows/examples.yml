@@ -66,6 +66,17 @@ jobs:
           "$RUNNER_TEMP/build-downstream/mpc_handoff" --out "$RUNNER_TEMP/mpc-handoff.json" \
             | tee "$RUNNER_TEMP/mpc-handoff.txt"
 
+      - name: Build C++ against the installed wheel alone, and run it beside Python (#61)
+        # docs/cpp.md: examples/downstream through mj_franka.get_cmake_dir() and with the bare
+        # compiler, equal to the standalone install's output; an extension in the Python process,
+        # its trace bitwise equal to the Python API's and one MuJoCo runtime; the ABI guard.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          mkdir -p "$RUNNER_TEMP/wheel-consumer-run" && cd "$RUNNER_TEMP/wheel-consumer-run"
+          python -I "$GITHUB_WORKSPACE/examples/wheel_consumer/check.py" --expect "$RUNNER_TEMP" \
+            --work "$RUNNER_TEMP/wheel-consumer" --report "$RUNNER_TEMP/wheel-consumer.json" \
+            | tee "$RUNNER_TEMP/wheel-consumer.txt"
+
       - name: Run the documented commands and programs
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
@@ -172,6 +183,8 @@ jobs:
             ${{ runner.temp }}/quickstart.txt
             ${{ runner.temp }}/press-cpp.txt
             ${{ runner.temp }}/press-fr3-cpp.txt
+            ${{ runner.temp }}/wheel-consumer.json
+            ${{ runner.temp }}/wheel-consumer.txt
             ${{ runner.temp }}/quickstart-fr3.txt
             ${{ runner.temp }}/profiles.json
             ${{ runner.temp }}/profiles.txt

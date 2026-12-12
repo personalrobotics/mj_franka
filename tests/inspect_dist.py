@@ -13,7 +13,9 @@ mujoco==3.14.0 and numpy>=1.24 (nothing franky), carries the license expression 
 no shipped text contains a host path (a macOS or Linux home directory).
 Wheels: the extension, the Panda model with every mesh panda.xml names, its LICENSE and NOTICE;
 no vendored shared library (the extension must load the mujoco wheel's own libmujoco) and no
-mention of the private research repository.
+mention of the private research repository; the C++ package (docs/cpp.md: every public header, the
+generated build_config.hpp, the static library and the CMake package), whose text names no
+build-machine path; each wheel within WHEEL_BUDGET bytes.
 Sdist: what the C++ library and the extension build from; none of the repository-only folders
 (the frozen reference, results, benchmarks, tools, CI).
 """
@@ -48,6 +50,15 @@ SDIST_REQUIRED = ["LICENSE", "README.md", "pyproject.toml", "CMakeLists.txt", "P
                   "cmake/mujoco.cmake", "python/CMakeLists.txt", "python/bindings.cpp",
                   "examples/downstream/CMakeLists.txt", "examples/downstream/timed_targets.cpp",
                   "examples/downstream/joint_motion.cpp"]
+CPP = "mj_franka/cpp/"
+CPP_REQUIRED = ([f"{CPP}include/mj_franka/{h.name}" for h in sorted((ROOT / "include/mj_franka").glob("*.hpp"))]
+                + [f"{CPP}include/mj_franka/build_config.hpp", f"{CPP}lib/libmj_franka.a"]
+                + [f"{CPP}lib/cmake/mj_franka/{f}" for f in (
+                    "mj_franka-config.cmake", "mj_franka-config-version.cmake",
+                    "mj_franka-targets.cmake", "mj_franka-targets-release.cmake", "mujoco.cmake")])
+# Where a wheel build runs: cibuildwheel's Linux container, temporary and runner directories.
+BUILD_PATHS = ("/" + "project/", "/" + "tmp/", "/" + "private/", "/" + "var/folders", "/" + "opt/")
+WHEEL_BUDGET = 4 * 2**20  # 0.1.0's wheels were under 0.5 MiB; the C++ package adds about 0.5 MiB
 SDIST_FORBIDDEN = ("reference", "results", "bench", "tools", ".github", ".cache", "runs", "build")
 
 
@@ -134,7 +145,16 @@ def check_wheel(path, errors):
             errors.append(f"{name}: unexpected top-level entry {f}")
         if "libmujoco" in f or re.search(r"\.(so(\.\d+)*|dylib)$", f) and "/_core." not in f:
             errors.append(f"{name}: vendors a shared library {f}")
-        check_text(name, f, data, errors, HOST_PATHS + ("mj_" + "assembly",))
+        check_text(name, f, data, errors, HOST_PATHS + ("mj_" + "assembly",)
+                   + (BUILD_PATHS if f.startswith(CPP) else ()))
+    for f in CPP_REQUIRED:
+        if f not in files:
+            errors.append(f"{name}: no {f}")
+    lib = files.get(f"{CPP}lib/libmj_franka.a", b"")
+    if lib and not lib.startswith(b"!<arch>\n"):
+        errors.append(f"{name}: {CPP}lib/libmj_franka.a is not a static archive")
+    if path.stat().st_size > WHEEL_BUDGET:
+        errors.append(f"{name}: {path.stat().st_size} bytes, over the {WHEEL_BUDGET}-byte budget")
     return (m[2], platform)
 
 

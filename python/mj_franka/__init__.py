@@ -63,6 +63,7 @@ from ._core import (
     compliance_gains,
 )
 from . import models
+from .cpp import get_cmake_dir, get_include, get_library
 from .mpc import sphere_scene
 
 __all__ = [
@@ -112,6 +113,9 @@ __all__ = [
     "SphereMpc",
     "SphereTask",
     "compliance_gains",
+    "get_cmake_dir",
+    "get_include",
+    "get_library",
     "models",
     "sphere_scene",
 ]

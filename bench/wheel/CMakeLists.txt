@@ -1,0 +1,15 @@
+# bench/core_bench.cpp linked against an installed wheel's libmj_franka.a instead of the source
+# build (#61): the same program and compiler, only the library's objects differ.
+#
+#   cmake -S bench/wheel -B build-wheel-bench -DCMAKE_BUILD_TYPE=Release \
+#     -DCMAKE_PREFIX_PATH="$(python -c 'import mj_franka; print(mj_franka.get_cmake_dir())')"
+cmake_minimum_required(VERSION 3.24)
+project(mj_franka_wheel_bench LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(mj_franka 0.1 CONFIG REQUIRED)
+include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/eigen.cmake)  # Eigen3::Eigen, as tests/ uses it
+add_executable(core_bench ${CMAKE_CURRENT_LIST_DIR}/../core_bench.cpp)
+target_link_libraries(core_bench PRIVATE mj_franka::mj_franka Eigen3::Eigen)
+target_compile_options(core_bench PRIVATE -ffp-contract=off)
+mjf_link_mujoco(core_bench)

@@ -11,17 +11,27 @@ option(MJF_TESTS "Build the tests and benchmarks" ON)
 option(MJF_PYTHON "Build the Python extension" OFF)
 option(MJF_LIBFRANKA "Build the libfranka backend (mj_franka_hardware); needs libfranka" OFF)
 
+# Where the headers install: the prefix's include/, or the wheel's mj_franka/cpp/include.
+if(SKBUILD)
+  set(MJF_INSTALL_INCLUDEDIR mj_franka/cpp/include)
+else()
+  set(MJF_INSTALL_INCLUDEDIR include)
+endif()
+
 include(cmake/mujoco.cmake)  # mujoco::mujoco
 include(cmake/eigen.cmake)   # Eigen3::Eigen (build only)
 
-add_library(mj_franka src/model.cpp src/controller.cpp src/pool.cpp src/checkpoint.cpp
+# Static, whatever BUILD_SHARED_LIBS says: the wheel ships this archive beside the Python
+# extension built from the same objects (docs/cpp.md), and each consumer links its own copy.
+add_library(mj_franka STATIC src/model.cpp src/controller.cpp src/pool.cpp src/checkpoint.cpp
   src/hardware.cpp src/motion.cpp src/motion_session.cpp src/cartesian_motion.cpp
   src/cartesian_session.cpp src/torque.cpp src/impedance.cpp src/torque_law.cpp src/mpc.cpp
   src/torque_session.cpp)
 add_library(mj_franka::mj_franka ALIAS mj_franka)
 target_include_directories(mj_franka PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>)
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
+  $<INSTALL_INTERFACE:${MJF_INSTALL_INCLUDEDIR}>)
 target_link_libraries(mj_franka PUBLIC mujoco::mujoco PRIVATE $<BUILD_INTERFACE:Eigen3::Eigen>)
 find_package(Threads REQUIRED)
 target_link_libraries(mj_franka PUBLIC Threads::Threads)
@@ -30,29 +40,64 @@ target_link_libraries(mj_franka PUBLIC Threads::Threads)
 target_compile_options(mj_franka PRIVATE -ffp-contract=off -fno-fast-math)
 set_target_properties(mj_franka PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-# The C++ package (headers, library, CMake config); a Python wheel ships only the extension.
-if(NOT SKBUILD)
+# mj_franka/build_config.hpp: how the library was built, and the standard library ABI that
+# mj_franka/abi.hpp holds every program that includes the headers to (docs/cpp.md).
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("#include <cstddef>
+#if !defined(__GLIBCXX__) || _GLIBCXX_USE_CXX11_ABI != 1
+#error not libstdc++ with the new ABI
+#endif
+int main() {}" MJF_GLIBCXX_ABI_1)
+check_cxx_source_compiles("#include <cstddef>
+#if !defined(__GLIBCXX__) || _GLIBCXX_USE_CXX11_ABI != 0
+#error not libstdc++ with the old ABI
+#endif
+int main() {}" MJF_GLIBCXX_ABI_0)
+if(MJF_GLIBCXX_ABI_1)
+  set(MJF_GLIBCXX_ABI 1)
+elseif(MJF_GLIBCXX_ABI_0)
+  set(MJF_GLIBCXX_ABI 0)
+else()
+  set(MJF_GLIBCXX_ABI -1)
+endif()
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _mjf_bt)
+string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_mjf_bt}} -ffp-contract=off -fno-fast-math"
+  MJF_BUILD_CXX_FLAGS)
+configure_file(cmake/build_config.hpp.in
+  ${CMAKE_CURRENT_BINARY_DIR}/include/mj_franka/build_config.hpp @ONLY)
+
+# The C++ package: headers, the static library, the CMake config and the robot models. A standalone
+# `cmake --install` puts it under the prefix; a wheel (scikit-build) puts it in the package,
+# mj_franka/cpp/, beside the models the package already holds, and its config resolves MuJoCo
+# from the mujoco wheel next to it (docs/cpp.md).
+include(CMakePackageConfigHelpers)
+if(SKBUILD)
+  set(MJF_WHEEL ON)
+  set(MJF_INSTALL_LIBDIR mj_franka/cpp/lib)
+  set(MJF_MODELS_DIR mj_franka/models)
+else()
   include(GNUInstallDirs)
-  include(CMakePackageConfigHelpers)
-  install(TARGETS mj_franka EXPORT mj_franka-targets)
-  install(DIRECTORY include/mj_franka DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-  # The packaged robot models (python/mj_franka/models), for C++ programs: mj_franka_PANDA_XML
-  # and mj_franka_FR3_XML.
+  set(MJF_WHEEL OFF)
+  set(MJF_INSTALL_LIBDIR ${CMAKE_INSTALL_LIBDIR})
   set(MJF_MODELS_DIR ${CMAKE_INSTALL_DATADIR}/mj_franka/models)
   install(DIRECTORY python/mj_franka/models/panda python/mj_franka/models/fr3
     DESTINATION ${MJF_MODELS_DIR})
-  install(EXPORT mj_franka-targets NAMESPACE mj_franka:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
-  configure_package_config_file(cmake/mj_franka-config.cmake.in
-    ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka
-    PATH_VARS MJF_MODELS_DIR)
-  write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
-    COMPATIBILITY SameMinorVersion)
-  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
-    ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
-    cmake/mujoco.cmake
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/mj_franka)
 endif()
+set(MJF_CMAKE_DIR ${MJF_INSTALL_LIBDIR}/cmake/mj_franka)
+install(TARGETS mj_franka EXPORT mj_franka-targets ARCHIVE DESTINATION ${MJF_INSTALL_LIBDIR})
+install(DIRECTORY include/mj_franka ${CMAKE_CURRENT_BINARY_DIR}/include/mj_franka
+  DESTINATION ${MJF_INSTALL_INCLUDEDIR})
+install(EXPORT mj_franka-targets NAMESPACE mj_franka:: DESTINATION ${MJF_CMAKE_DIR})
+configure_package_config_file(cmake/mj_franka-config.cmake.in
+  ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
+  INSTALL_DESTINATION ${MJF_CMAKE_DIR}
+  PATH_VARS MJF_MODELS_DIR)
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
+  COMPATIBILITY SameMinorVersion)
+install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
+  ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config-version.cmake
+  cmake/mujoco.cmake
+  DESTINATION ${MJF_CMAKE_DIR})
 
 # The real robot (docs/hardware.md): a separate library, so mj_franka never needs libfranka.
 if(MJF_LIBFRANKA)
