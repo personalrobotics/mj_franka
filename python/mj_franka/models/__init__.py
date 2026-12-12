@@ -3,9 +3,12 @@
     model = mj_franka.models.load("panda")      # a headless scene: the arm on a floor
     panda = mj_franka.Panda(model, mj_franka.models.config("panda"))
 
-The Panda (Franka Emika Panda, FER, with its hand) is MuJoCo Menagerie's model with collision
-geometry only, the controller's joint servos and finger force motors, and gravity compensation;
-panda/NOTICE says what was changed and panda/LICENSE how it is licensed. The FR3 is #17.
+Two robots, each with the Franka Hand, through the same API:
+  - "panda": the Franka Emika Panda (FER), MuJoCo Menagerie's model with collision geometry
+    only, the controller's joint servos and finger force motors, and gravity compensation;
+  - "fr3": the Franka Research 3 (the original revision), Menagerie's franka_fr3 with its
+    identified joint friction, the same hand, servos and scene (docs/fr3.md).
+<robot>/NOTICE says what was changed and <robot>/LICENSE how it is licensed.
 """
 
 from pathlib import Path
@@ -14,7 +17,7 @@ import mujoco
 
 from .._core import Config
 
-ROBOTS = ("panda",)
+ROBOTS = ("panda", "fr3")
 
 
 def _check(robot):
@@ -31,12 +34,12 @@ def path(robot="panda"):
 def load(robot="panda"):
     """The robot's packaged scene, compiled: the arm at the world origin on a floor, 1 ms physics
     steps, and the keyframe "home"."""
-    return mujoco.MjModel.from_xml_path(str(path(robot)))
+    return mujoco.MjModel.from_xml_path(str(path(robot)))  # path() checks the name
 
 
 def config(robot="panda"):
     """The controller configuration of the robot's profile, as the real robot runs it: the model
     elements it drives, one target per 10 ms tick interpolated over 10 physics steps of 1 ms, the
-    collision reflex and the limit monitor (docs/contract.md)."""
+    collision reflex and the robot's limit monitor (docs/contract.md, docs/fr3.md)."""
     _check(robot)
-    return Config.panda()
+    return Config.panda() if robot == "panda" else Config.fr3()

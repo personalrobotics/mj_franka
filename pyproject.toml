@@ -9,8 +9,9 @@ description = "Franka Panda controllers that match libfranka, with batched conta
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Siddhartha Srinivasa" }]
-license = "MIT AND Apache-2.0"  # the code; the packaged Panda model (models/panda/LICENSE, NOTICE)
-license-files = ["LICENSE", "python/mj_franka/models/panda/LICENSE", "python/mj_franka/models/panda/NOTICE"]
+license = "MIT AND Apache-2.0"  # the code; the packaged robot models (models/<robot>/LICENSE, NOTICE)
+license-files = ["LICENSE", "python/mj_franka/models/panda/LICENSE", "python/mj_franka/models/panda/NOTICE",
+                 "python/mj_franka/models/fr3/LICENSE", "python/mj_franka/models/fr3/NOTICE"]
 keywords = ["mujoco", "franka", "panda", "robotics", "simulation", "control"]
 classifiers = [
   "Development Status :: 3 - Alpha",

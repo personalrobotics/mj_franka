@@ -37,6 +37,7 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 Motion::Motion(const PandaModel &panda, MotionConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
       controller_(one_) {
+  fr::require_panda_limits(panda.config(), "Motion");
   servo_gains(panda, stiffness_, damping_);
 }
 

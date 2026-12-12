@@ -1699,6 +1699,8 @@ NB_MODULE(_core, m) {
       .def(nb::init<>())
       .def_static("assembly_m1", &PandaConfig::assembly_m1)
       .def_static("panda", &PandaConfig::panda)
+      .def_static("fr3", &PandaConfig::fr3)
+      .def_rw("robot", &PandaConfig::robot)
       .def_rw("joints", &PandaConfig::joints)
       .def_rw("actuators", &PandaConfig::actuators)
       .def_rw("fingers", &PandaConfig::fingers)
