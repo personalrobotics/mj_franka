@@ -71,3 +71,11 @@ target_link_libraries(mpc_timing PRIVATE mj_franka)
 target_compile_definitions(mpc_timing PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
 mjf_link_mujoco(mpc_timing)
+
+# The Panda and FR3 profiles on one contact workload, per physics step (docs/fr3.md); timing.
+add_executable(profile_bench ${PROJECT_SOURCE_DIR}/bench/profile_bench.cpp)
+target_link_libraries(profile_bench PRIVATE mj_franka)
+target_compile_definitions(profile_bench PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml"
+  MJF_FR3_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/fr3/fr3.xml")
+mjf_link_mujoco(profile_bench)
