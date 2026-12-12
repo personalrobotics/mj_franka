@@ -190,6 +190,60 @@ CI runs it on Linux x86-64 and macOS arm64, next to the Panda's check against 0.
 is unchanged. The FR3's spin sizes its steps to joint 7's limit. Its steps do not saturate the
 rotational jerk limiter, which the Panda's do.
 
+## Timing on siddh
+
+Results from one host, siddh: AMD Ryzen Threadripper PRO 7975WX, Ubuntu 24.04, g++ 13.3, Release.
+Commit 924dc8e, clean, run as one process on a quiet host (load 0.04 at the start). Job
+[bench/siddh-fr3-job.sh](../bench/siddh-fr3-job.sh), run `20261212T145850Z-fr3`. Times from
+other hosts are not comparable.
+
+**The FR3 against the Panda.** [bench/profile_bench.cpp](../bench/profile_bench.cpp) uses
+`press.cpp`'s contact split on each packaged robot. It then runs presses of joint 2 into the table
+through `Pool::rollout`, 100 ticks each:
+- one press with 1 worker;
+- 25 presses with 1 worker;
+- the same 25 presses with 25 workers.
+
+It alternates the robots over 30 repetitions after 3 warmup ones, pinned to CPUs 0–24. A press the
+reflex stops ends early, so the comparison is per physics step. Every repetition gave its robot's
+same children, and 25 workers gave the same children as 1
+([results/profile_siddh.json](../results/profile_siddh.json), sha256 `4fae054d…`).
+
+| Case | Panda: median (p95) | FR3: median (p95) | FR3 / Panda per step [95% CI] |
+|---|---|---|---|
+| One press, 1 worker (1000 steps) | 9.50 ms (9.74) | 10.08 ms (10.39) | 1.063 [1.060, 1.065] |
+| 25 presses, 1 worker (Panda 18,430 steps, FR3 17,744) | 175.6 ms (195.0) | 178.6 ms (198.0) | 1.051 [1.030, 1.070] |
+| 25 presses, 25 workers | 14.27 ms (14.75) | 15.07 ms (16.28) | 1.098 [1.092, 1.103] |
+
+- A physics step in contact costs the FR3 5–10% more than the Panda: 10.1 µs against 9.5 µs, with
+  one worker. Its joint friction adds seven constraint rows.
+- With 25 workers the 25 presses run 12.3× (Panda) and 11.8× (FR3) faster than with 1. A batch
+  waits for its longest press, which runs 1000 of the batch's ~18,000 steps, so the bound is about
+  18×.
+- Declared before the run: the per-step ratio within 0.80–1.25 on every case, and at least 10× with
+  25 workers. Both held.
+
+**The Panda is not slower after #17.** The gate is docs/benchmark.md's: the upper bound of the 95%
+interval on the median paired ratio must be at most 1.05, and the outputs must be equal.
+`reference/bench.py` timed `core_bench` before #17 (79146c1, v0.1.0) against 924dc8e:
+- 30 interleaved pairs on the frozen corpus;
+- CPUs 0–17, 10 timed repetitions after 3 warmup.
+
+Before that, the new commit's equivalence, alloc, branching and hardware tests passed against
+`reference/data/siddh` ([results/fr3_gate_siddh.json](../results/fr3_gate_siddh.json), sha256
+`9d7e37c1…`).
+
+| Case | Before #17 (µs/edge) | After / before [95% CI] | Outputs |
+|---|---|---|---|
+| edge-free/w1 | 31,817 | 0.9991 [0.9961, 1.0004] | equal |
+| edge-contact/w1 | 47,101 | 1.0007 [0.9977, 1.0039] | equal |
+| batch-free/w1 | 32,039 | 0.9988 [0.9968, 1.0016] | equal |
+| batch-contact/w1 | 44,220 | 1.0017 [0.9992, 1.0030] | equal |
+| batch-free/w18 | 2,190 | 1.0013 [0.9992, 1.0032] | equal |
+| batch-contact/w18 | 3,255 | 1.0002 [0.9960, 1.0055] | equal |
+
+Every case passes.
+
 ## What a reproduction needs (#58)
 
 To reproduce one native FR3 trajectory elsewhere, for example behind an FCI server:
