@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(mj_franka_downstream LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
-find_package(mj_franka 0.1 REQUIRED)
+find_package(mj_franka 0.2 REQUIRED)
 
 add_executable(hold_and_step main.cpp)
 target_link_libraries(hold_and_step PRIVATE mj_franka::mj_franka)

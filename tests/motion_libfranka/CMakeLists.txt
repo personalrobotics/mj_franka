@@ -11,7 +11,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(mj_franka_motion_libfranka LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
-find_package(mj_franka 0.1 REQUIRED)
+find_package(mj_franka 0.2 REQUIRED)
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/eigen.cmake)
 
 include(FetchContent)
