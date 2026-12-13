@@ -156,10 +156,13 @@ class Arm:
         """Start a fresh control at the next step, from the arm as it is, as a native control's
         start() does: a server calls it when a Move starts. A motion generator's desired state
         then starts at the arm's joints, at rest, and its Cartesian desired state at their
-        pose and elbow, published at once: a client's first command is relative to it."""
+        pose and elbow. Both are published at once (_desired, O_T_EE_c and the rest): a
+        client's first command continues from them."""
         with self._lock:
             self._restart = True
-            self._rest_cartesian(self.data.qpos[:7])
+            q = self.data.qpos[:7].copy()
+            self._rest_cartesian(q)
+            self._last_desired = (q, np.zeros(7), np.zeros(7))  # published as the start's
             self._publish()
 
     def torque(self, tau):

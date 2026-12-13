@@ -178,7 +178,13 @@ class _Robot(BaseRobot):
     @property
     def state(self):
         s = self.arm.state()
-        return super().state.replace(
+        state = super().state
+        if s["_desired"] is not None:
+            # The Arm's desired joints, also before a Move's first step: a native start's, the
+            # measured joints at rest. franky-sim's trackers still hold the last Move's.
+            q_d, dq_d, ddq_d = s["_desired"]
+            state = state.replace(q_d=tuple(q_d), dq_d=tuple(dq_d), ddq_d=tuple(ddq_d))
+        return state.replace(
             O_T_EE=tuple(s["O_T_EE"]), F_T_EE=tuple(s["F_T_EE"]), F_T_NE=tuple(s["F_T_NE"]),
             NE_T_EE=tuple(s["NE_T_EE"]), EE_T_K=tuple(s["EE_T_K"]),
             m_ee=s["m_ee"], F_x_Cee=tuple(s["F_x_Cee"]), I_ee=tuple(s["I_ee"]),
