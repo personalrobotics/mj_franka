@@ -61,6 +61,12 @@ out-of-tree program.
   TorqueConfig())`) runs libfranka-style external torque control: seven joint torques per 1 ms
   period through libfranka's filter and torque rate limiter, then one physics step and the
   reflex: [torque.md](torque.md).
+- **`JointImpedance(const PandaModel&)`** (Python `JointImpedance(panda)`) is the robot's internal
+  joint impedance controller alone. Per 1 ms period it tracks a desired state (q_d, dq_d) that the
+  caller supplies, for one physics step, then runs the reflex. It applies no filter, rate limiter
+  or command checks: whoever makes the desired state owns them, such as an FCI server (#58). The
+  same desired states give the same arm as `Motion`, bitwise ([motion.md](motion.md#one-period),
+  step 4).
 - **`CartesianImpedance(const PandaModel&, ImpedanceConfig)`** (Python
   `CartesianImpedance(panda, ImpedanceConfig())`) is an external Cartesian impedance controller on
   `TorqueControl`: libfranka's example law, computed natively each period from the arm's own

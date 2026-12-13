@@ -22,6 +22,7 @@
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/hardware.hpp"
 #include "mj_franka/impedance.hpp"
+#include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/motion.hpp"
 #include "mj_franka/cartesian_session.hpp"
 #include "mj_franka/motion_session.hpp"
@@ -577,6 +578,67 @@ void bind_torque(nb::module_ &m) {
       .def_prop_ro("reason", [](const PyTorque &p) { return p.control.reason(); })
       .def_prop_ro("last", [](const PyTorque &p) { return p.control.last(); })
       .def_prop_ro("tau_J_d", [](const PyTorque &p) { return p.control.tau_J_d(); });
+}
+
+// ---- the internal joint impedance controller, driven by a desired state (issue #58) ----
+
+struct PyJointImpedance {
+  explicit PyJointImpedance(Panda &p) : control(p.panda) {}
+  JointImpedance control;
+};
+
+void bind_joint_impedance(nb::module_ &m) {
+  nb::class_<JointImpedanceStep>(m, "JointImpedanceStep")
+      .def_ro("period", &JointImpedanceStep::period)
+      .def_ro("time", &JointImpedanceStep::time)
+      .def_ro("status", &JointImpedanceStep::status)
+      .def_ro("q_d", &JointImpedanceStep::q_d)
+      .def_ro("dq_d", &JointImpedanceStep::dq_d)
+      .def_ro("q", &JointImpedanceStep::q)
+      .def_ro("dq", &JointImpedanceStep::dq)
+      .def_ro("tau", &JointImpedanceStep::tau)
+      .def_ro("load", &JointImpedanceStep::load)
+      .def_ro("reflex_use", &JointImpedanceStep::reflex_use);
+
+  nb::class_<PyJointImpedance>(m, "JointImpedance")
+      .def(nb::init<Panda &>(), "panda"_a, nb::keep_alive<1, 2>(),
+           "The robot's internal joint impedance controller tracking a desired state the caller "
+           "supplies, on a 1 ms Panda model: Motion's step 4 alone, with no filter, rate "
+           "limiter or command checks.")
+      .def(
+          "start",
+          [](PyJointImpedance &p, nb::object data) {
+            p.control.start(address_of<mjData>(data, "MjData"));
+          },
+          "data"_a, "Start at data's state, holding its joints, and make data current.")
+      .def(
+          "step",
+          [](PyJointImpedance &p, nb::object data, In q_d, In dq_d) {
+            check_shape(q_d, {7}, "q_d");
+            check_shape(dq_d, {7}, "dq_d");
+            mjData *d = address_of<mjData>(data, "MjData");
+            nb::gil_scoped_release release;
+            return p.control.step(d, q_d.data(), dq_d.data());
+          },
+          "data"_a, "q_d"_a, "dq_d"_a,
+          "One 1 ms control period tracking the desired state (rad, rad/s). Leaves data current "
+          "for the next.")
+      .def(
+          "capture",
+          [](const PyJointImpedance &p, nb::object data) {
+            return p.control.capture(address_of<const mjData>(data, "MjData"));
+          },
+          "data"_a, "The control's and data's whole state, as a Checkpoint.")
+      .def(
+          "restore",
+          [](PyJointImpedance &p, nb::object data, const Checkpoint &cp) {
+            p.control.restore(address_of<mjData>(data, "MjData"), cp);
+          },
+          "data"_a, "checkpoint"_a,
+          "Restore a capture() of this control's model: continuing is bitwise the same.")
+      .def_prop_ro("status", [](const PyJointImpedance &p) { return p.control.status(); })
+      .def_prop_ro("reason", [](const PyJointImpedance &p) { return p.control.reason(); })
+      .def_prop_ro("last", [](const PyJointImpedance &p) { return p.control.last(); });
 }
 
 // ---- external Cartesian impedance (docs/impedance.md) ----
@@ -1694,6 +1756,7 @@ NB_MODULE(_core, m) {
   bind_cartesian_session(hw);
   bind_torque_session(hw);
   bind_torque(m);
+  bind_joint_impedance(m);
   bind_impedance(m);
   bind_mpc(m);
 
