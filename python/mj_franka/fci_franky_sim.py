@@ -16,10 +16,12 @@ Who does what:
   modes.
 - **The Arm:** physics, the applied torque, gravity (MuJoCo's gravcomp, the only source), the
   reflex, and the measured state: q, dq, tau_J, the external torque and wrench, the contact and
-  collision flags, the end-effector frames and the hand's inertia. In a joint position or
-  velocity motion, also the robot's desired state (q_d, dq_d, ddq_d, derived from the commands
-  as a native mj_franka Motion derives it) and the internal joint impedance controller's torque
-  (tau_J_d), which are echoed.
+  collision flags, the end-effector frames and the hand's inertia. In a motion generator's
+  motion, also the robot's desired state (q_d, dq_d, ddq_d, derived from the commands as a
+  native mj_franka Motion or CartesianMotion derives it) and the internal joint impedance
+  controller's torque (tau_J_d), which are echoed. Always, the Cartesian desired state
+  (O_T_EE_c, O_T_EE_d, their twists, O_ddP_EE_c, the elbows): libfranka's filter and limiter
+  and franky's motions start from it.
 - **The client:** filtering and rate limiting. The Arm applies the torque it receives, unshaped.
 
 Lockstep. Physics advances only during a motion: one 1 ms step for the motion's first command,
@@ -36,14 +38,15 @@ reflex hold for a fixed settle time, so what follows does not depend on when the
 recovers. Moves are refused until automaticErrorRecovery, which clears the errors and re-arms
 the reflex.
 
-Modes. Torque control (with or without a motion generator), and joint position and velocity
-motion generators under the internal joint impedance controller. Each Move starts a fresh
+Modes. Torque control (with or without a motion generator), and joint position, joint velocity,
+Cartesian pose and Cartesian velocity motion generators under the internal joint impedance
+controller. Each Move starts a fresh
 control on the Arm, as a native start() does. A motion's finishing command is applied for one
 period before the Move succeeds: libfranka documents it as the last command executed, and a
 native Motion applies it once (franky-sim alone would end the Move without it).
 
-Not yet: Cartesian motion generators and the Cartesian impedance controller (refused), the
-motion generators' limit checks, the impedance setters, simulated loads, the acceleration
+Not yet: the Cartesian impedance controller (refused), the motion generators' limit checks and
+faults (#79), the impedance setters (#80), simulated loads, the acceleration
 thresholds, and the gripper.
 """
 
@@ -135,11 +138,24 @@ class _Robot(BaseRobot):
             sc[name].set(t, np.array(value))
         sc["tau_J_d"].set(t, np.array(s["_published"]))
 
-    def cartesian_position_control(self, *args, **kwargs):
-        raise AssertionError("Cartesian Moves are refused")
+    def cartesian(self, command, pose):
+        """A Cartesian motion's command, as received: its pose or twist, and its elbow if
+        valid."""
+        self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
+        elbow = np.array(command.elbow_c) if command.valid_elbow else None
+        if pose:
+            self.arm.cartesian_pose(command.O_T_EE_c, elbow)
+        else:
+            self.arm.cartesian_velocity(command.O_dP_EE_c, elbow)
 
-    def cartesian_velocity_control(self, *args, **kwargs):
-        raise AssertionError("Cartesian Moves are refused")
+    def cartesian_position_control(self, target_pose, target_elbow_config,
+                                   has_new_command=True):
+        # franky-sim passes the pose as position and quaternion, which does not round-trip
+        # bitwise; the command it came from is private in franky-sim 3b2423f.
+        self.cartesian(self.server._FrankaRobotServer__current_control_command, True)
+
+    def cartesian_velocity_control(self, target_vel, target_elbow_config, has_new_command=True):
+        self.cartesian(self.server._FrankaRobotServer__current_control_command, False)
 
     def set_hand_goal(self, width, max_velocity, max_force):
         raise AssertionError("no gripper is served")
@@ -168,6 +184,11 @@ class _Robot(BaseRobot):
             m_ee=s["m_ee"], F_x_Cee=tuple(s["F_x_Cee"]), I_ee=tuple(s["I_ee"]),
             tau_ext_hat_filtered=tuple(s["tau_ext_hat_filtered"]),
             O_F_ext_hat_K=tuple(s["O_F_ext_hat_K"]), K_F_ext_hat_K=tuple(s["K_F_ext_hat_K"]),
+            O_T_EE_d=tuple(s["O_T_EE_d"]), O_T_EE_c=tuple(s["O_T_EE_c"]),
+            O_dP_EE_d=tuple(s["O_dP_EE_d"]), O_dP_EE_c=tuple(s["O_dP_EE_c"]),
+            O_ddP_EE_c=tuple(s["O_ddP_EE_c"]), elbow=tuple(s["elbow"]),
+            elbow_d=tuple(s["elbow_d"]), elbow_c=tuple(s["elbow_c"]),
+            delbow_c=tuple(s["delbow_c"]), ddelbow_c=tuple(s["ddelbow_c"]),
             joint_contact=tuple(s["joint_contact"]),
             cartesian_contact=tuple(s["cartesian_contact"]),
             joint_collision=tuple(s["joint_collision"]),
@@ -221,7 +242,8 @@ class _AutomaticErrorRecovery(AutomaticErrorRecoveryCommand):
 
 class _RobotServer(FrankaRobotServer):
     """franky-sim's server, counting the states it sends and the commands it receives,
-    admitting torque control only, and publishing the Arm's reflex as libfranka's errors."""
+    admitting the modes the Arm serves, and publishing the Arm's reflex as libfranka's
+    errors."""
 
     def __init__(self, robot, host):
         self.sent = 0  # states sent on this connection; the last one's message_id is sent - 1
@@ -285,13 +307,8 @@ class _RobotServer(FrankaRobotServer):
 
     def start_motion(self, controller_mode, motion_generator_mode, motion_id):
         # Raising here makes franky-sim answer the Move with kAborted.
-        joint = (MoveCommandMotionGeneratorMode.kJointPosition,
-                 MoveCommandMotionGeneratorMode.kJointVelocity)
         if controller_mode == MoveCommandControllerMode.kCartesianImpedance:
             raise ValueError("the internal Cartesian impedance controller is not modeled")
-        if (controller_mode != MoveCommandControllerMode.kExternalController
-                and motion_generator_mode not in joint):
-            raise ValueError(f"{motion_generator_mode.name} is not served yet")
         if self.robot.arm.state()["_reflex"]:
             raise ValueError("the arm stopped on a reflex: automaticErrorRecovery first")
         super().start_motion(controller_mode, motion_generator_mode, motion_id)
@@ -391,8 +408,11 @@ class Server:
             robot.torque_control(command.tau_J_d)
         elif generator == MoveCommandMotionGeneratorMode.kJointPosition:
             robot.joint_position_control(command.q_c)
-        else:
+        elif generator == MoveCommandMotionGeneratorMode.kJointVelocity:
             robot.joint_velocity_control(command.dq_c)
+        else:
+            robot.cartesian(command,
+                            generator == MoveCommandMotionGeneratorMode.kCartesianPosition)
         self._pace()
         self._step(command.message_id)
         self._stepped = True
@@ -445,8 +465,8 @@ class Server:
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="python -m mj_franka.fci_franky_sim",
-        description="Serve an mj_franka FR3 to libfranka clients (protocol v10, torque "
-                    "control) through franky-sim, in lockstep.")
+        description="Serve an mj_franka FR3 to libfranka clients (protocol v10) through "
+                    "franky-sim, in lockstep.")
     parser.add_argument("--host", default="127.0.0.1",
                         help="address to bind the command port 1337 (default: loopback)")
     parser.add_argument("--no-realtime", action="store_true",
@@ -456,7 +476,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
     server = Server("fr3", args.host, record=args.record)
-    logger.info("FR3 served at %s:1337, robot protocol v10, torque control", server.host)
+    logger.info("FR3 served at %s:1337, robot protocol v10", server.host)
     try:
         server.serve(realtime=not args.no_realtime)
     except KeyboardInterrupt:
