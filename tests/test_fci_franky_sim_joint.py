@@ -58,7 +58,11 @@ terminates", and the server now applies it for one period, as a native Motion do
   sequences  the client sent 301 commands, only the last with motion_finished; the server
              received the same 301, one finishing, with the client's values bitwise; the Arm
              applied 301, each once, in order, the last being the finishing value bitwise (T1:
-             the published torque; T2: q_d)
+             the published torque; T2: q_d). Amended after run 2 (runs/20261213T232541Z-pr5-
+             test), which received 302: libfranka's finishMotion repeats the finishing command
+             with each state until the robot leaves Move, and the state after the finishing
+             step still reads Move. So the server receives the 301 and then exactly one repeat
+             of the finishing command, which arrives after the Move ended and is not applied.
   effect     T1: joint 7's velocity after the motion, as the client reads it, is above
              1e-3 rad/s (the torque acted for 1 ms; the arm then pauses, idle); T2: the q_d
              the client reads after the motion is the finishing q_c, rounded to float32
@@ -321,13 +325,18 @@ def termination(name, mode):
     applied = rows["published"] if mode == "torque" else rows["command"][:, :7]
     issued = np.array([x["value"] for x in sent])
     flags = [x["finished"] for x in sent]
-    same_received = (len(got) == len(sent) == 301 and [x["finished"] for x in got] == flags
-                     and all(np.array_equal(x[field], v) for x, v in zip(got, issued)))
+    # libfranka's finishMotion repeats the finishing command with each state until the robot
+    # leaves Move; the state after the finishing step still reads Move, so one repeat follows.
+    repeat = got[301:]
+    same_received = (len(got) == 302 and [x["finished"] for x in got[:301]] == flags
+                     and all(np.array_equal(x[field], v) for x, v in zip(got, issued))
+                     and repeat[0]["finished"] and np.array_equal(repeat[0][field], issued[-1]))
     same_applied = (len(applied) == 301 and np.array_equal(applied, issued)
                     and len(r["server"].arm.log["segments"]) == 1)
     check(flags == [False] * 300 + [True] and same_received and same_applied,
           f"{name} sequences: client sent {len(sent)} (finishing {sum(flags)}, joint 7 "
-          f"{[v[6] for v in issued[-2:]]}); server received {len(got)}, equal {same_received}; "
+          f"{[v[6] for v in issued[-2:]]}); server received {len(got)} (the last a repeat of "
+          f"the finishing command), equal {same_received}; "
           f"applied {len(applied)}, equal and in order {same_applied}, joint 7 "
           f"{applied[-2:, 6].tolist() if len(applied) else []}")
     after = c["after"]
