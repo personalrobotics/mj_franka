@@ -34,8 +34,11 @@ def main():
                           "O_F_ext_hat_K": [float(x) for x in state.O_F_ext_hat_K]})
         return callback
 
-    down = f.CartesianImpedanceMotion(f.Affine([0.0, 0.0, -0.06]),
-                                      target_type=f.ReferenceType.Relative,
+    def world(dz):  # a Relative target is in the end effector's frame, whose z points down
+        pose = robot.current_pose.end_effector_pose
+        return f.Affine(pose.translation + [0.0, 0.0, dz], pose.quaternion)
+
+    down = f.CartesianImpedanceMotion(world(-0.06), target_type=f.ReferenceType.Absolute,
                                       translational_stiffness=300.0)
     force = f.TorqueReaction(f.Measure.FORCE_Z < -5.0, f.TorqueStopMotion())
     force.register_callback(watch("force"))
@@ -51,8 +54,7 @@ def main():
         result["down"] = f"{type(e).__name__}: {e}"
     result["z_after_down"] = float(robot.current_pose.end_effector_pose.translation[2])
 
-    up = f.CartesianImpedanceMotion(f.Affine([0.0, 0.0, 0.05]),
-                                    target_type=f.ReferenceType.Relative,
+    up = f.CartesianImpedanceMotion(world(0.05), target_type=f.ReferenceType.Absolute,
                                     translational_stiffness=300.0)
     up.add_reaction(f.TorqueReaction(f.Measure.REL_TIME > 1.5, f.TorqueStopMotion()))
     try:

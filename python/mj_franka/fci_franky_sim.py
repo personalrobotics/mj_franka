@@ -183,6 +183,9 @@ class _AutomaticErrorRecovery(AutomaticErrorRecoveryCommand):
 
     def handle(self, server):
         server.recover()
+        # The reply comes after the recovered state, as from a robot whose mode has changed:
+        # libfranka's next read takes the newest state already received.
+        server.send_state()
         self.reply(server, AutomaticErrorRecoveryStatus.kSuccess)
 
 

@@ -47,6 +47,12 @@ Amended after run 1 (runs/20261213T222011Z-pr4-test), checks unchanged:
 - After automaticErrorRecovery the arm still published Reflex: Arm.recover() did not publish,
   and a paused server republishes the last state. It publishes now.
 - The franky client could not write rel_time, a franky Duration; it writes seconds.
+Amended after run 2 (runs/20261213T222152Z-pr4-test), checks unchanged:
+- A read straight after automaticErrorRecovery still saw Reflex: the reply reached libfranka
+  before the next idle publish, and libfranka takes the newest state it has. The server now
+  publishes the recovered state before replying.
+- franky's "down" went up 5.3 cm: a Relative target is in the end effector's frame, whose z
+  points down. The client's targets are now absolute, in the base frame.
 
 Writes the report (deterministic: steps, periods, hashes, outcomes) and exits 1 on any failure.
 """
