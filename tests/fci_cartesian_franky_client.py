@@ -1,19 +1,17 @@
-"""A franky client for tests/test_fci_franky_sim_cartesian.py: consecutive Cartesian Moves, an
-end-effector frame offset, a velocity motion and a preempted motion (franky-control 2.1.0). It
-imports nothing from mj_franka.
+"""A franky client for tests/test_fci_franky_sim_cartesian.py: consecutive Cartesian Moves, with
+an elbow, an end-effector frame offset and a velocity motion (franky-control 2.1.0). It imports
+nothing from mj_franka.
 
     python tests/fci_cartesian_franky_client.py <host> <out.json>
 
-At relative_dynamics_factor 0.1 (as franky's examples/waypoints.py), each a Move of its own
-unless noted:
+At relative_dynamics_factor 0.1 (as franky's examples/waypoints.py), each a Move of its own:
 - absolute: a CartesianMotion to the pose 4 cm along base x and 3 cm along base y from the
   O_T_EE_c read before it, same orientation, with the elbow (q3) 0.1 rad above elbow_c;
 - tool: a relative CartesianMotion turning 0.3 rad about z, with ee_frame 10 cm along the end
-  effector's z: the end effector swings about a point 10 cm beyond it;
+  effector's x: the end effector swings about an axis 10 cm beside it;
 - velocity: a CartesianVelocityMotion at [0, -0.03, 0.02] m/s and 0.1 rad/s about base z,
-  held 1 s;
-- preempt: a relative CartesianMotion 5 cm down (along the end effector's z), started
-  asynchronously, replaced after 0.4 s (wall clock) by one 3 cm along the end effector's x.
+  held 1 s.
+Preemption is franky's own asynchronous.py (tests/fci_franky_examples_client.py).
 Writes, per motion, its outcome and the state before and after it: O_T_EE_c (4 x 4), the
 elbow_c q3, q and q_d.
 """
@@ -21,7 +19,6 @@ elbow_c q3, q and q_d.
 import json
 import math
 import sys
-import time
 from pathlib import Path
 
 
@@ -44,17 +41,11 @@ def main():
                 "elbow_c": float(s.elbow_c.joint_3_pos),
                 "q": [float(x) for x in s.q], "q_d": [float(x) for x in s.q_d]}
 
-    def move(name, make, then=None):
+    def move(name, make):
         before = snapshot()
         entry = {"name": name, "before": before}
         try:
-            motion = make(before)
-            if then is None:
-                robot.move(motion)
-            else:
-                robot.move(motion, asynchronous=True)
-                time.sleep(then[0])
-                robot.move(then[1](before))
+            robot.move(make(before))
             entry["outcome"] = "completed"
         except Exception as e:  # franky's ControlException and the like
             entry["outcome"] = f"{type(e).__name__}: {e}"
@@ -71,7 +62,7 @@ def main():
         half = 0.15
         turn = Affine([0.0, 0.0, 0.0], [0.0, 0.0, math.sin(half), math.cos(half)])
         return CartesianMotion(RobotPose(turn), ReferenceType.Relative,
-                               ee_frame=Affine([0.0, 0.0, 0.1]))
+                               ee_frame=Affine([0.1, 0.0, 0.0]))
 
     def velocity(before):
         return CartesianVelocityMotion(
@@ -80,9 +71,6 @@ def main():
     move("absolute", absolute)
     move("tool", tool)
     move("velocity", velocity)
-    move("preempt", lambda b: CartesianMotion(Affine([0.0, 0.0, 0.05]), ReferenceType.Relative),
-         then=(0.4, lambda b: CartesianMotion(Affine([0.03, 0.0, 0.0]),
-                                              ReferenceType.Relative)))
     result["has_errors"] = bool(robot.has_errors)
     Path(out).write_text(json.dumps(result, indent=1) + "\n")
 

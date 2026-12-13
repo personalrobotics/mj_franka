@@ -16,8 +16,11 @@ Cases:
   W    franky 2.1.0's examples/waypoints.py (tests/fci_waypoints_franky_client.py): a joint
        waypoint motion, then three relative Cartesian waypoints with relative elbows
   FC   franky (tests/fci_cartesian_franky_client.py): an absolute Cartesian motion with an
-       elbow, a relative one with an ee_frame offset, a Cartesian velocity motion, and a
-       motion preempted by another, each a Move after the one before
+       elbow, a relative one with an ee_frame offset, and a Cartesian velocity motion, each a
+       Move after the one before; the server paced to 1 ms
+  FX   franky 2.1.0's examples linear.py, asynchronous.py (a motion replaced by another while
+       it runs) and velocity_control.py (tests/fci_franky_examples_client.py), each on its own
+       connection; the server paced to 1 ms, as their wall-clock sleeps need
 Negative controls, deliberate defects that the native check must detect:
   N3   CT's segment against a native CartesianMotion without the tool (no new run)
   N4   CV with the Cartesian desired state restarted from the measured pose before every
@@ -57,24 +60,56 @@ For W:
   server     no cycle lost; two joint segments, position then cartesian_pose; the first equals
              the native Motion and the second the native CartesianMotion, bitwise, both FINISHED
   elbow      every Cartesian step's q_d[2] is its commanded elbow, bitwise; the last elbow is
-             the start's q3 (as franky read it, float32) less 0.2, within 1e-9 rad
+             the start's q3 (as franky read it, float32) less 0.2, within 1e-4 rad
   reached    the last O_T_EE_c is the start's moved by [0.08, 0.1, -0.12] m in the end
-             effector's frame, rotation unchanged, within 1e-6 m and 1e-6 rad
+             effector's frame, rotation unchanged, within 1e-4 m and 1e-4 rad
   replay     bitwise
 For FC:
-  franky     all four complete; no error
-  segments   four Cartesian segments: cartesian_pose, cartesian_pose, cartesian_velocity,
-             cartesian_pose (the preempted motion and its replacement share one Move)
+  franky     all three complete; no error
+  segments   three Cartesian segments: cartesian_pose, cartesian_pose, cartesian_velocity
   native     each segment bitwise and FINISHED, as above
   start      each pose segment's first command is within 1e-6 m and 1e-6 rad of the
              O_T_EE_c published at its start
   absolute   after it, O_T_EE_c is the target (O_T_EE_c before + [0.04, 0.03, 0] m, same
-             rotation) and elbow_c[0] the elbow before + 0.1, within 1e-6
-  ee_frame   after it, O_T_EE_c is before * F * Rz(0.3) * F^-1, F 10 cm along z, within 1e-6
+             rotation) and elbow_c[0] the elbow before + 0.1, within 1e-4
+  ee_frame   its last O_T_EE_c is S * F * Rz(0.3) * F^-1, S the O_T_EE_c published at its start
+             and F 10 cm along x, within 1e-4
+  between    reported, not gated: how far each Move's start O_T_EE_c is from the last one of
+             the Move before (the arm's tracking lag when that Move ended)
+  replay     bitwise
+For FX:
+  franky     the three examples complete; no error
+  segments   position, cartesian_pose, cartesian_pose (linear.py); cartesian_pose
+             (asynchronous.py: the replaced motion and its replacement share one Move);
+             position, velocity, position, cartesian_velocity (velocity_control.py)
+  native     every joint segment equals the native Motion, every Cartesian one the native
+             CartesianMotion, bitwise, each FINISHED
+  linear     after the forward motion, O_T_EE_c is the start's moved 0.2 m along the end
+             effector's y; after the backward one, the start's; within 1e-4 m and 1e-4 rad
   replay     bitwise
 Together:
   repeat     CP and CP2 give the same trace (commands, q, dq, applied torque, load), bitwise
   detected   N3 and N4 differ from the native CartesianMotion
+
+Revised while run 1 (runs/20261213T234547Z-pr6-test) was in flight, before any of its output
+was read: W's and FC's end-pose and elbow tolerances were 1e-6 m and rad (W's elbow 1e-9 rad).
+franky runs libfranka's 100 Hz low-pass filter on its commands (limit_rate off), so the last
+commanded pose lags its target by about tau^3 times the jerk (tau = 1.6 ms; about 3e-6 m at
+franky's jerk limit times 0.1), more than 1e-6. They are 1e-4. FX was added.
+
+Amended after run 1 (runs/20261213T234547Z-pr6-test; its other checks passed):
+- FC's preempted motion is gone; FX's asynchronous.py covers preemption. The test server ran
+  unpaced, so the 5 cm motion ended within the client's 0.4 s sleep and its replacement came as
+  a fifth Move. A preemption by wall clock needs periods that match it: FC and FX now run
+  paced, as the shim does by default.
+- FC's ee_frame check was 7.98e-4 m and 5.13e-3 rad from its prediction, which had two faults.
+  Its offset lay along the rotation axis, so the end effector could not swing and the check
+  could not tell the offset from none: it is now along x. And its reference was the O_T_EE_c
+  read before the Move, the last desired pose of the Move before. A Move starts from the
+  measured pose (a native CartesianMotion's start, and what franky reads), which still lagged
+  that pose by the tracking error. The reference is now the O_T_EE_c published at the Move's
+  start, and the gap between Moves is reported (between).
+- W's elbow was 2.7e-9 rad from the prediction: within the revised 1e-4, outside 1e-9.
 
 Writes the report (deterministic: steps, hashes, outcomes) and exits 1 on any failure.
 """
@@ -316,14 +351,14 @@ def waypoints(report):
         with_elbow = sum(x["elbow"] is not None for x in log)
         e_want = float(f32(segs[1]["held"][2])) - 0.2
         e_got = log[-1]["elbow"][0] if log[-1]["elbow"] is not None else np.nan
-        check(pinned and with_elbow == len(log) and abs(e_got - e_want) <= 1e-9,
+        check(pinned and with_elbow == len(log) and abs(e_got - e_want) <= 1e-4,
               f"W elbow: {with_elbow}/{len(log)} commands with an elbow, q_d[2] pinned to it "
               f"{pinned}; last elbow {e_got!r}, start q3 - 0.2 = {e_want!r}")
         start, end = fci._matrix(segs[1]["O_T_EE_c"]), fci._matrix(log[-1]["O_T_EE_c"])
         want = start @ translate([0.08, 0.1, -0.12])
         gap = float(np.max(np.abs(end[:3, 3] - want[:3, 3])))
         turn = angle(end, start)
-        check(gap <= 1e-6 and turn <= 1e-6,
+        check(gap <= 1e-4 and turn <= 1e-4,
               f"W reached: {gap:.2e} m from the start moved by the waypoints; rotation "
               f"{turn:.2e} rad")
     equal, where = fci.replay(r["server"].arm.log, model)
@@ -332,17 +367,17 @@ def waypoints(report):
 
 
 def franky_cartesian(report):
-    r = joint.run("FC", "fci_cartesian_franky_client.py", [])
+    r = joint.run("FC", "fci_cartesian_franky_client.py", [], realtime=True)
     c = r["client"] or {"motions": []}
     moves = {m["name"]: m for m in c["motions"]}
     outcomes = {k: m["outcome"] for k, m in moves.items()}
-    check(list(outcomes) == ["absolute", "tool", "velocity", "preempt"]
+    check(list(outcomes) == ["absolute", "tool", "velocity"]
           and all(v == "completed" for v in outcomes.values()) and c.get("has_errors") is False,
           f"FC franky: {outcomes}; errors {c.get('has_errors')}")
     segs = r["server"].arm.log["segments"]
     generators = [s.get("generator") for s in segs]
-    check(generators == [fci.CARTESIAN_POSE, fci.CARTESIAN_POSE, fci.CARTESIAN_VELOCITY,
-                         fci.CARTESIAN_POSE], f"FC segments: {generators}")
+    check(generators == [fci.CARTESIAN_POSE, fci.CARTESIAN_POSE, fci.CARTESIAN_VELOCITY],
+          f"FC segments: {generators}")
     model = r["server"].arm.model
     carts = cartesian_segments(r)
     equal, first, verdicts = natives(carts, model)
@@ -364,23 +399,73 @@ def franky_cartesian(report):
         gap = float(np.max(np.abs(after[:3, 3] - want[:3, 3])))
         turn = angle(after, want)
         de = abs(m["after"]["elbow_c"] - (m["before"]["elbow_c"] + 0.1))
-        check(gap <= 1e-6 and turn <= 1e-6 and de <= 1e-6,
+        check(gap <= 1e-4 and turn <= 1e-4 and de <= 1e-4,
               f"FC absolute: {gap:.2e} m, {turn:.2e} rad from the target; elbow {de:.2e} rad")
-    if "tool" in moves:
-        m = moves["tool"]
-        before, after = np.array(m["before"]["O_T_EE_c"]), np.array(m["after"]["O_T_EE_c"])
-        frame = translate([0.0, 0.0, 0.1])
-        want = before @ frame @ rz(0.3) @ np.linalg.inv(frame)
-        gap = float(np.max(np.abs(after[:3, 3] - want[:3, 3])))
-        swing = float(np.linalg.norm(after[:3, 3] - before[:3, 3]))
-        turn = angle(after, want)
-        check(gap <= 1e-6 and turn <= 1e-6,
-              f"FC ee_frame: {gap:.2e} m, {turn:.2e} rad from before * F Rz(0.3) F^-1 (the end "
+    if len(carts) == 3:
+        start = fci._matrix(carts[1]["O_T_EE_c"])
+        end = fci._matrix(carts[1]["cartesian"][-1]["O_T_EE_c"])
+        frame = translate([0.1, 0.0, 0.0])
+        want = start @ frame @ rz(0.3) @ np.linalg.inv(frame)
+        gap = float(np.max(np.abs(end[:3, 3] - want[:3, 3])))
+        swing = float(np.linalg.norm(end[:3, 3] - start[:3, 3]))
+        turn = angle(end, want)
+        check(gap <= 1e-4 and turn <= 1e-4,
+              f"FC ee_frame: {gap:.2e} m, {turn:.2e} rad from S F Rz(0.3) F^-1 (the end "
               f"effector swung {swing:.4f} m)")
+    between = []
+    for prev, seg in zip(carts, carts[1:]):
+        a, b = fci._matrix(prev["cartesian"][-1]["O_T_EE_c"]), fci._matrix(seg["O_T_EE_c"])
+        between.append((float(np.linalg.norm(a[:3, 3] - b[:3, 3])), angle(a, b)))
+    print(f"FC between: each Move's start from the last O_T_EE_c of the Move before (m, rad) "
+          f"{between}")
     equal, where = fci.replay(r["server"].arm.log, model)
     check(equal, f"FC replay: {'bitwise' if equal else where}")
-    report["cases"]["FC"] = {"generators": generators, "steps": int(len(r["rows"]["tag"])),
-                             "verdicts": verdicts}
+    report["cases"]["FC"] = {"generators": generators, "between": between}
+
+
+def all_natives(segments, model):
+    """Every segment against its native reference: joint ones against Motion, Cartesian ones
+    against CartesianMotion. Returns (all bitwise and FINISHED, verdicts)."""
+    ok, verdicts = bool(segments), []
+    for seg in segments:
+        g = seg.get("generator")
+        if g in CARTESIAN:
+            equal, first, verdict = native_cartesian(seg, model)
+        else:
+            equal, first, verdict = joint.native(seg, model, g)
+        verdicts.append(verdict if equal else ("differs", first, verdict))
+        ok = ok and equal and verdict is not None and verdict[0] == "FINISHED"
+    return ok, verdicts
+
+
+def franky_examples(report):
+    r = joint.run("FX", "fci_franky_examples_client.py", [], realtime=True)
+    c = r["client"] or {}
+    names = ("linear", "asynchronous", "velocity_control")
+    check(all(c.get(n) == "completed" and c.get(f"{n}_errors") is False for n in names),
+          f"FX franky: {[(n, c.get(n), c.get(n + '_errors')) for n in names]}")
+    segs = r["server"].arm.log["segments"]
+    generators = [s.get("generator") for s in segs]
+    want = [fci.POSITION, fci.CARTESIAN_POSE, fci.CARTESIAN_POSE, fci.CARTESIAN_POSE,
+            fci.POSITION, fci.VELOCITY, fci.POSITION, fci.CARTESIAN_VELOCITY]
+    check(generators == want, f"FX segments: {generators}")
+    model = r["server"].arm.model
+    ok, verdicts = all_natives(segs, model)
+    check(ok and converged(cartesian_segments(r)),
+          f"FX native: bitwise and FINISHED {ok}; {verdicts}")
+    if all(k in c for k in ("linear_start", "linear_forward", "linear_backward")):
+        start = np.array(c["linear_start"])
+        errs = []
+        for key, want_pose in (("linear_forward", start @ translate([0.0, 0.2, 0.0])),
+                               ("linear_backward", start)):
+            got = np.array(c[key])
+            errs.append((float(np.max(np.abs(got[:3, 3] - want_pose[:3, 3]))),
+                         angle(got, want_pose)))
+        check(all(d <= 1e-4 and t <= 1e-4 for d, t in errs),
+              f"FX linear: forward and back from the targets (m, rad) {errs}")
+    equal, where = fci.replay(r["server"].arm.log, model)
+    check(equal, f"FX replay: {'bitwise' if equal else where}")
+    report["cases"]["FX"] = {"generators": generators}
 
 
 def main():
@@ -421,6 +506,7 @@ def main():
 
     waypoints(report)
     franky_cartesian(report)
+    franky_examples(report)
 
     r = libfranka_case("N4", {"mode": "velocity", "motions": 1},
                        defect={"cartesian": restart_from_measured})
