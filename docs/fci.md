@@ -1,10 +1,11 @@
 # mj_franka behind an FCI server (#58)
 
-**Status: one server, torque control only.** `mj_franka.fci` is the server-neutral core of
-the adapter in [design/fci_server.md](design/fci_server.md). It imports no FCI server.
-[`mj_franka.fci_franky_sim`](#franky-sim) serves it through franky-sim: the FR3 over robot
-protocol v10, in torque control, in lockstep with the client, with contact, the collision
-reflex, its error bits and recovery.
+**Status: one server; torque control and joint motion generators.** `mj_franka.fci` is the
+server-neutral core of the adapter in [design/fci_server.md](design/fci_server.md). It imports
+no FCI server. [`mj_franka.fci_franky_sim`](#franky-sim) serves it through franky-sim: the FR3
+over robot protocol v10, in torque control and with joint position and velocity motion
+generators, in lockstep with the client, with contact, the collision reflex, its error bits
+and recovery.
 - It is optional and Linux x86-64 only.
 - It is checked only for the clients and modes [below](#what-the-shim-was-checked-against).
 - libfranka-sim is the alternative server (design, section 8).
@@ -21,6 +22,8 @@ controller, the reflex and the state the server publishes.
 |---|---|
 | `hold(q=None)` | the internal joint impedance controller holds q (default: where the arm is) |
 | `track(q_d, dq_d)` | it tracks the desired state the server computed (`JointImpedance`) |
+| `position(q_c)`, `velocity(dq_c)` | a joint motion generator's command, as the client sent it. The Arm derives the desired state as a native `Motion` does: position, `q_d = q_c` and `dq_d` its difference from the last period's `q_d` over 1 ms; velocity, `dq_d = dq_c` and `q_d` the last one advanced 1 ms. It tracks that with the internal joint impedance controller. The Arm applies no limit checks. |
+| `begin()` | a fresh control from the next step, as a native `start()`: a server calls it when a Move starts. A generator's desired state starts at the arm's joints, at rest |
 | `torque(tau)` | the client's published torque, without gravity (`TorqueControl`, libfranka's filter and limiter off: the client applied them) |
 | `set_collision_behavior(lower_torque, upper_torque, lower_force, upper_force)` | contact flags above lower; the reflex above upper |
 | `set_ee(NE_T_EE)` | libfranka's setEE, column-major 4 × 4 |
@@ -37,11 +40,11 @@ controller, the reflex and the state the server publishes.
 
 **Segments.** The Arm runs as consecutive segments, each a fresh control started on the arm as
 it is:
-- **joint:** a `JointImpedance`, for holds and tracking;
+- **joint:** a `JointImpedance`, for holds, tracking and joint motion generators;
 - **torque:** a `TorqueControl`;
 - **reflex:** a `JointImpedance` with the reflex disarmed.
 
-A change of kind, of thresholds, or a recovery starts a new segment. With `record`, the Arm logs
+A change of kind, of thresholds, a recovery, or `begin()` starts a new segment. With `record`, the Arm logs
 each segment's start world state and every period's command, measured state, published and
 applied torque, and load. The published torque is TorqueControl's after its own filter and rate
 limiter, which the Arm turns off; the applied torque is what MuJoCo applied, which rounds in the
@@ -70,6 +73,7 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 | `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default), `set_ee`, their product, identity | |
 | `m_ee`, `F_x_Cee`, `I_ee` | the hand and fingers in the model, at the start state | kg; m in the flange frame; kg m² about the centre of mass, flange frame |
 | `_time`, `_period`, `_segment`, `_reflex`, `_reason` | not wire fields; a shim must not send them | |
+| `_published`, `_desired` | not wire fields: the torque the period's control published, without gravity, and in a joint segment the desired state it tracked (`q_d`, `dq_d`, `ddq_d`). A shim may echo them as `tau_J_d`, `q_d`, `dq_d` and `ddq_d` | N m; rad, rad/s, rad/s² |
 
 K is the stiffness frame, which equals EE here because EE_T_K is the identity.
 
@@ -126,8 +130,11 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 - The FR3, over robot protocol v10 (libfranka 0.18 to 0.21), in torque control. That includes a
   motion generator combined with external torque.
 - The Panda is refused: franky-sim serves the FR3's model to every client.
-- Joint and Cartesian Moves under the internal controllers are refused, and the client sees the
-  Move aborted. They come in later PRs.
+- Joint position and velocity motion generators, under the internal joint impedance
+  controller. The Arm derives the desired state from the commands as a native `Motion` does,
+  and each Move starts a fresh control, as a native `start()` does.
+- Cartesian motion generators come in a later PR. The internal Cartesian impedance controller
+  is not modeled. Both are refused, and the client sees the Move aborted.
 
 **Lockstep.**
 - Physics advances only while a motion runs: one 1 ms step for the motion's first command, then
@@ -165,9 +172,12 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 | Saturation | the actuators' force range | The torque MuJoCo applied is within 1e-9 N m of the published torque. |
 
 The rest follows design section 8:
-- **franky-sim** owns the protocol, the Move responses and the desired-state echo (`q_d`,
-  `dq_d`, `ddq_d`, `O_T_EE_d` and the commanded fields). `tau_J_d` echoes the last step's
-  command, and is 0 before any step.
+- **franky-sim** owns the protocol, the Move responses and the desired-state echo
+  (`O_T_EE_d` and the commanded fields, and in torque control `q_d`, `dq_d` and `ddq_d`). In
+  torque control `tau_J_d` echoes the last step's command, and is 0 before any step.
+- **In a joint motion,** the echoed `q_d`, `dq_d`, `ddq_d` and `tau_J_d` are the Arm's: the
+  desired state it tracked and the torque its internal controller applied. franky-sim's own
+  `dq_d` is a smoothed difference, and in velocity mode its `q_d` is the measured q.
 - **The Arm** owns q, dq, `tau_J`, the external torque and wrench, the contact and collision
   flags, `O_T_EE`, the end-effector frames and the hand's inertia (the state table above).
 
@@ -176,7 +186,13 @@ The rest follows design section 8:
 - **Settings.** The impedance setters (franky-sim drops them), and setCollisionBehavior's
   acceleration thresholds (only the nominal ones are used).
 - **Loads.** `setLoad` is published to the client, but not simulated.
-- **The rest:** the gripper, and the internal controllers.
+- **Motion generator checks.** franky-sim runs none, and the Arm runs none, so a command
+  beyond the position, velocity, acceleration or jerk limits is tracked, not faulted. Nor is a
+  motion that finishes while moving.
+- **The finishing command.** A motion ends when its `motion_finished` command arrives, without
+  a step under it, in every mode.
+- **The rest:** the gripper, Cartesian motion generators, and the internal Cartesian impedance
+  controller.
 
 ### What the shim was checked against
 

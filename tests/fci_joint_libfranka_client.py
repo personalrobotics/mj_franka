@@ -89,11 +89,11 @@ def main():
             command = position(q0, t) if mode == "position" else velocity(t)
             rows["sent"].append(command)
             if mode == "position":
-                out = fr.JointPositions(command.tolist())
+                write = fr.JointPositions(command.tolist())
             else:
-                out = fr.JointVelocities(command.tolist())
-            out.motion_finished = done
-            control.writeOnce(out)
+                write = fr.JointVelocities(command.tolist())
+            write.motion_finished = done
+            control.writeOnce(write)
             if done:
                 break
         del control  # release the active control before reading outside it

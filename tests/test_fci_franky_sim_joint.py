@@ -50,6 +50,10 @@ Together:
   repeat     P, P2 and PR give the same trace (commands, q, dq, applied torque, load), bitwise
   detected   N1 and N2 differ from the native Motion
 
+Run 1 (siddh, runs/20261213T230131Z-pr5-test): the pylibfranka client crashed writing its
+output (a variable named like the output path); W, repeat and the negative controls passed.
+Checks unchanged.
+
 Writes the report (deterministic: steps, hashes, outcomes) and exits 1 on any failure.
 """
 
