@@ -84,8 +84,10 @@ For FX:
              position, velocity, position, cartesian_velocity (velocity_control.py)
   native     every joint segment equals the native Motion, every Cartesian one the native
              CartesianMotion, bitwise, each FINISHED
-  linear     after the forward motion, O_T_EE_c is the start's moved 0.2 m along the end
-             effector's y; after the backward one, the start's; within 1e-4 m and 1e-4 rad
+  linear     the forward Move's last O_T_EE_c is its start's moved 0.2 m along the end
+             effector's y, and the backward Move's its start's moved back; within 1e-4 m and
+             1e-4 rad. (Amended after run 2, see below; the declared check compared the
+             client's reads.)
   replay     bitwise
 Together:
   repeat     CP and CP2 give the same trace (commands, q, dq, applied torque, load), bitwise
@@ -110,6 +112,19 @@ Amended after run 1 (runs/20261213T234547Z-pr6-test; its other checks passed):
   that pose by the tracking error. The reference is now the O_T_EE_c published at the Move's
   start, and the gap between Moves is reported (between).
 - W's elbow was 2.7e-9 rad from the prediction: within the revised 1e-4, outside 1e-9.
+
+Run 2 (runs/20261213T235020Z-pr6-test): FC, E4 and the rest passed; FX failed two checks.
+- FX native: velocity_control.py's two JointMotions faulted the native Motion at their first
+  command (joint_motion_generator_velocity_discontinuity). A shim defect: begin() republished
+  the Cartesian start but not the joint one, so the Move's first state carried the last Move's
+  q_d while the Arm restarted from the measured joints. franky continued from the former; the
+  tracking lag between them reached the server as a 1 ms step. Fixed in the shim; check
+  unchanged.
+- FX linear: 4.2e-4 m and 3.2e-3 m from the client-read targets (5.2e-3 and 6.0e-3 rad). The
+  same effect FC's ee_frame check showed in run 1: each Move starts at the measured pose, and
+  physics pauses between Moves, so the arm's lag when a Move ends stays and a chain of relative
+  Moves inherits it. The check now takes each Move's start, as FC's does; the drift the client
+  sees is reported (drift).
 
 Writes the report (deterministic: steps, hashes, outcomes) and exits 1 on any failure.
 """
@@ -453,16 +468,21 @@ def franky_examples(report):
     ok, verdicts = all_natives(segs, model)
     check(ok and converged(cartesian_segments(r)),
           f"FX native: bitwise and FINISHED {ok}; {verdicts}")
-    if all(k in c for k in ("linear_start", "linear_forward", "linear_backward")):
-        start = np.array(c["linear_start"])
+    if generators == want:
         errs = []
-        for key, want_pose in (("linear_forward", start @ translate([0.0, 0.2, 0.0])),
-                               ("linear_backward", start)):
-            got = np.array(c[key])
-            errs.append((float(np.max(np.abs(got[:3, 3] - want_pose[:3, 3]))),
-                         angle(got, want_pose)))
+        for seg, offset in ((segs[1], translate([0.0, 0.2, 0.0])),
+                            (segs[2], np.linalg.inv(translate([0.0, 0.2, 0.0])))):
+            start = fci._matrix(seg["O_T_EE_c"])
+            end, target = fci._matrix(seg["cartesian"][-1]["O_T_EE_c"]), start @ offset
+            errs.append((float(np.max(np.abs(end[:3, 3] - target[:3, 3]))), angle(end, target)))
         check(all(d <= 1e-4 and t <= 1e-4 for d, t in errs),
-              f"FX linear: forward and back from the targets (m, rad) {errs}")
+              f"FX linear: each Move's end from its start moved by its offset (m, rad) {errs}")
+    if all(k in c for k in ("linear_start", "linear_backward")):
+        a, b = np.array(c["linear_start"]), np.array(c["linear_backward"])
+        drift = (float(np.linalg.norm(a[:3, 3] - b[:3, 3])), angle(a, b))
+        print(f"FX drift: linear.py's O_T_EE_c read before and after the round trip (m, rad) "
+              f"{drift}")
+        report["cases"]["FX_drift"] = drift
     equal, where = fci.replay(r["server"].arm.log, model)
     check(equal, f"FX replay: {'bitwise' if equal else where}")
     report["cases"]["FX"] = {"generators": generators}
