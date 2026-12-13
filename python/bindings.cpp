@@ -31,6 +31,7 @@
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
 #include "mj_franka/torque_session.hpp"
+#include "../src/cartesian_desired.hpp"  // the FCI shim's Cartesian desired state; internal
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -445,6 +446,59 @@ void bind_cartesian(nb::module_ &m) {
       .def_prop_ro("status", [](const PyCartesian &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyCartesian &p) { return p.motion.reason(); })
       .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
+
+  // Private, for the FCI shim (python/mj_franka/fci.py): CartesianMotion's desired state for one
+  // period, its steps 3 and 5 without their checks (src/cartesian_desired.hpp). Poses are 16
+  // column-major values, as on the wire.
+  m.def(
+      "_cartesian_desired",
+      [](bool pose, In published, std::optional<In> elbow, In F_T_NE, In NE_T_EE, In O_T_EE_c,
+         In O_dP_EE_c,
+         In elbow_c, double delbow_c, In q_d, In dq_d) {
+        const auto take = [](const In &a, size_t n, const char *name) {
+          check_shape(a, {static_cast<long>(n)}, name);
+          return std::vector<double>(a.data(), a.data() + n);
+        };
+        const auto arr16 = [&](const In &a, const char *name) {
+          std::array<double, 16> t;
+          const auto v = take(a, 16, name);
+          std::copy(v.begin(), v.end(), t.begin());
+          return t;
+        };
+        std::array<double, 16> pub{};
+        const auto v = take(published, pose ? 16 : 6, "published");
+        std::copy(v.begin(), v.end(), pub.begin());
+        std::array<double, 2> e{};
+        if (elbow) {
+          const auto w = take(*elbow, 2, "elbow");
+          e = {w[0], w[1]};
+        }
+        std::array<double, 6> dP;
+        std::array<double, 2> el;
+        std::array<double, 7> q, dq;
+        auto w = take(O_dP_EE_c, 6, "O_dP_EE_c");
+        std::copy(w.begin(), w.end(), dP.begin());
+        w = take(elbow_c, 2, "elbow_c");
+        std::copy(w.begin(), w.end(), el.begin());
+        w = take(q_d, 7, "q_d");
+        std::copy(w.begin(), w.end(), q.begin());
+        w = take(dq_d, 7, "dq_d");
+        std::copy(w.begin(), w.end(), dq.begin());
+        const CartesianDesired n =
+            cartesian_desired(pose, pub, elbow ? e.data() : nullptr,
+                              end_effector(arr16(F_T_NE, "F_T_NE"), arr16(NE_T_EE, "NE_T_EE")),
+                              arr16(O_T_EE_c, "O_T_EE_c"), dP, el, delbow_c, q, dq);
+        nb::dict out;
+        out["O_T_EE_c"] = n.O_T_EE_c, out["O_dP_EE_c"] = n.O_dP_EE_c;
+        out["O_ddP_EE_c"] = n.O_ddP_EE_c, out["elbow_c"] = n.elbow_c;
+        out["delbow_c"] = n.delbow_c, out["ddelbow_c"] = n.ddelbow_c;
+        out["q_d"] = n.q_d, out["dq_d"] = n.dq_d, out["ddq_d"] = n.ddq_d;
+        out["ik_converged"] = n.ik_converged, out["ik_iterations"] = n.ik_iterations;
+        out["ik_residual"] = n.ik_residual;
+        return out;
+      },
+      "pose"_a, "published"_a, "elbow"_a.none(), "F_T_NE"_a, "NE_T_EE"_a, "O_T_EE_c"_a, "O_dP_EE_c"_a,
+      "elbow_c"_a, "delbow_c"_a, "q_d"_a, "dq_d"_a);
 }
 
 // ---- external torque control (docs/torque.md) ----
