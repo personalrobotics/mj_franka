@@ -1,0 +1,4 @@
+# The optional FCI shim's server and its test client (docs/fci.md). Not dependencies of mj_franka:
+# install them beside it, resolved together (no --no-deps). Linux x86-64.
+franky-sim @ git+https://github.com/TimSchneider42/franky-sim@3b2423f0580432dc291daaf4cd86bcd31c71b7de
+pylibfranka==0.21.3

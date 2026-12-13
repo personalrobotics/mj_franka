@@ -1,9 +1,13 @@
-# The FCI backend core (#58)
+# mj_franka behind an FCI server (#58)
 
-**Status: no server is connected yet.** `mj_franka.fci` is the server-neutral half of the
-adapter in [design/fci_server.md](design/fci_server.md). It imports no FCI server. Nothing here
-claims compatibility with any client. Shims for libfranka-sim or franky-sim come later, and
-#25 qualifies the fields at the client.
+**Status: one server, torque control only.** `mj_franka.fci` is the server-neutral core of
+the adapter in [design/fci_server.md](design/fci_server.md). It imports no FCI server.
+[`mj_franka.fci_franky_sim`](#franky-sim) serves it through franky-sim: the FR3 over robot
+protocol v10, in torque control, in lockstep with the client.
+- It is optional and Linux x86-64 only.
+- It is checked only for the clients and modes [below](#what-the-shim-was-checked-against).
+- libfranka-sim is the alternative server (design, section 8).
+- #25 qualifies the fields at the client.
 
 ## What it is
 
@@ -37,8 +41,10 @@ it is:
 - **reflex:** a `JointImpedance` with the reflex disarmed.
 
 A change of kind, of thresholds, or a recovery starts a new segment. With `record`, the Arm logs
-each segment's start world state and every period's command, measured state, applied torque and
-load. That is about 0.5 kB a period, so a long-running server should turn it off.
+each segment's start world state and every period's command, measured state, published and
+applied torque, and load. The published torque is TorqueControl's after its own filter and rate
+limiter, which the Arm turns off; the applied torque is what MuJoCo applied, which rounds in the
+servo split. That is about 0.5 kB a period, so a long-running server should turn it off.
 `mj_franka.fci.replay(log, model)` repeats every segment from its start state with
 `JointImpedance` and `TorqueControl` alone, and reports the first difference.
 
@@ -93,3 +99,90 @@ reflex, recovers, then tracks a second sweep. The checks are declared in the fil
 Two runs write the same report byte for byte. One step with the state published costs about
 48 µs from Python on macOS arm64. That is indicative, not a gate; design section 6 plans the
 measurement.
+
+## franky-sim
+
+`mj_franka.fci_franky_sim` serves an Arm through
+[franky-sim](https://github.com/TimSchneider42/franky-sim) (main at 3b2423f, unreleased). An
+unchanged libfranka 0.21.3 client then connects to `127.0.0.1` as it would to a robot.
+
+```sh
+pip install mj-franka -r tests/requirements-fci-franky-sim.txt   # resolved together; Linux x86-64
+python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protocol v10, port 1337
+```
+
+- **Optional.** mj_franka does not depend on franky-sim, and `import mj_franka` never imports
+  the shim. A published `mj-franka[fci]` extra waits for a franky-sim release that includes
+  3b2423f. Until then, the requirements file pins the commit.
+- **Loopback by default.** `--host` binds the command port. franky-sim binds the UDP state
+  socket on every interface, so firewall it on a shared network.
+- **No realtime kernel?** libfranka's `Robot(address)` throws unless the kernel is realtime.
+  On such a host the client needs `RealtimeConfig::kIgnore`, a one-line change. The shim never
+  fakes the kernel's flag.
+
+**What is served.**
+- The FR3, over robot protocol v10 (libfranka 0.18 to 0.21), in torque control. That includes a
+  motion generator combined with external torque.
+- The Panda is refused: franky-sim serves the FR3's model to every client.
+- Joint and Cartesian Moves under the internal controllers are refused, and the client sees the
+  Move aborted. They come in later PRs.
+
+**Lockstep.**
+- Physics advances only while a motion runs: one 1 ms step for the motion's first command, then
+  one for each command that answers the latest stepped state. A run therefore does not depend on
+  wall-clock time.
+- While idle, and in a motion until its first command, the paused state is republished every
+  millisecond, because libfranka waits for a state in the new mode before it sends a command. A
+  client may answer several of these paused states. They are the same arm, so whichever command
+  arrives first takes the step.
+- `realtime` (the default; `--no-realtime` turns it off) only spaces the steps at least 1 ms apart.
+- If no answer to the latest state arrives within 0.5 s, the step runs under the command in
+  force and counts as lost.
+
+**Who does what.** Each of these happens exactly once:
+
+| | Where | How it is checked |
+|---|---|---|
+| Gravity | MuJoCo's gravcomp in the model. franky-sim's own torque path, which adds pinocchio's gravity, is replaced. | Zero torque for 3000 ms keeps q within 1e-8 rad. The negative control, franky-sim's own path restored, moves q by 1.6 rad. |
+| Low-pass filter | the client: libfranka's control loop, or its own law | The torque TorqueControl published equals the command received, bitwise, at every step. A server-side 100 Hz filter is detected. |
+| Rate limiter | the client | The same check. A server-side limiter is detected. |
+| Saturation | the actuators' force range | The torque MuJoCo applied is within 1e-9 N m of the published torque. |
+
+The rest follows design section 8:
+- **franky-sim** owns the protocol, the Move responses and the desired-state echo (`q_d`,
+  `dq_d`, `ddq_d`, `O_T_EE_d` and the commanded fields). `tau_J_d` echoes the last step's
+  command, and is 0 before any step.
+- **The Arm** owns q, dq, `tau_J`, the external torque and wrench, the contact and collision
+  flags, `O_T_EE`, the end-effector frames and the hand's inertia (the state table above).
+
+**Not yet:**
+- **The error model.** A reflex aborts the Move with `kReflexAborted` but sets no error bits;
+  later Moves are refused until recovery is served.
+- **Settings.** `setCollisionBehavior` and the impedance setters (franky-sim drops them).
+- **Loads.** `setLoad` is published to the client, but not simulated.
+- **The rest:** the gripper, and the internal controllers.
+
+### What the shim was checked against
+
+[tests/test_fci_franky_sim.py](../tests/test_fci_franky_sim.py) runs the server in-process
+against [a pylibfranka 0.21.3 client](../tests/fci_franky_sim_client.py) that imports nothing
+from mj_franka. The client runs a joint impedance law, which reads only the state. The test runs
+in CI (Linux x86-64), and its checks are declared in the file. Results on siddh (Linux x86-64):
+
+| Check | Result |
+|---|---|
+| Lockstep: lost cycles; steps per motion; each step answers the latest state; commands as sent, bitwise | 0 lost; 1 + 1500 per motion; every case |
+| Every state the client read equals the server's state rounded to float32 (q, dq, `tau_J`, `tau_J_d`, `O_T_EE`, `tau_ext_hat_filtered`, `O_F_ext_hat_K`) | all 3004 reads per case, exactly |
+| `replay(log)`: the consumed commands repeated natively | bitwise |
+| Closed loop: the same law natively, through float32 feedback and the next-step delay | bitwise, with libfranka's filter and limiter in the client too; shaping twice in the model differs |
+| The same run three ways: twice free-running, and once paced to 1 ms with the client waiting 0–2 ms at random before each command | one trace hash |
+| Gravity, filter and limiter once | see the table above |
+
+[tests/fci_franky_sim_examples.py](../tests/fci_franky_sim_examples.py) builds libfranka 0.21.3's
+own examples from the tagged sources and runs them against the shim (design, E0 and E1):
+| Example (unchanged but for `kIgnore` where noted) | Result |
+|---|---|
+| `echo_robot_state`, unchanged, on a host without a realtime kernel | exits with libfranka's realtime error, as expected there |
+| `echo_robot_state`, `kIgnore` | exits 0 after printing 101 states; no step |
+| `communication_test`, `kIgnore` | blocked: its first motion is a joint position Move, which is refused (`Move command aborted!`); no step |
+| `cartesian_impedance_control`, `kIgnore`: its model from the served URDF, libfranka's 100 Hz filter; stopped after 5 s | 4989 steps, 0 lost; published equals received, bitwise; `replay` bitwise; the arm held its pose within 1.1e-10 rad |
