@@ -52,7 +52,8 @@ Together:
 
 Run 1 (siddh, runs/20261213T230131Z-pr5-test): the pylibfranka client crashed writing its
 output (a variable named like the output path); W, repeat and the negative controls passed.
-Checks unchanged.
+Run 2 (runs/20261213T230358Z-pr5-joint): the runner looked for client.out, but numpy wrote
+client.out.npz. Checks unchanged.
 
 Writes the report (deterministic: steps, hashes, outcomes) and exits 1 on any failure.
 """
@@ -135,7 +136,8 @@ def run(name, client, args, realtime=False, defect=None):
                                                                "stop": stop})
         thread.start()
         with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "client.out"
+            franky = client.endswith("franky_client.py")
+            out = Path(tmp) / ("client.json" if franky else "client.npz")  # savez adds .npz
             t0 = time.perf_counter()
             proc = subprocess.run([sys.executable, "-I", str(HERE / client), HOST, str(out),
                                    *args], capture_output=True, text=True, timeout=600)
@@ -145,7 +147,7 @@ def run(name, client, args, realtime=False, defect=None):
             server.close()
             got = None
             if out.exists():
-                got = (json.loads(out.read_text()) if client.endswith("franky_client.py")
+                got = (json.loads(out.read_text()) if franky
                        else dict(np.load(out, allow_pickle=False)))
     finally:
         for k, v in saved.items():
