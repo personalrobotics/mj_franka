@@ -211,12 +211,14 @@ in CI (Linux x86-64), and its checks are declared in the file. Results on siddh 
 | Gravity, filter and limiter once | see the table above |
 
 [tests/fci_franky_sim_examples.py](../tests/fci_franky_sim_examples.py) builds libfranka 0.21.3's
-own examples from the tagged sources and runs them against the shim (design, E0 and E1):
+own examples from the tagged sources and runs them against the shim (design, E0, E1 and E3):
 | Example (unchanged but for `kIgnore` where noted) | Result |
 |---|---|
 | `echo_robot_state`, unchanged, on a host without a realtime kernel | exits with libfranka's realtime error, as expected there |
 | `echo_robot_state`, `kIgnore` | exits 0 after printing 101 states; no step |
-| `communication_test`, `kIgnore` | blocked: its first motion is a joint position Move, which is refused (`Move command aborted!`); no step |
+| `communication_test`, `kIgnore`: a joint position move to its start, then 10 s of zero torque | exits 0 with its success-rate summary (avg 1.00); 12,007 steps, 0 lost; `replay` bitwise. (Before joint motion generators were served it was blocked at its first Move.) |
+| `generate_joint_position_motion`, `kIgnore`: libfranka's 100 Hz filter on the commands | exits 0, "Finished motion"; 7007 steps, 0 lost; both joint segments (the move to its start, then its motion) equal a native `Motion` on the received commands, bitwise; `replay` bitwise |
+| `generate_joint_velocity_motion`, `kIgnore` | exits 0, "Finished motion"; 4008 steps, 0 lost; both segments (position, then velocity) equal native `Motion`, bitwise; `replay` bitwise |
 | `cartesian_impedance_control`, `kIgnore`: its model from the served URDF, libfranka's 100 Hz filter; stopped after 5 s | 4989 steps, 0 lost; published equals received, bitwise; `replay` bitwise; the arm held its pose within 1.1e-10 rad |
 
 [tests/test_fci_franky_sim_contact.py](../tests/test_fci_franky_sim_contact.py) puts a table
@@ -234,3 +236,19 @@ Results on siddh:
 | the server for all of these | 0 lost; `replay` bitwise; the thresholds the Arm used are the client's; the reflex run twice gives one trace |
 | franky: a Cartesian impedance motion down, `TorqueReaction(Measure.FORCE_Z < -5.0, TorqueStopMotion())`, then a lift | the force reaction fired at 1.55 s with z −8.27 N, before the 3 s timeout; no error; the lift completes |
 | franky without the table (negative control) | the force reaction never fires; the timeout does |
+
+[tests/test_fci_franky_sim_joint.py](../tests/test_fci_franky_sim_joint.py) serves joint motion
+generators to [a pylibfranka client](../tests/fci_joint_libfranka_client.py) running the laws
+of libfranka's joint examples, and to [franky's `waypoints.py`](../tests/fci_joint_franky_client.py).
+The reference is a native mj_franka `Motion` (no filter, no rate limiter: the client shaped the
+command) started from each segment's logged start and stepped with the commands received. The
+test runs in CI. Results on siddh:
+
+| Case | Result |
+|---|---|
+| two joint position motions (5 s each); again; again paced to 1 ms | each completes, robot Idle after; 0 lost; 4999 steps per motion; native `Motion` bitwise (q, dq, applied torque, q_d, dq_d), none of its checks trips; `replay` bitwise; one trace hash for the three |
+| a joint velocity motion (2 s) | the same checks pass; 1999 steps |
+| every state read after a joint step | `q_d`, `dq_d`, `ddq_d`, `tau_J_d` equal the Arm's desired state and torque, rounded to float32 |
+| a Move under the Cartesian impedance controller; a Cartesian pose Move | both aborted (`Move command aborted!`), no step; the motion after them completes |
+| franky `waypoints.py` (`kIgnore`) | the joint waypoint motion completes, 4.8e-3 rad from its last waypoint; native and `replay` bitwise; its Cartesian waypoint motion is refused; no error |
+| negative controls: a position command tracked as a hold; velocity `q_d` from the measured q | both differ from native `Motion` (at the first and second step) |
