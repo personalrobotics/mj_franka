@@ -5,7 +5,7 @@ force, as franky's own examples/reaction.py does. It imports nothing from mj_fra
 
 franky-control 2.1.0 (libfranka 0.21.3). Its Robot sets collision thresholds of 20 N m and
 30 N. A Cartesian impedance motion (franky's, in torque control) heads 6 cm down (base frame) from
-where the hand is. Two reactions watch it:
+where the hand is, its target eased with franky's 1.5 s filter. Two reactions watch it:
 - **Force:** Measure.FORCE_Z < -5 N, the condition franky's reaction example uses for a blocked
   downward motion.
 - **Time:** after 3 s.
@@ -38,8 +38,10 @@ def main():
         pose = robot.current_pose.end_effector_pose
         return f.Affine(pose.translation + [0.0, 0.0, dz], pose.quaternion)
 
+    # The target eases down (time constant 1.5 s): the hand meets the table at about 2.5 cm/s.
     down = f.CartesianImpedanceMotion(world(-0.06), target_type=f.ReferenceType.Absolute,
-                                      translational_stiffness=300.0)
+                                      translational_stiffness=300.0,
+                                      filters=f.ImpedanceFilterParams(target_pose_time_constant=1.5))
     force = f.TorqueReaction(f.Measure.FORCE_Z < -5.0, f.TorqueStopMotion())
     force.register_callback(watch("force"))
     timeout = f.TorqueReaction(f.Measure.REL_TIME > 3.0, f.TorqueStopMotion())

@@ -53,6 +53,10 @@ Amended after run 2 (runs/20261213T222152Z-pr4-test), checks unchanged:
   publishes the recovered state before replying.
 - franky's "down" went up 5.3 cm: a Relative target is in the end effector's frame, whose z
   points down. The client's targets are now absolute, in the base frame.
+Amended after run 3 (runs/20261213T222321Z-pr4-test), checks unchanged: franky's target
+jumped 6 cm, and the hand reached the table in 0.2 s; the impact crossed franky's own thresholds
+(20 N m, 30 N) in one period, before any -5 N state. The target now eases down through franky's
+target filter (time constant 1.5 s), as run 2 slowed the pylibfranka press.
 
 Writes the report (deterministic: steps, periods, hashes, outcomes) and exits 1 on any failure.
 """
