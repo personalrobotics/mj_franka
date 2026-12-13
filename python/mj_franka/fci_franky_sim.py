@@ -1,4 +1,4 @@
-"""mj_franka behind franky-sim: an FR3 over robot protocol v10, torque mode (issue #58).
+"""mj_franka behind franky-sim: an FR3 over robot protocol v10 (issue #58).
 
 franky-sim (github.com/TimSchneider42/franky-sim) speaks libfranka's network protocol. This
 module maps its backend contract onto mj_franka.fci.Arm, the server-neutral core, and runs its
@@ -12,10 +12,14 @@ module. The pinned server and clients are in tests/requirements-fci-franky-sim.t
 
 Who does what:
 - **franky-sim:** the protocol, the Move and StopMove responses, the desired-state echo
-  (q_d, dq_d, ddq_d, O_T_EE_d and the commanded fields) and the published modes.
+  (O_T_EE_d and the commanded fields; q_d, dq_d and ddq_d in torque mode) and the published
+  modes.
 - **The Arm:** physics, the applied torque, gravity (MuJoCo's gravcomp, the only source), the
   reflex, and the measured state: q, dq, tau_J, the external torque and wrench, the contact and
-  collision flags, the end-effector frames and the hand's inertia.
+  collision flags, the end-effector frames and the hand's inertia. In a joint position or
+  velocity motion, also the robot's desired state (q_d, dq_d, ddq_d, derived from the commands
+  as a native mj_franka Motion derives it) and the internal joint impedance controller's torque
+  (tau_J_d), which are echoed.
 - **The client:** filtering and rate limiting. The Arm applies the torque it receives, unshaped.
 
 Lockstep. Physics advances only during a motion: one 1 ms step for the motion's first command,
@@ -32,8 +36,13 @@ reflex hold for a fixed settle time, so what follows does not depend on when the
 recovers. Moves are refused until automaticErrorRecovery, which clears the errors and re-arms
 the reflex.
 
-Not yet: the internal controllers (joint and Cartesian Moves are refused), the impedance
-setters, simulated loads, the acceleration thresholds, and the gripper.
+Modes. Torque control (with or without a motion generator), and joint position and velocity
+motion generators under the internal joint impedance controller. Each Move starts a fresh
+control on the Arm, as a native start() does.
+
+Not yet: Cartesian motion generators and the Cartesian impedance controller (refused), the
+motion generators' limit checks, the impedance setters, simulated loads, the acceleration
+thresholds, and the gripper.
 """
 
 import argparse
@@ -50,6 +59,7 @@ try:
         AutomaticErrorRecoveryCommand,
         AutomaticErrorRecoveryStatus,
         MoveCommandControllerMode,
+        MoveCommandMotionGeneratorMode,
         MoveStatus,
         RobotCommand,
         RobotMode,
@@ -98,13 +108,30 @@ class _Robot(BaseRobot):
         raise AssertionError("torque_control is replaced; nothing calls this")
 
     def _joint_position_control(self, target_q):
-        # Only the idle hold reaches this: joint position Moves are refused. Physics is paused
-        # while idle, so the hold is never stepped; tau_J_d is published as zero.
+        # franky-sim calls this for a joint position motion's command, and for the idle hold.
+        # Physics is paused while idle, so the hold is never stepped; there tau_J_d is zero.
+        # In a motion, a step replaces tau_J_d with the Arm's (_Simulator._step).
         self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
-        self.arm.hold(target_q)
+        if self.server is not None and self.server.current_motion_id:
+            self.arm.position(target_q)
+        else:
+            self.arm.hold(target_q)
 
     def _joint_velocity_control(self, target_dq):
-        raise AssertionError("joint velocity Moves are refused")
+        self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
+        self.arm.velocity(target_dq)
+
+    def echo(self):
+        """After a joint segment's step: the desired state the Arm tracked and the torque its
+        internal controller published, in place of franky-sim's estimates (its dq_d is a
+        smoothed difference)."""
+        s = self.arm.state()
+        if s["_desired"] is None or s["_segment"] != fci.JOINT:
+            return
+        t, sc = self._time(), self._tracked_state_components
+        for name, value in zip(("q_d", "dq_d", "ddq_d"), s["_desired"]):
+            sc[name].set(t, np.array(value))
+        sc["tau_J_d"].set(t, np.array(s["_published"]))
 
     def cartesian_position_control(self, *args, **kwargs):
         raise AssertionError("Cartesian Moves are refused")
@@ -161,6 +188,7 @@ class _Simulator(BaseSimulator):
     def _step(self):
         if self.advance:
             self._robot.arm.step(self.tag)
+            self._robot.echo()
 
 
 class _SetCollisionBehavior(SetCollisionBehaviorCommand):
@@ -245,11 +273,17 @@ class _RobotServer(FrankaRobotServer):
 
     def start_motion(self, controller_mode, motion_generator_mode, motion_id):
         # Raising here makes franky-sim answer the Move with kAborted.
-        if controller_mode != MoveCommandControllerMode.kExternalController:
-            raise ValueError(f"{controller_mode.name} is not served yet: torque control only")
+        joint = (MoveCommandMotionGeneratorMode.kJointPosition,
+                 MoveCommandMotionGeneratorMode.kJointVelocity)
+        if controller_mode == MoveCommandControllerMode.kCartesianImpedance:
+            raise ValueError("the internal Cartesian impedance controller is not modeled")
+        if (controller_mode != MoveCommandControllerMode.kExternalController
+                and motion_generator_mode not in joint):
+            raise ValueError(f"{motion_generator_mode.name} is not served yet")
         if self.robot.arm.state()["_reflex"]:
             raise ValueError("the arm stopped on a reflex: automaticErrorRecovery first")
         super().start_motion(controller_mode, motion_generator_mode, motion_id)
+        self.robot.arm.begin()  # a fresh control, as a native start()
         self.answered = -1  # a command from before this Move must not start it
         self.last_motion_errors = (False,) * N_ERRORS
 

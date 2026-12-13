@@ -7,8 +7,9 @@ physics, the robot's internal joint impedance controller, external torque contro
 reflex, and the state the server publishes (docs/design/fci_server.md, section 3).
 
 This module imports no server. It uses only Motion's and TorqueControl's own primitives:
-- **Joint segments.** A JointImpedance tracks the desired state the server hands over (a hold is
-  q_d = the held joints, dq_d = 0).
+- **Joint segments.** A JointImpedance tracks a desired state: one the server hands over (a hold
+  is q_d = the held joints, dq_d = 0), or one derived from a joint position or velocity motion
+  generator's command as a native Motion derives it.
 - **Torque segments.** A TorqueControl with libfranka's filter and rate limiter off: the client
   shaped the torque already.
 - **Reflex segments.** After a collision reflex, the arm holds where it stopped, with the reflex
@@ -31,6 +32,8 @@ import numpy as np
 import mj_franka
 
 JOINT, TORQUE, REFLEX = "joint", "torque", "reflex"
+POSITION, VELOCITY = "position", "velocity"  # joint motion generators; they run joint segments
+DT = 1e-3  # the control period, libfranka's kDeltaT
 _STATE = mujoco.mjtState.mjSTATE_INTEGRATION
 _HAND = ("hand", "left_finger", "right_finger")
 
@@ -91,6 +94,8 @@ class Arm:
         self.log = {"robot": robot, "segments": []}
         self._state = None
         self._load, self._applied = np.zeros(13), np.zeros(7)
+        self._published = self._last_desired = None
+        self._desired = None
         self._publish()
 
     # ---- commands: in force from the next step ----------------------------------------------
@@ -105,6 +110,26 @@ class Arm:
         """Track the robot's desired state (rad, rad/s), as the server computed it."""
         with self._lock:
             self._command = (JOINT, np.array(q_d, dtype=float), np.array(dq_d, dtype=float))
+
+    def position(self, q_c):
+        """A joint position motion generator's command (rad), as the client sent it: q_d = q_c,
+        and dq_d its difference from the last period's q_d over 1 ms, as in a native Motion."""
+        with self._lock:
+            self._command = (POSITION, np.array(q_c, dtype=float), None)
+
+    def velocity(self, dq_c):
+        """A joint velocity motion generator's command (rad/s), as the client sent it:
+        dq_d = dq_c, and q_d the last period's q_d advanced 1 ms (explicit Euler), as in a
+        native Motion."""
+        with self._lock:
+            self._command = (VELOCITY, np.array(dq_c, dtype=float), None)
+
+    def begin(self):
+        """Start a fresh control at the next step, from the arm as it is, as a native control's
+        start() does: a server calls it when a Move starts. A motion generator's desired state
+        then starts at the arm's joints, at rest."""
+        with self._lock:
+            self._restart = True
 
     def torque(self, tau):
         """Apply seven joint torques without gravity (N m), as the client published them."""
@@ -146,11 +171,26 @@ class Arm:
         command answered) is logged with it. Returns the new state()."""
         with self._lock:
             kind, a, b = self._command
+            generator = kind if kind in (POSITION, VELOCITY) else None
+            if generator:
+                kind = JOINT
             segment = self._segment
             if self._in_reflex:  # commands wait for recover()
-                kind, a, b = REFLEX, segment["held"], np.zeros(7)
+                kind, a, b, generator = REFLEX, segment["held"], np.zeros(7), None
             if segment is None or self._restart or segment["kind"] != kind:
                 segment = self._start(kind)
+            desired = None
+            if kind == JOINT:
+                # The desired state as a native Motion's step 2 derives it, from the last
+                # period's (a new segment's: the arm's joints, at rest).
+                q_last, dq_last = self._desired[0], self._desired[1]
+                if generator == POSITION:
+                    a, b = a, (a - q_last) / DT
+                elif generator == VELOCITY:
+                    a, b = q_last + a * DT, a
+                desired = (a, b, (b - dq_last) / DT)
+                self._desired = desired
+                segment.setdefault("generator", generator)
             control = segment["control"]
             if kind == TORQUE:
                 r = control.step(self.data, a)
@@ -176,7 +216,7 @@ class Arm:
                 self._start(REFLEX)
             elif control.status != mj_franka.MotionStatus.RUNNING:
                 raise RuntimeError(f"the {kind} control ended: {control.reason}")
-            self._publish(np.array(r.load), applied)
+            self._publish(np.array(r.load), applied, published, desired)
             return self._state
 
     def _start(self, kind):
@@ -194,6 +234,7 @@ class Arm:
                    "rows": {"command": [], "tag": [], "q": [], "dq": [], "applied": [],
                             "published": [], "load": []}}
         control.start(self.data)
+        self._desired = (self.data.qpos[:7].copy(), np.zeros(7), np.zeros(7))
         self.log["segments"].append(segment)
         self._segment = segment
         self._restart = False
@@ -243,7 +284,7 @@ class Arm:
         return {"m_ee": float(mass), "F_x_Cee": rot.T @ (com - pos),
                 "I_ee": _cols(rot.T @ inertia @ rot)}
 
-    def _publish(self, load=None, applied=None):
+    def _publish(self, load=None, applied=None, published=None, desired=None):
         """Publish the arm as it is now. Without load and applied (no step since the last
         publish, such as after set_ee), the last period's are kept."""
         m, d = self.model, self.data
@@ -252,6 +293,7 @@ class Arm:
         f_t_ne, f_t_ee = self._f_t_ee()
         if load is not None:
             self._load, self._applied = load, applied
+            self._published, self._last_desired = published, desired
         load, applied = self._load, self._applied
         # The reflex's load is what the environment exerts on the arm. libfranka 0.21.3's
         # RobotState defines the external estimates with the opposite sign: "forces applied by
@@ -279,6 +321,9 @@ class Arm:
             "_segment": None if self._segment is None else self._segment["kind"],
             "_reflex": self._in_reflex,
             "_reason": self._reason,
+            # The torque the period's control published, without gravity (N m), and in a joint
+            # segment the desired state it tracked (q_d, dq_d, ddq_d); None before any step.
+            "_published": self._published, "_desired": self._last_desired,
         }
 
 

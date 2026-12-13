@@ -32,7 +32,9 @@ Declared before the first run:
   no reflex    H: the same press completes with no reflex and no collision flag, with contact
                flags raised (so the thresholds, not the press, decide)
   server       R, H, F, F0: no cycle lost; replay(log) bitwise; R: segments torque, reflex,
-               torque and one reflex abort; H, F, F0: no reflex abort
+               torque and one reflex abort; H, F, F0: no reflex abort (since #58 PR 5 each Move
+               starts its own segment: R torque, reflex, torque, torque; H three torque
+               segments; F and F0 two)
   repeat       R and R2 give the same trace (commands, q, dq, published and applied torque,
                load), bitwise, and the same reflex period
   franky       F: the force reaction fires and the time reaction does not; the force it saw
@@ -201,7 +203,7 @@ def main():
               and not recon.get("current_errors"),
               f"{name} subsequent: lift {lift[0][:60]}; reconnect mode {recon.get('mode')}, errors "
               f"{recon.get('current_errors')}; small motion {again[0][:60]}")
-        server_checks(name, r, ["torque", "reflex", "torque"], 1)
+        server_checks(name, r, ["torque", "reflex", "torque", "torque"], 1)
         reflex_seg = next((x for x in r["server"].arm.log["segments"] if x["kind"] == "reflex"),
                           None)
         report["cases"][name] = {"press_commands": press[1], "tripped": tripped,
@@ -224,7 +226,7 @@ def main():
           and not any(after.get("cartesian_collision", [1])),
           f"H no reflex: press {press[0][:80]}; contact flag seen {press[2]}; mode "
           f"{after.get('mode')}; O_F_ext_hat_K z at its end {press[3]}")
-    server_checks("H", r, ["torque"], 0)
+    server_checks("H", r, ["torque"] * 3, 0)
     report["cases"]["H"] = {"press": press[0], "steps": int(len(r["rows"]["tag"])),
                             "trace_sha256": digest(r["rows"])}
 
@@ -247,7 +249,7 @@ def main():
         else:
             check(fired == ["time"] and not c.get("has_errors"),
                   f"F0 control: reactions fired {fired}; errors {c.get('has_errors')}")
-        server_checks(name, r, ["torque"], 0)
+        server_checks(name, r, ["torque"] * 2, 0)
         report["cases"][name] = {"fired": fired}
 
     report["failures"] = failures

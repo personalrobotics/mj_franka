@@ -72,6 +72,8 @@ assumed the old rule that every step answers the latest state:
   after the first step.
 - float32 matched tau_J_d to "message m - 1 was a step", but under the new rule a paused state
   can follow that message. It now uses the step count the state was published at.
+Since #58 PR 5 the server starts a fresh control at each Move, as a native start() does, so
+the closed-loop model calls Arm.begin() at each motion too.
 
 Writes the report (deterministic: steps, hashes, checks; G's step count is not, and is printed)
 and exits 1 on any failure. Wall-clock figures (unstepped states, stale answers, commands per
@@ -191,6 +193,7 @@ def native(case, motion_steps, shapes=1):
     arm = fci.Arm("fr3")
     echo = np.zeros(7)
     for offset, n in zip(case["offsets"], motion_steps):
+        arm.begin()  # the server starts a fresh control at each Move (since #58 PR 5)
         goal = None
         for _ in range(n):
             s = arm.state()
