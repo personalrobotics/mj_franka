@@ -37,14 +37,14 @@ out-of-tree program.
 
 - **`PandaConfig`** names the joints, actuators, finger motors and reflex site. It also sets:
   - the tick and the number of substeps;
-  - the target mapping: `kDirect` gives ctrl = q (assembly); `kAffine` is the general affine
-    servo used by Push-T, which leaves an unlimited joint or control unclamped and refuses a
+  - the target mapping: `kDirect` gives ctrl = q (the frozen reference's servo); `kAffine` is
+    the general affine servo, which leaves an unlimited joint or control unclamped and refuses a
     zero gain;
   - `interpolate`: ramp each tick's target linearly from the previous one, reaching it at the
     tick's last physics step, instead of stepping to it at the tick's start (off by default);
   - switches for the feedforward, the reflex and the limits, with their thresholds.
 
-  `PandaConfig::assembly_m1()` is mj_assembly's controller. `PandaConfig::panda()` and
+  `PandaConfig::assembly_m1()` is the frozen reference's controller. `PandaConfig::panda()` and
   `PandaConfig::fr3()` are the robots as they run (Python `mj_franka.models.config("panda")` and
   `"fr3"`); `robot` names the profile, and a model that names its robot takes only that profile
   ([fr3.md](fr3.md#the-profile)). The model owns the servo gains: the library reads them and never
@@ -87,7 +87,7 @@ A `Controller` never owns an `mjData`. The caller passes one to every call, and 
 the whole world.
 
 ```cpp
-mj_franka::PandaModel panda(m, mj_franka::PandaConfig::assembly_m1());
+mj_franka::PandaModel panda(m, mj_franka::PandaConfig::panda());
 mj_franka::Controller c(panda);
 c.reset(q0);                          // or c.restore(block) from a saved node
 const auto &r = c.tick(d, q);         // one tick: substeps physics steps, then mj_forward

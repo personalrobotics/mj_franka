@@ -1,6 +1,6 @@
 # Embedding, branching, and the hardware boundary
 
-This guide builds on the [quickstart](../README.md#move-one-joint). It covers:
+Start with [one joint](#move-one-joint) or [compare three motions](../README.md#compare-three-motions). This guide covers the following topics.
 
 1. who steps physics;
 2. how to save a contact checkpoint and try sibling actions from it in one batch call;
@@ -13,6 +13,103 @@ This guide builds on the [quickstart](../README.md#move-one-joint). It covers:
 Every program here runs as shown, and CI checks its output. The full reference is
 [api.md](api.md). What a tick does, exactly, is [contract.md](contract.md), and how fast it runs is
 [benchmark.md](benchmark.md).
+
+## Move one joint
+
+<!-- check: run quickstart -->
+```sh
+python -m mj_franka.quickstart
+```
+
+It loads the packaged Panda, moves joint 4 by 0.3 rad over one second, holds it, and prints what
+was commanded and what the joint did. It runs headless from the installed package.
+
+<!-- check: output quickstart -->
+```text
+panda: joint 4 from -1.5708 rad by +0.3000 rad over 1.0 s, then held 0.5 s
+one target per 10 ms tick, 10 physics steps of 1 ms each
+ t [s]  commanded [rad]  measured [rad]  limit use
+  0.10          -1.5634         -1.5693      0.114
+  0.20          -1.5421         -1.5589      0.125
+  0.30          -1.5090         -1.5359      0.173
+  0.40          -1.4671         -1.5015      0.205
+  0.50          -1.4208         -1.4589      0.217
+  0.60          -1.3744         -1.4126      0.214
+  0.70          -1.3326         -1.3672      0.200
+  0.80          -1.2994         -1.3270      0.166
+  0.90          -1.2781         -1.2961      0.117
+  1.00          -1.2708         -1.2773      0.118
+  1.10          -1.2708         -1.2710      0.018
+  1.20          -1.2708         -1.2704      0.011
+  1.30          -1.2708         -1.2708      0.005
+  1.40          -1.2708         -1.2710      0.004
+  1.50          -1.2708         -1.2709      0.002
+final error -0.0001 rad; worst limit use 0.217; reflex: none
+as a single step, the first tick's limit use is 240.0: over 1 exceeds a Panda limit (docs/contract.md)
+```
+
+The measured joint lags the command while it moves and settles on it afterwards. A limit use
+over 1 would mean the motion exceeds one of the Panda's velocity, acceleration, jerk, torque or
+torque-rate limits. The last line shows the same move sent as a single step, which would.
+
+### The same in your own program
+
+The command above is [python/mj_franka/quickstart.py](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/quickstart.py). Its core
+is the program below. Change `JOINT` or `DELTA` and run it again:
+
+<!-- check: python first-motion -->
+```python
+import math
+
+import mujoco
+
+import mj_franka
+
+ROBOT, JOINT, DELTA = "panda", 4, 0.3  # the robot profile, a joint (1-7), a change in rad
+
+model = mj_franka.models.load(ROBOT)  # the packaged headless scene: the arm on a floor
+panda = mj_franka.Panda(model, mj_franka.models.config(ROBOT))
+data = mujoco.MjData(model)  # the simulation state is yours; the controller steps it
+mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
+mujoco.mj_forward(model, data)
+
+controller = mj_franka.Controller(panda)
+home = data.qpos[:7].copy()  # the arm's joints, in rad
+controller.reset(home)  # start by holding the arm where it is
+target, worst = home.copy(), 0.0
+for k in range(100):  # 100 ticks of 10 ms: a smooth move over 1 s
+    target[JOINT - 1] = home[JOINT - 1] + DELTA * (1 - math.cos(math.pi * (k + 1) / 100)) / 2
+    controller.tick(data, target)  # one target; 10 physics steps of 1 ms on data
+    worst = max(worst, controller.limit_use(data))  # over 1 would exceed a Panda limit
+print(f"joint {JOINT}: commanded {target[JOINT - 1]:+.4f} rad, "
+      f"measured {data.qpos[JOINT - 1]:+.4f} rad, worst limit use {worst:.3f}")
+```
+
+The final line compares the target and measured angle.
+
+<!-- check: output first-motion -->
+```text
+joint 4: commanded -1.2708 rad, measured -1.2773 rad, worst limit use 0.217
+```
+
+**Defaults.**
+
+- **Time.** The controller takes one joint target per 10 ms tick. Each tick runs 10 physics steps
+  of 1 ms, and the target ramps from the previous one over those steps. That matches the real
+  robot's 1 kHz control loop.
+- **Units and frames.** Joint positions are in radians, in the model's joint order (joint 1 at
+  the base to joint 7 at the flange). The arm's base is at the world origin.
+- **Who advances physics.** You own the `MjData`. `controller.tick(data, q)` steps it
+  (`mj_step1`, the control law, `mj_step2`, ten times, then `mj_forward`) and returns. Nothing
+  runs in the background. To step physics yourself instead, see the embedding path in
+  [docs/api.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md).
+- **The robot.** `ROBOT` selects a profile in `mj_franka.models.ROBOTS`: `"panda"` (Franka Emika
+  Panda) or `"fr3"` (Franka Research 3), each with the Franka Hand. The FR3 takes the same
+  operations, with libfranka 0.21.3's rate limiting in its motion generators
+  ([docs/fr3.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/fr3.md)). The packaged models are MuJoCo Menagerie's with collision
+  geometry only. Their NOTICE files ([Panda](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/panda/NOTICE),
+  [FR3](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/models/fr3/NOTICE)) say what was changed, and their LICENSE files how
+  they are licensed.
 
 ## Who steps physics
 

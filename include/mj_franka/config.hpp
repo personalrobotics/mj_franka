@@ -15,7 +15,7 @@ enum class TargetMapping {
   // joint target itself; MuJoCo clamps it to ctrlrange. The frozen reference's mapping.
   kDirect,
   // ctrl = clamp((-bias1 * gear * clamp(q, joint range) - bias0) / gain, ctrlrange): the general
-  // affine servo of ssrobot, as mj_pusht maps its targets. An unlimited joint or control is not
+  // affine servo of ssrobot. An unlimited joint or control is not
   // clamped; a zero gain is refused.
   kAffine,
 };

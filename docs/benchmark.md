@@ -1,7 +1,7 @@
 # Speed regression gate and the frozen baseline
 
-This document fixes how M1 times the controller extraction (#2, #3), the assembly migration
-(#4) and, by the same procedure, Push-T (#5). It also records the pre-extraction baseline.
+This document fixes how the controller is timed, from its extraction (#2, #3) on, and the gate
+a change must pass. It also records the pre-extraction baseline.
 The threshold, the procedure and the rule for the trial count were committed before any timing
 was compared.
 
@@ -27,7 +27,7 @@ All cases are on the frozen corpus.
 | `batch-free` | one expansion: the 18 siblings of the free parent | 1 and 18 |
 | `batch-contact` | one expansion: the 18 siblings of the contact parent | 1 and 18 |
 
-An assembly expansion has 18 candidates, the actions of `planner/rim.json`. Push-T's has 25.
+An expansion has 18 candidates, the actions of the frozen reference's `planner/rim.json`.
 
 **What one repetition times.** The complete planner-facing operation:
 - restore the parent into each worker;
@@ -73,7 +73,7 @@ of the pinned build.
 
 **Parents.** Ten nodes the planner reaches:
 - the rim start;
-- the seven nodes of mj_assembly's committed plan (`+y +rx +y fine -z -z -z -z`);
+- the seven nodes of the frozen reference's committed plan (`+y +rx +y fine -z -z -z -z`);
 - two accepted children of the start: `start+z` (peg lifted clear) and `start-z` (peg pressed
   onto the rim).
 
