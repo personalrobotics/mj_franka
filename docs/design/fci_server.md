@@ -1,7 +1,8 @@
 # Design: mj_franka behind an FCI server (#58)
 
-**Status: proposal, not implemented.** This records the feasibility study for #58 and the plan.
-Nothing here is supported until its experiment has run.
+**Status: plan agreed (2026-12-13); franky-sim first.** This records the feasibility study for
+#58 and the plan. The first shim serves franky-sim (section 8); libfranka-sim stays the
+alternative, after U1. Nothing here is supported until its experiment has run.
 
 **Goal.** An existing Franka application should be able to run against an arm that mj_franka
 simulates, changing only the robot address. mj_franka stays an engine you can use by itself,
@@ -24,12 +25,12 @@ flowchart TD
   CA["Existing C++ applications"] --> LF
   RA["ROS 2 applications"] --> LF
   LF --> RF["Real Franka"]
-  LF --> LS["libfranka-sim"]
+  LF --> LS["libfranka-sim (alternative)"]
   LS --> SB["libfranka-sim's own MuJoCo backend"]
-  LF --> FS["franky-sim"]
+  LF --> FS["franky-sim (first)"]
   FS --> FB["franky-sim's own MuJoCo robot"]
-  FS -.-> AD["mj_franka FCI adapter (optional extra)"]
-  LS -.-> AD
+  FS -.->|"PR 3: FR3, v10, torque, lockstep"| AD["mj_franka FCI adapter (optional)"]
+  LS -.->|"alternative, after U1 (PR 8)"| AD
   AD -.-> CORE["mj_franka core"]
   NP["Native planning / MPC / learning"] --> CORE
   CORE --> MJ["MuJoCo"]
@@ -47,7 +48,8 @@ flowchart TD
   - The hardware adapters (`FrankaRobot`, `FrankyRun`, the sessions) are built and tested
     offline. They have not run on a robot (#7, #18).
 - **Dashed arrows and boxes are proposed.** The adapter is a thin shim per server over one
-  server-neutral mj_franka core. franky-sim comes first (section 8).
+  server-neutral mj_franka core. **franky-sim comes first** (section 8, agreed); libfranka-sim
+  is kept as the alternative and gets the second shim once U1 is released.
 - **The core never imports the adapter.** The base wheel needs no franka-sim, franky,
   libfranka or network access.
 
