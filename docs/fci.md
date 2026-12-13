@@ -52,15 +52,16 @@ servo split. That is about 0.5 kB a period, so a long-running server should turn
 
 All values are models. The state is published after the period's physics step: the state a
 server sends after period k results from the command applied in period k. Transforms are
-column-major 4 × 4, as on the wire. The signs and frames of the external torque and wrench are
-mj_franka's; whether they match a real robot's is for #25.
+column-major 4 × 4, as on the wire. The external torque and wrench take libfranka 0.21.3's
+documented sign: what the robot exerts on the environment is positive, what the environment
+exerts on the robot negative. Whether a real robot's estimates match in magnitude is for #25.
 
 | Field | Source | Units, frame |
 |---|---|---|
 | `q`, `dq` | MuJoCo's joint positions and velocities | rad, rad/s |
 | `tau_J` | the applied joint torque plus the model's gravity compensation | N m |
-| `tau_ext_hat_filtered` | the reflex's external joint torque: the constraint torque less joint friction and joint limits. **Not filtered.** The torque the environment exerts on the arm. | N m |
-| `O_F_ext_hat_K` | the reflex's wrench (`J J^T w = J tau_ext` at the grasp site), moved to K | N, N m; base frame, about K; the wrench the environment exerts on the arm |
+| `tau_ext_hat_filtered` | the reflex's external joint torque: the constraint torque less joint friction and joint limits. **Not filtered.** Negated: the torque the arm exerts on the environment. | N m |
+| `O_F_ext_hat_K` | the reflex's wrench (`J J^T w = J tau_ext` at the grasp site), moved to K | N, N m; base frame, about K; negated: the wrench the arm exerts on the environment |
 | `K_F_ext_hat_K` | the same wrench, expressed in K | N, N m |
 | `joint_contact`, `cartesian_contact` | 1.0 where the load's magnitude exceeds the lower threshold, this period | |
 | `joint_collision`, `cartesian_collision` | 1.0 where it exceeded the upper threshold at the reflex; kept until `recover()` | |
@@ -94,7 +95,7 @@ reflex, recovers, then tracks a second sweep. The checks are declared in the fil
 | `replay`, from logged start states with the primitives alone | 10,416 periods, bitwise | 10,444 periods, bitwise |
 | `O_T_EE` against MuJoCo's flange and F_T_EE (≤ 1e-12) | 8.9e-16 at the start, 1.3e-15 at the reflex | 8.9e-16, 1.0e-15 |
 | `m_ee` | 0.76 kg | 0.76 kg |
-| The table's force on the hand points up | z 20.0 N | z 20.0 N |
+| The hand's force on the table points down (libfranka's sign; declared as "the table's force points up" before #58 PR 4) | z −20.0 N | z −20.0 N |
 
 Two runs write the same report byte for byte. One step with the state published costs about
 48 µs from Python on macOS arm64. That is indicative, not a gate; design section 6 plans the
