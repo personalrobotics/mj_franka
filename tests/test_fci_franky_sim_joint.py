@@ -12,10 +12,8 @@ Cases (tests/fci_joint_libfranka_client.py, pylibfranka 0.21.3, unless noted):
   P2  P again
   PR  P with the server paced to 1 ms (realtime on)
   V   one joint velocity motion with generate_joint_velocity_motion's law (2 s)
-  X   first a joint position Move under the Cartesian impedance controller and a Cartesian pose
-      Move, both of which the server must refuse; then one motion of P's
-  W   franky 2.1.0's examples/waypoints.py (tests/fci_joint_franky_client.py): a joint waypoint
-      motion, then a Cartesian waypoint motion (refused until Cartesian generators are served)
+  X   first a joint position Move and a Cartesian pose Move, both under the Cartesian impedance
+      controller, which the server must refuse; then one motion of P's
   T1  termination, torque: 300 zero-torque commands, then a finishing command of 0.5 N m on
       joint 7 (tests/fci_finish_libfranka_client.py)
   T2  termination, joint position: 300 commands holding the first q read, then a finishing
@@ -47,11 +45,6 @@ Declared before the first run. For P, P2, PR, V and X:
 For X:
   refused    both Moves are aborted (libfranka's CommandException), and no step is taken before
              the motion that follows
-For W:
-  franky     the joint waypoint motion completes, ending within 1e-2 rad of its last waypoint
-             on every joint; the Cartesian waypoint motion is refused; the robot reports no
-             error
-  server     no cycle lost; one joint segment; native and replay bitwise, as above
 For T1 and T2 (declared before their first run, with PR 5's second change: libfranka
 documents the finishing command as the "last command to be executed before the motion
 terminates", and the server now applies it for one period, as a native Motion does):
@@ -83,6 +76,12 @@ With the finishing command applied, run 1 (runs/20261213T232236Z-pr5-test): T1 a
 "server received 0": the runner never installed its capture of the received commands. Checks
 unchanged.
 
+PR 6 (Cartesian motion generators) changed two cases, as served Cartesian pose Moves required:
+X's second Move was a Cartesian pose Move under the joint impedance controller, which is now
+served; it is now one under the Cartesian impedance controller, still refused. W (franky's
+examples/waypoints.py) expected its Cartesian waypoint motion to be refused; it moved to
+tests/test_fci_franky_sim_cartesian.py, which checks both of its motions.
+
 Writes the report (deterministic: steps, hashes, outcomes) and exits 1 on any failure.
 """
 
@@ -107,7 +106,6 @@ HERE = Path(__file__).resolve().parent
 ROWS = ("command", "q", "dq", "applied", "load")
 TYPE = {"position": mj_franka.MotionType.JOINT_POSITION,
         "velocity": mj_franka.MotionType.JOINT_VELOCITY}
-LAST = np.array([0.4, -0.3, 0.1, -2.3, 0.0, 2.2, 0.5])  # waypoints.py's last joint waypoint
 
 failures = []
 
@@ -157,7 +155,9 @@ def received(self, data):
     """Records every UDP command the server receives (wrapping the shim's handler)."""
     c = fs.UDPCommand.from_bytes(data, self.protocol)
     RECEIVED.append({"message_id": c.message_id, "q_c": np.array(c.q_c),
-                     "tau_J_d": np.array(c.tau_J_d),
+                     "tau_J_d": np.array(c.tau_J_d), "O_T_EE_c": np.array(c.O_T_EE_c),
+                     "O_dP_EE_c": np.array(c.O_dP_EE_c),
+                     "elbow_c": np.array(c.elbow_c) if c.valid_elbow else None,
                      "finished": bool(c.motion_generation_finished or c.torque_command_finished)})
     return HANDLER(self, data)
 
@@ -181,7 +181,8 @@ def run(name, client, args, realtime=False, defect=None):
                                                                "stop": stop})
         thread.start()
         with tempfile.TemporaryDirectory() as tmp:
-            npz = client == "fci_joint_libfranka_client.py"
+            npz = client in ("fci_joint_libfranka_client.py",
+                             "fci_cartesian_libfranka_client.py")
             out = Path(tmp) / ("client.npz" if npz else "client.json")  # savez adds .npz
             t0 = time.perf_counter()
             proc = subprocess.run([sys.executable, "-I", str(HERE / client), HOST, str(out),
@@ -378,26 +379,6 @@ def main():
                             "trace_sha256": digest(r["rows"])}
     r = libfranka_case("X", {"mode": "position", "motions": 1, "refuse": True})
     report["cases"]["X"] = {"steps": int(len(r["rows"]["tag"]))}
-
-    r = run("W", "fci_joint_franky_client.py", [])
-    c = r["client"] or {}
-    q = np.array(c.get("q_after_joint", [np.nan] * 7))
-    error = float(np.max(np.abs(q - LAST)))
-    check(c.get("joint") == "completed" and error <= 1e-2
-          and "abort" in c.get("cartesian", "").lower() and c.get("has_errors") is False,
-          f"W franky: joint motion {c.get('joint')}, max |q - last waypoint| {error:.2e} rad; "
-          f"Cartesian motion {c.get('cartesian', '')[:80]!r}; errors {c.get('has_errors')}")
-    generator = r["joint"][0].get("generator") if r["joint"] else None
-    equal, first, verdicts = (native_all(r, generator) if generator
-                              else (False, "no joint segment", []))
-    equal = equal and all(v and v[0] == "FINISHED" for v in verdicts)
-    replayed, where = fci.replay(r["server"].arm.log, r["server"].arm.model)
-    check(r["server"].counts["lost"] == 0 and len(r["joint"]) == 1 and equal and replayed,
-          f"W server: {r['server'].counts['lost']} lost; joint segments {len(r['joint'])} "
-          f"({generator}); native {'bitwise' if equal else first}; replay "
-          f"{'bitwise' if replayed else where}")
-    report["cases"]["W"] = {"joint": c.get("joint"), "generator": generator,
-                            "steps": int(len(r["rows"]["tag"]))}
 
     for name, mode in (("T1", "torque"), ("T2", "position")):
         report["cases"][name] = termination(name, mode)
