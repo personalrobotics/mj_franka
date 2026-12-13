@@ -152,12 +152,13 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 not:
 - **Documented.** `MotionFinished(command)` marks "the last command to be executed before the
   motion terminates". libfranka sends it with `motion_finished` set, and keeps sending it with
-  each state until the robot leaves Move. If the robot is still moving, it aborts the Move, and
+  each state until the robot leaves Move (its source, `Robot::Impl::finishMotion`). Here the
+  state after the finishing step still reads Move, so libfranka sends it once more; that repeat
+  arrives after the Move ended and is not applied. If the robot is still moving, it aborts the Move, and
   libfranka raises "Motion finished commanded, but the robot is still moving!".
 - **Modeled.** The finishing command is applied for exactly one period, as a native mj_franka
   `Motion` applies it. Then the Move succeeds. How many periods a robot applies it is not
-  documented. Before #58 PR 5 the shim followed franky-sim, which ends the Move without applying
-  it.
+  documented. franky-sim alone ends the Move without applying it; the shim applies it first.
 - **Not modeled.** The "still moving" check, like the motion generators' limit checks: nothing
   runs them (#79). A finishing command that a robot would refuse is applied.
 - **After the motion,** physics pauses (lockstep). The arm stays as the last period left it,
@@ -220,7 +221,7 @@ in CI (Linux x86-64), and its checks are declared in the file. Results on siddh 
 
 | Check | Result |
 |---|---|
-| Lockstep: lost cycles; steps per motion; each step answers the latest state; commands as sent, bitwise | 0 lost; 1 + 1500 per motion; every case |
+| Lockstep: lost cycles; steps per motion; each step answers the latest state; commands as sent, bitwise | 0 lost; 1 + 1500 + 1 (the finishing command) per motion; every case |
 | Every state the client read equals the server's state rounded to float32 (q, dq, `tau_J`, `tau_J_d`, `O_T_EE`, `tau_ext_hat_filtered`, `O_F_ext_hat_K`) | all 3004 reads per case, exactly |
 | `replay(log)`: the consumed commands repeated natively | bitwise |
 | Closed loop: the same law natively, through float32 feedback and the next-step delay | bitwise, with libfranka's filter and limiter in the client too; shaping twice in the model differs |
@@ -233,9 +234,9 @@ own examples from the tagged sources and runs them against the shim (design, E0,
 |---|---|
 | `echo_robot_state`, unchanged, on a host without a realtime kernel | exits with libfranka's realtime error, as expected there |
 | `echo_robot_state`, `kIgnore` | exits 0 after printing 101 states; no step |
-| `communication_test`, `kIgnore`: a joint position move to its start, then 10 s of zero torque | exits 0 with its success-rate summary (avg 1.00); 12,007 steps, 0 lost; `replay` bitwise. (Before joint motion generators were served it was blocked at its first Move.) |
-| `generate_joint_position_motion`, `kIgnore`: libfranka's 100 Hz filter on the commands | exits 0, "Finished motion"; 7007 steps, 0 lost; both joint segments (the move to its start, then its motion) equal a native `Motion` on the received commands, bitwise; `replay` bitwise |
-| `generate_joint_velocity_motion`, `kIgnore` | exits 0, "Finished motion"; 4008 steps, 0 lost; both segments (position, then velocity) equal native `Motion`, bitwise; `replay` bitwise |
+| `communication_test`, `kIgnore`: a joint position move to its start, then 10 s of zero torque | exits 0 with its success-rate summary (avg 1.00); 12,009 steps, 0 lost; `replay` bitwise. (Before joint motion generators were served it was blocked at its first Move.) |
+| `generate_joint_position_motion`, `kIgnore`: libfranka's 100 Hz filter on the commands | exits 0, "Finished motion"; 7009 steps, 0 lost; both joint segments (the move to its start, then its motion) equal a native `Motion` on the received commands, bitwise; `replay` bitwise. At its finish the filtered command still moves at 1.3e-3 rad/s, so a native `Motion` would refuse the finish (`motion_finished_while_moving`, at its 1e-3 rad/s rest threshold); the shim checks nothing (#79) |
+| `generate_joint_velocity_motion`, `kIgnore` | exits 0, "Finished motion"; 4010 steps, 0 lost; both segments (position, then velocity) equal native `Motion`, bitwise; `replay` bitwise |
 | `cartesian_impedance_control`, `kIgnore`: its model from the served URDF, libfranka's 100 Hz filter; stopped after 5 s | 4989 steps, 0 lost; published equals received, bitwise; `replay` bitwise; the arm held its pose within 1.1e-10 rad |
 
 [tests/test_fci_franky_sim_contact.py](../tests/test_fci_franky_sim_contact.py) puts a table
@@ -263,9 +264,11 @@ test runs in CI. Results on siddh:
 
 | Case | Result |
 |---|---|
-| two joint position motions (5 s each); again; again paced to 1 ms | each completes, robot Idle after; 0 lost; 4999 steps per motion; native `Motion` bitwise (q, dq, applied torque, q_d, dq_d), none of its checks trips; `replay` bitwise; one trace hash for the three |
-| a joint velocity motion (2 s) | the same checks pass; 1999 steps |
+| two joint position motions (5 s each); again; again paced to 1 ms | each completes, robot Idle after; 0 lost; 5000 steps per motion (the finishing command included); native `Motion` bitwise (q, dq, applied torque, q_d, dq_d), none of its checks trips, and it finishes at rest; `replay` bitwise; one trace hash for the three |
+| a joint velocity motion (2 s) | the same checks pass; 2000 steps |
 | every state read after a joint step | `q_d`, `dq_d`, `ddq_d`, `tau_J_d` equal the Arm's desired state and torque, rounded to float32 |
 | a Move under the Cartesian impedance controller; a Cartesian pose Move | both aborted (`Move command aborted!`), no step; the motion after them completes |
 | franky `waypoints.py` (`kIgnore`) | the joint waypoint motion completes, 4.8e-3 rad from its last waypoint; native and `replay` bitwise; its Cartesian waypoint motion is refused; no error |
+| termination, torque: 300 zero torques, then a finishing 0.5 N m on joint 7 | client sent 301; server received those 301 and one repeat of the finishing command (libfranka's), which came after the Move ended; the Arm applied the 301 once each, in order, the last 0.5 N m; joint 7 then moves at 2.8e-3 rad/s; `replay` bitwise |
+| termination, joint position: 300 holds, then a finishing command 1 mrad further on joint 7 | the same sequences; the client then reads the finishing q_c as `q_d`; a native `Motion` would refuse that command (`joint_motion_generator_velocity_discontinuity`), the shim applies it (#79) |
 | negative controls: a position command tracked as a hold; velocity `q_d` from the measured q | both differ from native `Motion` (at the first and second step) |
