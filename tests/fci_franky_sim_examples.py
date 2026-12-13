@@ -1,5 +1,5 @@
-"""E0 and E1 (docs/design/fci_server.md, section 5): libfranka 0.21.3's own examples, built from
-the tagged sources, against mj_franka's FR3 served by franky-sim in lockstep (#58).
+"""E0, E1 and E3 (docs/design/fci_server.md, section 5): libfranka 0.21.3's own examples, built
+from the tagged sources, against mj_franka's FR3 served by franky-sim in lockstep (#58).
 
     python tests/fci_franky_sim_examples.py --libfranka <checkout> --eigen <dir> --work <dir> \\
         <report.json>
@@ -18,8 +18,9 @@ Declared before the first run (PR 3 serves torque control only):
   E0 unchanged    echo_robot_state, unchanged, on a host without a realtime kernel: exits
                   non-zero, reporting libfranka's realtime error (the expected outcome there)
   E0 kIgnore      echo_robot_state with kIgnore: exits 0 after printing states; no step
-  E0 blocked      communication_test with kIgnore: its first motion is a joint position Move,
-                  which this server refuses: it exits non-zero naming the aborted Move; no step
+  E0 blocked      (PR 3, torque only) communication_test with kIgnore: its first motion is a
+                  joint position Move, which this server refused: it exits non-zero naming the
+                  aborted Move; no step
   E1 kIgnore      cartesian_impedance_control with kIgnore (otherwise unchanged: its client
                   model from the served URDF, libfranka's 100 Hz filter), stopped by SIGTERM
                   after 5 s: at least 3000 steps; no cycle lost; after the first step each step
@@ -27,6 +28,25 @@ Declared before the first run (PR 3 serves torque control only):
                   command received, bitwise (the client filtered, the server did not);
                   mj_franka.fci.replay(log) bitwise; the arm holds its pose, q within 1e-3 rad
                   of its start
+
+Declared before PR 5's first run (joint position and velocity served). E0 blocked is replaced:
+  E0 kIgnore      communication_test with kIgnore: it moves to its start configuration (a joint
+                  position motion), then sends zero torque for 10 s: it exits 0 and prints its
+                  success-rate summary; no cycle lost; replay bitwise
+  E3 kIgnore      generate_joint_position_motion and generate_joint_velocity_motion with kIgnore
+                  (otherwise unchanged: libfranka's 100 Hz filter on the commands): each exits 0
+                  after printing "Finished motion"; no cycle lost; two joint segments (the move
+                  to the start configuration, then the example's motion), each equal bitwise to
+                  a native mj_franka Motion on the commands received (tests/
+                  test_fci_franky_sim_joint.py's reference); replay bitwise
+
+Amended after PR 5's finishing-command change (run runs/20261213T232236Z-pr5-test): the native
+reference now steps a segment's finishing command with finished set, and the native Motion then
+also checks that the motion ends at rest (its rest_velocity, 1e-3 rad/s, an mj_franka model
+parameter; the robot's threshold is not documented). generate_joint_position_motion finishes
+with libfranka's 100 Hz filter still lagging its cosine, and the native Motion reported
+motion_finished_while_moving. E3 gates the bitwise physics, as declared; the native verdict at
+each finish is reported, not gated: the robot's checks are #79.
 
 Writes the report and exits 1 on any failure.
 """
@@ -45,6 +65,9 @@ import numpy as np
 import mj_franka
 from mj_franka import fci
 from mj_franka import fci_franky_sim as fs
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_fci_franky_sim_joint import native  # noqa: E402  (the native Motion reference)
 
 HOST = "127.0.0.1"
 CONSTRUCT = "franka::Robot robot(argv[1]);"
@@ -144,12 +167,36 @@ def main():
     report["E0_kignore"] = {"exit": code, "states_printed": printed}
 
     code, out, server = serve(build(a.libfranka, a.eigen, a.work, "communication_test", True))
-    print(out[-600:])
-    aborted = "aborted" in out.lower()
-    check(code != 0 and aborted and server.counts["steps"] == 0,
-          f"E0 blocked: communication_test exits {code}, aborted Move reported {aborted}, "
-          f"{server.counts['steps']} steps")
-    report["E0_communication_test"] = {"exit": code, "move_aborted": aborted}
+    print(out[-900:])
+    summary = "Control command success rate" in out
+    equal, first = fci.replay(server.arm.log, mj_franka.models.load("fr3"))
+    check(code == 0 and summary and server.counts["lost"] == 0 and equal,
+          f"E0 kIgnore: communication_test exits {code}, summary printed {summary}, "
+          f"{server.counts['steps']} steps, {server.counts['lost']} lost, replay "
+          f"{'bitwise' if equal else first}")
+    report["E0_communication_test"] = {"exit": code, "summary": summary, "replay_bitwise": equal}
+
+    for name in ("generate_joint_position_motion", "generate_joint_velocity_motion"):
+        code, out, server = serve(build(a.libfranka, a.eigen, a.work, name, True))
+        print(out[-400:])
+        model = mj_franka.models.load("fr3")
+        joint = [seg for seg in server.arm.log["segments"] if seg["kind"] == fci.JOINT]
+        results = [native(seg, model, seg.get("generator")) for seg in joint]
+        same = len(joint) == 2 and all(eq for eq, _, _ in results)
+        equal, first = fci.replay(server.arm.log, model)
+        finished = "Finished motion" in out
+        check(code == 0 and finished and server.counts["lost"] == 0 and same and equal
+              and len(server.arm.log["segments"]) == 2,
+              f"E3 kIgnore: {name} exits {code}, finished {finished}, "
+              f"{server.counts['steps']} steps, {server.counts['lost']} lost, segments "
+              f"{[(seg['kind'], seg.get('generator'), len(seg['rows']['tag'])) for seg in server.arm.log['segments']]}, "
+              f"native {[r[:2] if not r[0] else True for r in results]} (at each finish "
+              f"{[r[2] for r in results]}), replay "
+              f"{'bitwise' if equal else first}")
+        report[f"E3_{name}"] = {"exit": code, "finished": finished, "native_bitwise": same,
+                                "replay_bitwise": equal,
+                                "native_at_finish": [list(r[2]) if r[2] else None
+                                                     for r in results]}
 
     exe = build(a.libfranka, a.eigen, a.work, "cartesian_impedance_control", True)
     code, out, server = serve(exe, seconds=5.0)

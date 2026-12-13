@@ -1,4 +1,4 @@
-"""mj_franka behind franky-sim: an FR3 over robot protocol v10, torque mode (issue #58).
+"""mj_franka behind franky-sim: an FR3 over robot protocol v10 (issue #58).
 
 franky-sim (github.com/TimSchneider42/franky-sim) speaks libfranka's network protocol. This
 module maps its backend contract onto mj_franka.fci.Arm, the server-neutral core, and runs its
@@ -12,10 +12,14 @@ module. The pinned server and clients are in tests/requirements-fci-franky-sim.t
 
 Who does what:
 - **franky-sim:** the protocol, the Move and StopMove responses, the desired-state echo
-  (q_d, dq_d, ddq_d, O_T_EE_d and the commanded fields) and the published modes.
+  (O_T_EE_d and the commanded fields; q_d, dq_d and ddq_d in torque mode) and the published
+  modes.
 - **The Arm:** physics, the applied torque, gravity (MuJoCo's gravcomp, the only source), the
   reflex, and the measured state: q, dq, tau_J, the external torque and wrench, the contact and
-  collision flags, the end-effector frames and the hand's inertia.
+  collision flags, the end-effector frames and the hand's inertia. In a joint position or
+  velocity motion, also the robot's desired state (q_d, dq_d, ddq_d, derived from the commands
+  as a native mj_franka Motion derives it) and the internal joint impedance controller's torque
+  (tau_J_d), which are echoed.
 - **The client:** filtering and rate limiting. The Arm applies the torque it receives, unshaped.
 
 Lockstep. Physics advances only during a motion: one 1 ms step for the motion's first command,
@@ -32,8 +36,15 @@ reflex hold for a fixed settle time, so what follows does not depend on when the
 recovers. Moves are refused until automaticErrorRecovery, which clears the errors and re-arms
 the reflex.
 
-Not yet: the internal controllers (joint and Cartesian Moves are refused), the impedance
-setters, simulated loads, the acceleration thresholds, and the gripper.
+Modes. Torque control (with or without a motion generator), and joint position and velocity
+motion generators under the internal joint impedance controller. Each Move starts a fresh
+control on the Arm, as a native start() does. A motion's finishing command is applied for one
+period before the Move succeeds: libfranka documents it as the last command executed, and a
+native Motion applies it once (franky-sim alone would end the Move without it).
+
+Not yet: Cartesian motion generators and the Cartesian impedance controller (refused), the
+motion generators' limit checks, the impedance setters, simulated loads, the acceleration
+thresholds, and the gripper.
 """
 
 import argparse
@@ -50,6 +61,7 @@ try:
         AutomaticErrorRecoveryCommand,
         AutomaticErrorRecoveryStatus,
         MoveCommandControllerMode,
+        MoveCommandMotionGeneratorMode,
         MoveStatus,
         RobotCommand,
         RobotMode,
@@ -98,13 +110,30 @@ class _Robot(BaseRobot):
         raise AssertionError("torque_control is replaced; nothing calls this")
 
     def _joint_position_control(self, target_q):
-        # Only the idle hold reaches this: joint position Moves are refused. Physics is paused
-        # while idle, so the hold is never stepped; tau_J_d is published as zero.
+        # franky-sim calls this for a joint position motion's command, and for the idle hold.
+        # Physics is paused while idle, so the hold is never stepped; there tau_J_d is zero.
+        # In a motion, a step replaces tau_J_d with the Arm's (_Simulator._step).
         self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
-        self.arm.hold(target_q)
+        if self.server is not None and self.server.current_motion_id:
+            self.arm.position(target_q)
+        else:
+            self.arm.hold(target_q)
 
     def _joint_velocity_control(self, target_dq):
-        raise AssertionError("joint velocity Moves are refused")
+        self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
+        self.arm.velocity(target_dq)
+
+    def echo(self):
+        """After a joint segment's step: the desired state the Arm tracked and the torque its
+        internal controller published, in place of franky-sim's estimates (its dq_d is a
+        smoothed difference)."""
+        s = self.arm.state()
+        if s["_desired"] is None or s["_segment"] != fci.JOINT:
+            return
+        t, sc = self._time(), self._tracked_state_components
+        for name, value in zip(("q_d", "dq_d", "ddq_d"), s["_desired"]):
+            sc[name].set(t, np.array(value))
+        sc["tau_J_d"].set(t, np.array(s["_published"]))
 
     def cartesian_position_control(self, *args, **kwargs):
         raise AssertionError("Cartesian Moves are refused")
@@ -161,6 +190,7 @@ class _Simulator(BaseSimulator):
     def _step(self):
         if self.advance:
             self._robot.arm.step(self.tag)
+            self._robot.echo()
 
 
 class _SetCollisionBehavior(SetCollisionBehaviorCommand):
@@ -198,6 +228,8 @@ class _RobotServer(FrankaRobotServer):
         self.answered = -1  # message_id answered by this motion's latest command
         self.commands = 0
         self.last_motion_errors = (False,) * N_ERRORS
+        self.modes = None  # the running Move's controller and generator modes
+        self.on_finish = None  # called with a motion's finishing command, before it ends it
         super().__init__(robot, [host], robot_server_version=PROTOCOL)
         # Private in franky-sim 3b2423f: the two handlers it has no hook for (design, F2).
         commands = self._FrankaServer__command_class_map
@@ -239,17 +271,32 @@ class _RobotServer(FrankaRobotServer):
             self.sent += 1
 
     def _handle_udp_command(self, command_data):
-        self.answered = UDPCommand.from_bytes(command_data, self.protocol).message_id
+        command = UDPCommand.from_bytes(command_data, self.protocol)
+        self.answered = command.message_id
         self.commands += 1
+        finishing = command.motion_generation_finished or command.torque_command_finished
+        if (command.message_id > 0 and finishing and self.current_motion_id
+                and self.on_finish is not None):
+            # libfranka: the finishing command is the "last command to be executed before the
+            # motion terminates". franky-sim ends the motion on it without applying it, so it
+            # is applied here first, for one period, as a native Motion applies it.
+            self.on_finish(command)
         super()._handle_udp_command(command_data)
 
     def start_motion(self, controller_mode, motion_generator_mode, motion_id):
         # Raising here makes franky-sim answer the Move with kAborted.
-        if controller_mode != MoveCommandControllerMode.kExternalController:
-            raise ValueError(f"{controller_mode.name} is not served yet: torque control only")
+        joint = (MoveCommandMotionGeneratorMode.kJointPosition,
+                 MoveCommandMotionGeneratorMode.kJointVelocity)
+        if controller_mode == MoveCommandControllerMode.kCartesianImpedance:
+            raise ValueError("the internal Cartesian impedance controller is not modeled")
+        if (controller_mode != MoveCommandControllerMode.kExternalController
+                and motion_generator_mode not in joint):
+            raise ValueError(f"{motion_generator_mode.name} is not served yet")
         if self.robot.arm.state()["_reflex"]:
             raise ValueError("the arm stopped on a reflex: automaticErrorRecovery first")
         super().start_motion(controller_mode, motion_generator_mode, motion_id)
+        self.modes = (controller_mode, motion_generator_mode)
+        self.robot.arm.begin()  # a fresh control, as a native start()
         self.answered = -1  # a command from before this Move must not start it
         self.last_motion_errors = (False,) * N_ERRORS
 
@@ -281,6 +328,8 @@ class Server:
         self._sim = _Simulator(self._robot)
         self._sim.init()
         self._server = _RobotServer(self._robot, host)
+        self._server.on_finish = self._finish
+        self._stepped = False  # whether the running motion has stepped yet
         self._server.init()
         self._sim.start()
         # franky-sim publishes only finalized trackers: finalize them at the start state.
@@ -332,6 +381,22 @@ class Server:
             self._pace()
             self._step(-1)
 
+    def _finish(self, command):
+        """Step a motion's finishing command, under the lockstep rule of any command."""
+        rs, robot = self._server, self._robot
+        if self._stepped and rs.answered != rs.sent - 1:
+            return
+        controller, generator = rs.modes
+        if controller == MoveCommandControllerMode.kExternalController:
+            robot.torque_control(command.tau_J_d)
+        elif generator == MoveCommandMotionGeneratorMode.kJointPosition:
+            robot.joint_position_control(command.q_c)
+        else:
+            robot.joint_velocity_control(command.dq_c)
+        self._pace()
+        self._step(command.message_id)
+        self._stepped = True
+
     def serve(self, realtime=True, stop=None):
         """Run until stop (a threading.Event) is set. realtime: at most one step per
         millisecond of wall-clock time; False steps as soon as each command arrives."""
@@ -339,19 +404,20 @@ class Server:
         stop = stop if stop is not None else threading.Event()
         self._realtime = realtime
         next_publish = waiting_since = self._last_step = time.perf_counter()
-        motion, stepped = 0, False
+        motion, self._stepped = 0, False
         while not stop.is_set():
             rs.process_commands()
             now = time.perf_counter()
             if rs.current_motion_id != motion:
-                motion, stepped = rs.current_motion_id, False
+                motion, self._stepped = rs.current_motion_id, False
             # A motion's first command steps whichever paused state it answers: they are all
             # the same arm. After it, a step needs the answer to the latest (stepped) state.
-            if motion and rs.answered >= 0 and (not stepped or rs.answered == rs.sent - 1):
+            if motion and rs.answered >= 0 and (not self._stepped
+                                                or rs.answered == rs.sent - 1):
                 self._pace()
                 self._step(rs.answered)
-                stepped, waiting_since = True, time.perf_counter()
-            elif motion and stepped:
+                self._stepped, waiting_since = True, time.perf_counter()
+            elif motion and self._stepped:
                 if now - waiting_since > self.timeout:
                     # No answer to the latest state: the cycle is lost. Step under the command
                     # in force, as the robot repeats a missing torque.

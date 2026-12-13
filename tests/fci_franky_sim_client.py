@@ -92,7 +92,7 @@ def main():
                 time.sleep(rng.uniform(0.0, case["jitter"]))
             control.writeOnce(fr.Torques(tau.tolist()))
         read(control, motion)
-        rows["sent"].append(np.full(7, np.nan))  # the last read is answered by the finish
+        rows["sent"].append(np.zeros(7))  # the last read is answered by the finish: zero torque
         finish = fr.Torques([0.0] * 7)
         finish.motion_finished = True
         control.writeOnce(finish)

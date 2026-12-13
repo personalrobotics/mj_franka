@@ -1,10 +1,11 @@
 # mj_franka behind an FCI server (#58)
 
-**Status: one server, torque control only.** `mj_franka.fci` is the server-neutral core of
-the adapter in [design/fci_server.md](design/fci_server.md). It imports no FCI server.
-[`mj_franka.fci_franky_sim`](#franky-sim) serves it through franky-sim: the FR3 over robot
-protocol v10, in torque control, in lockstep with the client, with contact, the collision
-reflex, its error bits and recovery.
+**Status: one server; torque control and joint motion generators.** `mj_franka.fci` is the
+server-neutral core of the adapter in [design/fci_server.md](design/fci_server.md). It imports
+no FCI server. [`mj_franka.fci_franky_sim`](#franky-sim) serves it through franky-sim: the FR3
+over robot protocol v10, in torque control and with joint position and velocity motion
+generators, in lockstep with the client, with contact, the collision reflex, its error bits
+and recovery.
 - It is optional and Linux x86-64 only.
 - It is checked only for the clients and modes [below](#what-the-shim-was-checked-against).
 - libfranka-sim is the alternative server (design, section 8).
@@ -21,6 +22,8 @@ controller, the reflex and the state the server publishes.
 |---|---|
 | `hold(q=None)` | the internal joint impedance controller holds q (default: where the arm is) |
 | `track(q_d, dq_d)` | it tracks the desired state the server computed (`JointImpedance`) |
+| `position(q_c)`, `velocity(dq_c)` | a joint motion generator's command, as the client sent it. The Arm derives the desired state as a native `Motion` does: position, `q_d = q_c` and `dq_d` its difference from the last period's `q_d` over 1 ms; velocity, `dq_d = dq_c` and `q_d` the last one advanced 1 ms. It tracks that with the internal joint impedance controller. The Arm applies no limit checks. |
+| `begin()` | a fresh control from the next step, as a native `start()`: a server calls it when a Move starts. A generator's desired state starts at the arm's joints, at rest |
 | `torque(tau)` | the client's published torque, without gravity (`TorqueControl`, libfranka's filter and limiter off: the client applied them) |
 | `set_collision_behavior(lower_torque, upper_torque, lower_force, upper_force)` | contact flags above lower; the reflex above upper |
 | `set_ee(NE_T_EE)` | libfranka's setEE, column-major 4 × 4 |
@@ -37,11 +40,11 @@ controller, the reflex and the state the server publishes.
 
 **Segments.** The Arm runs as consecutive segments, each a fresh control started on the arm as
 it is:
-- **joint:** a `JointImpedance`, for holds and tracking;
+- **joint:** a `JointImpedance`, for holds, tracking and joint motion generators;
 - **torque:** a `TorqueControl`;
 - **reflex:** a `JointImpedance` with the reflex disarmed.
 
-A change of kind, of thresholds, or a recovery starts a new segment. With `record`, the Arm logs
+A change of kind, of thresholds, a recovery, or `begin()` starts a new segment. With `record`, the Arm logs
 each segment's start world state and every period's command, measured state, published and
 applied torque, and load. The published torque is TorqueControl's after its own filter and rate
 limiter, which the Arm turns off; the applied torque is what MuJoCo applied, which rounds in the
@@ -70,6 +73,7 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 | `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default), `set_ee`, their product, identity | |
 | `m_ee`, `F_x_Cee`, `I_ee` | the hand and fingers in the model, at the start state | kg; m in the flange frame; kg m² about the centre of mass, flange frame |
 | `_time`, `_period`, `_segment`, `_reflex`, `_reason` | not wire fields; a shim must not send them | |
+| `_published`, `_desired` | not wire fields: the torque the period's control published, without gravity, and in a joint segment the desired state it tracked (`q_d`, `dq_d`, `ddq_d`). A shim may echo them as `tau_J_d`, `q_d`, `dq_d` and `ddq_d` | N m; rad, rad/s, rad/s² |
 
 K is the stiffness frame, which equals EE here because EE_T_K is the identity.
 
@@ -126,8 +130,11 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 - The FR3, over robot protocol v10 (libfranka 0.18 to 0.21), in torque control. That includes a
   motion generator combined with external torque.
 - The Panda is refused: franky-sim serves the FR3's model to every client.
-- Joint and Cartesian Moves under the internal controllers are refused, and the client sees the
-  Move aborted. They come in later PRs.
+- Joint position and velocity motion generators, under the internal joint impedance
+  controller. The Arm derives the desired state from the commands as a native `Motion` does,
+  and each Move starts a fresh control, as a native `start()` does.
+- Cartesian motion generators come in a later PR. The internal Cartesian impedance controller
+  is not modeled. Both are refused, and the client sees the Move aborted.
 
 **Lockstep.**
 - Physics advances only while a motion runs: one 1 ms step for the motion's first command, then
@@ -140,6 +147,26 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 - `realtime` (the default; `--no-realtime` turns it off) only spaces the steps at least 1 ms apart.
 - If no answer to the latest state arrives within 0.5 s, the step runs under the command in
   force and counts as lost.
+
+**How a motion ends.** What libfranka 0.21.3 documents, and what the shim assumes where it does
+not:
+- **Documented.** `MotionFinished(command)` marks "the last command to be executed before the
+  motion terminates". libfranka sends it with `motion_finished` set, and keeps sending it with
+  each state until the robot leaves Move (its source, `Robot::Impl::finishMotion`). Here the
+  state after the finishing step still reads Move, so libfranka sends it once more; that repeat
+  arrives after the Move ended and is not applied. If the robot is still moving, it aborts the Move, and
+  libfranka raises "Motion finished commanded, but the robot is still moving!".
+- **Modeled.** The finishing command is applied for exactly one period, as a native mj_franka
+  `Motion` applies it. Then the Move succeeds. How many periods a robot applies it is not
+  documented. franky-sim alone ends the Move without applying it; the shim applies it first.
+- **Not modeled.** The "still moving" check, like the motion generators' limit checks: nothing
+  runs them (#79). A finishing command that a robot would refuse is applied.
+- **After the motion,** physics pauses (lockstep). The arm stays as the last period left it,
+  still moving or not, until the next Move. A real robot's internal controller keeps holding
+  and converging. For example, franky's `waypoints.py` joint motion ends with its `q_d` within
+  2e-7 rad of the last waypoint, but the arm lags it by up to 4.8e-3 rad (joint 7) and moves at
+  up to 0.01 rad/s. That lag is the internal joint impedance controller's tracking error at
+  the end of the Move. Holding natively, it shrinks to 2.7e-3 rad in 1 s and 8.4e-4 rad in 3 s.
 
 **Contact, the reflex and recovery.**
 - `setCollisionBehavior`'s nominal thresholds reach the Arm: contact flags above the lower ones,
@@ -165,18 +192,25 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 | Saturation | the actuators' force range | The torque MuJoCo applied is within 1e-9 N m of the published torque. |
 
 The rest follows design section 8:
-- **franky-sim** owns the protocol, the Move responses and the desired-state echo (`q_d`,
-  `dq_d`, `ddq_d`, `O_T_EE_d` and the commanded fields). `tau_J_d` echoes the last step's
-  command, and is 0 before any step.
+- **franky-sim** owns the protocol, the Move responses and the desired-state echo
+  (`O_T_EE_d` and the commanded fields, and in torque control `q_d`, `dq_d` and `ddq_d`). In
+  torque control `tau_J_d` echoes the last step's command, and is 0 before any step.
+- **In a joint motion,** the echoed `q_d`, `dq_d`, `ddq_d` and `tau_J_d` are the Arm's: the
+  desired state it tracked and the torque its internal controller applied. franky-sim's own
+  `dq_d` is a smoothed difference, and in velocity mode its `q_d` is the measured q.
 - **The Arm** owns q, dq, `tau_J`, the external torque and wrench, the contact and collision
   flags, `O_T_EE`, the end-effector frames and the hand's inertia (the state table above).
 
 **Not yet:**
 - **Errors other than the reflex.** Limit violations, discontinuities and the like set no bits.
-- **Settings.** The impedance setters (franky-sim drops them), and setCollisionBehavior's
-  acceleration thresholds (only the nominal ones are used).
+- **Settings.** The impedance setters (franky-sim drops them; the profile's gains are used),
+  and setCollisionBehavior's acceleration thresholds (only the nominal ones are used): #80.
 - **Loads.** `setLoad` is published to the client, but not simulated.
-- **The rest:** the gripper, and the internal controllers.
+- **Motion generator checks.** franky-sim runs none, and the Arm runs none, so a command
+  beyond the position, velocity, acceleration or jerk limits is tracked, not faulted. Nor is a
+  motion that finishes while moving: #79.
+- **The rest:** the gripper, Cartesian motion generators, and the internal Cartesian impedance
+  controller.
 
 ### What the shim was checked against
 
@@ -187,7 +221,7 @@ in CI (Linux x86-64), and its checks are declared in the file. Results on siddh 
 
 | Check | Result |
 |---|---|
-| Lockstep: lost cycles; steps per motion; each step answers the latest state; commands as sent, bitwise | 0 lost; 1 + 1500 per motion; every case |
+| Lockstep: lost cycles; steps per motion; each step answers the latest state; commands as sent, bitwise | 0 lost; 1 + 1500 + 1 (the finishing command) per motion; every case |
 | Every state the client read equals the server's state rounded to float32 (q, dq, `tau_J`, `tau_J_d`, `O_T_EE`, `tau_ext_hat_filtered`, `O_F_ext_hat_K`) | all 3004 reads per case, exactly |
 | `replay(log)`: the consumed commands repeated natively | bitwise |
 | Closed loop: the same law natively, through float32 feedback and the next-step delay | bitwise, with libfranka's filter and limiter in the client too; shaping twice in the model differs |
@@ -195,12 +229,14 @@ in CI (Linux x86-64), and its checks are declared in the file. Results on siddh 
 | Gravity, filter and limiter once | see the table above |
 
 [tests/fci_franky_sim_examples.py](../tests/fci_franky_sim_examples.py) builds libfranka 0.21.3's
-own examples from the tagged sources and runs them against the shim (design, E0 and E1):
+own examples from the tagged sources and runs them against the shim (design, E0, E1 and E3):
 | Example (unchanged but for `kIgnore` where noted) | Result |
 |---|---|
 | `echo_robot_state`, unchanged, on a host without a realtime kernel | exits with libfranka's realtime error, as expected there |
 | `echo_robot_state`, `kIgnore` | exits 0 after printing 101 states; no step |
-| `communication_test`, `kIgnore` | blocked: its first motion is a joint position Move, which is refused (`Move command aborted!`); no step |
+| `communication_test`, `kIgnore`: a joint position move to its start, then 10 s of zero torque | exits 0 with its success-rate summary (avg 1.00); 12,009 steps, 0 lost; `replay` bitwise. (Before joint motion generators were served it was blocked at its first Move.) |
+| `generate_joint_position_motion`, `kIgnore`: libfranka's 100 Hz filter on the commands | exits 0, "Finished motion"; 7009 steps, 0 lost; both joint segments (the move to its start, then its motion) equal a native `Motion` on the received commands, bitwise; `replay` bitwise. At its finish the filtered command still moves at 1.3e-3 rad/s, so a native `Motion` would refuse the finish (`motion_finished_while_moving`, at its 1e-3 rad/s rest threshold); the shim checks nothing (#79) |
+| `generate_joint_velocity_motion`, `kIgnore` | exits 0, "Finished motion"; 4010 steps, 0 lost; both segments (position, then velocity) equal native `Motion`, bitwise; `replay` bitwise |
 | `cartesian_impedance_control`, `kIgnore`: its model from the served URDF, libfranka's 100 Hz filter; stopped after 5 s | 4989 steps, 0 lost; published equals received, bitwise; `replay` bitwise; the arm held its pose within 1.1e-10 rad |
 
 [tests/test_fci_franky_sim_contact.py](../tests/test_fci_franky_sim_contact.py) puts a table
@@ -218,3 +254,21 @@ Results on siddh:
 | the server for all of these | 0 lost; `replay` bitwise; the thresholds the Arm used are the client's; the reflex run twice gives one trace |
 | franky: a Cartesian impedance motion down, `TorqueReaction(Measure.FORCE_Z < -5.0, TorqueStopMotion())`, then a lift | the force reaction fired at 1.55 s with z −8.27 N, before the 3 s timeout; no error; the lift completes |
 | franky without the table (negative control) | the force reaction never fires; the timeout does |
+
+[tests/test_fci_franky_sim_joint.py](../tests/test_fci_franky_sim_joint.py) serves joint motion
+generators to [a pylibfranka client](../tests/fci_joint_libfranka_client.py) running the laws
+of libfranka's joint examples, and to [franky's `waypoints.py`](../tests/fci_joint_franky_client.py).
+The reference is a native mj_franka `Motion` (no filter, no rate limiter: the client shaped the
+command) started from each segment's logged start and stepped with the commands received. The
+test runs in CI. Results on siddh:
+
+| Case | Result |
+|---|---|
+| two joint position motions (5 s each); again; again paced to 1 ms | each completes, robot Idle after; 0 lost; 5000 steps per motion (the finishing command included); native `Motion` bitwise (q, dq, applied torque, q_d, dq_d), none of its checks trips, and it finishes at rest; `replay` bitwise; one trace hash for the three |
+| a joint velocity motion (2 s) | the same checks pass; 2000 steps |
+| every state read after a joint step | `q_d`, `dq_d`, `ddq_d`, `tau_J_d` equal the Arm's desired state and torque, rounded to float32 |
+| a Move under the Cartesian impedance controller; a Cartesian pose Move | both aborted (`Move command aborted!`), no step; the motion after them completes |
+| franky `waypoints.py` (`kIgnore`) | the joint waypoint motion completes, 4.8e-3 rad from its last waypoint; native and `replay` bitwise; its Cartesian waypoint motion is refused; no error |
+| termination, torque: 300 zero torques, then a finishing 0.5 N m on joint 7 | client sent 301; server received those 301 and one repeat of the finishing command (libfranka's), which came after the Move ended; the Arm applied the 301 once each, in order, the last 0.5 N m; joint 7 then moves at 2.8e-3 rad/s; `replay` bitwise |
+| termination, joint position: 300 holds, then a finishing command 1 mrad further on joint 7 | the same sequences; the client then reads the finishing q_c as `q_d`; a native `Motion` would refuse that command (`joint_motion_generator_velocity_discontinuity`), the shim applies it (#79) |
+| negative controls: a position command tracked as a hold; velocity `q_d` from the measured q | both differ from native `Motion` (at the first and second step) |
