@@ -148,6 +148,25 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 - If no answer to the latest state arrives within 0.5 s, the step runs under the command in
   force and counts as lost.
 
+**How a motion ends.** What libfranka 0.21.3 documents, and what the shim assumes where it does
+not:
+- **Documented.** `MotionFinished(command)` marks "the last command to be executed before the
+  motion terminates". libfranka sends it with `motion_finished` set, and keeps sending it with
+  each state until the robot leaves Move. If the robot is still moving, it aborts the Move, and
+  libfranka raises "Motion finished commanded, but the robot is still moving!".
+- **Modeled.** The finishing command is applied for exactly one period, as a native mj_franka
+  `Motion` applies it. Then the Move succeeds. How many periods a robot applies it is not
+  documented. Before #58 PR 5 the shim followed franky-sim, which ends the Move without applying
+  it.
+- **Not modeled.** The "still moving" check, like the motion generators' limit checks: nothing
+  runs them. A finishing command that a robot would refuse is applied.
+- **After the motion,** physics pauses (lockstep). The arm stays as the last period left it,
+  still moving or not, until the next Move. A real robot's internal controller keeps holding
+  and converging. For example, franky's `waypoints.py` joint motion ends with its `q_d` within
+  2e-7 rad of the last waypoint, but the arm lags it by up to 4.8e-3 rad (joint 7) and moves at
+  up to 0.01 rad/s. That lag is the internal joint impedance controller's tracking error at
+  the end of the Move. Holding natively, it shrinks to 2.7e-3 rad in 1 s and 8.4e-4 rad in 3 s.
+
 **Contact, the reflex and recovery.**
 - `setCollisionBehavior`'s nominal thresholds reach the Arm: contact flags above the lower ones,
   the reflex above the upper ones. Until a client sets them, both are the profile's reflex
@@ -189,8 +208,6 @@ The rest follows design section 8:
 - **Motion generator checks.** franky-sim runs none, and the Arm runs none, so a command
   beyond the position, velocity, acceleration or jerk limits is tracked, not faulted. Nor is a
   motion that finishes while moving.
-- **The finishing command.** A motion ends when its `motion_finished` command arrives, without
-  a step under it, in every mode.
 - **The rest:** the gripper, Cartesian motion generators, and the internal Cartesian impedance
   controller.
 

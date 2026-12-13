@@ -16,6 +16,10 @@ Cases (tests/fci_joint_libfranka_client.py, pylibfranka 0.21.3, unless noted):
       Move, both of which the server must refuse; then one motion of P's
   W   franky 2.1.0's examples/waypoints.py (tests/fci_joint_franky_client.py): a joint waypoint
       motion, then a Cartesian waypoint motion (refused until Cartesian generators are served)
+  T1  termination, torque: 300 zero-torque commands, then a finishing command of 0.5 N m on
+      joint 7 (tests/fci_finish_libfranka_client.py)
+  T2  termination, joint position: 300 commands holding the first q read, then a finishing
+      command 1 mrad further on joint 7
 Negative controls, each a deliberate defect in the shim that the native check must detect:
   N1  P with each position command tracked as a hold (dq_d = 0)
   N2  V with q_d advanced from the measured q, as franky-sim's own echo does, not from the last
@@ -23,7 +27,9 @@ Negative controls, each a deliberate defect in the shim that the native check mu
 
 The native reference. A native mj_franka Motion (the robot side of mj_franka's own joint
 motions: no filter and no rate limiter, since the client shaped the command already), started
-from each joint segment's logged start state and stepped with the commands the server received.
+from each joint segment's logged start state and stepped with the commands the server received;
+the last one, a motion's finishing command, with finished set, so the native Motion also checks
+that the motion ends at rest.
 
 Declared before the first run. For P, P2, PR, V and X:
   client     exits 0; every motion completes (libfranka's Move succeeds) and the robot is Idle
@@ -34,7 +40,7 @@ Declared before the first run. For P, P2, PR, V and X:
   segments   one joint segment per motion, each with the motion's generator
   native     each segment equals the native Motion bitwise at every step: q, dq, the applied
              torque, q_d and dq_d; the native Motion stays running (none of its limit checks
-             trips)
+             trips) and finishes at the finishing command
   echo       every state the client read after a joint step carries the desired state the Arm
              tracked and the torque it applied, rounded to float32: q_d, dq_d, ddq_d, tau_J_d
   replay     mj_franka.fci.replay(log) bitwise
@@ -46,6 +52,21 @@ For W:
              on every joint; the Cartesian waypoint motion is refused; the robot reports no
              error
   server     no cycle lost; one joint segment; native and replay bitwise, as above
+For T1 and T2 (declared before their first run, with PR 5's second change: libfranka
+documents the finishing command as the "last command to be executed before the motion
+terminates", and the server now applies it for one period, as a native Motion does):
+  sequences  the client sent 301 commands, only the last with motion_finished; the server
+             received the same 301, one finishing, with the client's values bitwise; the Arm
+             applied 301, each once, in order, the last being the finishing value bitwise (T1:
+             the published torque; T2: q_d)
+  effect     T1: joint 7's velocity after the motion, as the client reads it, is above
+             1e-3 rad/s (the torque acted for 1 ms; the arm then pauses, idle); T2: the q_d
+             the client reads after the motion is the finishing q_c, rounded to float32
+  checks     T2: the native Motion, given the same finishing command, faults on a generator
+             limit (a 1 mrad step from rest is a velocity discontinuity), at that step; the
+             server applies it: neither franky-sim nor the Arm checks generator limits
+             (reported, a follow-up)
+  replay     bitwise
 Together:
   repeat     P, P2 and PR give the same trace (commands, q, dq, applied torque, load), bitwise
   detected   N1 and N2 differ from the native Motion
@@ -122,7 +143,23 @@ def q_d_from_measured(self, target_dq):
     self.arm.track(self.arm.state()["q"] + np.asarray(target_dq) * fci.DT, target_dq)
 
 
+RECEIVED = []
+
+
+def received(self, data):
+    """Records every UDP command the server receives (wrapping the shim's handler)."""
+    c = fs.UDPCommand.from_bytes(data, self.protocol)
+    RECEIVED.append({"message_id": c.message_id, "q_c": np.array(c.q_c),
+                     "tau_J_d": np.array(c.tau_J_d),
+                     "finished": bool(c.motion_generation_finished or c.torque_command_finished)})
+    return HANDLER(self, data)
+
+
+HANDLER = fs._RobotServer._handle_udp_command
+
+
 def run(name, client, args, realtime=False, defect=None):
+    RECEIVED.clear()
     published = {}
     saved = {}
     if defect:
@@ -136,8 +173,8 @@ def run(name, client, args, realtime=False, defect=None):
                                                                "stop": stop})
         thread.start()
         with tempfile.TemporaryDirectory() as tmp:
-            franky = client.endswith("franky_client.py")
-            out = Path(tmp) / ("client.json" if franky else "client.npz")  # savez adds .npz
+            npz = client == "fci_joint_libfranka_client.py"
+            out = Path(tmp) / ("client.npz" if npz else "client.json")  # savez adds .npz
             t0 = time.perf_counter()
             proc = subprocess.run([sys.executable, "-I", str(HERE / client), HOST, str(out),
                                    *args], capture_output=True, text=True, timeout=600)
@@ -147,7 +184,7 @@ def run(name, client, args, realtime=False, defect=None):
             server.close()
             got = None
             if out.exists():
-                got = (json.loads(out.read_text()) if franky
+                got = (json.loads(out.read_text()) if out.suffix == ".json"
                        else dict(np.load(out, allow_pickle=False)))
     finally:
         for k, v in saved.items():
@@ -159,11 +196,12 @@ def run(name, client, args, realtime=False, defect=None):
         print(proc.stdout[-1500:], proc.stderr[-1500:])
     check(proc.returncode == 0 and got is not None, f"{name} client: exits 0 and reports")
     return {"server": server, "published": published, "client": got, "joint": joint,
-            "rows": rows_of(server.arm.log["segments"])}
+            "rows": rows_of(server.arm.log["segments"]), "received": list(RECEIVED)}
 
 
-def native(segment, model, mode):
-    """The native Motion on the segment's received commands. Returns (equal, first)."""
+def native(segment, model, mode, finished=True):
+    """The native Motion on the segment's received commands, the last with finished set when
+    finished (the motion ended on its finishing command). Returns (equal, first)."""
     data = mujoco.MjData(model)
     mujoco.mj_setState(model, data, segment["start"], fci._STATE)
     mujoco.mj_forward(model, data)
@@ -172,10 +210,13 @@ def native(segment, model, mode):
     motion = mj_franka.Motion(fci._panda(model, "fr3", segment["upper"], True), config)
     motion.start(data)
     rows = {k: np.array(v) for k, v in segment["rows"].items()}
+    last = len(rows["command"]) - 1
     for k, command in enumerate(rows["command"]):
-        p = motion.step(data, command[:7] if mode == "position" else command[7:], False)
-        if p.status != mj_franka.MotionStatus.RUNNING:
-            return False, (k, f"native status {p.status}")
+        ending = finished and k == last
+        p = motion.step(data, command[:7] if mode == "position" else command[7:], ending)
+        expect = mj_franka.MotionStatus.FINISHED if ending else mj_franka.MotionStatus.RUNNING
+        if p.status != expect:
+            return False, (k, f"native {p.status}: {motion.reason}")
         for field, value, ref in (("q", p.q, rows["q"][k]), ("dq", p.dq, rows["dq"][k]),
                                   ("applied", p.tau, rows["applied"][k]),
                                   ("q_d", p.q_d, command[:7]), ("dq_d", p.dq_d, command[7:])):
@@ -247,6 +288,49 @@ def libfranka_case(name, case, realtime=False, defect=None):
     return r
 
 
+def termination(name, mode):
+    """T1, T2: the client-issued, server-received and applied sequences of a motion whose
+    finishing command differs from the command before it."""
+    r = run(name, "fci_finish_libfranka_client.py", [mode])
+    c = r["client"] or {"sent": [], "after": {}}
+    sent = c["sent"]
+    field = "tau_J_d" if mode == "torque" else "q_c"
+    got = [x for x in r["received"] if x["message_id"] > 0]
+    segment = r["server"].arm.log["segments"][-1]
+    rows = {k: np.array(v) for k, v in segment["rows"].items()}
+    applied = rows["published"] if mode == "torque" else rows["command"][:, :7]
+    issued = np.array([x["value"] for x in sent])
+    flags = [x["finished"] for x in sent]
+    same_received = (len(got) == len(sent) == 301 and [x["finished"] for x in got] == flags
+                     and all(np.array_equal(x[field], v) for x, v in zip(got, issued)))
+    same_applied = (len(applied) == 301 and np.array_equal(applied, issued)
+                    and len(r["server"].arm.log["segments"]) == 1)
+    check(flags == [False] * 300 + [True] and same_received and same_applied,
+          f"{name} sequences: client sent {len(sent)} (finishing {sum(flags)}, joint 7 "
+          f"{[v[6] for v in issued[-2:]]}); server received {len(got)}, equal {same_received}; "
+          f"applied {len(applied)}, equal and in order {same_applied}, joint 7 "
+          f"{applied[-2:, 6].tolist() if len(applied) else []}")
+    after = c["after"]
+    if mode == "torque":
+        dq7 = abs(after.get("dq", [0.0] * 7)[6])
+        check(dq7 > 1e-3, f"{name} effect: joint 7 velocity after the motion {dq7:.3e} rad/s")
+        result = {"dq7_after": dq7}
+    else:
+        q_d7 = after.get("q_d", [np.nan] * 7)[6]
+        want = float(f32(issued[-1][6]))
+        check(q_d7 == want, f"{name} effect: q_d after the motion {q_d7!r}, finishing q_c "
+              f"rounded {want!r}")
+        equal, first = native(segment, r["server"].arm.model, "position")
+        reason = str(first[1]) if first else ""
+        faulted = (not equal and first[0] == 300
+                   and ("limit" in reason or "discontinuity" in reason))
+        check(faulted, f"{name} checks: native Motion at the finishing step: {first}")
+        result = {"native_at_finish": str(first)}
+    equal, where = fci.replay(r["server"].arm.log, r["server"].arm.model)
+    check(equal, f"{name} replay: {'bitwise' if equal else where}")
+    return {**result, "sequences": bool(same_received and same_applied)}
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -283,6 +367,9 @@ def main():
           f"{'bitwise' if replayed else where}")
     report["cases"]["W"] = {"joint": c.get("joint"), "generator": generator,
                             "steps": int(len(r["rows"]["tag"]))}
+
+    for name, mode in (("T1", "torque"), ("T2", "position")):
+        report["cases"][name] = termination(name, mode)
 
     for name, case, defect in (
             ("N1", position, {"_joint_position_control": track_as_hold}),

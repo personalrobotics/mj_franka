@@ -73,7 +73,11 @@ assumed the old rule that every step answers the latest state:
 - float32 matched tau_J_d to "message m - 1 was a step", but under the new rule a paused state
   can follow that message. It now uses the step count the state was published at.
 Since #58 PR 5 the server starts a fresh control at each Move, as a native start() does, so
-the closed-loop model calls Arm.begin() at each motion too.
+the closed-loop model calls Arm.begin() at each motion too. And it applies a motion's finishing
+command for one period, as libfranka documents ("last command to be executed before the motion
+terminates"): each motion steps 1 + 1500 + 1 times, the client records the finishing (zero)
+torque as sent, the model applies it last, and the state after it, which libfranka reads inside
+finishMotion, is not required among the client's reads.
 
 Writes the report (deterministic: steps, hashes, checks; G's step count is not, and is printed)
 and exits 1 on any failure. Wall-clock figures (unstepped states, stale answers, commands per
@@ -195,7 +199,7 @@ def native(case, motion_steps, shapes=1):
     for offset, n in zip(case["offsets"], motion_steps):
         arm.begin()  # the server starts a fresh control at each Move (since #58 PR 5)
         goal = None
-        for _ in range(n):
+        for i in range(n):
             s = arm.state()
             q, dq = f32(s["q"]), f32(s["dq"])
             if goal is None:
@@ -203,6 +207,8 @@ def native(case, motion_steps, shapes=1):
             tau = client.law(q, dq, goal, case.get("zero", False))
             for _ in range(shapes):
                 tau = client.shape(tau, f32(echo), case["cutoff"], case["limit_rate"])
+            if i == n - 1:
+                tau = np.zeros(7)  # the motion's finishing command, applied as it was sent
             arm.torque(tau)
             arm.step()
             echo = tau
@@ -225,7 +231,11 @@ def verify(name, case, r, model, expect_steps):
     matched = all(int(t) in sent and np.array_equal(sent[int(t)], rows["command"][j, :7])
                   for j, t in enumerate(tags))
     read_ids = set(c["message_id"].tolist())
-    reads_ok = all(int(t) + 1 in read_ids for t in tags)
+    # The state after a motion's finishing step is read inside libfranka's finishMotion, which
+    # the client does not see.
+    finishing = {int(c["message_id"][np.flatnonzero(c["motion"] == k)[-1]])
+                 for k in range(len(case["offsets"]))}
+    reads_ok = all(int(t) + 1 in read_ids for t in tags if int(t) not in finishing)
     count_ok = expect_steps(steps)
     check(r["server"].counts["lost"] == 0 and count_ok and consecutive and matched and reads_ok
           and sum(steps) == len(tags),
@@ -295,7 +305,7 @@ def main():
     report = {"mj_franka": mj_franka.__version__, "mujoco": mujoco.__version__, "cases": {}}
 
     results = {}
-    moved = lambda steps: steps == [law["steps"] + 1] * len(law["offsets"])  # noqa: E731
+    moved = lambda steps: steps == [law["steps"] + 2] * len(law["offsets"])  # noqa: E731
     for name, case, realtime in (("A", law, False), ("A2", law, False), ("B", jitter, True),
                                  ("C", shaped, False)):
         results[name] = run(name, case, realtime)

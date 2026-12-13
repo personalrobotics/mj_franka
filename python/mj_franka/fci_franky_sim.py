@@ -38,7 +38,9 @@ the reflex.
 
 Modes. Torque control (with or without a motion generator), and joint position and velocity
 motion generators under the internal joint impedance controller. Each Move starts a fresh
-control on the Arm, as a native start() does.
+control on the Arm, as a native start() does. A motion's finishing command is applied for one
+period before the Move succeeds: libfranka documents it as the last command executed, and a
+native Motion applies it once (franky-sim alone would end the Move without it).
 
 Not yet: Cartesian motion generators and the Cartesian impedance controller (refused), the
 motion generators' limit checks, the impedance setters, simulated loads, the acceleration
@@ -226,6 +228,8 @@ class _RobotServer(FrankaRobotServer):
         self.answered = -1  # message_id answered by this motion's latest command
         self.commands = 0
         self.last_motion_errors = (False,) * N_ERRORS
+        self.modes = None  # the running Move's controller and generator modes
+        self.on_finish = None  # called with a motion's finishing command, before it ends it
         super().__init__(robot, [host], robot_server_version=PROTOCOL)
         # Private in franky-sim 3b2423f: the two handlers it has no hook for (design, F2).
         commands = self._FrankaServer__command_class_map
@@ -267,8 +271,16 @@ class _RobotServer(FrankaRobotServer):
             self.sent += 1
 
     def _handle_udp_command(self, command_data):
-        self.answered = UDPCommand.from_bytes(command_data, self.protocol).message_id
+        command = UDPCommand.from_bytes(command_data, self.protocol)
+        self.answered = command.message_id
         self.commands += 1
+        finishing = command.motion_generation_finished or command.torque_command_finished
+        if (command.message_id > 0 and finishing and self.current_motion_id
+                and self.on_finish is not None):
+            # libfranka: the finishing command is the "last command to be executed before the
+            # motion terminates". franky-sim ends the motion on it without applying it, so it
+            # is applied here first, for one period, as a native Motion applies it.
+            self.on_finish(command)
         super()._handle_udp_command(command_data)
 
     def start_motion(self, controller_mode, motion_generator_mode, motion_id):
@@ -283,6 +295,7 @@ class _RobotServer(FrankaRobotServer):
         if self.robot.arm.state()["_reflex"]:
             raise ValueError("the arm stopped on a reflex: automaticErrorRecovery first")
         super().start_motion(controller_mode, motion_generator_mode, motion_id)
+        self.modes = (controller_mode, motion_generator_mode)
         self.robot.arm.begin()  # a fresh control, as a native start()
         self.answered = -1  # a command from before this Move must not start it
         self.last_motion_errors = (False,) * N_ERRORS
@@ -315,6 +328,8 @@ class Server:
         self._sim = _Simulator(self._robot)
         self._sim.init()
         self._server = _RobotServer(self._robot, host)
+        self._server.on_finish = self._finish
+        self._stepped = False  # whether the running motion has stepped yet
         self._server.init()
         self._sim.start()
         # franky-sim publishes only finalized trackers: finalize them at the start state.
@@ -366,6 +381,22 @@ class Server:
             self._pace()
             self._step(-1)
 
+    def _finish(self, command):
+        """Step a motion's finishing command, under the lockstep rule of any command."""
+        rs, robot = self._server, self._robot
+        if self._stepped and rs.answered != rs.sent - 1:
+            return
+        controller, generator = rs.modes
+        if controller == MoveCommandControllerMode.kExternalController:
+            robot.torque_control(command.tau_J_d)
+        elif generator == MoveCommandMotionGeneratorMode.kJointPosition:
+            robot.joint_position_control(command.q_c)
+        else:
+            robot.joint_velocity_control(command.dq_c)
+        self._pace()
+        self._step(command.message_id)
+        self._stepped = True
+
     def serve(self, realtime=True, stop=None):
         """Run until stop (a threading.Event) is set. realtime: at most one step per
         millisecond of wall-clock time; False steps as soon as each command arrives."""
@@ -373,19 +404,20 @@ class Server:
         stop = stop if stop is not None else threading.Event()
         self._realtime = realtime
         next_publish = waiting_since = self._last_step = time.perf_counter()
-        motion, stepped = 0, False
+        motion, self._stepped = 0, False
         while not stop.is_set():
             rs.process_commands()
             now = time.perf_counter()
             if rs.current_motion_id != motion:
-                motion, stepped = rs.current_motion_id, False
+                motion, self._stepped = rs.current_motion_id, False
             # A motion's first command steps whichever paused state it answers: they are all
             # the same arm. After it, a step needs the answer to the latest (stepped) state.
-            if motion and rs.answered >= 0 and (not stepped or rs.answered == rs.sent - 1):
+            if motion and rs.answered >= 0 and (not self._stepped
+                                                or rs.answered == rs.sent - 1):
                 self._pace()
                 self._step(rs.answered)
-                stepped, waiting_since = True, time.perf_counter()
-            elif motion and stepped:
+                self._stepped, waiting_since = True, time.perf_counter()
+            elif motion and self._stepped:
                 if now - waiting_since > self.timeout:
                     # No answer to the latest state: the cycle is lost. Step under the command
                     # in force, as the robot repeats a missing torque.
