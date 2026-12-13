@@ -359,7 +359,7 @@ Each PR can be verified on its own, and none merges without a go.
 
 | PR | Scope | Verification |
 |---|---|---|
-| 1 | **Core, additive:** a public `JointImpedance` (C++ and Python) wrapping `one_period` and `impedance_step`, with capture and restore. `Motion` and `CartesianMotion` call it and are unchanged. | The pinned motion traces bitwise; `motion_libfranka` bitwise; the benchmark gate on siddh (≤ 1.05, equal outputs) |
+| 1 | **Core, additive:** a public `JointImpedance` (C++ and Python) calling the same internal `one_period` and `impedance_step` as `Motion` and `CartesianMotion`, which stay unchanged, with capture and restore (#71). | The pinned motion traces bitwise; `motion_libfranka` bitwise; the benchmark gate on siddh (≤ 1.05, equal outputs) |
 | 2 | **`mj_franka.fci` backend core**, independent of both servers (it imports neither franka-sim nor franky-sim): commands in, one step, a snapshot dict in FCI frames and units, a consumed-command log, and a native `replay(log)` | Offline: recorded command streams replay bitwise; the field table for #25 before serialization; the base wheel imports without franka-sim |
 | — | **Before PR 3:** investigate franky-sim's main branch to the same depth as libfranka-sim (backend injection, protocol coverage, dependency compatibility, deterministic stepping, controller ownership) and choose the server to integrate first | A written comparison and a recommendation, agreed before PR 3 |
 | 3 | **Shim and launcher for the chosen server**, torque mode: the served URDF with 2.9.0 limits, the hand's load fields, a loopback bind. The `fci` extra. | E0 and E1 free motion on Linux; command equivalence; client float32 exactness; CI on the base install unchanged |
