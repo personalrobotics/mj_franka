@@ -3,7 +3,8 @@
 **Status: one server, torque control only.** `mj_franka.fci` is the server-neutral core of
 the adapter in [design/fci_server.md](design/fci_server.md). It imports no FCI server.
 [`mj_franka.fci_franky_sim`](#franky-sim) serves it through franky-sim: the FR3 over robot
-protocol v10, in torque control, in lockstep with the client.
+protocol v10, in torque control, in lockstep with the client, with contact, the collision
+reflex, its error bits and recovery.
 - It is optional and Linux x86-64 only.
 - It is checked only for the clients and modes [below](#what-the-shim-was-checked-against).
 - libfranka-sim is the alternative server (design, section 8).
@@ -23,7 +24,7 @@ controller, the reflex and the state the server publishes.
 | `torque(tau)` | the client's published torque, without gravity (`TorqueControl`, libfranka's filter and limiter off: the client applied them) |
 | `set_collision_behavior(lower_torque, upper_torque, lower_force, upper_force)` | contact flags above lower; the reflex above upper |
 | `set_ee(NE_T_EE)` | libfranka's setEE, column-major 4 × 4 |
-| `recover()` | clears the collision flags, re-arms the reflex, holds where the arm is |
+| `recover()` | clears the collision flags, re-arms the reflex, holds where the arm is, and publishes |
 | `step(tag)` | one 1 ms period under the command in force; `tag` (such as the `message_id` answered) is logged |
 | `state()` | the latest state, never mutated after it is returned |
 
@@ -52,15 +53,16 @@ servo split. That is about 0.5 kB a period, so a long-running server should turn
 
 All values are models. The state is published after the period's physics step: the state a
 server sends after period k results from the command applied in period k. Transforms are
-column-major 4 × 4, as on the wire. The signs and frames of the external torque and wrench are
-mj_franka's; whether they match a real robot's is for #25.
+column-major 4 × 4, as on the wire. The external torque and wrench take libfranka 0.21.3's
+documented sign: what the robot exerts on the environment is positive, what the environment
+exerts on the robot negative. Whether a real robot's estimates match in magnitude is for #25.
 
 | Field | Source | Units, frame |
 |---|---|---|
 | `q`, `dq` | MuJoCo's joint positions and velocities | rad, rad/s |
 | `tau_J` | the applied joint torque plus the model's gravity compensation | N m |
-| `tau_ext_hat_filtered` | the reflex's external joint torque: the constraint torque less joint friction and joint limits. **Not filtered.** The torque the environment exerts on the arm. | N m |
-| `O_F_ext_hat_K` | the reflex's wrench (`J J^T w = J tau_ext` at the grasp site), moved to K | N, N m; base frame, about K; the wrench the environment exerts on the arm |
+| `tau_ext_hat_filtered` | the reflex's external joint torque: the constraint torque less joint friction and joint limits. **Not filtered.** Negated: the torque the arm exerts on the environment. | N m |
+| `O_F_ext_hat_K` | the reflex's wrench (`J J^T w = J tau_ext` at the grasp site), moved to K | N, N m; base frame, about K; negated: the wrench the arm exerts on the environment |
 | `K_F_ext_hat_K` | the same wrench, expressed in K | N, N m |
 | `joint_contact`, `cartesian_contact` | 1.0 where the load's magnitude exceeds the lower threshold, this period | |
 | `joint_collision`, `cartesian_collision` | 1.0 where it exceeded the upper threshold at the reflex; kept until `recover()` | |
@@ -94,7 +96,7 @@ reflex, recovers, then tracks a second sweep. The checks are declared in the fil
 | `replay`, from logged start states with the primitives alone | 10,416 periods, bitwise | 10,444 periods, bitwise |
 | `O_T_EE` against MuJoCo's flange and F_T_EE (≤ 1e-12) | 8.9e-16 at the start, 1.3e-15 at the reflex | 8.9e-16, 1.0e-15 |
 | `m_ee` | 0.76 kg | 0.76 kg |
-| The table's force on the hand points up | z 20.0 N | z 20.0 N |
+| The hand's force on the table points down (libfranka's sign; declared as "the table's force points up" before #58 PR 4) | z −20.0 N | z −20.0 N |
 
 Two runs write the same report byte for byte. One step with the state published costs about
 48 µs from Python on macOS arm64. That is indicative, not a gate; design section 6 plans the
@@ -139,6 +141,20 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 - If no answer to the latest state arrives within 0.5 s, the step runs under the command in
   force and counts as lost.
 
+**Contact, the reflex and recovery.**
+- `setCollisionBehavior`'s nominal thresholds reach the Arm: contact flags above the lower ones,
+  the reflex above the upper ones. Until a client sets them, both are the profile's reflex
+  thresholds. franky's `Robot` sets 20 N m and 30 N when it connects.
+- A reflex ends the period it happens in. The Move is aborted with `kReflexAborted`, and the
+  state reads robot mode Reflex with `joint_reflex` or `cartesian_reflex` (whichever channel
+  tripped) in `current_errors` and `last_motion_errors`. libfranka raises its
+  `ControlException` ("motion aborted by reflex!") with those names.
+- The arm then holds for 500 periods under the reflex hold before the server reads another
+  command. So the arm a recovery finds does not depend on when the client sends it.
+- Moves are refused until `automaticErrorRecovery`. That recovers the Arm and publishes the
+  recovered state before it replies: robot mode Idle, no error, collision flags clear.
+  `last_motion_errors` keeps the reflex until the next Move starts.
+
 **Who does what.** Each of these happens exactly once:
 
 | | Where | How it is checked |
@@ -156,9 +172,9 @@ The rest follows design section 8:
   flags, `O_T_EE`, the end-effector frames and the hand's inertia (the state table above).
 
 **Not yet:**
-- **The error model.** A reflex aborts the Move with `kReflexAborted` but sets no error bits;
-  later Moves are refused until recovery is served.
-- **Settings.** `setCollisionBehavior` and the impedance setters (franky-sim drops them).
+- **Errors other than the reflex.** Limit violations, discontinuities and the like set no bits.
+- **Settings.** The impedance setters (franky-sim drops them), and setCollisionBehavior's
+  acceleration thresholds (only the nominal ones are used).
 - **Loads.** `setLoad` is published to the client, but not simulated.
 - **The rest:** the gripper, and the internal controllers.
 
@@ -186,3 +202,19 @@ own examples from the tagged sources and runs them against the shim (design, E0 
 | `echo_robot_state`, `kIgnore` | exits 0 after printing 101 states; no step |
 | `communication_test`, `kIgnore` | blocked: its first motion is a joint position Move, which is refused (`Move command aborted!`); no step |
 | `cartesian_impedance_control`, `kIgnore`: its model from the served URDF, libfranka's 100 Hz filter; stopped after 5 s | 4989 steps, 0 lost; published equals received, bitwise; `replay` bitwise; the arm held its pose within 1.1e-10 rad |
+
+[tests/test_fci_franky_sim_contact.py](../tests/test_fci_franky_sim_contact.py) puts a table
+under the hand. It drives the shim with [a pylibfranka client](../tests/fci_contact_libfranka_client.py)
+and with [a franky 2.1.0 client](../tests/fci_contact_franky_client.py) that reacts to the
+contact force, as franky's own reaction example does. Neither imports mj_franka. The test runs
+in CI, and its checks (and the amendments after its first three runs) are declared in the file.
+Results on siddh:
+
+| Case | Result |
+|---|---|
+| pylibfranka, thresholds 5 / 20: a slow press onto the table | contact flags first; the reflex after 1448 commands; `ControlException` "motion aborted by reflex! ["cartesian_reflex"]"; mode Reflex, `cartesian_reflex` in `current_errors` and `last_motion_errors` |
+| the same, then a Move, `automaticErrorRecovery`, a lift, a reconnect and a small motion | the Move before recovery aborted; after recovery Idle with no error; the lift, the reconnect (Idle, no error) and the motion complete |
+| the same press with upper thresholds 200 N m and 300 N | completes with contact flags and no reflex; `O_F_ext_hat_K` z −50.8 N at its end |
+| the server for all of these | 0 lost; `replay` bitwise; the thresholds the Arm used are the client's; the reflex run twice gives one trace |
+| franky: a Cartesian impedance motion down, `TorqueReaction(Measure.FORCE_Z < -5.0, TorqueStopMotion())`, then a lift | the force reaction fired at 1.55 s with z −8.27 N, before the 3 s timeout; no error; the lift completes |
+| franky without the table (negative control) | the force reaction never fires; the timeout does |

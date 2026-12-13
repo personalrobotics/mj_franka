@@ -24,9 +24,16 @@ wall-clock time. While idle, and in a motion until its first command, the paused
 republished every millisecond: libfranka waits for a state in the new mode before it sends a
 command. The pacing (realtime) changes only when steps happen, never what they compute.
 
-Not yet: the internal controllers (joint and Cartesian Moves are refused), the error model and
-recovery (a reflex aborts the Move; later Moves are refused), setCollisionBehavior and the
-impedance setters (franky-sim drops them), simulated loads, and the gripper.
+Contact and errors. setCollisionBehavior's nominal thresholds reach the Arm: contact flags
+above the lower ones, the reflex above the upper ones. A reflex aborts the Move with
+kReflexAborted after the state that shows it is published: robot mode kReflex, the joint or
+Cartesian reflex bit in the current and last-motion errors. The arm then stops under the
+reflex hold for a fixed settle time, so what follows does not depend on when the client
+recovers. Moves are refused until automaticErrorRecovery, which clears the errors and re-arms
+the reflex.
+
+Not yet: the internal controllers (joint and Cartesian Moves are refused), the impedance
+setters, simulated loads, the acceleration thresholds, and the gripper.
 """
 
 import argparse
@@ -40,9 +47,13 @@ try:
     from franky_sim import BaseRobot, BaseSimulator, FrankaRobotServer
     from franky_sim.base_simulator import InnerRobotState
     from franky_sim.franka_robot_protocol import (
+        AutomaticErrorRecoveryCommand,
+        AutomaticErrorRecoveryStatus,
         MoveCommandControllerMode,
         MoveStatus,
         RobotCommand,
+        RobotMode,
+        SetCollisionBehaviorCommand,
         UDPCommand,
     )
 except ImportError as e:  # pragma: no cover - depends on the optional server
@@ -53,6 +64,8 @@ except ImportError as e:  # pragma: no cover - depends on the optional server
 from mj_franka import fci
 
 PROTOCOL = 10
+JOINT_REFLEX, CARTESIAN_REFLEX = 6, 7  # libfranka's Error::kJointReflex, kCartesianReflex
+N_ERRORS = 41
 logger = logging.getLogger(__name__)
 
 
@@ -150,15 +163,64 @@ class _Simulator(BaseSimulator):
             self._robot.arm.step(self.tag)
 
 
+class _SetCollisionBehavior(SetCollisionBehaviorCommand):
+    """franky-sim acknowledges and drops it; here the nominal thresholds reach the Arm."""
+
+    def handle(self, server):
+        try:
+            server.robot.arm.set_collision_behavior(
+                self.lower_torque_thresholds_nominal, self.upper_torque_thresholds_nominal,
+                self.lower_force_thresholds_nominal, self.upper_force_thresholds_nominal)
+        except ValueError as e:
+            logger.warning("setCollisionBehavior rejected: %s", e)
+            self.reply(server, 2)  # kInvalidArgumentRejected
+            return
+        self.reply(server, 0)
+
+
+class _AutomaticErrorRecovery(AutomaticErrorRecoveryCommand):
+    """franky-sim always succeeds without effect; here the Arm recovers."""
+
+    def handle(self, server):
+        server.recover()
+        # The reply comes after the recovered state, as from a robot whose mode has changed:
+        # libfranka's next read takes the newest state already received.
+        server.send_state()
+        self.reply(server, AutomaticErrorRecoveryStatus.kSuccess)
+
+
 class _RobotServer(FrankaRobotServer):
-    """franky-sim's server, counting the states it sends and the commands it receives, and
-    admitting torque control only."""
+    """franky-sim's server, counting the states it sends and the commands it receives,
+    admitting torque control only, and publishing the Arm's reflex as libfranka's errors."""
 
     def __init__(self, robot, host):
         self.sent = 0  # states sent on this connection; the last one's message_id is sent - 1
         self.answered = -1  # message_id answered by this motion's latest command
         self.commands = 0
+        self.last_motion_errors = (False,) * N_ERRORS
         super().__init__(robot, [host], robot_server_version=PROTOCOL)
+        # Private in franky-sim 3b2423f: the two handlers it has no hook for (design, F2).
+        commands = self._FrankaServer__command_class_map
+        commands[RobotCommand.kSetCollisionBehavior] = _SetCollisionBehavior
+        commands[RobotCommand.kAutomaticErrorRecovery] = _AutomaticErrorRecovery
+
+    def reflex_errors(self):
+        """libfranka's error bits for the Arm's reflex, by the channels that tripped it."""
+        s = self.robot.arm.state()
+        bits = [False] * N_ERRORS
+        bits[JOINT_REFLEX] = bool(np.any(s["joint_collision"]))
+        bits[CARTESIAN_REFLEX] = bool(np.any(s["cartesian_collision"]))
+        return tuple(bits)
+
+    def recover(self):
+        self.robot.arm.recover()
+
+    @property
+    def robot_state(self):
+        state = super().robot_state.replace(reflex_reason=self.last_motion_errors)
+        if self.robot.arm.state()["_reflex"]:
+            state = state.replace(robot_mode=RobotMode.kReflex, errors=self.reflex_errors())
+        return state
 
     def _clear(self):
         self.sent, self.answered = 0, -1
@@ -186,27 +248,33 @@ class _RobotServer(FrankaRobotServer):
         if controller_mode != MoveCommandControllerMode.kExternalController:
             raise ValueError(f"{controller_mode.name} is not served yet: torque control only")
         if self.robot.arm.state()["_reflex"]:
-            raise ValueError("the arm stopped on a reflex; recovery is not served yet")
+            raise ValueError("the arm stopped on a reflex: automaticErrorRecovery first")
         super().start_motion(controller_mode, motion_generator_mode, motion_id)
         self.answered = -1  # a command from before this Move must not start it
+        self.last_motion_errors = (False,) * N_ERRORS
 
 
 class Server:
     """An FR3 simulated by mj_franka, served by franky-sim at host:1337, robot protocol v10.
 
-    arm is the mj_franka.fci.Arm (its log is the consumed-command log replay() takes). serve()
-    runs the lockstep loop until stop is set; counts holds steps, unstepped states, commands
-    and lost cycles. on_publish(message_id, state), if given, is called for each state sent
-    with the Arm's state it serialized.
+    arm is the mj_franka.fci.Arm (its log is the consumed-command log replay() takes), on model
+    (default: the packaged FR3, such as one with a table added) from keyframe. serve() runs the
+    lockstep loop until stop is set; counts holds steps, unstepped states, commands, lost
+    cycles and reflex aborts. on_publish(message_id, state), if given, is called for each state
+    sent with the Arm's state it serialized. After a reflex the arm steps reflex_settle more
+    periods under the reflex hold before any command is read.
     """
 
     def __init__(self, robot="fr3", host="127.0.0.1", record=True, timeout=0.5,
-                 on_publish=None):
+                 on_publish=None, model=None, keyframe="home", reflex_settle=500):
         if robot != "fr3":
             raise ValueError("franky-sim serves the FR3's model to every client; the Panda "
                              "waits for a robot-description parameter (docs/design/fci_server.md)")
-        self.arm = fci.Arm(robot, record=record)
+        self.arm = fci.Arm(robot, model=model, keyframe=keyframe, record=record)
         self.timeout = timeout
+        self.reflex_settle = reflex_settle  # steps of the reflex hold after a reflex
+        self._realtime = False
+        self._last_step = time.perf_counter()
         self.on_publish = on_publish
         self.counts = {"steps": 0, "unstepped": 0, "lost": 0, "reflex_aborts": 0}
         self._robot = _Robot(self.arm)
@@ -228,27 +296,49 @@ class Server:
         if self._server.udp_connected and self.on_publish is not None:
             self.on_publish(self._server.sent - 1, self.arm.state())
 
+    def _pace(self):
+        if self._realtime:
+            while time.perf_counter() < self._last_step + 1e-3:
+                pass
+        self._last_step = time.perf_counter()
+
     def _step(self, tag):
+        """One period, then its state, then, if the period ended on a reflex, the Move's
+        abort and the reflex hold's settle."""
         rs, sim = self._server, self._sim
+        in_reflex = self.arm.state()["_reflex"]
         sim.advance, sim.tag = True, tag
         try:
             sim.step()
         finally:
             sim.advance = False
         self.counts["steps"] += 1
-        if self.arm.state()["_reflex"] and rs.current_motion_id:
-            # The error bits and recovery are not served yet (franky-sim has no error model).
+        reflex = self.arm.state()["_reflex"] and not in_reflex
+        if reflex and rs.current_motion_id:
+            rs.last_motion_errors = rs.reflex_errors()  # libfranka reads them from the state
+        self._send()
+        if not reflex:
+            return
+        if rs.current_motion_id:
             rs.send_response(RobotCommand.kMove, rs.current_motion_id, MoveStatus.kReflexAborted)
             rs.stop_motion(send_preemption_signal=False)
             rs.reset_current_motion_id()
             self.counts["reflex_aborts"] += 1
+        # The robot stops under the reflex hold; commands (recovery included) wait until it
+        # has, so the arm a recovery finds does not depend on when the client sends it.
+        for _ in range(self.reflex_settle):
+            self._robot._tracked_state_components["tau_J_d"].set(self._robot._time(),
+                                                                 np.zeros(7))
+            self._pace()
+            self._step(-1)
 
     def serve(self, realtime=True, stop=None):
         """Run until stop (a threading.Event) is set. realtime: at most one step per
         millisecond of wall-clock time; False steps as soon as each command arrives."""
         rs = self._server
         stop = stop if stop is not None else threading.Event()
-        next_publish = last_step = waiting_since = time.perf_counter()
+        self._realtime = realtime
+        next_publish = waiting_since = self._last_step = time.perf_counter()
         motion, stepped = 0, False
         while not stop.is_set():
             rs.process_commands()
@@ -258,12 +348,8 @@ class Server:
             # A motion's first command steps whichever paused state it answers: they are all
             # the same arm. After it, a step needs the answer to the latest (stepped) state.
             if motion and rs.answered >= 0 and (not stepped or rs.answered == rs.sent - 1):
-                if realtime:
-                    while time.perf_counter() < last_step + 1e-3:
-                        pass
-                last_step = time.perf_counter()
+                self._pace()
                 self._step(rs.answered)
-                self._send()
                 stepped, waiting_since = True, time.perf_counter()
             elif motion and stepped:
                 if now - waiting_since > self.timeout:
@@ -272,9 +358,8 @@ class Server:
                     self.counts["lost"] += 1
                     logger.warning("no command for message %d after %.3f s: cycle lost",
                                    rs.sent - 1, self.timeout)
-                    last_step = now
+                    self._last_step = now
                     self._step(rs.sent - 1)
-                    self._send()
                     waiting_since = time.perf_counter()
                 else:
                     time.sleep(0)

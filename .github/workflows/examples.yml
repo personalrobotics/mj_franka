@@ -222,7 +222,7 @@ jobs:
 
   fci-franky-sim:
     # docs/fci.md: the optional FCI shim, franky-sim serving mj_franka's FR3 in lockstep to
-    # pylibfranka 0.21.3 (robot protocol v10). The base install above never sees these packages.
+    # pylibfranka 0.21.3 and franky-control 2.1.0 (robot protocol v10). The base install above never sees these packages.
     runs-on: ubuntu-24.04  # pylibfranka and franky-sim's client tests are Linux x86-64 only
     timeout-minutes: 30
     steps:
@@ -249,6 +249,13 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_fci_franky_sim.py" \
             "$RUNNER_TEMP/fci-franky-sim-report.json" | tee "$RUNNER_TEMP/fci-franky-sim.txt"
 
+      - name: Contact, collision thresholds, the reflex, recovery and franky's force reaction
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_franky_sim_contact.py" \
+            "$RUNNER_TEMP/fci-contact-report.json" | tee "$RUNNER_TEMP/fci-contact.txt"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -257,4 +264,6 @@ jobs:
             ${{ runner.temp }}/requirements.txt
             ${{ runner.temp }}/fci-franky-sim-report.json
             ${{ runner.temp }}/fci-franky-sim.txt
+            ${{ runner.temp }}/fci-contact-report.json
+            ${{ runner.temp }}/fci-contact.txt
           if-no-files-found: warn

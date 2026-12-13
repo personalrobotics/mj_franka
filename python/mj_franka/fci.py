@@ -137,6 +137,7 @@ class Arm:
             self._command = (JOINT, self.data.qpos[:7].copy(), np.zeros(7))
             self._in_reflex = False
             self._restart = True
+            self._publish()  # a paused server publishes this state until the next step
 
     # ---- the physics --------------------------------------------------------------------------
 
@@ -252,16 +253,19 @@ class Arm:
         if load is not None:
             self._load, self._applied = load, applied
         load, applied = self._load, self._applied
-        # The reflex's wrench is at its site, in the base frame; move it to K (= EE: EE_T_K is
-        # the identity) and express it in the base frame and in K.
+        # The reflex's load is what the environment exerts on the arm. libfranka 0.21.3's
+        # RobotState defines the external estimates with the opposite sign: "forces applied by
+        # the robot to the environment are positive". Its wrench is at the reflex site, in the
+        # base frame; move it to K (= EE: EE_T_K is the identity), in the base frame and in K.
         site = d.site_xpos[m.site(mj_franka.models.config(self.robot).reflex_site).id]
-        force, moment = load[7:10], load[10:13] + np.cross(site - o_t_ee[:3, 3], load[7:10])
+        force = -load[7:10]
+        moment = -load[10:13] + np.cross(site - o_t_ee[:3, 3], force)
         rot = o_t_ee[:3, :3]
         lower = np.abs(load) > self._lower
         self._state = {
             "q": q, "dq": dq,
             "tau_J": applied + d.qfrc_gravcomp[:7],
-            "tau_ext_hat_filtered": load[:7].copy(),
+            "tau_ext_hat_filtered": -load[:7],
             "O_F_ext_hat_K": np.concatenate([force, moment]),
             "K_F_ext_hat_K": np.concatenate([rot.T @ force, rot.T @ moment]),
             "joint_contact": lower[:7].astype(float), "cartesian_contact": lower[7:].astype(float),

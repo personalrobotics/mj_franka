@@ -29,8 +29,11 @@ Declared before the first run:
   kinematics   O_T_EE (the robot model's kinematics) equals the MuJoCo flange (link7 + 0.107 m)
                composed with F_T_EE within 1e-12 m and 1e-12, at the start and at the reflex;
                m_ee is 0.76 kg (hand and fingers)
-  wrench       during the press, the table's force on the hand points up (O_F_ext_hat_K z > 0)
-               where the reflex's wrench is largest
+  wrench       during the press, the hand's force on the table points down (O_F_ext_hat_K
+               z < 0, libfranka's sign: the robot's force on the environment is positive)
+               where the reflex's wrench is largest. Amended in #58 PR 4: it was declared as
+               the table's force on the hand (z > 0), mj_franka's own sign, before the fields
+               took libfranka 0.21.3's documented sign; the measured magnitude is unchanged
   repeat       the report is the same, byte for byte, on a second run on the same build
 
 Run 1 (macOS arm64): every check passed except one, declared then as "torques sent during the
@@ -142,8 +145,8 @@ def session(robot, report, sent=5.0):
     named = [i for i, v in enumerate(np.concatenate([reflex["joint_collision"],
                                                        reflex["cartesian_collision"]])) if v]
     check(bool(named), f"{robot} reflex: collision flags name channels {named}")
-    check(peak[1] is not None and peak[1][2] > 0,
-          f"{robot} wrench: the table's force on the hand points up "
+    check(peak[1] is not None and peak[1][2] < 0,
+          f"{robot} wrench: the hand's force on the table points down "
           f"(z {peak[1][2] if peak[1] is not None else float('nan'):.3f} N)")
 
     speeds = []
