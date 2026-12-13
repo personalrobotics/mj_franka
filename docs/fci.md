@@ -159,7 +159,7 @@ not:
   documented. Before #58 PR 5 the shim followed franky-sim, which ends the Move without applying
   it.
 - **Not modeled.** The "still moving" check, like the motion generators' limit checks: nothing
-  runs them. A finishing command that a robot would refuse is applied.
+  runs them (#79). A finishing command that a robot would refuse is applied.
 - **After the motion,** physics pauses (lockstep). The arm stays as the last period left it,
   still moving or not, until the next Move. A real robot's internal controller keeps holding
   and converging. For example, franky's `waypoints.py` joint motion ends with its `q_d` within
@@ -202,12 +202,12 @@ The rest follows design section 8:
 
 **Not yet:**
 - **Errors other than the reflex.** Limit violations, discontinuities and the like set no bits.
-- **Settings.** The impedance setters (franky-sim drops them), and setCollisionBehavior's
-  acceleration thresholds (only the nominal ones are used).
+- **Settings.** The impedance setters (franky-sim drops them; the profile's gains are used),
+  and setCollisionBehavior's acceleration thresholds (only the nominal ones are used): #80.
 - **Loads.** `setLoad` is published to the client, but not simulated.
 - **Motion generator checks.** franky-sim runs none, and the Arm runs none, so a command
   beyond the position, velocity, acceleration or jerk limits is tracked, not faulted. Nor is a
-  motion that finishes while moving.
+  motion that finishes while moving: #79.
 - **The rest:** the gripper, Cartesian motion generators, and the internal Cartesian impedance
   controller.
 

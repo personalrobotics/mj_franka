@@ -75,6 +75,9 @@ Run 1 (siddh, runs/20261213T230131Z-pr5-test): the pylibfranka client crashed wr
 output (a variable named like the output path); W, repeat and the negative controls passed.
 Run 2 (runs/20261213T230358Z-pr5-joint): the runner looked for client.out, but numpy wrote
 client.out.npz. Checks unchanged.
+With the finishing command applied, run 1 (runs/20261213T232236Z-pr5-test): T1 and T2 reported
+"server received 0": the runner never installed its capture of the received commands. Checks
+unchanged.
 
 Writes the report (deterministic: steps, hashes, outcomes) and exits 1 on any failure.
 """
@@ -160,6 +163,7 @@ HANDLER = fs._RobotServer._handle_udp_command
 
 def run(name, client, args, realtime=False, defect=None):
     RECEIVED.clear()
+    fs._RobotServer._handle_udp_command = received
     published = {}
     saved = {}
     if defect:
@@ -187,6 +191,7 @@ def run(name, client, args, realtime=False, defect=None):
                 got = (json.loads(out.read_text()) if out.suffix == ".json"
                        else dict(np.load(out, allow_pickle=False)))
     finally:
+        fs._RobotServer._handle_udp_command = HANDLER
         for k, v in saved.items():
             setattr(fs._Robot, k, v)
     joint = [s for s in server.arm.log["segments"] if s["kind"] == fci.JOINT]
@@ -201,7 +206,14 @@ def run(name, client, args, realtime=False, defect=None):
 
 def native(segment, model, mode, finished=True):
     """The native Motion on the segment's received commands, the last with finished set when
-    finished (the motion ended on its finishing command). Returns (equal, first)."""
+    finished (the motion ended on its finishing command).
+
+    Returns (equal, first, verdict). equal: every step the native Motion took equals the
+    server's bitwise (q, dq, applied torque, q_d, dq_d), and it stayed running before the last;
+    first names the first difference. verdict: the native Motion's status at the last command,
+    its reason, and max |dq_d| there. A generator check that faults the last command stops the
+    native Motion before its physics step, so that step is not compared; the finish-at-rest
+    check comes after it, so that step is."""
     data = mujoco.MjData(model)
     mujoco.mj_setState(model, data, segment["start"], fci._STATE)
     mujoco.mj_forward(model, data)
@@ -211,27 +223,34 @@ def native(segment, model, mode, finished=True):
     motion.start(data)
     rows = {k: np.array(v) for k, v in segment["rows"].items()}
     last = len(rows["command"]) - 1
+    verdict = None
     for k, command in enumerate(rows["command"]):
-        ending = finished and k == last
-        p = motion.step(data, command[:7] if mode == "position" else command[7:], ending)
-        expect = mj_franka.MotionStatus.FINISHED if ending else mj_franka.MotionStatus.RUNNING
-        if p.status != expect:
-            return False, (k, f"native {p.status}: {motion.reason}")
+        p = motion.step(data, command[:7] if mode == "position" else command[7:],
+                        finished and k == last)
+        if k == last:
+            verdict = (p.status.name, motion.reason, float(np.max(np.abs(np.asarray(p.dq_d)))))
+            if motion.reason.startswith("joint_motion_generator_"):
+                break
+        elif p.status != mj_franka.MotionStatus.RUNNING:
+            return False, (k, f"native {p.status.name}: {motion.reason}"), verdict
         for field, value, ref in (("q", p.q, rows["q"][k]), ("dq", p.dq, rows["dq"][k]),
                                   ("applied", p.tau, rows["applied"][k]),
                                   ("q_d", p.q_d, command[:7]), ("dq_d", p.dq_d, command[7:])):
             if not np.array_equal(np.asarray(value), ref):
-                return False, (k, field)
-    return True, None
+                return False, (k, field), verdict
+    return True, None, verdict
 
 
 def native_all(r, mode):
+    """native() over every joint segment: (all equal, first difference, verdicts)."""
     model = r["server"].arm.model
+    verdicts = []
     for i, seg in enumerate(r["joint"]):
-        equal, first = native(seg, model, mode)
+        equal, first, verdict = native(seg, model, mode)
+        verdicts.append(verdict)
         if not equal:
-            return False, (i, *first)
-    return bool(r["joint"]), None if r["joint"] else "no joint segment"
+            return False, (i, *first), verdicts
+    return bool(r["joint"]), None if r["joint"] else "no joint segment", verdicts
 
 
 def libfranka_case(name, case, realtime=False, defect=None):
@@ -262,9 +281,10 @@ def libfranka_case(name, case, realtime=False, defect=None):
     check(len(r["server"].arm.log["segments"]) == case["motions"]
           and generators == [mode] * case["motions"],
           f"{name} segments: {len(r['server'].arm.log['segments'])}, generators {generators}")
-    equal, first = native_all(r, mode)
-    check(equal, f"{name} native: Motion bitwise" + ("" if equal else f"; first difference "
-                                                     f"{first}"))
+    equal, first, verdicts = native_all(r, mode)
+    finished = all(v and v[0] == "FINISHED" for v in verdicts)
+    check(equal and finished, f"{name} native: Motion bitwise {equal}"
+          + ("" if equal else f" (first difference {first})") + f"; at each finish {verdicts}")
     bad, checked = [], 0
     for i, m in enumerate(c["message_id"]):
         s = pub[int(m)]
@@ -320,12 +340,12 @@ def termination(name, mode):
         want = float(f32(issued[-1][6]))
         check(q_d7 == want, f"{name} effect: q_d after the motion {q_d7!r}, finishing q_c "
               f"rounded {want!r}")
-        equal, first = native(segment, r["server"].arm.model, "position")
-        reason = str(first[1]) if first else ""
-        faulted = (not equal and first[0] == 300
-                   and ("limit" in reason or "discontinuity" in reason))
-        check(faulted, f"{name} checks: native Motion at the finishing step: {first}")
-        result = {"native_at_finish": str(first)}
+        equal, first, verdict = native(segment, r["server"].arm.model, "position")
+        faulted = verdict is not None and verdict[0] == "FAULT" and (
+            "limit" in verdict[1] or "discontinuity" in verdict[1])
+        check(equal and faulted, f"{name} checks: native Motion bitwise up to the finishing "
+              f"step {equal}{'' if equal else f' {first}'}; there: {verdict}")
+        result = {"native_at_finish": list(verdict) if verdict else None}
     equal, where = fci.replay(r["server"].arm.log, r["server"].arm.model)
     check(equal, f"{name} replay: {'bitwise' if equal else where}")
     return {**result, "sequences": bool(same_received and same_applied)}
@@ -359,7 +379,9 @@ def main():
           f"W franky: joint motion {c.get('joint')}, max |q - last waypoint| {error:.2e} rad; "
           f"Cartesian motion {c.get('cartesian', '')[:80]!r}; errors {c.get('has_errors')}")
     generator = r["joint"][0].get("generator") if r["joint"] else None
-    equal, first = native_all(r, generator) if generator else (False, "no joint segment")
+    equal, first, verdicts = (native_all(r, generator) if generator
+                              else (False, "no joint segment", []))
+    equal = equal and all(v and v[0] == "FINISHED" for v in verdicts)
     replayed, where = fci.replay(r["server"].arm.log, r["server"].arm.model)
     check(r["server"].counts["lost"] == 0 and len(r["joint"]) == 1 and equal and replayed,
           f"W server: {r['server'].counts['lost']} lost; joint segments {len(r['joint'])} "
@@ -378,7 +400,7 @@ def main():
         r = libfranka_case(name, case, defect=defect)
         segs = [s for s in r["server"].arm.log["segments"] if s["kind"] == fci.JOINT]
         r["joint"] = segs
-        equal, first = native_all(r, case["mode"])
+        equal, first, _ = native_all(r, case["mode"])
         check(not equal and bool(segs), f"detected {name}: native Motion differs at {first}")
         report["cases"][name] = {"detected": not equal}
 

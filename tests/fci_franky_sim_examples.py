@@ -40,6 +40,14 @@ Declared before PR 5's first run (joint position and velocity served). E0 blocke
                   a native mj_franka Motion on the commands received (tests/
                   test_fci_franky_sim_joint.py's reference); replay bitwise
 
+Amended after PR 5's finishing-command change (run runs/20261213T232236Z-pr5-test): the native
+reference now steps a segment's finishing command with finished set, and the native Motion then
+also checks that the motion ends at rest (its rest_velocity, 1e-3 rad/s, an mj_franka model
+parameter; the robot's threshold is not documented). generate_joint_position_motion finishes
+with libfranka's 100 Hz filter still lagging its cosine, and the native Motion reported
+motion_finished_while_moving. E3 gates the bitwise physics, as declared; the native verdict at
+each finish is reported, not gated: the robot's checks are #79.
+
 Writes the report and exits 1 on any failure.
 """
 
@@ -174,7 +182,7 @@ def main():
         model = mj_franka.models.load("fr3")
         joint = [seg for seg in server.arm.log["segments"] if seg["kind"] == fci.JOINT]
         results = [native(seg, model, seg.get("generator")) for seg in joint]
-        same = len(joint) == 2 and all(eq for eq, _ in results)
+        same = len(joint) == 2 and all(eq for eq, _, _ in results)
         equal, first = fci.replay(server.arm.log, model)
         finished = "Finished motion" in out
         check(code == 0 and finished and server.counts["lost"] == 0 and same and equal
@@ -182,10 +190,13 @@ def main():
               f"E3 kIgnore: {name} exits {code}, finished {finished}, "
               f"{server.counts['steps']} steps, {server.counts['lost']} lost, segments "
               f"{[(seg['kind'], seg.get('generator'), len(seg['rows']['tag'])) for seg in server.arm.log['segments']]}, "
-              f"native {[r if not r[0] else True for r in results]}, replay "
+              f"native {[r[:2] if not r[0] else True for r in results]} (at each finish "
+              f"{[r[2] for r in results]}), replay "
               f"{'bitwise' if equal else first}")
         report[f"E3_{name}"] = {"exit": code, "finished": finished, "native_bitwise": same,
-                                "replay_bitwise": equal}
+                                "replay_bitwise": equal,
+                                "native_at_finish": [list(r[2]) if r[2] else None
+                                                     for r in results]}
 
     exe = build(a.libfranka, a.eigen, a.work, "cartesian_impedance_control", True)
     code, out, server = serve(exe, seconds=5.0)
