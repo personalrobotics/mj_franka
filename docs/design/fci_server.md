@@ -14,6 +14,9 @@ and its native rollout API is unchanged. The FCI server is an optional compatibi
 - franky-control 2.1.0, whose PyPI wheels bundle libfranka 0.21.3 and are Linux x86-64 only.
 - [franky-sim](https://github.com/TimSchneider42/franky-sim) at 3b2423f, main, unreleased (PyPI 1.0.4
   predates it). franky-control 2.1.0+libfranka.0.9.2 for its protocol v5 tests.
+- pylibfranka 0.21.3 (Franka's Python binding; its PyPI wheels bundle libfranka 0.21.3, Linux
+  x86-64) as the scripted v10 client. Its `readOnce`/`writeOnce` torque control does no shaping,
+  so a test client applies libfranka's filter and limiter itself, visibly.
 - mj-franka 0.2.0.
 
 ## Architecture
@@ -326,12 +329,13 @@ the server's three Python threads (the GIL, packing, the sleep pacing), not in m
 ### 7. Using it
 
 ```sh
-pip install "mj-franka[fci]"                      # only once a franky-sim release includes 3b2423f
-mj-franka-fci --robot fr3 --bind 127.0.0.1        # loopback by default; no 0.0.0.0 unless asked
+pip install mj-franka -r tests/requirements-fci-franky-sim.txt   # until F1: the pinned commit
+python -m mj_franka.fci_franky_sim --host 127.0.0.1               # loopback by default
 ```
 
-The extra is not offered until it resolves cleanly with its server. There is no interim
-`--no-deps` install.
+Until a franky-sim release includes 3b2423f (F1), the server and client come from a pinned
+requirements file, resolved together with mj-franka. After F1 they become an `mj-franka[fci]`
+extra with a `mj-franka-fci` command. There is no `--no-deps` install at any stage.
 
 | User | Change |
 |---|---|
@@ -419,6 +423,11 @@ bypassed.
   - libfranka sends no command while a motion starts, until it sees the new mode. So a lockstep
     loop publishes unstepped states until the motion's first command arrives, then steps once per
     answered state.
+  - libfranka returns the newest state on the socket, so a slow client may answer several of
+    those paused states. PR 3 therefore steps a motion's first command whichever paused state it
+    answers (they are the same arm), and then only an answer to the latest stepped state. Its
+    test shows the trace is unchanged with a client delayed 0–2 ms at random before each
+    command.
 - **The probe** (siddh, FR3, one franky `JointMotion`) recorded a server-side trace per motion
   step: qpos, qvel and qfrc_applied as float64 bytes.
   - Declared beforehand: the stock loop differs between repeats, and lockstep is bitwise equal.
