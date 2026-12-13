@@ -115,6 +115,9 @@ jobs:
             | tee -a "$RUNNER_TEMP/motion.txt"
           python -I "$GITHUB_WORKSPACE/tests/test_cartesian_session.py" \
             "$RUNNER_TEMP/cartesian-session-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
+          # #58: the internal joint impedance controller alone, against Motion's arm, bitwise.
+          python -I "$GITHUB_WORKSPACE/tests/test_joint_impedance.py" \
+            "$RUNNER_TEMP/joint-impedance-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
           cd "$GITHUB_WORKSPACE"
           cmake -S tests/motion_libfranka -B "$RUNNER_TEMP/build-motion" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"

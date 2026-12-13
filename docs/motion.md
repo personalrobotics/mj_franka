@@ -96,6 +96,9 @@ Units: rad, rad/s, rad/s², N·m. Δt = 1 ms.
    - The robot's own internal gains and law are not public.
    - One physics step runs. Then comes the collision reflex, exactly torque mode's (thresholds in
      `Config.reflex_thresholds`): status reflex.
+   - `JointImpedance` runs this step alone, on a desired state the caller supplies
+     (`tests/test_joint_impedance.py` checks that Motion's desired states give Motion's arm
+     bitwise, on both robots, through contact to the reflex).
 5. **Finishing (model).** `step(..., finished=True)`, or the last command of `run`, ends the
    motion:
    - **finished**, if every `|dq_d|` is at or below `rest_velocity` (default 1e-3 rad/s);
