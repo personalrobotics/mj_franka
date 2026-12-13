@@ -30,7 +30,7 @@ def main():
 
     def watch(name):
         def callback(state, rel_time, abs_time):
-            fired.append({"reaction": name, "rel_time": rel_time,
+            fired.append({"reaction": name, "rel_time": rel_time.to_sec(),
                           "O_F_ext_hat_K": [float(x) for x in state.O_F_ext_hat_K]})
         return callback
 

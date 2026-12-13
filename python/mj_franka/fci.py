@@ -137,6 +137,7 @@ class Arm:
             self._command = (JOINT, self.data.qpos[:7].copy(), np.zeros(7))
             self._in_reflex = False
             self._restart = True
+            self._publish()  # a paused server publishes this state until the next step
 
     # ---- the physics --------------------------------------------------------------------------
 

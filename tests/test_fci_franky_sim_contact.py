@@ -40,6 +40,14 @@ Declared before the first run:
                error; the lift completes and ends above where the hand met the table
   control      F0: the force reaction never fires; the time reaction does; no error
 
+Amended after run 1 (runs/20261213T222011Z-pr4-test), checks unchanged:
+- The press was a step goal of 0.12 rad. The hand reached the table fast, and the impact
+  crossed both thresholds in its first period, even 200 N m and 300 N: no contact flag came
+  first. The client's goal now moves at 0.05 rad/s.
+- After automaticErrorRecovery the arm still published Reflex: Arm.recover() did not publish,
+  and a paused server republishes the last state. It publishes now.
+- The franky client could not write rel_time, a franky Duration; it writes seconds.
+
 Writes the report (deterministic: steps, periods, hashes, outcomes) and exits 1 on any failure.
 """
 

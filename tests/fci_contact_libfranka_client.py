@@ -5,8 +5,9 @@ the reflex, recovery, a subsequent motion and a reconnect. It imports nothing fr
 
 The case gives setCollisionBehavior's four threshold arrays (lower and upper torque, lower and
 upper force). The torque law is tests/fci_franky_sim_client.py's joint impedance law toward
-the motion's first q plus an offset, unshaped. A motion runs `steps` commands counted from the
-first state that moved, or until libfranka raises. Writes what the client saw.
+a goal that leaves the motion's first q toward an offset at RATE, unshaped. A motion runs
+`steps` commands counted from the first state that moved, or until libfranka raises. Writes
+what the client saw.
 """
 
 import json
@@ -21,6 +22,7 @@ from fci_franky_sim_client import law  # noqa: E402
 PRESS = [0.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0]  # joint 2 forward: the hand goes down
 LIFT = [0.0, -0.15, 0.0, 0.0, 0.0, 0.0, 0.0]
 AGAIN = [0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+RATE = 0.05  # rad/s: the hand meets the table slowly, as in tests/test_fci_core.py
 
 
 def errors(e):
@@ -40,17 +42,18 @@ def motion(fr, robot, offset, steps):
     sent, contact, fz = 0, 0.0, None
     try:
         control = robot.start_torque_control()
-        goal = start = None
+        start = None
         counted = 0
         while counted < steps:
             state, _ = control.readOnce()
             q, dq = np.array(state.q), np.array(state.dq)
             contact = max(contact, max(state.cartesian_contact), max(state.joint_contact))
             fz = state.O_F_ext_hat_K[2]
-            if goal is None:
-                start, goal = q, q + np.array(offset)
+            if start is None:
+                start, offset = q, np.array(offset)
             if counted or not np.array_equal(q, start):
                 counted += 1
+            goal = start + offset * min(1.0, (sent + 1) * 1e-3 * RATE / np.max(np.abs(offset)))
             control.writeOnce(fr.Torques(law(q, dq, goal).tolist()))
             sent += 1
         control.readOnce()
