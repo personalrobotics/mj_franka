@@ -1,0 +1,310 @@
+"""A simulated arm for an FCI server to serve (issue #58): the part common to every server.
+
+An FCI server (libfranka-sim, franky-sim) speaks libfranka's network protocol. It owns the
+protocol, the desired state it echoes, missed-cycle handling, command checks, aborts and error
+recovery. A thin shim maps the server's backend contract onto an Arm, which owns the rest:
+physics, the robot's internal joint impedance controller, external torque control, the collision
+reflex, and the state the server publishes (docs/design/fci_server.md, section 3).
+
+This module imports no server. It uses only Motion's and TorqueControl's own primitives:
+- **Joint segments.** A JointImpedance tracks the desired state the server hands over (a hold is
+  q_d = the held joints, dq_d = 0).
+- **Torque segments.** A TorqueControl with libfranka's filter and rate limiter off: the client
+  shaped the torque already.
+- **Reflex segments.** After a collision reflex, the arm holds where it stopped, with the reflex
+  disarmed, until recover().
+
+Commands take effect at the next step() and stay in force until replaced: a cycle with no new
+command repeats the last one, as the FCI does for torques. One step() is one 1 ms period. All
+methods take one internal lock, so a server's network and physics threads can share an Arm.
+
+Every step is logged with the command it applied, and every segment with the world state it
+started from. replay(log) repeats the session with the primitives alone, from those states, so
+a server run can be compared with native mj_franka bitwise (#25).
+"""
+
+import threading
+
+import mujoco
+import numpy as np
+
+import mj_franka
+
+JOINT, TORQUE, REFLEX = "joint", "torque", "reflex"
+_STATE = mujoco.mjtState.mjSTATE_INTEGRATION
+_HAND = ("hand", "left_finger", "right_finger")
+
+
+def _world(model, data):
+    out = np.empty(mujoco.mj_stateSize(model, _STATE))
+    mujoco.mj_getState(model, data, out, _STATE)
+    return out
+
+
+def _cols(matrix):
+    """A 4 x 4 (or 3 x 3) matrix as the FCI's column-major list."""
+    return np.asarray(matrix, dtype=float).T.reshape(-1).copy()
+
+
+def _matrix(cols, n=4):
+    return np.asarray(cols, dtype=float).reshape(n, n).T.copy()
+
+
+def _panda(model, robot, upper, armed):
+    """The robot's profile with the reflex thresholds upper (13), armed or not."""
+    config = mj_franka.models.config(robot)
+    config.reflex_thresholds = [float(x) for x in upper]
+    config.reflex = bool(armed)
+    return mj_franka.Panda(model, config)
+
+
+class Arm:
+    """One simulated arm, as an FCI server's backend sees it.
+
+    robot is "panda" or "fr3"; model defaults to the packaged one and must have the robot's 1 ms
+    timestep. The arm starts at keyframe, holding its joints. With record, every step is kept in
+    log for replay(), about 0.5 kB a step: a server that runs for hours should turn it off.
+    """
+
+    def __init__(self, robot="fr3", model=None, keyframe="home", record=True):
+        self.robot = robot
+        self.model = model if model is not None else mj_franka.models.load(robot)
+        self.data = mujoco.MjData(self.model)
+        mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key(keyframe).id)
+        mujoco.mj_forward(self.model, self.data)
+        self._lock = threading.Lock()
+        # libfranka's setCollisionBehavior: contact above lower, the reflex above upper. Until a
+        # client sets them, both are the profile's reflex thresholds.
+        upper = np.array(mj_franka.models.config(robot).reflex_thresholds, dtype=float)
+        self._lower, self._upper = upper.copy(), upper.copy()
+        self._ne_t_ee = np.eye(4)
+        self._kinematics()
+        self._hand = self._hand_inertia()
+        self._collision = np.zeros(13)
+        self._command = (JOINT, self.data.qpos[:7].copy(), np.zeros(7))
+        self._segment = None
+        self._restart = True
+        self._in_reflex = False
+        self._record = record
+        self._reason = ""
+        self.period = 0
+        self.log = {"robot": robot, "segments": []}
+        self._state = None
+        self._publish(None)
+
+    # ---- commands: in force from the next step ----------------------------------------------
+
+    def hold(self, q=None):
+        """Hold joints q (default: where the arm is now) with the internal joint impedance."""
+        with self._lock:
+            q = self.data.qpos[:7].copy() if q is None else np.array(q, dtype=float)
+            self._command = (JOINT, q, np.zeros(7))
+
+    def track(self, q_d, dq_d):
+        """Track the robot's desired state (rad, rad/s), as the server computed it."""
+        with self._lock:
+            self._command = (JOINT, np.array(q_d, dtype=float), np.array(dq_d, dtype=float))
+
+    def torque(self, tau):
+        """Apply seven joint torques without gravity (N m), as the client published them."""
+        with self._lock:
+            self._command = (TORQUE, np.array(tau, dtype=float), None)
+
+    def set_collision_behavior(self, lower_torque, upper_torque, lower_force, upper_force):
+        """libfranka's setCollisionBehavior (nominal thresholds): contact flags above lower,
+        the reflex above upper; torques (7, N m) and the wrench at the stiffness frame (6)."""
+        lower = np.concatenate([lower_torque, lower_force]).astype(float)
+        upper = np.concatenate([upper_torque, upper_force]).astype(float)
+        if lower.shape != (13,) or upper.shape != (13,) or not np.all(upper > 0):
+            raise ValueError("thresholds: 7 torques and 6 wrench components, upper positive")
+        with self._lock:
+            self._lower, self._upper = lower, upper
+            self._restart = True
+
+    def set_ee(self, ne_t_ee):
+        """libfranka's setEE: NE_T_EE, a column-major 4 x 4."""
+        with self._lock:
+            self._ne_t_ee = _matrix(ne_t_ee)
+            self._kinematics()
+            self._publish(None)
+
+    def recover(self):
+        """Error recovery: clear the collision flags, re-arm the reflex, hold where the arm is."""
+        with self._lock:
+            self._collision = np.zeros(13)
+            self._reason = ""
+            self._command = (JOINT, self.data.qpos[:7].copy(), np.zeros(7))
+            self._in_reflex = False
+            self._restart = True
+
+    # ---- the physics --------------------------------------------------------------------------
+
+    def step(self, tag=-1):
+        """One 1 ms period under the command in force. tag (an int, such as the message_id the
+        command answered) is logged with it. Returns the new state()."""
+        with self._lock:
+            kind, a, b = self._command
+            segment = self._segment
+            if self._in_reflex:  # commands wait for recover()
+                kind, a, b = REFLEX, segment["held"], np.zeros(7)
+            if segment is None or self._restart or segment["kind"] != kind:
+                segment = self._start(kind)
+            control = segment["control"]
+            if kind == TORQUE:
+                r = control.step(self.data, a)
+                applied = np.array(r.applied)
+            else:
+                r = control.step(self.data, a, b)
+                applied = np.array(r.tau)
+            if self._record:
+                rows = segment["rows"]
+                rows["command"].append(np.concatenate([a, np.zeros(7) if b is None else b]))
+                rows["tag"].append(int(tag))
+                rows["q"].append(np.array(r.q))
+                rows["dq"].append(np.array(r.dq))
+                rows["applied"].append(applied)
+                rows["load"].append(np.array(r.load))
+            self.period += 1
+            if control.status == mj_franka.MotionStatus.REFLEX:
+                load = np.array(r.load)
+                self._collision = (np.abs(load) > self._upper).astype(float)
+                self._reason = "the collision reflex stopped the robot"
+                self._in_reflex = True
+                self._start(REFLEX)
+            elif control.status != mj_franka.MotionStatus.RUNNING:
+                raise RuntimeError(f"the {kind} control ended: {control.reason}")
+            self._publish(np.array(r.load), applied)
+            return self._state
+
+    def _start(self, kind):
+        """A new segment: a fresh control started on the arm as it is now."""
+        armed = kind != REFLEX
+        panda = _panda(self.model, self.robot, self._upper, armed)
+        if kind == TORQUE:
+            control = mj_franka.TorqueControl(
+                panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
+        else:
+            control = mj_franka.JointImpedance(panda)
+        segment = {"kind": kind, "upper": self._upper.copy(), "armed": armed,
+                   "start": _world(self.model, self.data), "start_period": self.period,
+                   "held": self.data.qpos[:7].copy(), "panda": panda, "control": control,
+                   "rows": {"command": [], "tag": [], "q": [], "dq": [], "applied": [],
+                            "load": []}}
+        control.start(self.data)
+        self.log["segments"].append(segment)
+        self._segment = segment
+        self._restart = False
+        return segment
+
+    # ---- the state a server publishes ---------------------------------------------------------
+
+    def state(self):
+        """The latest state, as a dict a server can publish: never mutated after it is returned.
+
+        FCI fields (RobotState names, units, column-major transforms) and, prefixed with
+        underscores, what is not a wire field. Model values throughout; docs/design/fci_server.md
+        and #25 say which ones a controller can rely on.
+        """
+        return self._state
+
+    def _kinematics(self):
+        self._cartesian = mj_franka.CartesianMotion(
+            _panda(self.model, self.robot, self._upper, True),
+            self._cartesian_config())
+
+    def _cartesian_config(self):
+        config = mj_franka.CartesianConfig(mj_franka.CartesianType.POSE)
+        config.NE_T_EE = np.ascontiguousarray(self._ne_t_ee)
+        return config
+
+    def _f_t_ee(self):
+        f_t_ne = np.asarray(self._cartesian_config().F_T_NE)
+        return f_t_ne, f_t_ne @ self._ne_t_ee
+
+    def _hand_inertia(self):
+        """The hand's and fingers' mass, centre of mass and inertia in the flange frame, at the
+        start state: m_ee, F_x_Cee, I_ee."""
+        m, d = self.model, self.data
+        ids = [m.body(name).id for name in _HAND]
+        mass = sum(m.body_mass[i] for i in ids)
+        com = sum(m.body_mass[i] * d.xipos[i] for i in ids) / mass
+        inertia = np.zeros((3, 3))
+        for i in ids:
+            rot = d.ximat[i].reshape(3, 3)
+            r = d.xipos[i] - com
+            inertia += rot @ np.diag(m.body_inertia[i]) @ rot.T
+            inertia += m.body_mass[i] * (r @ r * np.eye(3) - np.outer(r, r))
+        o_t_f = np.asarray(self._cartesian.forward(d.qpos[:7].copy())) @ np.linalg.inv(
+            self._f_t_ee()[1])
+        rot, pos = o_t_f[:3, :3], o_t_f[:3, 3]
+        return {"m_ee": float(mass), "F_x_Cee": rot.T @ (com - pos),
+                "I_ee": _cols(rot.T @ inertia @ rot)}
+
+    def _publish(self, load=None, applied=None):
+        m, d = self.model, self.data
+        q, dq = d.qpos[:7].copy(), d.qvel[:7].copy()
+        o_t_ee = np.asarray(self._cartesian.forward(q))
+        f_t_ne, f_t_ee = self._f_t_ee()
+        load = np.zeros(13) if load is None else load
+        applied = np.zeros(7) if applied is None else applied
+        # The reflex's wrench is at its site, in the base frame; move it to K (= EE: EE_T_K is
+        # the identity) and express it in the base frame and in K.
+        site = d.site_xpos[m.site(mj_franka.models.config(self.robot).reflex_site).id]
+        force, moment = load[7:10], load[10:13] + np.cross(site - o_t_ee[:3, 3], load[7:10])
+        rot = o_t_ee[:3, :3]
+        lower = np.abs(load) > self._lower
+        self._state = {
+            "q": q, "dq": dq,
+            "tau_J": applied + d.qfrc_gravcomp[:7],
+            "tau_ext_hat_filtered": load[:7].copy(),
+            "O_F_ext_hat_K": np.concatenate([force, moment]),
+            "K_F_ext_hat_K": np.concatenate([rot.T @ force, rot.T @ moment]),
+            "joint_contact": lower[:7].astype(float), "cartesian_contact": lower[7:].astype(float),
+            "joint_collision": self._collision[:7].copy(),
+            "cartesian_collision": self._collision[7:].copy(),
+            "O_T_EE": _cols(o_t_ee), "F_T_NE": _cols(f_t_ne), "NE_T_EE": _cols(self._ne_t_ee),
+            "F_T_EE": _cols(f_t_ee), "EE_T_K": _cols(np.eye(4)),
+            "m_ee": self._hand["m_ee"], "F_x_Cee": self._hand["F_x_Cee"].copy(),
+            "I_ee": self._hand["I_ee"].copy(),
+            "_time": float(d.time), "_period": self.period,
+            "_segment": None if self._segment is None else self._segment["kind"],
+            "_reflex": self._in_reflex,
+            "_reason": self._reason,
+        }
+
+
+def _arrays(rows):
+    return {k: np.array(v) for k, v in rows.items()}
+
+
+def replay(log, model):
+    """Repeat a logged session natively, segment by segment, with the primitives alone.
+
+    Each segment starts from its logged world state, with a fresh JointImpedance or
+    TorqueControl on the same profile, and steps its logged commands. Returns
+    (equal, first_difference): equal is True when every step's q, dq, applied torque and load
+    equal the log's bitwise; otherwise first_difference names the segment, step and field.
+    """
+    for s, segment in enumerate(log["segments"]):
+        rows = _arrays(segment["rows"])
+        data = mujoco.MjData(model)
+        mujoco.mj_setState(model, data, segment["start"], _STATE)
+        panda = _panda(model, log["robot"], segment["upper"], segment["armed"])
+        if segment["kind"] == TORQUE:
+            control = mj_franka.TorqueControl(
+                panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
+        else:
+            control = mj_franka.JointImpedance(panda)
+        control.start(data)
+        for k, command in enumerate(rows["command"]):
+            if segment["kind"] == TORQUE:
+                r = control.step(data, command[:7])
+                applied = np.array(r.applied)
+            else:
+                r = control.step(data, command[:7], command[7:])
+                applied = np.array(r.tau)
+            for field, value in (("q", r.q), ("dq", r.dq), ("applied", applied),
+                                 ("load", r.load)):
+                if not np.array_equal(np.asarray(value), rows[field][k]):
+                    return False, (s, k, field)
+    return True, None
