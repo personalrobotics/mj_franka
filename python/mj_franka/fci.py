@@ -90,7 +90,8 @@ class Arm:
         self.period = 0
         self.log = {"robot": robot, "segments": []}
         self._state = None
-        self._publish(None)
+        self._load, self._applied = np.zeros(13), np.zeros(7)
+        self._publish()
 
     # ---- commands: in force from the next step ----------------------------------------------
 
@@ -126,7 +127,7 @@ class Arm:
         with self._lock:
             self._ne_t_ee = _matrix(ne_t_ee)
             self._kinematics()
-            self._publish(None)
+            self._publish()
 
     def recover(self):
         """Error recovery: clear the collision flags, re-arm the reflex, hold where the arm is."""
@@ -152,10 +153,10 @@ class Arm:
             control = segment["control"]
             if kind == TORQUE:
                 r = control.step(self.data, a)
-                applied = np.array(r.applied)
+                applied, published = np.array(r.applied), np.array(r.published)
             else:
                 r = control.step(self.data, a, b)
-                applied = np.array(r.tau)
+                applied = published = np.array(r.tau)
             if self._record:
                 rows = segment["rows"]
                 rows["command"].append(np.concatenate([a, np.zeros(7) if b is None else b]))
@@ -163,6 +164,7 @@ class Arm:
                 rows["q"].append(np.array(r.q))
                 rows["dq"].append(np.array(r.dq))
                 rows["applied"].append(applied)
+                rows["published"].append(published)
                 rows["load"].append(np.array(r.load))
             self.period += 1
             if control.status == mj_franka.MotionStatus.REFLEX:
@@ -189,7 +191,7 @@ class Arm:
                    "start": _world(self.model, self.data), "start_period": self.period,
                    "held": self.data.qpos[:7].copy(), "panda": panda, "control": control,
                    "rows": {"command": [], "tag": [], "q": [], "dq": [], "applied": [],
-                            "load": []}}
+                            "published": [], "load": []}}
         control.start(self.data)
         self.log["segments"].append(segment)
         self._segment = segment
@@ -241,12 +243,15 @@ class Arm:
                 "I_ee": _cols(rot.T @ inertia @ rot)}
 
     def _publish(self, load=None, applied=None):
+        """Publish the arm as it is now. Without load and applied (no step since the last
+        publish, such as after set_ee), the last period's are kept."""
         m, d = self.model, self.data
         q, dq = d.qpos[:7].copy(), d.qvel[:7].copy()
         o_t_ee = np.asarray(self._cartesian.forward(q))
         f_t_ne, f_t_ee = self._f_t_ee()
-        load = np.zeros(13) if load is None else load
-        applied = np.zeros(7) if applied is None else applied
+        if load is not None:
+            self._load, self._applied = load, applied
+        load, applied = self._load, self._applied
         # The reflex's wrench is at its site, in the base frame; move it to K (= EE: EE_T_K is
         # the identity) and express it in the base frame and in K.
         site = d.site_xpos[m.site(mj_franka.models.config(self.robot).reflex_site).id]

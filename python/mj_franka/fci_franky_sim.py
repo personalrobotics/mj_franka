@@ -1,0 +1,319 @@
+"""mj_franka behind franky-sim: an FR3 over robot protocol v10, torque mode (issue #58).
+
+franky-sim (github.com/TimSchneider42/franky-sim) speaks libfranka's network protocol. This
+module maps its backend contract onto mj_franka.fci.Arm, the server-neutral core, and runs its
+server in lockstep with the client. docs/fci.md says what is supported and what was checked;
+docs/design/fci_server.md says why.
+
+Optional. mj_franka does not depend on franky-sim, and importing mj_franka never imports this
+module. The pinned server and clients are in tests/requirements-fci-franky-sim.txt.
+
+    python -m mj_franka.fci_franky_sim --host 127.0.0.1
+
+Who does what:
+- **franky-sim:** the protocol, the Move and StopMove responses, the desired-state echo
+  (q_d, dq_d, ddq_d, O_T_EE_d and the commanded fields) and the published modes.
+- **The Arm:** physics, the applied torque, gravity (MuJoCo's gravcomp, the only source), the
+  reflex, and the measured state: q, dq, tau_J, the external torque and wrench, the contact and
+  collision flags, the end-effector frames and the hand's inertia.
+- **The client:** filtering and rate limiting. The Arm applies the torque it receives, unshaped.
+
+Lockstep. Physics advances only during a motion: one 1 ms step for the motion's first command,
+then one for each command that answers the latest stepped state. So a run does not depend on
+wall-clock time. While idle, and in a motion until its first command, the paused state is
+republished every millisecond: libfranka waits for a state in the new mode before it sends a
+command. The pacing (realtime) changes only when steps happen, never what they compute.
+
+Not yet: the internal controllers (joint and Cartesian Moves are refused), the error model and
+recovery (a reflex aborts the Move; later Moves are refused), setCollisionBehavior and the
+impedance setters (franky-sim drops them), simulated loads, and the gripper.
+"""
+
+import argparse
+import logging
+import threading
+import time
+
+import numpy as np
+
+try:
+    from franky_sim import BaseRobot, BaseSimulator, FrankaRobotServer
+    from franky_sim.base_simulator import InnerRobotState
+    from franky_sim.franka_robot_protocol import (
+        MoveCommandControllerMode,
+        MoveStatus,
+        RobotCommand,
+        UDPCommand,
+    )
+except ImportError as e:  # pragma: no cover - depends on the optional server
+    raise ImportError(
+        "mj_franka.fci_franky_sim needs franky-sim, which mj_franka does not install: "
+        "pip install -r tests/requirements-fci-franky-sim.txt (docs/fci.md)") from e
+
+from mj_franka import fci
+
+PROTOCOL = 10
+logger = logging.getLogger(__name__)
+
+
+class _Robot(BaseRobot):
+    """franky-sim's robot, backed by an Arm. BaseRobot keeps the desired-state trackers and the
+    pinocchio model they use; every control law is replaced."""
+
+    def __init__(self, arm):
+        super().__init__(has_gripper=False)
+        self.arm = arm
+
+    def _time(self):
+        # BaseRobot's clock: the time the next step's trackers are finalized at. Private in
+        # franky-sim 3b2423f; the trackers need commands set at it.
+        return self._BaseRobot__t
+
+    def _get_state(self):
+        s = self.arm.state()
+        return InnerRobotState(tuple(s["q"]), tuple(s["dq"]), tuple(s["tau_J"]))
+
+    def torque_control(self, torques, has_new_command=True):
+        # BaseRobot clips and adds pinocchio's gravity. Here the client's torque goes to the
+        # Arm as it arrived: MuJoCo's gravcomp is the only gravity, and the actuators clamp.
+        tau = np.array(torques, dtype=float)
+        self._tracked_state_components["tau_J_d"].set(self._time(), tau,
+                                                      call_observers=has_new_command)
+        self.arm.torque(tau)
+
+    def _torque_control(self, torques):
+        raise AssertionError("torque_control is replaced; nothing calls this")
+
+    def _joint_position_control(self, target_q):
+        # Only the idle hold reaches this: joint position Moves are refused. Physics is paused
+        # while idle, so the hold is never stepped; tau_J_d is published as zero.
+        self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
+        self.arm.hold(target_q)
+
+    def _joint_velocity_control(self, target_dq):
+        raise AssertionError("joint velocity Moves are refused")
+
+    def cartesian_position_control(self, *args, **kwargs):
+        raise AssertionError("Cartesian Moves are refused")
+
+    def cartesian_velocity_control(self, *args, **kwargs):
+        raise AssertionError("Cartesian Moves are refused")
+
+    def set_hand_goal(self, width, max_velocity, max_force):
+        raise AssertionError("no gripper is served")
+
+    def _get_hand_width(self):
+        return 0.0
+
+    def set_NE_T_EE(self, ne_t_ee):
+        super().set_NE_T_EE(ne_t_ee)  # the echo's O_T_EE_d
+        self.arm.set_ee(ne_t_ee)
+
+    def set_load(self, load_mass, F_x_Cload, load_inertia):
+        super().set_load(load_mass, F_x_Cload, load_inertia)
+        if load_mass != 0.0:
+            # A raised exception would stop franky-sim's server, so the load is accepted,
+            # published, and not simulated.
+            logger.warning("setLoad(%g kg): published to the client but not simulated",
+                           load_mass)
+
+    @property
+    def state(self):
+        s = self.arm.state()
+        return super().state.replace(
+            O_T_EE=tuple(s["O_T_EE"]), F_T_EE=tuple(s["F_T_EE"]), F_T_NE=tuple(s["F_T_NE"]),
+            NE_T_EE=tuple(s["NE_T_EE"]), EE_T_K=tuple(s["EE_T_K"]),
+            m_ee=s["m_ee"], F_x_Cee=tuple(s["F_x_Cee"]), I_ee=tuple(s["I_ee"]),
+            tau_ext_hat_filtered=tuple(s["tau_ext_hat_filtered"]),
+            O_F_ext_hat_K=tuple(s["O_F_ext_hat_K"]), K_F_ext_hat_K=tuple(s["K_F_ext_hat_K"]),
+            joint_contact=tuple(s["joint_contact"]),
+            cartesian_contact=tuple(s["cartesian_contact"]),
+            joint_collision=tuple(s["joint_collision"]),
+            cartesian_collision=tuple(s["cartesian_collision"]))
+
+
+class _Simulator(BaseSimulator):
+    """franky-sim's simulator. A step finalizes the robot's trackers; it advances the Arm only
+    when the lockstep loop says so."""
+
+    def __init__(self, robot):
+        super().__init__()
+        self._robot = robot
+        self.advance = False
+        self.tag = -1
+
+    def _get_robots(self):
+        return [self._robot]
+
+    def _step(self):
+        if self.advance:
+            self._robot.arm.step(self.tag)
+
+
+class _RobotServer(FrankaRobotServer):
+    """franky-sim's server, counting the states it sends and the commands it receives, and
+    admitting torque control only."""
+
+    def __init__(self, robot, host):
+        self.sent = 0  # states sent on this connection; the last one's message_id is sent - 1
+        self.answered = -1  # message_id answered by this motion's latest command
+        self.commands = 0
+        super().__init__(robot, [host], robot_server_version=PROTOCOL)
+
+    def _clear(self):
+        self.sent, self.answered = 0, -1
+
+    def _reset_state(self):
+        super()._reset_state()
+        self._clear()
+
+    def _on_connect(self, version):
+        super()._on_connect(version)
+        self._clear()
+
+    def send_state(self):
+        if self.udp_connected:
+            super().send_state()
+            self.sent += 1
+
+    def _handle_udp_command(self, command_data):
+        self.answered = UDPCommand.from_bytes(command_data, self.protocol).message_id
+        self.commands += 1
+        super()._handle_udp_command(command_data)
+
+    def start_motion(self, controller_mode, motion_generator_mode, motion_id):
+        # Raising here makes franky-sim answer the Move with kAborted.
+        if controller_mode != MoveCommandControllerMode.kExternalController:
+            raise ValueError(f"{controller_mode.name} is not served yet: torque control only")
+        if self.robot.arm.state()["_reflex"]:
+            raise ValueError("the arm stopped on a reflex; recovery is not served yet")
+        super().start_motion(controller_mode, motion_generator_mode, motion_id)
+        self.answered = -1  # a command from before this Move must not start it
+
+
+class Server:
+    """An FR3 simulated by mj_franka, served by franky-sim at host:1337, robot protocol v10.
+
+    arm is the mj_franka.fci.Arm (its log is the consumed-command log replay() takes). serve()
+    runs the lockstep loop until stop is set; counts holds steps, unstepped states, commands
+    and lost cycles. on_publish(message_id, state), if given, is called for each state sent
+    with the Arm's state it serialized.
+    """
+
+    def __init__(self, robot="fr3", host="127.0.0.1", record=True, timeout=0.5,
+                 on_publish=None):
+        if robot != "fr3":
+            raise ValueError("franky-sim serves the FR3's model to every client; the Panda "
+                             "waits for a robot-description parameter (docs/design/fci_server.md)")
+        self.arm = fci.Arm(robot, record=record)
+        self.timeout = timeout
+        self.on_publish = on_publish
+        self.counts = {"steps": 0, "unstepped": 0, "lost": 0, "reflex_aborts": 0}
+        self._robot = _Robot(self.arm)
+        self._sim = _Simulator(self._robot)
+        self._sim.init()
+        self._server = _RobotServer(self._robot, host)
+        self._server.init()
+        self._sim.start()
+        # franky-sim publishes only finalized trackers: finalize them at the start state.
+        self._server.process_commands()
+        self._sim.step()
+
+    @property
+    def host(self):
+        return self._server.hostname
+
+    def _send(self):
+        self._server.send_state()
+        if self._server.udp_connected and self.on_publish is not None:
+            self.on_publish(self._server.sent - 1, self.arm.state())
+
+    def _step(self, tag):
+        rs, sim = self._server, self._sim
+        sim.advance, sim.tag = True, tag
+        try:
+            sim.step()
+        finally:
+            sim.advance = False
+        self.counts["steps"] += 1
+        if self.arm.state()["_reflex"] and rs.current_motion_id:
+            # The error bits and recovery are not served yet (franky-sim has no error model).
+            rs.send_response(RobotCommand.kMove, rs.current_motion_id, MoveStatus.kReflexAborted)
+            rs.stop_motion(send_preemption_signal=False)
+            rs.reset_current_motion_id()
+            self.counts["reflex_aborts"] += 1
+
+    def serve(self, realtime=True, stop=None):
+        """Run until stop (a threading.Event) is set. realtime: at most one step per
+        millisecond of wall-clock time; False steps as soon as each command arrives."""
+        rs = self._server
+        stop = stop if stop is not None else threading.Event()
+        next_publish = last_step = waiting_since = time.perf_counter()
+        motion, stepped = 0, False
+        while not stop.is_set():
+            rs.process_commands()
+            now = time.perf_counter()
+            if rs.current_motion_id != motion:
+                motion, stepped = rs.current_motion_id, False
+            # A motion's first command steps whichever paused state it answers: they are all
+            # the same arm. After it, a step needs the answer to the latest (stepped) state.
+            if motion and rs.answered >= 0 and (not stepped or rs.answered == rs.sent - 1):
+                if realtime:
+                    while time.perf_counter() < last_step + 1e-3:
+                        pass
+                last_step = time.perf_counter()
+                self._step(rs.answered)
+                self._send()
+                stepped, waiting_since = True, time.perf_counter()
+            elif motion and stepped:
+                if now - waiting_since > self.timeout:
+                    # No answer to the latest state: the cycle is lost. Step under the command
+                    # in force, as the robot repeats a missing torque.
+                    self.counts["lost"] += 1
+                    logger.warning("no command for message %d after %.3f s: cycle lost",
+                                   rs.sent - 1, self.timeout)
+                    last_step = now
+                    self._step(rs.sent - 1)
+                    self._send()
+                    waiting_since = time.perf_counter()
+                else:
+                    time.sleep(0)
+            else:
+                if now >= next_publish:
+                    self._send()
+                    self.counts["unstepped"] += 1
+                    next_publish = now + 1e-3
+                time.sleep(max(0.0, min(next_publish - time.perf_counter(), 1e-3)))
+        self.counts["commands"] = rs.commands
+
+    def close(self):
+        self._server.cleanup()
+        self._sim.cleanup()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="python -m mj_franka.fci_franky_sim",
+        description="Serve an mj_franka FR3 to libfranka clients (protocol v10, torque "
+                    "control) through franky-sim, in lockstep.")
+    parser.add_argument("--host", default="127.0.0.1",
+                        help="address to bind the command port 1337 (default: loopback)")
+    parser.add_argument("--no-realtime", action="store_true",
+                        help="step as soon as each command arrives, not at most every 1 ms")
+    parser.add_argument("--record", action="store_true",
+                        help="keep the consumed-command log in memory (about 0.5 kB a step)")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+    server = Server("fr3", args.host, record=args.record)
+    logger.info("FR3 served at %s:1337, robot protocol v10, torque control", server.host)
+    try:
+        server.serve(realtime=not args.no_realtime)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+        logger.info("stopped: %s", server.counts)
+
+
+if __name__ == "__main__":
+    main()
