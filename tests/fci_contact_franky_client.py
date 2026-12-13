@@ -4,8 +4,8 @@ force, as franky's own examples/reaction.py does. It imports nothing from mj_fra
     python tests/fci_contact_franky_client.py <host> <out.json>
 
 franky-control 2.1.0 (libfranka 0.21.3). Its Robot sets collision thresholds of 20 N m and
-30 N. A Cartesian impedance motion (franky's, in torque control) heads 6 cm down from where the
-hand is. Two reactions watch it:
+30 N. A Cartesian impedance motion (franky's, in torque control) heads 6 cm down (base frame) from
+where the hand is. Two reactions watch it:
 - **Force:** Measure.FORCE_Z < -5 N, the condition franky's reaction example uses for a blocked
   downward motion.
 - **Time:** after 3 s.
