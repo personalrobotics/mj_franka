@@ -1,7 +1,7 @@
 """mj_franka: Franka Panda joint-target control and batched rollouts in MuJoCo.
 
     import mujoco, mj_franka
-    panda = mj_franka.Panda(model, mj_franka.Config.assembly_m1())
+    panda = mj_franka.Panda(model, mj_franka.models.config("panda"))
     controller = mj_franka.Controller(panda)
     controller.tick(data, q)                      # one 10 ms tick on your MjData
     pool = mj_franka.Pool(panda, workers=8)

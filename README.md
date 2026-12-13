@@ -69,6 +69,15 @@ package. A program or a Python extension built against them uses the same MuJoCo
 `import mujoco`. Give CMake `mj_franka.get_cmake_dir()`; without CMake, use `get_include()` and
 `get_library()`. [C++ from the wheel](https://github.com/personalrobotics/mj_franka/blob/main/docs/cpp.md)
 
+**Upgrading from 0.1.0.** 0.2.0 adds the FR3 and the C++ package in the wheel. For existing code:
+- A CMake project asks for `find_package(mj_franka 0.2 ...)`. The package accepts only requests
+  for its own minor version, so a request for 0.1 does not find it.
+- A checkpoint captured by 0.1.0 does not restore. The profile's new `robot` field is part of
+  `config_id`. Checkpoints never moved between builds.
+- Panda results are unchanged: on the frozen benchmark corpus, 0.2.0's outputs equal 0.1.0's.
+
+[Release notes](https://github.com/personalrobotics/mj_franka/releases/tag/v0.2.0)
+
 ## Try the decision in the animation
 
 With the package installed, run these commands from the repository checkout. The first runs

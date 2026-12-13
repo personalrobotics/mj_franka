@@ -238,13 +238,13 @@ The report is byte-identical between runs on one host. On macOS arm64, MuJoCo 3.
 evaluates the servo's affine bias with fused multiply-adds, while the session is compiled without
 them (`-ffp-contract=off`). That is the source of the 2.3e-13 N·m; Linux x86-64 agrees bitwise.
 
-**The frozen three_tees edge.** This is mj_pusht's verified 1 ms contact edge: 330 periods, the
+**The frozen three_tees edge.** This is a planner's verified 1 ms contact edge: 330 periods, the
 affine target mapping, and its reference trace from `runs/20261209T200137Z-franky4` on siddh.
 - Current main reproduces the edge's joint trace bitwise.
 - The libfranka session path and the frontend issue identical commands. Both match native once
   the native controller starts, as a session does, from the measured joints: torque bitwise,
   reference within one ulp (the affine mapping's rounding).
-- With mj_pusht's own start, from the plan's stored `q0` (4.7e-12 rad from the measured joints),
+- With the planner's own start, from the plan's stored `q0` (4.7e-12 rad from the measured joints),
   the first tick differs by up to 7e-10 N·m.
 - In closed loop, the frontend equals the one-period-delay rollout bitwise. Contact begins at
   physics step 254, against 255 without the delay and on the native servo path.
