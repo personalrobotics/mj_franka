@@ -1,14 +1,15 @@
-"""The franky client for tests/test_fci_franky_sim_joint.py: franky 2.1.0's examples/waypoints.py
+"""A franky client for tests/test_fci_franky_sim_cartesian.py: franky 2.1.0's examples/waypoints.py
 (tag v2.1.0, b999fd0), unchanged but for the host and RealtimeConfig.Ignore (no realtime kernel
 on the test hosts). It imports nothing from mj_franka.
 
-    python tests/fci_joint_franky_client.py <host> <out.json>
+    python tests/fci_waypoints_franky_client.py <host> <out.json>
 
 The example's two motions, at relative_dynamics_factor 0.1:
 - a JointWaypointMotion through three joint waypoints, in franky's joint motion generator;
-- a CartesianWaypointMotion of three relative waypoints, which this server refuses until
-  Cartesian motion generators are served.
-Writes each motion's outcome, the final joints, and whether the robot reports errors.
+- a CartesianWaypointMotion of three relative waypoints (in the end effector's frame), the first
+  with ElbowState(-0.2) and the others ElbowState(0.0): relative elbows, so q3 ends 0.2 rad
+  lower, in franky's Cartesian pose motion generator.
+Writes each motion's outcome, the joints after each, and whether the robot reports errors.
 """
 
 import json

@@ -56,7 +56,7 @@ def main():
                 ("cartesian_impedance", lambda: robot.start_joint_position_control(
                     fr.ControllerMode.CartesianImpedance)),
                 ("cartesian_pose", lambda: robot.start_cartesian_pose_control(
-                    fr.ControllerMode.JointImpedance))):
+                    fr.ControllerMode.CartesianImpedance))):
             try:
                 start()
                 outcomes[name] = "started"

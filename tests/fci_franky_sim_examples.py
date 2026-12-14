@@ -1,4 +1,4 @@
-"""E0, E1 and E3 (docs/design/fci_server.md, section 5): libfranka 0.21.3's own examples, built
+"""E0, E1, E3 and E4 (docs/design/fci_server.md, section 5): libfranka 0.21.3's own examples, built
 from the tagged sources, against mj_franka's FR3 served by franky-sim in lockstep (#58).
 
     python tests/fci_franky_sim_examples.py --libfranka <checkout> --eigen <dir> --work <dir> \\
@@ -48,6 +48,16 @@ with libfranka's 100 Hz filter still lagging its cosine, and the native Motion r
 motion_finished_while_moving. E3 gates the bitwise physics, as declared; the native verdict at
 each finish is reported, not gated: the robot's checks are #79.
 
+Declared before PR 6's first run with E4 (Cartesian pose and velocity served):
+  E4 kIgnore      generate_cartesian_pose_motion and generate_cartesian_velocity_motion with
+                  kIgnore (otherwise unchanged: libfranka's 100 Hz filter on the commands; the
+                  velocity example's setJointImpedance is dropped, #80): each exits 0 after
+                  printing "Finished motion"; no cycle lost; two segments, a joint position
+                  motion to the start configuration, then the example's Cartesian motion, equal
+                  bitwise to a native Motion and a native CartesianMotion on the commands
+                  applied (tests/test_fci_franky_sim_cartesian.py's reference); replay bitwise.
+                  The native verdict at each finish is reported, not gated, as E3's.
+
 Writes the report and exits 1 on any failure.
 """
 
@@ -68,6 +78,7 @@ from mj_franka import fci_franky_sim as fs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_fci_franky_sim_joint import native  # noqa: E402  (the native Motion reference)
+from test_fci_franky_sim_cartesian import native_cartesian  # noqa: E402  (and CartesianMotion's)
 
 HOST = "127.0.0.1"
 CONSTRUCT = "franka::Robot robot(argv[1]);"
@@ -194,6 +205,29 @@ def main():
               f"{[r[2] for r in results]}), replay "
               f"{'bitwise' if equal else first}")
         report[f"E3_{name}"] = {"exit": code, "finished": finished, "native_bitwise": same,
+                                "replay_bitwise": equal,
+                                "native_at_finish": [list(r[2]) if r[2] else None
+                                                     for r in results]}
+
+    for name, kind in (("generate_cartesian_pose_motion", fci.CARTESIAN_POSE),
+                       ("generate_cartesian_velocity_motion", fci.CARTESIAN_VELOCITY)):
+        code, out, server = serve(build(a.libfranka, a.eigen, a.work, name, True))
+        print(out[-400:])
+        model = mj_franka.models.load("fr3")
+        segs = server.arm.log["segments"]
+        kinds = [(seg["kind"], seg.get("generator"), len(seg["rows"]["tag"])) for seg in segs]
+        shape = [k[:2] for k in kinds] == [(fci.JOINT, fci.POSITION), (fci.JOINT, kind)]
+        results = ([native(segs[0], model, fci.POSITION), native_cartesian(segs[1], model)]
+                   if shape else [])
+        same = shape and all(eq for eq, _, _ in results)
+        equal, first = fci.replay(server.arm.log, model)
+        finished = "Finished motion" in out
+        check(code == 0 and finished and server.counts["lost"] == 0 and same and equal,
+              f"E4 kIgnore: {name} exits {code}, finished {finished}, "
+              f"{server.counts['steps']} steps, {server.counts['lost']} lost, segments {kinds}, "
+              f"native {[r[:2] if not r[0] else True for r in results]} (at each finish "
+              f"{[r[2] for r in results]}), replay {'bitwise' if equal else first}")
+        report[f"E4_{name}"] = {"exit": code, "finished": finished, "native_bitwise": same,
                                 "replay_bitwise": equal,
                                 "native_at_finish": [list(r[2]) if r[2] else None
                                                      for r in results]}

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "cartesian_desired.hpp"
 #include "cartesian_stop.hpp"
 #include "franka_rate.hpp"
 #include "joint_impedance.hpp"
@@ -63,12 +64,52 @@ constexpr int kExtra = 4 + 16 + 6 + 6 + 2 + 2 + 21 + 1 + 6 + 2 + 16 + 16 + 2;
 
 }  // namespace
 
+std::array<double, 16> end_effector(const std::array<double, 16> &F_T_NE,
+                                    const std::array<double, 16> &NE_T_EE) {
+  return pk::to_array(pk::from_array(F_T_NE) * pk::from_array(NE_T_EE));
+}
+
+CartesianDesired cartesian_desired(bool pose, const std::array<double, 16> &published,
+                                   const double *elbow, const std::array<double, 16> &F_T_EE,
+                                   const std::array<double, 16> &O_T_EE_c,
+                                   const std::array<double, 6> &O_dP_EE_c,
+                                   const std::array<double, 2> &elbow_c, double delbow_c,
+                                   const std::array<double, 7> &q_d,
+                                   const std::array<double, 7> &dq_d) {
+  CartesianDesired n;
+  // Step 3: a published pose and the twist that reaches it, or a published twist and the pose it
+  // reaches, by libfranka's own formulas; the elbow published, or held.
+  if (pose) {
+    n.O_T_EE_c = published;
+    n.O_dP_EE_c = twist_between(n.O_T_EE_c, O_T_EE_c);
+  } else {
+    std::copy(published.begin(), published.begin() + 6, n.O_dP_EE_c.begin());
+    n.O_T_EE_c = integrate(O_T_EE_c, n.O_dP_EE_c);
+  }
+  for (int i = 0; i < 6; ++i) n.O_ddP_EE_c[i] = (n.O_dP_EE_c[i] - O_dP_EE_c[i]) / fr::kDeltaT;
+  n.elbow_c = elbow ? std::array<double, 2>{elbow[0], elbow[1]} : elbow_c;
+  n.delbow_c = (n.elbow_c[0] - elbow_c[0]) / fr::kDeltaT;
+  n.ddelbow_c = (n.delbow_c - delbow_c) / fr::kDeltaT;
+  // Step 5: joint 3 at the elbow, the other joints by Newton's method from the last desired joints.
+  const pk::IkResult ik =
+      pk::inverse(pk::from_array(n.O_T_EE_c), n.elbow_c[0], q_d, pk::from_array(F_T_EE));
+  n.ik_converged = ik.converged;
+  n.ik_iterations = ik.iterations;
+  n.ik_residual = ik.residual;
+  for (int j = 0; j < 7; ++j) {
+    n.q_d[j] = ik.q[j];
+    n.dq_d[j] = (n.q_d[j] - q_d[j]) / fr::kDeltaT;
+    n.ddq_d[j] = (n.dq_d[j] - dq_d[j]) / fr::kDeltaT;
+  }
+  return n;
+}
+
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
       controller_(one_) {
   if (!fr::is_homogeneous(c_.F_T_NE) || !fr::is_homogeneous(c_.NE_T_EE))
     throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
-  F_T_EE_ = pk::to_array(pk::from_array(c_.F_T_NE) * pk::from_array(c_.NE_T_EE));
+  F_T_EE_ = end_effector(c_.F_T_NE, c_.NE_T_EE);
   servo_gains(panda, stiffness_, damping_);
 }
 
@@ -218,22 +259,16 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
                    "the 4th joint.");
   }
 
-  // 3. The robot's desired Cartesian state (model): a published pose and the twist that reaches
-  // it, or a published twist and the pose it reaches, by libfranka's own formulas; the elbow
-  // published, or held.
-  std::array<double, 16> T;
-  std::array<double, 6> dP, ddP;
-  if (pose) {
-    T = p_.published;
-    dP = twist_between(T, O_T_EE_c_);
-  } else {
-    std::copy(p_.published.begin(), p_.published.begin() + 6, dP.begin());
-    T = integrate(O_T_EE_c_, dP);
-  }
-  for (int i = 0; i < 6; ++i) ddP[i] = (dP[i] - O_dP_EE_c_[i]) / fr::kDeltaT;
-  const std::array<double, 2> el = p_.elbow ? p_.elbow_published : elbow_c_;
-  const double del = (el[0] - elbow_c_[0]) / fr::kDeltaT;
-  const double ddel = (del - delbow_c_) / fr::kDeltaT;
+  // 3 and 5. The robot's desired Cartesian state and its inverse kinematics (model,
+  // cartesian_desired.hpp). The checks below report in the order the robot makes them: the
+  // Cartesian ones (4) before those of the inverse kinematics (5).
+  const CartesianDesired n =
+      cartesian_desired(pose, p_.published, p_.elbow ? p_.elbow_published.data() : nullptr,
+                        F_T_EE_, O_T_EE_c_, O_dP_EE_c_, elbow_c_, delbow_c_, q_d_, dq_d_);
+  const std::array<double, 16> &T = n.O_T_EE_c;
+  const std::array<double, 6> &dP = n.O_dP_EE_c, &ddP = n.O_ddP_EE_c;
+  const std::array<double, 2> &el = n.elbow_c;
+  const double del = n.delbow_c, ddel = n.ddelbow_c;
 
   // 4. The robot's Cartesian checks (model), at the profile's documented limits, named as
   // libfranka names the errors.
@@ -255,23 +290,16 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
     if (error) return fault(d, error);
   }
 
-  // 5. The robot's inverse kinematics (model): joint 3 at the elbow, the other joints by
-  // Newton's method from the previous desired joints, then the checks it implies.
-  const pk::IkResult ik = pk::inverse(pk::from_array(T), el[0], q_d_, pk::from_array(F_T_EE_));
-  p_.ik_iterations = ik.iterations;
-  p_.ik_residual = ik.residual;
-  if (!ik.converged) {
+  // 5. The checks the inverse kinematics implies.
+  p_.ik_iterations = n.ik_iterations;
+  p_.ik_residual = n.ik_residual;
+  if (!n.ik_converged) {
     return fault(d, "no inverse kinematics solution near the desired joints (model)");
   }
-  if (pk::elbow_sign(ik.q[3]) != el[1]) {
+  if (pk::elbow_sign(n.q_d[3]) != el[1]) {
     return fault(d, "cartesian_motion_generator_elbow_sign_inconsistent");
   }
-  std::array<double, 7> q_d, dq_d, ddq_d;
-  for (int j = 0; j < 7; ++j) {
-    q_d[j] = ik.q[j];
-    dq_d[j] = (q_d[j] - q_d_[j]) / fr::kDeltaT;
-    ddq_d[j] = (dq_d[j] - dq_d_[j]) / fr::kDeltaT;
-  }
+  const std::array<double, 7> q_d = n.q_d, dq_d = n.dq_d, ddq_d = n.ddq_d;
   for (int j = 0; j < 7; ++j) {
     const char *error = nullptr;
     if (!(q_d[j] >= panda_.joint_lo[j] && q_d[j] <= panda_.joint_hi[j]))

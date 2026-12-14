@@ -8,8 +8,9 @@ reflex, and the state the server publishes (docs/design/fci_server.md, section 3
 
 This module imports no server. It uses only Motion's and TorqueControl's own primitives:
 - **Joint segments.** A JointImpedance tracks a desired state: one the server hands over (a hold
-  is q_d = the held joints, dq_d = 0), or one derived from a joint position or velocity motion
-  generator's command as a native Motion derives it.
+  is q_d = the held joints, dq_d = 0), or one derived from a motion generator's command: a joint
+  position or velocity command as a native Motion derives it, a Cartesian pose or velocity
+  command (and elbow) as a native CartesianMotion derives it, by its inverse kinematics.
 - **Torque segments.** A TorqueControl with libfranka's filter and rate limiter off: the client
   shaped the torque already.
 - **Reflex segments.** After a collision reflex, the arm holds where it stopped, with the reflex
@@ -33,6 +34,10 @@ import mj_franka
 
 JOINT, TORQUE, REFLEX = "joint", "torque", "reflex"
 POSITION, VELOCITY = "position", "velocity"  # joint motion generators; they run joint segments
+CARTESIAN_POSE, CARTESIAN_VELOCITY = "cartesian_pose", "cartesian_velocity"  # so do these
+_GENERATORS = (POSITION, VELOCITY, CARTESIAN_POSE, CARTESIAN_VELOCITY)
+# q_elbow-flip (rad): the elbow's sign is that of q4 - q_elbow_flip (src/panda_kinematics.hpp).
+_ELBOW_FLIP = -0.467002423653011
 DT = 1e-3  # the control period, libfranka's kDeltaT
 _STATE = mujoco.mjtState.mjSTATE_INTEGRATION
 _HAND = ("hand", "left_finger", "right_finger")
@@ -51,6 +56,11 @@ def _cols(matrix):
 
 def _matrix(cols, n=4):
     return np.asarray(cols, dtype=float).reshape(n, n).T.copy()
+
+
+def _elbow(q):
+    """The elbow [q3, sign] of joints q, as a native CartesianMotion's."""
+    return np.array([q[2], 1.0 if q[3] > _ELBOW_FLIP else -1.0])
 
 
 def _panda(model, robot, upper, armed):
@@ -96,6 +106,7 @@ class Arm:
         self._load, self._applied = np.zeros(13), np.zeros(7)
         self._published = self._last_desired = None
         self._desired = None
+        self._rest_cartesian(self.data.qpos[:7])
         self._publish()
 
     # ---- commands: in force from the next step ----------------------------------------------
@@ -124,12 +135,35 @@ class Arm:
         with self._lock:
             self._command = (VELOCITY, np.array(dq_c, dtype=float), None)
 
+    def cartesian_pose(self, o_t_ee_c, elbow=None):
+        """A Cartesian pose motion generator's command, as the client sent it: O_T_EE_c (16
+        column-major values) and optionally the elbow [q3, sign]. The desired state follows from
+        the last period's as a native CartesianMotion derives it (src/cartesian_desired.hpp):
+        the pose, the twist that reaches it, and q_d by the robot model's inverse kinematics."""
+        with self._lock:
+            self._command = (CARTESIAN_POSE, np.array(o_t_ee_c, dtype=float),
+                             None if elbow is None else np.array(elbow, dtype=float))
+
+    def cartesian_velocity(self, o_dp_ee_c, elbow=None):
+        """A Cartesian velocity motion generator's command, as the client sent it: O_dP_EE_c
+        (6: m/s, rad/s, in the base frame) and optionally the elbow [q3, sign]. As
+        cartesian_pose(), with the pose the twist reaches in one period."""
+        with self._lock:
+            self._command = (CARTESIAN_VELOCITY, np.array(o_dp_ee_c, dtype=float),
+                             None if elbow is None else np.array(elbow, dtype=float))
+
     def begin(self):
         """Start a fresh control at the next step, from the arm as it is, as a native control's
         start() does: a server calls it when a Move starts. A motion generator's desired state
-        then starts at the arm's joints, at rest."""
+        then starts at the arm's joints, at rest, and its Cartesian desired state at their
+        pose and elbow. Both are published at once (_desired, O_T_EE_c and the rest): a
+        client's first command continues from them."""
         with self._lock:
             self._restart = True
+            q = self.data.qpos[:7].copy()
+            self._rest_cartesian(q)
+            self._last_desired = (q, np.zeros(7), np.zeros(7))  # published as the start's
+            self._publish()
 
     def torque(self, tau):
         """Apply seven joint torques without gravity (N m), as the client published them."""
@@ -152,6 +186,7 @@ class Arm:
         with self._lock:
             self._ne_t_ee = _matrix(ne_t_ee)
             self._kinematics()
+            self._rest_cartesian(self.data.qpos[:7])
             self._publish()
 
     def recover(self):
@@ -171,7 +206,7 @@ class Arm:
         command answered) is logged with it. Returns the new state()."""
         with self._lock:
             kind, a, b = self._command
-            generator = kind if kind in (POSITION, VELOCITY) else None
+            generator = kind if kind in _GENERATORS else None
             if generator:
                 kind = JOINT
             segment = self._segment
@@ -184,11 +219,35 @@ class Arm:
                 # The desired state as a native Motion's step 2 derives it, from the last
                 # period's (a new segment's: the arm's joints, at rest).
                 q_last, dq_last = self._desired[0], self._desired[1]
-                if generator == POSITION:
-                    a, b = a, (a - q_last) / DT
-                elif generator == VELOCITY:
-                    a, b = q_last + a * DT, a
-                desired = (a, b, (b - dq_last) / DT)
+                if generator in (CARTESIAN_POSE, CARTESIAN_VELOCITY):
+                    # As a native CartesianMotion's steps 3 and 5, without their checks (#79).
+                    a_raw, b_raw = a.copy(), None if b is None else b.copy()
+                    c = self._cartesian_desired
+                    n = mj_franka._core._cartesian_desired(
+                        generator == CARTESIAN_POSE, a, b, self._f_t_ne_cols, _cols(self._ne_t_ee),
+                        c["O_T_EE_c"], c["O_dP_EE_c"], c["elbow_c"], c["delbow_c"], q_last,
+                        dq_last)
+                    self._cartesian_desired = {k: np.array(n[k], dtype=float) for k in (
+                        "O_T_EE_c", "O_dP_EE_c", "O_ddP_EE_c", "elbow_c")}
+                    self._cartesian_desired["delbow_c"] = float(n["delbow_c"])
+                    self._cartesian_desired["ddelbow_c"] = float(n["ddelbow_c"])
+                    a, b = np.array(n["q_d"]), np.array(n["dq_d"])
+                    desired = (a, b, np.array(n["ddq_d"]))
+                    if self._record:
+                        # The command as received, and what native CartesianMotion would
+                        # report for it: the desired pose and the inverse kinematics' outcome.
+                        segment.setdefault("cartesian", []).append({
+                            "command": a_raw, "elbow": b_raw,
+                            "O_T_EE_c": self._cartesian_desired["O_T_EE_c"].copy(),
+                            "ik": (bool(n["ik_converged"]), int(n["ik_iterations"]),
+                                   float(n["ik_residual"]))})
+                else:
+                    if generator == POSITION:
+                        a, b = a, (a - q_last) / DT
+                    elif generator == VELOCITY:
+                        a, b = q_last + a * DT, a
+                    desired = (a, b, (b - dq_last) / DT)
+                    self._rest_cartesian(a)
                 self._desired = desired
                 segment.setdefault("generator", generator)
             control = segment["control"]
@@ -198,6 +257,8 @@ class Arm:
             else:
                 r = control.step(self.data, a, b)
                 applied = published = np.array(r.tau)
+            if kind != JOINT:
+                self._rest_cartesian(self.data.qpos[:7])
             if self._record:
                 rows = segment["rows"]
                 rows["command"].append(np.concatenate([a, np.zeros(7) if b is None else b]))
@@ -235,6 +296,9 @@ class Arm:
                             "published": [], "load": []}}
         control.start(self.data)
         self._desired = (self.data.qpos[:7].copy(), np.zeros(7), np.zeros(7))
+        self._rest_cartesian(self.data.qpos[:7])
+        segment["ne_t_ee"] = self._ne_t_ee.copy()
+        segment["O_T_EE_c"] = self._cartesian_desired["O_T_EE_c"].copy()
         self.log["segments"].append(segment)
         self._segment = segment
         self._restart = False
@@ -255,6 +319,15 @@ class Arm:
         self._cartesian = mj_franka.CartesianMotion(
             _panda(self.model, self.robot, self._upper, True),
             self._cartesian_config())
+        self._f_t_ne_cols = _cols(self._cartesian_config().F_T_NE)
+
+    def _rest_cartesian(self, q):
+        """The Cartesian desired state at joints q, at rest: a native CartesianMotion's start,
+        and (a model) the Cartesian desired state outside Cartesian motions."""
+        self._cartesian_desired = {
+            "O_T_EE_c": _cols(self._cartesian.forward(np.array(q, dtype=float))),
+            "O_dP_EE_c": np.zeros(6), "O_ddP_EE_c": np.zeros(6), "elbow_c": _elbow(q),
+            "delbow_c": 0.0, "ddelbow_c": 0.0}
 
     def _cartesian_config(self):
         config = mj_franka.CartesianConfig(mj_franka.CartesianType.POSE)
@@ -304,6 +377,8 @@ class Arm:
         moment = -load[10:13] + np.cross(site - o_t_ee[:3, 3], force)
         rot = o_t_ee[:3, :3]
         lower = np.abs(load) > self._lower
+        c = self._cartesian_desired
+        q_d = q if self._last_desired is None else self._last_desired[0]
         self._state = {
             "q": q, "dq": dq,
             "tau_J": applied + d.qfrc_gravcomp[:7],
@@ -317,6 +392,16 @@ class Arm:
             "F_T_EE": _cols(f_t_ee), "EE_T_K": _cols(np.eye(4)),
             "m_ee": self._hand["m_ee"], "F_x_Cee": self._hand["F_x_Cee"].copy(),
             "I_ee": self._hand["I_ee"].copy(),
+            # The Cartesian desired state (model): in a Cartesian motion as a native
+            # CartesianMotion's; at a Move's start the arm's pose and elbow; otherwise the pose
+            # and elbow of the desired joints. Rates are zero outside Cartesian motions. The
+            # desired and commanded values are the same (O_T_EE_d = O_T_EE_c).
+            "O_T_EE_c": c["O_T_EE_c"].copy(), "O_T_EE_d": c["O_T_EE_c"].copy(),
+            "O_dP_EE_c": c["O_dP_EE_c"].copy(), "O_dP_EE_d": c["O_dP_EE_c"].copy(),
+            "O_ddP_EE_c": c["O_ddP_EE_c"].copy(),
+            "elbow": _elbow(q), "elbow_d": _elbow(q_d), "elbow_c": c["elbow_c"].copy(),
+            "delbow_c": np.array([c["delbow_c"], 0.0]),
+            "ddelbow_c": np.array([c["ddelbow_c"], 0.0]),
             "_time": float(d.time), "_period": self.period,
             "_segment": None if self._segment is None else self._segment["kind"],
             "_reflex": self._in_reflex,
