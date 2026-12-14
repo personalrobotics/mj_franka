@@ -167,7 +167,9 @@ jobs:
       - name: Check the models without the hand and with visual geometry (#74, #75)
         # docs/api.md#models: the bare arm's structure, flange and config; the arm the same as the
         # hand model's; the visual variants' dynamics bitwise the same; renders where OpenGL is
-        # available (macOS), reported as skipped elsewhere.
+        # available (macOS; Linux through EGL), reported as skipped elsewhere.
+        env:
+          MUJOCO_GL: ${{ runner.os == 'Linux' && 'egl' || '' }}
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir -p "$RUNNER_TEMP/models" && cd "$RUNNER_TEMP"

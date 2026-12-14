@@ -47,6 +47,7 @@ Exits 1 on any failure.
 
 import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -201,6 +202,18 @@ def render(m, groups=(1, 1, 1)):
         return r.render().copy()
 
 
+PROBE = ("import mujoco; m = mujoco.MjModel.from_xml_string('<mujoco/>'); "
+         "r = mujoco.Renderer(m, 8, 8); r.update_scene(mujoco.MjData(m)); r.render()")
+
+
+def can_render():
+    """Whether this host has an OpenGL context: tried in a child process, because without one
+    the renderer can abort the process instead of raising (Linux without a display)."""
+    r = subprocess.run([sys.executable, "-I", "-c", PROBE], capture_output=True, text=True,
+                       timeout=120, check=False)
+    return r.returncode == 0, (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+
+
 def write_ppm(path, img):
     path.write_bytes(b"P6 %d %d 255\n" % (img.shape[1], img.shape[0]) + img.tobytes())
 
@@ -210,6 +223,9 @@ def main():
         sys.exit(__doc__)
     out = Path(sys.argv[1])
     report = {}
+    gl, why = can_render()
+    if not gl:
+        print(f"SKIP render (no OpenGL context): {why}")
     for robot in models.ROBOTS:
         r = report[robot] = {}
         hand_m, bare_m = models.load(robot), models.load(robot, hand=False)
@@ -271,13 +287,11 @@ def main():
                   f"equal: {a[0] == b[0]}")
             r[f"{kind}_press"] = {"ticks": a[2], "box_contacts": a[1], "digest": digest(a[0])}
 
-            try:
-                img_v, img_p = render(vis), render(plain)
-                img_v0 = render(vis, groups=(1, 1, 0))
-            except (RuntimeError, OSError, ImportError, mujoco.FatalError) as e:  # no OpenGL
-                print(f"SKIP {robot} {kind} render: {type(e).__name__}: {e}")
+            if not gl:
                 r[f"{kind}_render"] = "skipped"
                 continue
+            img_v, img_p = render(vis), render(plain)
+            img_v0 = render(vis, groups=(1, 1, 0))
             frac = float(np.mean(np.any(img_v != img_p, axis=2)))
             check(frac > 0.05 and np.array_equal(img_v0, img_p),
                   f"{robot} {kind} render: the visual model differs in {frac:.1%} of pixels; "
