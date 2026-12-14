@@ -320,6 +320,12 @@ the server's three Python threads (the GIL, packing, the sleep pacing), not in m
   - the adapter's RTF ≥ 0.99 and success rate ≥ 0.999 over 60 s;
   - the adapter's p99 per-cycle server work < 500 µs;
   - no gate on the stock server, which is reported only.
+- **As run (PR 7):** franky-sim, chosen first in section 8, replaced libfranka-sim as both the
+  stock server and the adapter's server. Joint position and Cartesian pose workloads were added
+  under the same gates, for PRs 5 and 6. franky-sim publishes `control_command_success_rate` as
+  a constant 1.0, so the success rate is counted from the commands the server received.
+  `bench/fci_perf.py` declares the procedure; [../fci.md](../fci.md#performance-e7) has the
+  results.
 - **No regression for native planning and MPC:**
   - the core benchmark gate in `docs/benchmark.md` (paired 30-pair median ratio, upper bound
     ≤ 1.05, equal outputs) runs whenever `src/` changes (PR 1);
