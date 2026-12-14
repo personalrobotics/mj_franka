@@ -87,6 +87,70 @@ out-of-tree program.
 - The **model** must outlive every object built from it. Construction throws if a named
   element is missing, an actuator does not drive its joint, or `tick != substeps * timestep`.
 
+## Models
+
+`mj_franka.models` ships each robot (`"panda"`, `"fr3"`) in four variants, written by
+`tools/make_panda_model.py` and `tools/make_fr3_model.py` from the same Menagerie sources:
+
+| Call | File | What it is |
+|---|---|---|
+| `path(robot)` | `<robot>.xml` | the arm with the Franka Hand on a floor (the default) |
+| `path(robot, hand=False)` | `<robot>_flange.xml` | the bare arm: no hand, fingers, finger motors or equality (nq = nu = 7), a site `flange`, no floor |
+| `path(robot, visual=True)` | `<robot>_visual.xml` | the default with Menagerie's visual geometry |
+| `path(robot, hand=False, visual=True)` | `<robot>_flange_visual.xml` | the bare arm with visual geometry |
+
+`load()` takes the same arguments and compiles the file. `config(robot, hand=False)` pairs with
+the bare arm: it names no finger motors, and the reflex checks the wrench estimate at `flange`
+instead of `grasp`. `links(robot, hand=True)` names the robot's bodies, base first: the FR3's
+`base`, `link0` to `link7`, then `hand`, `left_finger` and `right_finger` with the hand. Without
+the hand, the arm's joints, actuators, gains, bodies and collision geometry are the hand model's,
+bitwise ([tests/test_models.py](../tests/test_models.py)).
+
+**The flange.** The site `flange` is libfranka's flange frame F: on `link7`, 0.107 m along its z
+axis, oriented as `link7`. The hand model mounts the hand at the same point, turned −45° about z.
+
+**Mounting a tool.** Attach a body to `link7` at the flange with `MjSpec`; it then moves rigidly
+with the arm. Give it `gravcomp=1`, like every robot body: the model then compensates the tool's
+weight, as the robot compensates a load it has been given (libfranka's `setLoad`). A scene for
+the bare arm brings its own surface.
+
+<!-- check: python mount -->
+```python
+import mujoco
+
+import mj_franka
+from mj_franka import models
+
+spec = mujoco.MjSpec.from_file(str(models.path("fr3", hand=False)))
+flange = spec.site("flange")
+tool = spec.body("link7").add_body(name="pusher", pos=flange.pos, quat=flange.quat, gravcomp=1)
+tool.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.01, 0.05, 0], pos=[0, 0, 0.05],
+              mass=0.1)
+tool.add_site(name="tip", pos=[0, 0, 0.1])
+spec.worldbody.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05])
+model = spec.compile()
+panda = mj_franka.Panda(model, models.config("fr3", hand=False))
+print(model.nq, model.nu, model.body("pusher").mass[0], models.links("fr3", hand=False))
+```
+
+<!-- check: output mount -->
+```
+7 7 0.1 ('base', 'link0', 'link1', 'link2', 'link3', 'link4', 'link5', 'link6', 'link7')
+```
+
+**Contact.** The robot's collision geoms have contype 2 and conaffinity 1, so they collide with
+the scene but not with each other. MuJoCo makes a contact between two geoms when one's contype
+shares a bit with the other's conaffinity. A scene or tool geom therefore touches the robot if
+`contype & 1` or `conaffinity & 2` is set; MuJoCo's default, 1 and 1, does. A geom with
+contype 4 and conaffinity 5, for example, never touches the robot. A tool geom with the robot's
+own bits (2 and 1) collides with the scene but not with the arm.
+
+**Visual geometry.** The `visual=True` variants keep Menagerie's meshes and materials in geom
+group 2 (drawn by default; the collision geometry is group 3, hidden), with contype and
+conaffinity 0 and no mass. They add no contact and change no dynamics: the same controls give the
+same trajectories and contacts, bitwise. The FR3's hand carries the Panda source's materials,
+renamed `hand_<name>`.
+
 ## Stepping one world
 
 A `Controller` never owns an `mjData`. The caller passes one to every call, and a tick advances
