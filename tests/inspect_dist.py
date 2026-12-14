@@ -58,7 +58,10 @@ CPP_REQUIRED = ([f"{CPP}include/mj_franka/{h.name}" for h in sorted((ROOT / "inc
                     "mj_franka-targets.cmake", "mj_franka-targets-release.cmake", "mujoco.cmake")])
 # Where a wheel build runs: cibuildwheel's Linux container, temporary and runner directories.
 BUILD_PATHS = ("/" + "project/", "/" + "tmp/", "/" + "private/", "/" + "var/folders", "/" + "opt/")
-WHEEL_BUDGET = 4 * 2**20  # 0.1.0's wheels were under 0.5 MiB; the C++ package adds about 0.5 MiB
+# 0.1.0's wheels were under 0.5 MiB; the C++ package adds about 0.5 MiB, and Menagerie's visual
+# meshes for both robots (#75) about 10 MiB compressed.
+WHEEL_BUDGET = 16 * 2**20
+VARIANTS = ("", "_flange", "_visual", "_flange_visual")  # tools/make_panda_model.py
 SDIST_FORBIDDEN = ("reference", "results", "bench", "tools", ".github", ".cache", "runs", "build")
 
 
@@ -95,17 +98,18 @@ def check_text(name, path, data, errors, forbidden):
 
 def check_model(name, files, prefix, errors, robot="panda"):
     prefix = f"{prefix}{robot}/"
-    xml = f"{prefix}{robot}.xml"
-    if xml not in files:
-        errors.append(f"{name}: no {xml}")
-        return
-    root = ET.fromstring(files[xml])
-    compiler = root.find("compiler")
-    meshdir = compiler.get("meshdir", "") if compiler is not None else ""
-    for mesh in root.iter("mesh"):
-        path = f"{prefix}{meshdir.rstrip('/') + '/' if meshdir else ''}{mesh.get('file')}"
-        if path not in files:
-            errors.append(f"{name}: {robot}.xml names {path}, which is missing")
+    for variant in VARIANTS:
+        xml = f"{prefix}{robot}{variant}.xml"
+        if xml not in files:
+            errors.append(f"{name}: no {xml}")
+            continue
+        root = ET.fromstring(files[xml])
+        compiler = root.find("compiler")
+        meshdir = compiler.get("meshdir", "") if compiler is not None else ""
+        for mesh in root.iter("mesh"):
+            path = f"{prefix}{meshdir.rstrip('/') + '/' if meshdir else ''}{mesh.get('file')}"
+            if path not in files:
+                errors.append(f"{name}: {robot}{variant}.xml names {path}, which is missing")
     for f in ("LICENSE", "NOTICE"):
         if f"{prefix}{f}" not in files:
             errors.append(f"{name}: no {prefix}{f}")

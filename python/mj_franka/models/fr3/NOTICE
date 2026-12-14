@@ -5,8 +5,10 @@ Version 2.0 (LICENSE in this directory): the arm from franka_fr3 at commit
 feadf76d42f8a2162426f7d226a3b539556b3bf5. Menagerie derives both from Franka Robotics' franka_description
 (Apache-2.0).
 
-Modified by mj_franka (tools/make_fr3_model.py): the visual geometry and the meshes and
-materials only it uses are removed; the arm's elements are renamed (fr3_jointN to jointN,
+Modified by mj_franka (tools/make_fr3_model.py): in fr3.xml and fr3_flange.xml the visual
+geometry and the meshes and materials only it uses are removed (the *_visual.xml variants keep
+them, the hand's materials renamed hand_<name>); the *_flange*.xml variants leave out the hand,
+replace the attachment site by a site "flange" and have no floor; the arm's elements are renamed (fr3_jointN to jointN,
 fr3_linkN to linkN); the Franka Hand, its collision geometry and finger equality are attached at
 the flange; the actuators and keyframes are replaced by joint position servos (actuator1-7),
 finger force motors (finger1, finger2) and a keyframe "home"; finger armature and damping,
