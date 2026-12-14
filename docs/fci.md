@@ -107,8 +107,8 @@ reflex, recovers, then tracks a second sweep. The checks are declared in the fil
 | The hand's force on the table points down (libfranka's sign; declared as "the table's force points up" before #58 PR 4) | z −20.0 N | z −20.0 N |
 
 Two runs write the same report byte for byte. One step with the state published costs about
-48 µs from Python on macOS arm64. That is indicative, not a gate; design section 6 plans the
-measurement.
+48 µs from Python on macOS arm64. That is indicative, not a gate; [E7](#performance-e7)
+measures the server's cycle on Linux.
 
 ## franky-sim
 
@@ -323,3 +323,83 @@ libfranka's 100 Hz filter):
 |---|---|
 | `generate_cartesian_pose_motion` | exits 0, "Finished motion"; 12,010 steps, 0 lost; segments joint position (to its start) and Cartesian pose, native `Motion` and `CartesianMotion` bitwise, both FINISHED; `replay` bitwise |
 | `generate_cartesian_velocity_motion` (its `setJointImpedance` is dropped, #80) | exits 0, "Finished motion"; 10,009 steps, 0 lost; the same checks pass |
+
+## Performance (E7)
+
+[bench/fci_perf.py](../bench/fci_perf.py) times the shim on siddh (AMD Ryzen Threadripper PRO
+7975WX, Linux, Python 3.12). One pylibfranka client, [bench/fci_perf_client.py](../bench/fci_perf_client.py),
+which imports nothing from mj_franka, runs four 60 s motions:
+- **hold:** torque control, a joint impedance law toward the start;
+- **sine:** the same law toward a sinusoid on four joints;
+- **joint:** joint positions;
+- **cartesian:** Cartesian poses, both under the internal joint impedance controller.
+
+Each runs against:
+- native mj_franka with no server;
+- the shim paced to 1 ms, three times;
+- the shim unpaced, once;
+- franky-sim's own MuJoCo server and loop, once.
+
+The server and the client run on one core each (CPUs 8 and 10). The gates and the predictions
+are declared in the script, before the first run. Run `20261214T020526Z-pr7-e7`, commit
+c890319, host load 0.5–2.2.
+
+**Gates** (design section 6), for each of the 12 paced shim runs: all pass.
+
+| Workload | Real-time factor (≥ 0.99) | Success rate (≥ 0.999) | Server work per cycle, p99 (< 500 µs) |
+|---|---|---|---|
+| hold | 0.99949–0.99982 | 1.0 (0 lost of 60,000) | 272–286 µs |
+| sine | 0.99799–0.99822 | 1.0 | 283–378 µs |
+| joint | 0.99973–0.99981 | 1.0 | 288–289 µs |
+| cartesian | 0.99978–0.99982 | 1.0 | 298–301 µs |
+
+Every client exited 0 with the robot Idle after its motion. franky-sim publishes
+`control_command_success_rate` as a constant 1.0, so the rate here is counted from the commands
+the server received: a stepped cycle succeeds when it answered the latest state.
+
+**Where a cycle goes** (paced shim, medians of run 0, µs):
+
+| Workload | Server work | Decode | franky-sim's trackers | `Arm.step` | Serialize and send | Network and client (round trip) | Client's own compute |
+|---|---|---|---|---|---|---|---|
+| hold | 252 | 7 | 59 | 86 | 93 | 76 | 4 |
+| sine | 252 | 7 | 59 | 86 | 92 | 75 | 5 |
+| joint | 267 | 7 | 60 | 89 | 104 | 76 | 4 |
+| cartesian | 282 | 8 | 61 | 96 | 104 | 82 | 5 |
+
+- **Arm.step natively** (no server): 51–62 µs median, of which `mj_step` is 10–12 µs. So the
+  physics is about a sixth of the Arm's cost; the rest is the controller and the Arm's Python
+  around it (the state it publishes, the Cartesian desired state). In the server the same call
+  takes 86–96 µs.
+- **Serialization** (franky-sim's state assembly, packing and `sendto`) and franky-sim's
+  trackers together cost more than the Arm.
+- **Unpaced**, lockstep runs at 2.9–3.2 times real time: a cycle, server and client, takes
+  about 320–350 µs.
+
+**Pacing.** A step's period is 1000.2 µs at p99 in every run. Every one of the 12 runs has one
+gap of 5.6–6.0 ms, always at step 16,606. A fixed step under lockstep points to something
+deterministic, such as a garbage-collection pause; it is not diagnosed. Besides it, the hold,
+joint and cartesian runs have 5–23 periods over 1.1 ms, 11–31 ms of delay in all. The sine runs
+have 77–85, up to 4 ms each, 107–121 ms in all, hence their 0.998; that cause is not diagnosed
+either.
+
+**Stock franky-sim** (reported, not gated): real-time factor 0.946–0.947 in every workload. Its loop
+sleeps to 1 ms after each cycle's work, so each period overshoots by about 57 µs (1057 µs median).
+Its success rate was 0.99927 (hold, 28 cycles with two commands) to 1.0. Its own cycle's work,
+191–295 µs median, is close to the shim's, because both spend it in the same franky-sim code.
+
+**Predictions** (declared before the run):
+- held: work median 120–300 µs (252–282); every shim run passes with no lost cycle;
+- missed: `Arm.step` was predicted at 10–40 µs and is 51–62 µs natively. The stock server's
+  success rate was predicted to fall below 0.999 and did not.
+
+**No regression for native code.** #82 changed `src/` (`CartesianMotion`'s desired state moved
+into a shared function), so the speed gates ran on siddh, base 94f08e3 against 2497e51:
+- the core gate ([benchmark.md](benchmark.md), [bench/siddh-fr3-job.sh](../bench/siddh-fr3-job.sh),
+  run `20261214T020526Z-fr3`): every primary case passes, outputs equal; median ratios
+  0.9994–1.0022, upper bounds 1.0007–1.0052. ctest passed 4 of 4.
+- `motion_bench`, the only bench that runs `CartesianMotion`
+  ([bench/siddh-motion-gate.sh](../bench/siddh-motion-gate.sh), run `20261214T024611Z-motion`,
+  20 pairs): Cartesian pose 1.0029 (95% interval 0.9999–1.0047), Cartesian velocity 1.0032
+  (0.9997–1.0062), both within the 1.05 gate; joint position 1.0010 (reported). The first run
+  of this stage passed no model path and timed nothing; it was rerun unchanged otherwise.
+
