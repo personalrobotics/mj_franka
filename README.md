@@ -99,6 +99,24 @@ Change `robot` to `"fr3"` to run the same experiment on the original FR3. Both p
 
 [Move one joint](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#move-one-joint) · [Branch during contact](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#a-contact-checkpoint-and-its-siblings) · [Use your own scene](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md) · [C++ example](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)
 
+## Mount your own tool
+
+Load either arm without the hand and attach your tool at the `flange` site, libfranka's flange
+frame, with MuJoCo's `MjSpec`. Mark the tool center point and the wrench reference with sites. The
+tool's mass, center of mass and inertia are the robot's end effector, the values Desk configures,
+not an additional `setLoad` payload. Checkpoints record the tool, so a restore into a different
+attachment is refused.
+
+```sh
+python examples/mounted_tool.py --robot panda
+python examples/mounted_tool.py --robot fr3
+```
+
+The example, from a source checkout, mounts a pusher with an offset, rotated TCP on each arm. It
+checks the frames against Franka's kinematics, gravity compensation, the wrench estimate for an
+off-axis contact and bitwise replay from a checkpoint in contact.
+[Models, frames and loads](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#models)
+
 ## Run the sphere demo
 
 From a [source checkout](https://github.com/personalrobotics/mj_franka) with the package installed,
@@ -129,28 +147,44 @@ simulation on the same build.
 | Tool poses or velocities | [`CartesianMotion`](https://github.com/personalrobotics/mj_franka/blob/main/docs/cartesian.md) | libfranka Cartesian commands |
 | Seven joint torques | [`TorqueControl`](https://github.com/personalrobotics/mj_franka/blob/main/docs/torque.md) | C++ `TorqueLaw` via libfranka |
 | Tool pose, stiffness and damping | [`CartesianImpedance`](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md) | Same external impedance law via libfranka |
+| A desired joint state each millisecond | [`JointImpedance`](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#the-three-layers): the robot's internal joint impedance controller alone, with no filter or rate limiter | None; an FCI server builds on it ([below](https://github.com/personalrobotics/mj_franka#serve-a-libfranka-client)) |
 
 **Moving to hardware.** For timed targets, keep the [same sequence and timing](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#one-target-sequence-three-paths).
 The adapter runs the same joint impedance law on measured Panda state. The [Panda adapters](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)
-have been tested offline only. Physical validation is pending. FR3 support covers the original model in simulation only.
+have been tested offline only. Physical validation is pending. FR3 support covers the original model in simulation only,
+including libfranka clients through the [FCI server](https://github.com/personalrobotics/mj_franka#serve-a-libfranka-client).
 The robot’s internal Cartesian impedance mode and combined motion and external torque commands
 are [outside the supported set](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations).
 
-**Already have a libfranka application?** [franky-sim](https://github.com/TimSchneider42/franky-sim)
-and [libfranka-sim](https://github.com/BarisYazici/libfranka-sim) provide simulated robot servers
-for compatible clients. `mj_franka` runs in your process so you can checkpoint and branch.
-For an unchanged libfranka client, the optional
-[`mj_franka.fci_franky_sim`](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md)
-serves an FR3 simulated by mj_franka through franky-sim (robot protocol v10), in lockstep with the
-client. franky-sim is not a dependency; the docs list what the server supports and what it does
-not yet.
+## Serve a libfranka client
+
+`mj_franka` runs in your process so you can checkpoint and branch. To run an existing libfranka
+program against the same simulation instead, the optional `mj_franka.fci_franky_sim` serves an
+FR3 simulated by mj_franka through [franky-sim](https://github.com/TimSchneider42/franky-sim).
+The client connects to `127.0.0.1` as it would to a robot. From a source checkout, on Linux x86-64:
+
+```sh
+pip install mj-franka -r tests/requirements-fci-franky-sim.txt
+python -m mj_franka.fci_franky_sim --host 127.0.0.1
+```
+
+- **What it serves:** the FR3 over robot protocol v10 (libfranka 0.18 to 0.21), in lockstep with
+  the client. Torque control, joint position and velocity, and Cartesian pose and velocity
+  motion generators, with contact, the collision reflex, its error bits and recovery.
+- **Optional:** franky-sim is not a dependency, and `import mj_franka` never imports the server.
+  The requirements file pins franky-sim's commit until a release includes it.
+- **No realtime kernel?** The client needs `RealtimeConfig::kIgnore`, a one-line change.
+
+The Panda is not served. [libfranka-sim](https://github.com/BarisYazici/libfranka-sim) is a
+separate simulated robot server, independent of mj_franka. [What the server supports and how it was checked](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md)
 
 ## Upgrading from 0.2
 
 0.3 adds models without the hand (a `flange` site for mounting your own tool) and with visual
-geometry, the internal joint impedance controller (`JointImpedance`), and the optional FCI server
-above. Use `find_package(mj_franka 0.3 CONFIG REQUIRED)`. The default models are unchanged, and
-nothing that 0.2 provided was removed or renamed.
+geometry, the internal joint impedance controller (`JointImpedance`), and the optional
+[FCI server](https://github.com/personalrobotics/mj_franka#serve-a-libfranka-client).
+Use `find_package(mj_franka 0.3 CONFIG REQUIRED)`. The default models are unchanged, and nothing
+that 0.2 provided was removed or renamed.
 [Models](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#models) ·
 [Release notes](https://github.com/personalrobotics/mj_franka/releases/tag/v0.3.0) · [Compatibility policy](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md)
 
