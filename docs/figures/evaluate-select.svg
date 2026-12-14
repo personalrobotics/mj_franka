@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+<title id="title">Evaluate and select</title>
+<desc id="desc">At the first decision, five of fifteen reaches trigger the reflex. Six slide and four avoid contact. The selected arc changes from a 6 cm slide to a 16 cm detour when the force weight increases tenfold.</desc>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#334155"/></marker>
+<style>
+text {font-family:Palatino,"Palatino Linotype","Book Antiqua",P052,Georgia,serif;text-anchor:middle;fill:#17212b}
+.head {font-size:15px;letter-spacing:1.3px;font-weight:600;fill:#64748b}
+.label {font-size:21px;font-weight:600}
+.body {font-size:17px;fill:#475569}
+</style><marker id="teal" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#0f766e"/></marker></defs>
+
+<rect x="0" y="0" width="1200" height="420" rx="24" fill="#fafaf7" stroke="none" stroke-width="1.6"/>
+<text x="171" y="46" class="head" style="">15 ROLLOUTS</text>
+<text x="522" y="46" class="head" style="">EVALUATION</text>
+<text x="983" y="46" class="head" style="">SELECTED MOTION</text>
+<rect x="43.0" y="76" width="256" height="80" rx="14" fill="#fcebea" stroke="#d47676" stroke-width="2"/>
+<text x="171" y="112" class="label" style="">5 stops</text>
+<text x="171" y="139" class="body" style="">Collision reflex</text>
+<rect x="43.0" y="190" width="256" height="80" rx="14" fill="#e8f0f6" stroke="#27618e" stroke-width="2"/>
+<text x="171" y="226" class="label" style="">6 slides</text>
+<text x="171" y="253" class="body" style="">Sustained contact</text>
+<rect x="43.0" y="304" width="256" height="80" rx="14" fill="#e8f0f6" stroke="#27618e" stroke-width="2"/>
+<text x="171" y="340" class="label" style="">4 clear paths</text>
+<text x="171" y="367" class="body" style="">No contact</text>
+<path d="M299 116 H379" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="384.0" y="76" width="276" height="80" rx="14" fill="#fcebea" stroke="#d47676" stroke-width="2"/>
+<text x="522" y="112" class="label" style="">Reject</text>
+<text x="522" y="139" class="body" style="">Stopped or stalled</text>
+<path d="M299 230 C341 230 337 252 379 252" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M299 344 C341 344 337 322 379 322" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="384" y="190" width="276" height="194" rx="15" fill="#efebf8" stroke="#7556c6" stroke-width="2"/>
+<text x="522" y="226" class="label" style="">Score each reach</text>
+<path d="M405 243 H639" stroke="#b9acd8"/>
+<text x="522" y="276" class="body" style="">Final distance to goal</text>
+<text x="522" y="311" class="body" style="">Mean external force</text>
+<text x="522" y="346" class="body" style="">Tool path length</text>
+<path d="M660 256 C735 256 737 154 829 154" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="983" y="100" class="body" style="">Force weight 0.05</text>
+<rect x="834.0" y="114" width="298" height="80" rx="14" fill="#e3f3ef" stroke="#0f766e" stroke-width="2"/>
+<text x="983" y="150" class="label" style="">Slide along the sphere</text>
+<text x="983" y="177" class="body" style="">6 cm arc offset</text>
+<path d="M660 315 C735 315 737 306 829 306" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="983" y="252" class="body" style="">Force weight 0.50</text>
+<rect x="834.0" y="266" width="298" height="80" rx="14" fill="#e3f3ef" stroke="#0f766e" stroke-width="2"/>
+<text x="983" y="302" class="label" style="">Go around the sphere</text>
+<text x="983" y="329" class="body" style="">16 cm arc offset</text>
+</svg>

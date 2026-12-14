@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-labelledby="title desc">
+<title id="title">Simulate many futures</title>
+<desc id="desc">Each parallel rollout starts from the same checkpoint of MuJoCo integration state, last published torque and reflex state. Every millisecond, impedance control computes torque from its own simulated state. After torque processing and a 1 ms MuJoCo step, the collision reflex can stop that rollout. Each rollout returns its final checkpoint, execution status and an optional trace.</desc>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#334155"/></marker>
+<style>
+text {font-family:Palatino,"Palatino Linotype","Book Antiqua",P052,Georgia,serif;text-anchor:middle;fill:#17212b}
+.head {font-size:15px;letter-spacing:1.3px;font-weight:600;fill:#64748b}
+.label {font-size:21px;font-weight:600}
+.body {font-size:17px;fill:#475569}
+</style><marker id="teal" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#0f766e"/></marker></defs>
+<title id="title">Test an existing Franka client</title><desc id="desc">A libfranka or franky application sends commands over FCI to franky-sim. The server steps the simulated Franka in mj_franka and returns robot state to the client.</desc><defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#334155"/></marker>
+<style>
+text {font-family:Palatino,"Palatino Linotype","Book Antiqua",P052,Georgia,serif;text-anchor:middle;fill:#17212b}
+.head {font-size:15px;letter-spacing:1.3px;font-weight:600;fill:#64748b}
+.label {font-size:21px;font-weight:600}
+.body {font-size:17px;fill:#475569}
+</style><marker id="teal" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#0f766e"/></marker></defs>
+
+<rect x="0" y="0" width="1200" height="320" rx="24" fill="#fafaf7" stroke="none" stroke-width="1.6"/>
+<rect x="437" y="27" width="733" height="264" rx="18" fill="#f1f5f8" stroke="#cbdbe9" stroke-width="1.3"/>
+<text x="166" y="67" class="head" style="">EXISTING CLIENT</text>
+<text x="804" y="67" class="head" style="fill:#245f8a">SIMULATED FRANKA</text>
+<rect x="41.0" y="119" width="250" height="80" rx="14" fill="#efebf8" stroke="#7556c6" stroke-width="2"/>
+<text x="166" y="155" class="label" style="">Your application</text>
+<text x="166" y="182" class="body" style="">libfranka or franky</text>
+<rect x="469.0" y="119" width="260" height="80" rx="14" fill="#e8f0f6" stroke="#27618e" stroke-width="2"/>
+<text x="599" y="155" class="label" style="">franky-sim</text>
+<text x="599" y="182" class="body" style="">FCI server</text>
+<rect x="868.0" y="119" width="266" height="80" rx="14" fill="#e3f3ef" stroke="#0f766e" stroke-width="2"/>
+<text x="1001" y="155" class="label" style="">mj_franka</text>
+<text x="1001" y="182" class="body" style="">Arm dynamics in MuJoCo</text>
+<path d="M291 159 H464" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="365" y="140" class="body" style="">Commands</text>
+<text x="365" y="188" class="body" style="">127.0.0.1</text>
+<path d="M729 159 H863" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<text x="798" y="140" class="body" style="">Step</text>
+<path d="M1001 199 V236 Q1001 252 985 252 H615 Q599 252 599 236 V204" fill="none" stroke="#0f766e" stroke-width="2.2" marker-end="url(#teal)"/>
+<text x="800" y="240" class="body" style="fill:#0f766e;font-weight:600">State and contact forces</text>
+<path d="M469 187 H434 Q418 187 418 203 V236 Q418 252 402 252 H182 Q166 252 166 236 V204" fill="none" stroke="#0f766e" stroke-width="2.2" marker-end="url(#teal)"/>
+<text x="291" y="240" class="body" style="fill:#0f766e;font-weight:600">Robot state</text>
+</svg>
