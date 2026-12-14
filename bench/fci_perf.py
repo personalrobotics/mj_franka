@@ -238,7 +238,7 @@ def adapter_summary(server, client):
     rtf = (n - 1) * 1e-3 / (start[-1] - start[0]) if n > 1 else float("nan")
     lost = counts["lost"]
     compute = client["write"] - client["read"]
-    return {"steps": n, "counts": counts, "rtf": rtf, "success": 1 - lost / max(n, 1),
+    return {"steps": n, "counts": counts, "rtf": float(rtf), "success": 1 - lost / max(n, 1),
             "work": stats(work[~np.isnan(work)]), "period": stats(np.diff(start)),
             "round_trip": stats(rt), "decode": stats(decode),
             "trackers": stats(t_sim - t_arm), "arm_step": stats(t_arm),
@@ -253,7 +253,7 @@ def stock_summary(server, client):
     w = slice(has[0], has[-1] + 1) if len(has) else slice(0, 0)
     n = has[-1] - has[0] + 1 if len(has) else 0
     wall = t1[w][-1] - t0[w][0] if n else float("nan")
-    return {"cycles": int(n), "rtf": n * 1e-3 / wall if n else float("nan"),
+    return {"cycles": int(n), "rtf": float(n * 1e-3 / wall) if n else float("nan"),
             "success": float(np.mean(cmds[w] > 0)) if n else float("nan"),
             "cycles_with_several_commands": int(np.sum(cmds[w] > 1)),
             "work": stats((proc + step + send)[w]), "process_commands": stats(proc[w]),
@@ -265,10 +265,10 @@ def stock_summary(server, client):
 
 
 def gates(s, returncode):
-    g = {"rtf": s["rtf"] >= GATES["rtf"],
-         "success": (s["success"] >= GATES["success"] and returncode == 0
-                     and s["client_mode_after"] == "Idle"),
-         "work": s["work"]["p99"] < GATES["work_p99_us"]}
+    g = {"rtf": bool(s["rtf"] >= GATES["rtf"]),
+         "success": bool(s["success"] >= GATES["success"] and returncode == 0
+                         and s["client_mode_after"] == "Idle"),
+         "work": bool(s["work"]["p99"] < GATES["work_p99_us"])}
     g["pass"] = all(g.values())
     return g
 
@@ -316,7 +316,7 @@ def run(args):
         r = report["workloads"][w] = {}
 
         def log(m, w=w):
-            print(f"{time.strftime('%H:%M:%S')} [{now() - t_start:6.0f} s] {w}: {m}, "
+            print(f"{time.strftime('%H:%M:%SZ', time.gmtime())} [{now() - t_start:6.0f} s] {w}: {m}, "
                   f"load {os.getloadavg()[0]:.2f}", flush=True)
         nat = out_dir / f"{w}-native.npz"
         subprocess.run(["taskset", "-c", cpus[0], sys.executable, "-I", __file__, "native", w,
