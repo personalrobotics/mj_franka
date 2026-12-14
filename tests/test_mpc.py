@@ -1,10 +1,25 @@
 """SphereMpc from Python (docs/mpc.md, issue #52), from an installed wheel. The predictions and
 tolerances below were declared before the first run.
 
-    python tests/test_mpc.py <report.json> [--cpp mpc-handoff.json]
+    python tests/test_mpc.py <report.json> [--cpp mpc-handoff.json] [--timing diagnostic]
 
 --cpp is the log of the C++ example examples/downstream/mpc_handoff (CI builds it against the same
-sources and runs it first). Checks:
+sources and runs it first).
+
+The checks are of three kinds (#76):
+  deterministic correctness   candidates, judge, parity: the deterministic clock. Always gating.
+  GIL independence            gil and late, their functional part on the real-time clock: what
+                              the executor and planner do, whatever the host's speed. Always
+                              gating.
+  real-time performance       gil and late, their wall-clock thresholds (marked "timing" below).
+                              Gating by default (--timing mandatory), as on a quiet dedicated host
+                              for release qualification (bench/siddh-mpc-realtime-job.sh). With
+                              --timing diagnostic, as on hosted CI runners, a timing failure is
+                              reported and recorded but does not fail the run.
+The thresholds are those declared before the first run, unchanged by the split. On hosted macOS
+the timing thresholds failed three times in two days while the functional checks held (#76).
+
+Checks:
 
   candidates   the native candidate targets (SphereMpc.candidates) equal tests/mpc_reference.py's
                (#38's numpy code) for the start and for every reference the nominal run decided
@@ -18,14 +33,18 @@ sources and runs it first). Checks:
                rejections, scores) as the C++ example's log. Not run without --cpp.
   gil          the real-time clock, lead 500 ticks: Python holds the GIL in a busy loop for 1 s,
                from 3.1 s after start() (the first handoff is at 3.5 s). Over the part of the stall
-               that is certainly inside it on the native clock: no gap between consecutive
-               executor ticks longer than 50 ms, at least one decision completed, at least one
-               plan switched. A Python thread logging every millisecond must show a gap of at
-               least 0.9 s (the stall did hold the GIL).
+               that is certainly inside it on the native clock: the executor ticked and at least
+               one decision completed. A Python thread logging every millisecond must show a gap
+               of at least 0.9 s (the stall did hold the GIL).
+               timing: no gap between consecutive executor ticks longer than 50 ms, and at least
+               one plan switched (a switch inside the stall needs a plan delivered on time).
   late         the real-time clock, lead 500 ticks: the planner sleeps 700 ms more before
                delivering decision 2. It is refused as late, at its delivery tick (after its
                handoff); the committed targets continue through its handoff tick with no switch;
-               decision 3 is snapshotted at that tick and switches at its handoff.
+               decision 3 is snapshotted at that tick and is handled as declared: it switches at
+               its handoff, or it is refused as late after its handoff and the committed targets
+               continue through that handoff with no switch.
+               timing: decision 3 switches at its handoff.
 Writes the report and exits 1 if any check failed.
 """
 
@@ -46,7 +65,8 @@ import mj_franka as mf
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mpc_reference as ref  # noqa: E402
 
-FAILURES = []
+FAILURES = []  # gating
+TIMING = {"mode": "mandatory", "failed": []}  # every real-time threshold that did not hold
 KEEP = [8, 9, 10, 11, 19, 20, 21]  # the trace columns the judge reads: tool, contact, force
 
 
@@ -54,6 +74,18 @@ def check(ok, what):
     if not ok:
         FAILURES.append(what)
         print(f"  FAIL {what}")
+    return ok
+
+
+def check_timing(ok, what):
+    """A real-time threshold: gating with --timing mandatory, reported only with diagnostic."""
+    if not ok:
+        TIMING["failed"].append(what)
+        if TIMING["mode"] == "mandatory":
+            return check(ok, what)
+        print(f"  DIAGNOSTIC (not gating) {what}")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::warning title=MPC real-time threshold (diagnostic, #76)::{what}")
     return ok
 
 
@@ -227,9 +259,12 @@ def check_gil(panda, task):
     switches = int(((T["flags"] & mf.MPC_SWITCH) > 0)[inside].sum())
     b = np.array(beats)
     heart_gap = float(np.diff(b[(b >= stall["begin"] - 0.1) & (b <= stall["end"] + 0.1)]).max())
-    ok = (len(w) > 0 and gap <= 50.0 and ready and switches >= 1 and heart_gap >= 0.9)
-    check(ok, f"gil: {len(w)} ticks inside, largest gap {gap:.1f} ms, decisions ready {ready}, "
-              f"{switches} switches, the Python thread's gap {heart_gap:.3f} s")
+    check(len(w) > 0 and bool(ready) and heart_gap >= 0.9,
+          f"gil: {len(w)} ticks inside, decisions ready {ready}, the Python thread's gap "
+          f"{heart_gap:.3f} s")
+    check_timing(gap <= 50.0 and switches >= 1,
+                 f"gil timing: largest gap {gap:.1f} ms (at most 50), {switches} switches inside "
+                 f"(at least 1)")
     print(f"gil: Python held the GIL {stall['end'] - stall['begin']:.3f} s (another Python thread "
           f"stalled {heart_gap:.3f} s); inside it the executor ran {len(w)} ticks with no gap over "
           f"{gap:.1f} ms, decisions {ready} completed and {switches} plan(s) switched")
@@ -248,29 +283,39 @@ def check_late(panda, task):
           zip(E["generation"], E["kind"], E["tick"])}
     d2 = next((d for d in D if d["generation"] == 2), None)
     d3 = next((d for d in D if d["generation"] == 3), None)
+    def through(h):  # the committed targets continue through tick h with no switch
+        return bool(0 < h < len(T["tick"]) and not (T["flags"][h] & mf.MPC_SWITCH) and
+                    T["index"][h] == T["index"][h - 1] + 1)
+
     ok = d2 is not None and d3 is not None and 2 in ev and 3 in ev
+    on_time = False
     if ok:
         kind2, tick2 = ev[2]
-        h = int(d2["handoff"])
-        through = (h < len(T["tick"]) and not (T["flags"][h] & mf.MPC_SWITCH) and
-                   T["index"][h] == T["index"][h - 1] + 1)
-        ok = (kind2 == mf.MpcEventKind.LATE and tick2 > h and through and
-              int(d3["snapshot"]) == tick2 and ev[3][0] == mf.MpcEventKind.SWITCHED and
-              ev[3][1] == int(d3["handoff"]))
+        h, (kind3, tick3), h3 = int(d2["handoff"]), ev[3], int(d3["handoff"])
+        on_time = kind3 == mf.MpcEventKind.SWITCHED and tick3 == h3
+        refused3 = kind3 == mf.MpcEventKind.LATE and tick3 > h3 and through(h3)
+        ok = (kind2 == mf.MpcEventKind.LATE and tick2 > h and through(h) and
+              int(d3["snapshot"]) == tick2 and (on_time or refused3))
         print(f"late: decision 2 (handoff {h}) refused as {kind2.name.lower()} at tick {tick2}; "
-              f"no switch at its handoff: {through}; decision 3 snapshotted at {int(d3['snapshot'])}"
-              f", {ev[3][0].name.lower()} at {ev[3][1]}")
+              f"no switch at its handoff: {through(h)}; decision 3 snapshotted at "
+              f"{int(d3['snapshot'])}, {kind3.name.lower()} at {tick3} (handoff {h3})")
     check(ok, "late: the missed deadline was not handled as declared")
-    return {"events": {g: [k.name.lower(), t] for g, (k, t) in ev.items()}, "ok": bool(ok)}
+    check_timing(on_time, "late timing: decision 3 did not switch at its handoff")
+    return {"events": {g: [k.name.lower(), t] for g, (k, t) in ev.items()}, "ok": bool(ok),
+            "on_time": bool(on_time)}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("report", type=Path)
     ap.add_argument("--cpp", type=Path, help="mpc_handoff's --out log")
+    ap.add_argument("--timing", choices=("mandatory", "diagnostic"), default="mandatory",
+                    help="whether the real-time thresholds gate (#76)")
     args = ap.parse_args()
     cpp = json.loads(args.cpp.read_text()) if args.cpp else None
-    report = {"platform": platform.platform(), "mj_franka": mf.__version__}
+    TIMING["mode"] = args.timing
+    report = {"platform": platform.platform(), "mj_franka": mf.__version__,
+              "cpus": os.cpu_count(), "load_at_start": list(os.getloadavg())}
 
     task = mf.SphereTask()
     panda = mf.Panda(mf.sphere_scene(task), mf.models.config("panda"))
@@ -311,7 +356,9 @@ def main():
     report["gil"] = check_gil(panda, task)
     report["late"] = check_late(panda, task)
     report["failures"] = FAILURES
+    report["timing"] = TIMING
     args.report.write_text(json.dumps(report, indent=1) + "\n")
+    print(f"timing ({TIMING['mode']}): {len(TIMING['failed'])} real-time thresholds not held")
     print(f"{'FAIL' if FAILURES else 'PASS'}: {len(FAILURES)} failed checks; report "
           f"{args.report.name}")
     return 1 if FAILURES else 0

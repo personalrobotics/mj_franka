@@ -67,6 +67,25 @@ and are not tested.
 Each job uploads its report: `report-inspect` holds every artifact's sha256, and
 `report-qualify-*` holds each cell's wheel, sha256, Python and results.
 
+## Real-time qualification
+
+Hosted CI runners are shared, so the MPC tests' real-time thresholds are diagnostic there (#76,
+[mpc.md](mpc.md#checked-from-python)). A release is qualified on them on a quiet dedicated host
+instead, where they gate. `bench/siddh-mpc-realtime-job.sh` runs on siddh, in tmux, on the
+candidate run's manylinux cp312 wheel:
+- It builds `mpc_handoff` against that wheel alone, then runs `tests/test_mpc.py --timing
+  mandatory`. Every check gates: deterministic, functional and timing, with the thresholds
+  unchanged.
+- Before it runs, it checks that the host is quiet: a 1-minute load average of at most 4, and no
+  other tmux session. Otherwise it stops with `EXIT=3`, which is not a result.
+- It writes `runs/<TS>-mpc-realtime.log` and `runs/<TS>-mpc-realtime/report.json`. The log starts
+  with the commit, the wheel's sha256, the host, its load and the package versions.
+
+Record the result on the release pull request: the commit, the wheel's sha256, the job's exit
+status, and each threshold's measured value (`gil.max_gap_ms`, `gil.switches_inside`,
+`late.on_time`, from `report.json`). A failure blocks the release until it is understood. Do not
+rerun until it passes, and do not loosen a threshold.
+
 ## The version
 
 `pyproject.toml`'s `version` is the release's version, and `mj_franka.__version__` reads it from
@@ -102,6 +121,8 @@ Each step that changes something outside the repository needs the maintainer's e
   - updates the README's support table;
   - gets a green candidate run. Review the artifacts and their sha256 (`report-inspect`),
     every qualify cell, and the rendered description.
+- [ ] The real-time qualification passes on siddh on the candidate run's manylinux cp312 wheel,
+  and its result is recorded on the release pull request ([above](#real-time-qualification)).
 - [ ] `tools/release_precheck.sh` passes locally on the merge commit. It builds a wheel, installs
   it in a fresh venv, and runs the README's commands and the franky offline check.
 - [ ] Tag the merge commit `vX.Y.Zrc1` and push the tag:
@@ -114,6 +135,8 @@ Each step that changes something outside the repository needs the maintainer's e
 **C. The release:**
 - [ ] A pull request sets `version` to `X.Y.Z`. The release tag must go on a commit that carries
   no other `v*` tag (ssik#364); this pull request is that commit.
+- [ ] The real-time qualification passes again, on this pull request's candidate run's wheel, and
+  is recorded on it.
 - [ ] Tag its merge commit `vX.Y.Z` and push the tag.
 - [ ] Before approving `publish` in the `release` environment, compare its artifacts' sha256 with
   the tag run's `report-inspect`.
