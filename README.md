@@ -139,14 +139,20 @@ are [outside the supported set](https://github.com/personalrobotics/mj_franka/bl
 **Already have a libfranka application?** [franky-sim](https://github.com/TimSchneider42/franky-sim)
 and [libfranka-sim](https://github.com/BarisYazici/libfranka-sim) provide simulated robot servers
 for compatible clients. `mj_franka` runs in your process so you can checkpoint and branch.
-This release provides no server adapter for either project.
+For an unchanged libfranka client, the optional
+[`mj_franka.fci_franky_sim`](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md)
+serves an FR3 simulated by mj_franka through franky-sim (robot protocol v10), in lockstep with the
+client. franky-sim is not a dependency; the docs list what the server supports and what it does
+not yet.
 
-## Upgrading from 0.1
+## Upgrading from 0.2
 
-0.2 adds the FR3 and the C++ package in the wheel. Use `find_package(mj_franka 0.2 CONFIG REQUIRED)`
-and recapture checkpoints because the robot profile is now part of their identity.
-Panda outputs matched 0.1.0 on the [frozen benchmark](https://github.com/personalrobotics/mj_franka/blob/main/docs/benchmark.md).
-[Release notes](https://github.com/personalrobotics/mj_franka/releases/tag/v0.2.0) · [Compatibility policy](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md)
+0.3 adds models without the hand (a `flange` site for mounting your own tool) and with visual
+geometry, the internal joint impedance controller (`JointImpedance`), and the optional FCI server
+above. Use `find_package(mj_franka 0.3 CONFIG REQUIRED)`. The default models are unchanged, and
+nothing that 0.2 provided was removed or renamed.
+[Models](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#models) ·
+[Release notes](https://github.com/personalrobotics/mj_franka/releases/tag/v0.3.0) · [Compatibility policy](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md)
 
 ## License
 
