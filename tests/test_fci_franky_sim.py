@@ -12,6 +12,9 @@ Cases. Each starts a fresh server at the FR3's home keyframe; each client connec
      impedance law, no client shaping, the server stepping as soon as each command arrives
      (realtime off)
   A2 A again
+  A3 A with motion 1's finishing command delivered to the server again once Move 2 has started,
+     before any command for Move 2 is read: the race of #85 (libfranka's repeat of a finishing
+     command arriving late), made deterministic
   B  A with the server paced to 1 ms (realtime on) and the client waiting a random 0-2 ms
      before each command
   C  A with libfranka's shaping in the client: its 100 Hz low-pass filter and its torque rate
@@ -43,7 +46,10 @@ Declared before the first run. For A, A2, B, C and G:
                server's trace, bitwise; for C, the model shapes once, and shaping twice must
                differ (the comparison can see a second filter)
 For the cases together:
-  repeat       A, A2 and B give the same trace (commands, q, dq, applied torque, load), bitwise:
+  stale        A3: the server drops the delivered command (its stale count is at least 1) and
+               A3 passes every check above, so Move 2 starts on its own first command and
+               completes
+  repeat       A, A2, A3 and B give the same trace (commands, q, dq, applied torque, load), bitwise:
                the wall clock changes when steps happen, not what they compute
   gravity      G: every published torque is 0, bitwise, every applied torque within 1e-9 N m
                of 0, and q stays within 1e-8 rad of its start (MuJoCo's gravcomp compensates
@@ -78,6 +84,12 @@ command for one period, as libfranka documents ("last command to be executed bef
 terminates"): each motion steps 1 + 1500 + 1 times, the client records the finishing (zero)
 torque as sent, the model applies it last, and the state after it, which libfranka reads inside
 finishMotion, is not required among the client's reads.
+
+#85: case A failed once in CI (run 49200929147): the client raised "Unexpected reply to a Move
+command" in motion 2, after 1503 steps. Inferred: libfranka's repeat of motion 1's finishing
+command arrived after Move 2 had started, was stepped as Move 2's first command, and franky-sim
+ended Move 2 on it. A3 was added with the fix; against the server without it, A3 fails in the
+same way (recorded in the pull request).
 
 Writes the report (deterministic: steps, hashes, checks; G's step count is not, and is printed)
 and exits 1 on any failure. Wall-clock figures (unstepped states, stale answers, commands per
@@ -162,6 +174,42 @@ def stock_gravity():
         yield
     finally:
         fs._Robot.torque_control, fs._Robot._torque_control = saved
+
+
+@contextlib.contextmanager
+def stale_repeat(delivered):
+    """#85's race: the last finishing command the server received is handled again on the
+    server's first poll after each later Move starts, before that poll reads the socket. No
+    state in the new Move's mode has been answered yet, so no command for it can come first.
+    delivered collects the message_ids handed in."""
+    base = fs._RobotServer
+
+    class Repeating(base):
+        finishing, pending = None, False
+
+        def _handle_udp_command(self, data):
+            c = fs.UDPCommand.from_bytes(data, self.protocol)
+            if c.message_id > 0 and (c.motion_generation_finished or c.torque_command_finished):
+                self.finishing = data
+            super()._handle_udp_command(data)
+
+        def start_motion(self, *args):
+            super().start_motion(*args)
+            self.pending = self.finishing is not None
+
+        def process_commands(self):
+            if self.pending:
+                self.pending = False
+                delivered.append(fs.UDPCommand.from_bytes(self.finishing, self.protocol)
+                                 .message_id)
+                self._handle_udp_command(self.finishing)
+            super().process_commands()
+
+    fs._RobotServer = Repeating
+    try:
+        yield
+    finally:
+        fs._RobotServer = base
 
 
 def run(name, case, realtime=False, defect=contextlib.nullcontext):
@@ -310,13 +358,20 @@ def main():
                                  ("C", shaped, False)):
         results[name] = run(name, case, realtime)
         report["cases"][name] = verify(name, case, results[name], model, moved)
+    delivered = []
+    results["A3"] = run("A3", law, defect=lambda: stale_repeat(delivered))
+    report["cases"]["A3"] = verify("A3", law, results["A3"], model, moved)
+    stale = results["A3"]["server"].counts.get("stale", 0)
+    check(len(delivered) == 1 and stale >= 1,
+          f"stale: A3 delivered motion 1's finishing command (message {delivered}) after Move 2 "
+          f"started; the server dropped {stale} stale command(s)")
     results["G"] = run("G", zero)
     verify("G", zero, results["G"], model, lambda steps: steps[0] >= 2990)
     report["cases"]["G"] = "checked; its step count depends on the start (printed)"
 
-    hashes = {n: report["cases"][n].get("trace_sha256") for n in ("A", "A2", "B")}
+    hashes = {n: report["cases"][n].get("trace_sha256") for n in ("A", "A2", "A3", "B")}
     check(len(set(hashes.values())) == 1 and None not in hashes.values(),
-          f"repeat: A, A2 and B traces {hashes}")
+          f"repeat: A, A2, A3 and B traces {hashes}")
 
     q0 = fci.Arm("fr3", record=False).state()["q"]
     g = results["G"]["rows"]

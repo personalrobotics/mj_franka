@@ -162,7 +162,9 @@ not:
   motion terminates". libfranka sends it with `motion_finished` set, and keeps sending it with
   each state until the robot leaves Move (its source, `Robot::Impl::finishMotion`). Here the
   state after the finishing step still reads Move, so libfranka sends it once more; that repeat
-  arrives after the Move ended and is not applied. If the robot is still moving, it aborts the Move, and
+  arrives after the Move ended and is not applied. It can arrive after the next Move has
+  started; the shim then drops it, because it answers a state sent before that Move began. Any
+  command that does so is dropped, and counted as `stale` (#85). If the robot is still moving, it aborts the Move, and
   libfranka raises "Motion finished commanded, but the robot is still moving!".
 - **Modeled.** The finishing command is applied for exactly one period, as a native mj_franka
   `Motion` applies it. Then the Move succeeds. How many periods a robot applies it is not
@@ -247,6 +249,7 @@ in CI (Linux x86-64), and its checks are declared in the file. Results on siddh 
 | `replay(log)`: the consumed commands repeated natively | bitwise |
 | Closed loop: the same law natively, through float32 feedback and the next-step delay | bitwise, with libfranka's filter and limiter in the client too; shaping twice in the model differs |
 | The same run three ways: twice free-running, and once paced to 1 ms with the client waiting 0–2 ms at random before each command | one trace hash |
+| Motion 1's finishing command delivered again after Move 2 started (#85; libfranka's repeat, arriving late) | dropped (stale 1); Move 2 starts on its own first command, completes, and gives the same trace hash. Without the fix the client fails as it once did in CI: "Unexpected reply to a Move command" after 1503 steps |
 | Gravity, filter and limiter once | see the table above |
 
 [tests/fci_franky_sim_examples.py](../tests/fci_franky_sim_examples.py) builds libfranka 0.21.3's

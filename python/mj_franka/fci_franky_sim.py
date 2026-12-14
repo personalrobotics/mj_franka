@@ -254,7 +254,9 @@ class _RobotServer(FrankaRobotServer):
     def __init__(self, robot, host):
         self.sent = 0  # states sent on this connection; the last one's message_id is sent - 1
         self.answered = -1  # message_id answered by this motion's latest command
-        self.commands = 0
+        self.move_start = 0  # message_id of the first state the running Move can have sent
+        self.commands = 0  # commands handled
+        self.stale = 0  # commands dropped: they answered a state from before the running Move
         self.last_motion_errors = (False,) * N_ERRORS
         self.modes = None  # the running Move's controller and generator modes
         self.on_finish = None  # called with a motion's finishing command, before it ends it
@@ -283,7 +285,7 @@ class _RobotServer(FrankaRobotServer):
         return state
 
     def _clear(self):
-        self.sent, self.answered = 0, -1
+        self.sent, self.answered, self.move_start = 0, -1, 0
 
     def _reset_state(self):
         super()._reset_state()
@@ -300,6 +302,14 @@ class _RobotServer(FrankaRobotServer):
 
     def _handle_udp_command(self, command_data):
         command = UDPCommand.from_bytes(command_data, self.protocol)
+        if self.current_motion_id and command.message_id < self.move_start:
+            # It answers a state sent before this Move started, so it belongs to an earlier
+            # one: libfranka repeats a motion's finishing command until it reads a state that
+            # has left Move, and the repeat can arrive after the next Move has started. Passed
+            # on, it would step this Move and franky-sim would end it (#85). A command for
+            # this Move answers a state in its mode, sent at or after move_start.
+            self.stale += 1
+            return
         self.answered = command.message_id
         self.commands += 1
         finishing = command.motion_generation_finished or command.torque_command_finished
@@ -321,6 +331,7 @@ class _RobotServer(FrankaRobotServer):
         self.modes = (controller_mode, motion_generator_mode)
         self.robot.arm.begin()  # a fresh control, as a native start()
         self.answered = -1  # a command from before this Move must not start it
+        self.move_start = self.sent  # nor end it (_handle_udp_command)
         self.last_motion_errors = (False,) * N_ERRORS
 
 
@@ -329,8 +340,8 @@ class Server:
 
     arm is the mj_franka.fci.Arm (its log is the consumed-command log replay() takes), on model
     (default: the packaged FR3, such as one with a table added) from keyframe. serve() runs the
-    lockstep loop until stop is set; counts holds steps, unstepped states, commands, lost
-    cycles and reflex aborts. on_publish(message_id, state), if given, is called for each state
+    lockstep loop until stop is set; counts holds steps, unstepped states, commands handled,
+    stale commands dropped (from an earlier Move), lost cycles and reflex aborts. on_publish(message_id, state), if given, is called for each state
     sent with the Arm's state it serialized. After a reflex the arm steps reflex_settle more
     periods under the reflex hold before any command is read.
     """
@@ -462,6 +473,7 @@ class Server:
                     next_publish = now + 1e-3
                 time.sleep(max(0.0, min(next_publish - time.perf_counter(), 1e-3)))
         self.counts["commands"] = rs.commands
+        self.counts["stale"] = rs.stale
 
     def close(self):
         self._server.cleanup()
