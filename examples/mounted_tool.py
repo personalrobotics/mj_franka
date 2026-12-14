@@ -13,6 +13,17 @@ Where things are set (scene()):
 - its gravity compensation: the body's gravcomp=1, as every robot body has;
 - the reflex's wrench reference point: the config's reflex_site, here the site "wrench_ref".
 
+The tool is the end effector, not a payload. libfranka keeps the two apart:
+- **The end effector** (here, the pusher): its mass, center of mass and inertia are configured on
+  the robot (Desk), which publishes them as m_ee, F_x_Cee (flange frame) and I_ee (about the
+  center of mass) and includes them in its model. In MuJoCo they are the tool body's explicit
+  inertial properties, and gravcomp=1 compensates the tool's weight, as the robot compensates
+  its configured end effector. --out reports these three values as a server would serve them.
+- **An additional payload**, such as an object the tool holds: set with setLoad (m_load,
+  F_x_Cload, I_load), which libfranka says "is not for setting end effector parameters".
+  m_total, F_x_Ctotal and I_total combine the two. mj_franka has no setLoad: a payload is a
+  body in the scene, and this example has none (m_load = 0).
+
 Three frames, as libfranka names them:
 - F, the mechanical flange: the packaged site "flange", 0.107 m along link7's z axis;
 - the TCP (libfranka's EE, F_T_EE): the site "tcp", offset from F and rotated;
@@ -57,8 +68,11 @@ checks failed, as declared; each was amended, and run 1's output is in the pull 
 - gravcomp: the negative control was the wrong oracle. Without the tool's gravcomp the arm did
   not sag (0 rad): the controller's Coriolis feedforward, qfrc_bias - qfrc_gravcomp, carries any
   weight gravcomp leaves out. What gravcomp decides is where the tool's weight is counted. With
-  it, the commanded torque at rest is 0, as on a robot told the load with setLoad; without it,
-  the commanded torque holds the tool. The check now compares the commanded torque.
+  it, the commanded torque at rest is 0, as on a robot whose configured end effector includes
+  the tool; without it, the commanded torque holds the tool, as when the tool's mass is not
+  configured. (A robot's external torque estimate would also show that unconfigured weight;
+  mj_franka's reads constraint forces only, so it does not.) The check now compares the
+  commanded torque.
 - refused: the harness built the bare flange's controller with the tool's reflex site, which it
   does not have, and stopped with a ValueError before the restore.
 """
@@ -254,6 +268,19 @@ def main():
     checks["inertia"] = check(exact and abs(extra - MASS) <= 1e-12, "inertia",
                               f"tool body as declared, exactly: {exact}; model mass - bare arm "
                               f"mass = {extra:.12f} kg")
+    # The end-effector parameters a server would publish for this tool. The tool body's frame is
+    # F, so its center of mass is already in F; I_ee is column-major, about the center of mass.
+    rot = np.empty(9)
+    mujoco.mju_quat2Mat(rot, model.body_iquat[b])
+    rot = rot.reshape(3, 3)
+    i_ee = rot @ np.diag(model.body_inertia[b]) @ rot.T
+    report["end_effector"] = {"m_ee": float(model.body_mass[b]),
+                              "F_x_Cee": model.body_ipos[b].tolist(),
+                              "I_ee": i_ee.flatten(order="F").tolist()}
+    report["payload"] = {"m_load": 0.0}
+    print(f"      end effector (m_ee, F_x_Cee, I_ee): {model.body_mass[b]} kg at "
+          f"{model.body_ipos[b].tolist()} m, principal {model.body_inertia[b].tolist()} kg m^2; "
+          f"payload (setLoad's m_load): none")
 
     # ---- gravity compensation: the oracle J_com^T m g, a static hold, and without it ----
     data.qpos[:] = home

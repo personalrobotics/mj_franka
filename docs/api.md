@@ -114,9 +114,23 @@ with the arm. Give it `gravcomp=1`, like every robot body. The controller's Cori
 (`qfrc_bias - qfrc_gravcomp`) carries any weight that gravcomp leaves out, so the arm holds the
 tool either way. gravcomp decides where the tool's weight is counted:
 - with it, the model compensates the weight and the commanded torque carries none of it, as on a
-  robot told the load with libfranka's `setLoad`;
-- without it, the commanded torque (the actuator force plus the feedforward, which the reflex's
-  torque limits see) holds the tool, as when the load is not declared.
+  robot whose configured end effector includes the tool;
+- without it, the commanded torque (the actuator force plus the feedforward, which the limit
+  monitor sees) holds the tool, as when the tool's mass is not configured. A robot's external
+  torque estimate would also show that weight; mj_franka's reads constraint forces only, so it
+  does not.
+
+**A tool, not a payload.** libfranka keeps the end effector and an additional payload apart:
+- **A mounted tool is the end effector.** On a robot its mass, center of mass and inertia are
+  configured in Desk, published as `m_ee`, `F_x_Cee` (flange frame) and `I_ee` (about the center
+  of mass), and included in the robot's model. Here they are the tool body's inertial
+  properties: give the body an explicit mass, `ipos` and inertia, and they are counted once.
+- **An additional payload** is what libfranka's `setLoad` sets (`m_load`, `F_x_Cload`,
+  `I_load`), such as an object the tool holds; `setLoad` "is not for setting end effector
+  parameters". `m_total`, `F_x_Ctotal` and `I_total` combine the two. mj_franka has no `setLoad`:
+  a payload is a body in the scene. Attached rigidly with `gravcomp=1`, it is compensated, as a
+  declared payload is; held by contact, it is not, and its weight reaches the reflex's external
+  load through the contact.
 
 A scene for the bare arm brings its own surface.
 
