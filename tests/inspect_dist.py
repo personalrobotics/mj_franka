@@ -82,7 +82,9 @@ def check_metadata(name, text, errors):
         errors.append(f"{name}: License-Expression {meta['License-Expression']!r}")
     if set(meta.get_all("License-File") or []) != LICENSE_FILES:
         errors.append(f"{name}: License-File {meta.get_all('License-File')}")
-    if meta["Description-Content-Type"] != "text/markdown" or "# mj_franka" not in meta.get_payload():
+    readme = (ROOT / "README.md").read_text(encoding="utf-8").rstrip("\n")
+    if (meta["Description-Content-Type"] != "text/markdown" or not readme
+            or meta.get_payload().rstrip("\n") != readme):
         errors.append(f"{name}: the README is not the long description")
     return meta
 
