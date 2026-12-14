@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="565" viewBox="0 0 1200 565" role="img" aria-labelledby="title desc">
+<title id="title">Simulate many futures</title>
+<desc id="desc">Each parallel rollout starts from the same checkpoint of MuJoCo integration state, last published torque and reflex state. Every millisecond, impedance control computes torque from its own simulated state. After torque processing and a 1 ms MuJoCo step, the collision reflex can stop that rollout. Each rollout returns its final checkpoint, execution status and an optional trace.</desc>
+<defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#334155"/></marker>
+<style>
+text {font-family:Palatino,"Palatino Linotype","Book Antiqua",P052,Georgia,serif;text-anchor:middle;fill:#17212b}
+.head {font-size:15px;letter-spacing:1.3px;font-weight:600;fill:#64748b}
+.label {font-size:21px;font-weight:600}
+.body {font-size:17px;fill:#475569}
+</style><marker id="teal" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#0f766e"/></marker></defs>
+
+<rect x="0" y="0" width="1200" height="565" rx="24" fill="#fafaf7" stroke="none" stroke-width="1.6"/>
+<rect x="30" y="23" width="1140" height="270" rx="18" fill="#f1f5f8" stroke="#cbdbe9" stroke-width="1.2"/>
+<text x="600" y="56" class="head" style="fill:#245f8a">PARALLEL ROLLOUTS  ·  CARTESIAN IMPEDANCE</text>
+<rect x="56" y="72" width="326" height="208" rx="14" fill="#ebf0f4" stroke="#64748b" stroke-width="2"/>
+<text x="219" y="104" class="label" style="">Shared checkpoint</text>
+<path d="M78 118H360 M78 198H360" stroke="#b6c4d2"/>
+<text x="219" y="143" class="label" style="font-size:18px">MuJoCo state</text>
+<text x="219" y="166" class="body" style="">Arm and object states, time,</text>
+<text x="219" y="187" class="body" style="">controls and solver warm start</text>
+<text x="219" y="226" class="label" style="font-size:18px">Controller state</text>
+<text x="219" y="252" class="body" style="">Last published torque and reflex state</text>
+<path d="M382 141 C430 141 440 100 486 100" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="491" y="72" width="240" height="56" rx="12" fill="#e8f0f6" stroke="#27618e" stroke-width="1.6"/>
+<text x="611" y="107" class="label" style="">Rollout 1</text>
+<path d="M731 100 H813" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="818" y="69" width="326" height="62" rx="12" fill="#ebf0f4" stroke="#64748b" stroke-width="1.6"/>
+<text x="981" y="96" class="label" style="">Final checkpoint 1</text>
+<text x="981" y="119" class="body" style="">Execution status · Optional trace</text>
+<path d="M382 176 C430 176 440 176 486 176" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="491" y="148" width="240" height="56" rx="12" fill="#e8f0f6" stroke="#27618e" stroke-width="1.6"/>
+<text x="611" y="183" class="label" style="">Rollout 2</text>
+<path d="M731 176 H813" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="818" y="145" width="326" height="62" rx="12" fill="#ebf0f4" stroke="#64748b" stroke-width="1.6"/>
+<text x="981" y="172" class="label" style="">Final checkpoint 2</text>
+<text x="981" y="195" class="body" style="">Execution status · Optional trace</text>
+<path d="M382 211 C430 211 440 252 486 252" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="491" y="224" width="240" height="56" rx="12" fill="#e8f0f6" stroke="#27618e" stroke-width="1.6"/>
+<text x="611" y="259" class="label" style="">Rollout N</text>
+<path d="M731 252 H813" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<rect x="818" y="221" width="326" height="62" rx="12" fill="#ebf0f4" stroke="#64748b" stroke-width="1.6"/>
+<text x="981" y="248" class="label" style="">Final checkpoint N</text>
+<text x="981" y="271" class="body" style="">Execution status · Optional trace</text>
+<rect x="30" y="313" width="1140" height="231" rx="18" fill="#edf8f5" stroke="#b9ddd6" stroke-width="1.2"/>
+<text x="600" y="347" class="head" style="fill:#0f766e">INSIDE EACH ROLLOUT  ·  1 kHz</text>
+<rect x="56.0" y="384" width="240" height="80" rx="14" fill="#e3f3ef" stroke="#0f766e" stroke-width="2"/>
+<text x="176" y="420" class="label" style="">Impedance law</text>
+<text x="176" y="447" class="body" style="">Target pose and gains</text>
+<rect x="340.0" y="384" width="244" height="80" rx="14" fill="#e8f0f6" stroke="#27618e" stroke-width="2"/>
+<text x="462" y="420" class="label" style="">Torque processing</text>
+<text x="462" y="447" class="body" style="">Filter, rate and torque limits</text>
+<rect x="628.0" y="384" width="218" height="80" rx="14" fill="#e8f0f6" stroke="#27618e" stroke-width="2"/>
+<text x="737" y="420" class="label" style="">1 ms MuJoCo step</text>
+<text x="737" y="447" class="body" style="">Motion and contact</text>
+<rect x="890.0" y="384" width="236" height="80" rx="14" fill="#fff6eb" stroke="#c76512" stroke-width="2"/>
+<text x="1008" y="420" class="label" style="">Collision reflex</text>
+<text x="1008" y="447" class="body" style="">Stop if triggered</text>
+<path d="M296 424 H335" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M584 424 H623" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M846 424 H885" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
+<path d="M1008 464 V490 Q1008 506 992 506 H722 M478 506 H192 Q176 506 176 490 V469" fill="none" stroke="#0f766e" stroke-width="2.2" marker-end="url(#teal)"/>
+<text x="600" y="512" class="body" style="fill:#0f766e;font-weight:600">Updated simulated state</text>
+</svg>
