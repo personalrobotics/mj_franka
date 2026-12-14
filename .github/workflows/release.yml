@@ -178,8 +178,8 @@ jobs:
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
           python -I "$GITHUB_WORKSPACE/tests/doc_check.py" "$GITHUB_WORKSPACE/README.md" \
-            "$GITHUB_WORKSPACE/docs/guide.md" --output cpp-press="$RUNNER_TEMP/press-cpp.txt" \
-            --output cpp-timed="$RUNNER_TEMP/timed-cpp.txt" \
+            "$GITHUB_WORKSPACE/docs/guide.md" "$GITHUB_WORKSPACE/docs/api.md" \
+            --output cpp-press="$RUNNER_TEMP/press-cpp.txt" --output cpp-timed="$RUNNER_TEMP/timed-cpp.txt" \
             --output cpp-joint-motion="$RUNNER_TEMP/joint-motion-cpp.txt" | tee -a "$RUNNER_TEMP/qualify.txt"
           python -I "$GITHUB_WORKSPACE/tests/test_franky.py" "$RUNNER_TEMP/franky-report.json" \
             | tail -1 | tee -a "$RUNNER_TEMP/qualify.txt"

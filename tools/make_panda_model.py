@@ -1,4 +1,4 @@
-"""Write the packaged headless Panda model (python/mj_franka/models/panda/).
+"""Write the packaged Panda models (python/mj_franka/models/panda/).
 
     python tools/make_panda_model.py [--check]
 
@@ -18,6 +18,15 @@ removed with the light (collision geometry is kept), a floor is added, the scene
 set (implicitfast, elliptic cone, impratio 10) with a 1 ms timestep, the real robot's control
 period and PandaConfig::panda()'s, and the keyframe "home" is Menagerie's. The
 XML is edited as elements, not regenerated, so every number Menagerie states is kept as written.
+
+Four variants share the directory and its meshes (#74, #75):
+  - panda.xml: the above, with the Franka Hand;
+  - panda_flange.xml: without the hand (no hand or finger bodies, finger joints, motors or
+    equality: nq = nu = 7), with a site "flange" at libfranka's flange frame F (link7 + 0.107 m
+    along z, oriented as link7) to mount a tool on, and without the floor;
+  - panda_visual.xml and panda_flange_visual.xml: the same with Menagerie's visual geometry
+    kept, in group 2 with contype and conaffinity 0 (its class "visual"), massless, and the
+    meshes and materials it uses. It adds no contact, mass or inertia: the dynamics are the same.
 
 --check writes to a temporary directory and exits 1 unless the result equals the committed files
 byte for byte. Needs mujoco==3.14.0, the version the model is checked with.
@@ -58,6 +67,9 @@ ARM_EFFORT = (87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0)
 GRASP_FORCE = 60.0
 FINGER_ARMATURE = 0.1
 GRASP_OFFSET = 0.107
+FLANGE_OFFSET = 0.107  # libfranka's F: link7 + 0.107 m along z (franka_description's flange)
+VARIANTS = {"": (True, False), "_flange": (False, False), "_visual": (True, True),
+            "_flange_visual": (False, True)}  # file suffix: (hand, visual)
 # mj_assembly scene.py.
 CONTACT_SOLREF = (0.004, 1.0)
 CONTACT_SOLIMP = (0.99, 0.999, 0.0005, 0.5, 2.0)
@@ -70,8 +82,10 @@ This directory is derived from MuJoCo Menagerie's franka_emika_panda
 (https://github.com/google-deepmind/mujoco_menagerie, commit {MENAGERIE_COMMIT}),
 licensed under the Apache License, Version 2.0 (LICENSE in this directory).
 
-Modified by mj_franka (tools/make_panda_model.py): the visual geometry and the meshes,
-materials and textures only it uses are removed; the actuators, tendons and keyframes are
+Modified by mj_franka (tools/make_panda_model.py): in panda.xml and panda_flange.xml the
+visual geometry and the meshes, materials and textures only it uses are removed (the *_visual.xml
+variants keep them); the *_flange*.xml variants leave out the hand and its fingers and add a site
+"flange"; the actuators, tendons and keyframes are
 replaced by joint position servos (actuator1-7), finger force motors (finger1, finger2) and a
 keyframe "home"; joint armature and damping, gravity compensation, contact filtering and contact
 parameters are set; a site "grasp", a floor and simulation options are added. The remaining mesh
@@ -120,22 +134,37 @@ def numbers(values):
     return " ".join(repr(float(v)) for v in values)
 
 
-def build(src):
-    """Edit Menagerie's XML as text elements, so every number it states is kept as written."""
+def build(src, hand=True, visual=False):
+    """Edit Menagerie's XML as text elements, so every number it states is kept as written.
+    hand=False leaves out the Franka Hand; visual=True keeps the visual geometry."""
     text = (src / "panda.xml").read_text()
     root = ET.fromstring(text)
     spec = mujoco.MjSpec.from_string(text)  # the joints' ranges, as parsed (not compiled)
     ranges = {name: list(spec.joint(name).range) for name in JOINTS}
 
+    # Without the hand: no hand body (its fingers inside it) and no finger equality.
+    link7 = next(b for b in root.iter("body") if b.get("name") == "link7")
+    if not hand:
+        link7.remove(link7.find("body[@name='hand']"))
+        root.remove(root.find("equality"))
     # Headless: drop the visual geoms (Menagerie's class "visual") and the light.
     parents = {child: parent for parent in root.iter() for child in parent}
-    for geom in [g for g in root.iter("geom") if g.get("class") == "visual"]:
-        parents[geom].remove(geom)
+    if not visual:
+        for geom in [g for g in root.iter("geom") if g.get("class") == "visual"]:
+            parents[geom].remove(geom)
+    if visual:  # massless, so that it changes no inertia (a body without <inertial> takes its
+        # inertia from its geoms: the FR3's link0)
+        for d in root.iter("default"):
+            if d.get("class") == "visual":
+                d.find("geom").set("mass", "0"), d.find("geom").set("density", "0")
     used = {g.get("mesh") for g in root.iter("geom") if g.get("mesh")}
+    materials = {g.get("material") for g in root.iter("geom") if g.get("material")}
     asset = root.find("asset")
     for element in list(asset):
         name = element.get("name") or Path(element.get("file", "")).stem
-        if element.tag != "mesh" or name not in used:
+        keep = name in (used if element.tag == "mesh" else
+                        materials if element.tag == "material" and visual else ())
+        if not keep:
             asset.remove(element)
     world = root.find("worldbody")
     world.remove(world.find("light"))
@@ -148,7 +177,7 @@ def build(src):
     for i, name in enumerate(JOINTS):
         joints[name].set("armature", repr(ARM_ARMATURE[i]))
         joints[name].set("damping", "0")
-    for name in ("finger_joint1", "finger_joint2"):
+    for name in ("finger_joint1", "finger_joint2") if hand else ():
         joints[name].set("armature", repr(FINGER_ARMATURE))
         joints[name].set("damping", "0")
     for body in root.iter("body"):
@@ -158,10 +187,14 @@ def build(src):
     g.set("contype", "2"), g.set("conaffinity", "1")
     g.set("friction", numbers(CONTACT_FRICTION))
     g.set("solref", numbers(CONTACT_SOLREF)), g.set("solimp", numbers(CONTACT_SOLIMP))
-    hand = next(b for b in root.iter("body") if b.get("name") == "hand")
-    site = ET.Element("site", name="grasp", pos=numbers((0, 0, GRASP_OFFSET)),
-                      quat=numbers((0, 0, 1, 0)), size="0.002")
-    hand.insert(list(hand).index(hand.find("body")), site)
+    if hand:
+        body = next(b for b in root.iter("body") if b.get("name") == "hand")
+        site = ET.Element("site", name="grasp", pos=numbers((0, 0, GRASP_OFFSET)),
+                          quat=numbers((0, 0, 1, 0)), size="0.002")
+        body.insert(list(body).index(body.find("body")), site)
+    else:
+        ET.SubElement(link7, "site", name="flange", pos=numbers((0, 0, FLANGE_OFFSET)),
+                      size="0.002")
 
     # The scene: mj_assembly scene.py OPTION but a 1 ms timestep (the robot's 1 kHz control loop,
     # PandaConfig::panda()), and a floor.
@@ -169,9 +202,11 @@ def build(src):
     option.attrib.clear()
     option.attrib.update(timestep="0.001", integrator="implicitfast", cone="elliptic",
                          impratio="10")
-    world.insert(0, ET.Element(
-        "geom", name="floor", type="plane", size="0 0 0.05", friction=numbers(CONTACT_FRICTION),
-        solref=numbers(CONTACT_SOLREF), solimp=numbers(CONTACT_SOLIMP)))
+    if hand:  # a scene for the hand-less arm brings its own surface
+        world.insert(0, ET.Element(
+            "geom", name="floor", type="plane", size="0 0 0.05",
+            friction=numbers(CONTACT_FRICTION), solref=numbers(CONTACT_SOLREF),
+            solimp=numbers(CONTACT_SOLIMP)))
 
     actuator = ET.SubElement(root, "actuator")
     for i, name in enumerate(JOINTS):
@@ -180,26 +215,28 @@ def build(src):
             biastype="affine", gainprm=repr(ARM_KP[i]),
             biasprm=numbers((0.0, -ARM_KP[i], -ARM_KD[i])), ctrlrange=numbers(ranges[name]),
             forcerange=numbers((-ARM_EFFORT[i], ARM_EFFORT[i])))
-    for i, name in enumerate(("finger_joint1", "finger_joint2")):
+    for i, name in enumerate(("finger_joint1", "finger_joint2") if hand else ()):
         ET.SubElement(actuator, "general", name=f"finger{i + 1}", joint=name, gaintype="fixed",
                       biastype="none", gainprm="1", ctrlrange=numbers((-GRASP_FORCE, GRASP_FORCE)))
     keyframe = ET.SubElement(root, "keyframe")
-    ET.SubElement(keyframe, "key", name="home", qpos=numbers(HOME),
-                  ctrl=numbers((*HOME[:7], 0.0, 0.0)))
+    ET.SubElement(keyframe, "key", name="home", qpos=numbers(HOME if hand else HOME[:7]),
+                  ctrl=numbers((*HOME[:7], 0.0, 0.0) if hand else HOME[:7]))
 
     ET.indent(root, "  ")
     xml = ET.tostring(root, encoding="unicode") + "\n"
-    files = sorted(m.get("file") for m in root.find("asset"))
+    files = sorted(m.get("file") for m in root.find("asset") if m.tag == "mesh")
     return xml, files
 
 
 def write(out, src):
-    xml, files = build(src)
     out.mkdir(parents=True)
     (out / "assets").mkdir()
-    (out / "panda.xml").write_text(xml)
-    for f in files:
-        shutil.copyfile(src / "assets" / f, out / "assets" / f)
+    for suffix, (hand, visual) in VARIANTS.items():
+        xml, files = build(src, hand, visual)
+        (out / f"panda{suffix}.xml").write_text(xml)
+        for f in files:
+            shutil.copyfile(src / "assets" / f, out / "assets" / f)
+        mujoco.MjModel.from_xml_path(str(out / f"panda{suffix}.xml"))  # it compiles
     shutil.copyfile(src / "LICENSE", out / "LICENSE")
     (out / "NOTICE").write_text(NOTICE)
 
