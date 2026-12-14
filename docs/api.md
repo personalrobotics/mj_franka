@@ -110,9 +110,29 @@ bitwise ([tests/test_models.py](../tests/test_models.py)).
 axis, oriented as `link7`. The hand model mounts the hand at the same point, turned −45° about z.
 
 **Mounting a tool.** Attach a body to `link7` at the flange with `MjSpec`; it then moves rigidly
-with the arm. Give it `gravcomp=1`, like every robot body: the model then compensates the tool's
-weight, as the robot compensates a load it has been given (libfranka's `setLoad`). A scene for
-the bare arm brings its own surface.
+with the arm. Give it `gravcomp=1`, like every robot body. The controller's Coriolis feedforward
+(`qfrc_bias - qfrc_gravcomp`) carries any weight that gravcomp leaves out, so the arm holds the
+tool either way. gravcomp decides where the tool's weight is counted:
+- with it, the model compensates the weight and the commanded torque carries none of it, as on a
+  robot whose configured end effector includes the tool;
+- without it, the commanded torque (the actuator force plus the feedforward, which the limit
+  monitor sees) holds the tool, as when the tool's mass is not configured. A robot's external
+  torque estimate would also show that weight; mj_franka's reads constraint forces only, so it
+  does not.
+
+**A tool, not a payload.** libfranka keeps the end effector and an additional payload apart:
+- **A mounted tool is the end effector.** On a robot its mass, center of mass and inertia are
+  configured in Desk, published as `m_ee`, `F_x_Cee` (flange frame) and `I_ee` (about the center
+  of mass), and included in the robot's model. Here they are the tool body's inertial
+  properties: give the body an explicit mass, `ipos` and inertia, and they are counted once.
+- **An additional payload** is what libfranka's `setLoad` sets (`m_load`, `F_x_Cload`,
+  `I_load`), such as an object the tool holds; `setLoad` "is not for setting end effector
+  parameters". `m_total`, `F_x_Ctotal` and `I_total` combine the two. mj_franka has no `setLoad`:
+  a payload is a body in the scene. Attached rigidly with `gravcomp=1`, it is compensated, as a
+  declared payload is; held by contact, it is not, and its weight reaches the reflex's external
+  load through the contact.
+
+A scene for the bare arm brings its own surface.
 
 <!-- check: python mount -->
 ```python
@@ -136,6 +156,38 @@ print(model.nq, model.nu, model.body("pusher").mass[0], models.links("fr3", hand
 <!-- check: output mount -->
 ```
 7 7 0.1 ('base', 'link0', 'link1', 'link2', 'link3', 'link4', 'link5', 'link6', 'link7')
+```
+
+**Frames.** libfranka distinguishes three frames at the end of the arm; on a mounted tool, mark
+each with a site:
+- **F, the flange:** the packaged site `flange`. It equals Franka's published kinematics (the
+  modified DH table, then 0.107 m) to 1e-15 on both arms.
+- **The TCP** (libfranka's EE, at `F_T_EE`): a site on the tool body at that transform.
+- **The wrench reference point** (libfranka's K): set the config's `reflex_site` to a site there.
+  The reflex's wrench estimate, `TickResult.load[7:]` (libfranka's `O_F_ext_hat_K`), is the
+  force and moment on the robot about that site's origin, in world axes. `config(robot,
+  hand=False)` uses `flange`.
+
+A site only marks a frame: the tool body is what moves with the arm. A checkpoint's `model_id`
+covers the tool, so a checkpoint taken with one tool is refused by a model with another, or with
+none.
+
+[examples/mounted_tool.py](../examples/mounted_tool.py) mounts a cylindrical pusher with a declared
+mass, center of mass and inertia, an offset and rotated TCP, and the wrench reference at its tip.
+The same code runs both arms; only `--robot` changes. It checks, and exits 1 if any check fails:
+- the flange against Franka's kinematics, and the TCP and wrench reference against the flange
+  composed with their transforms;
+- the bare arm has no hand, finger motors or equality, and the tool's inertia is counted once;
+- gravity compensation: the compensation the tool adds equals `J_com^T m g`, and without gravcomp
+  the commanded torque holds the tool;
+- an off-axis contact on a sphere: the reflex's wrench estimate equals the wrench of MuJoCo's
+  contact forces about the reference point, to rounding;
+- from a checkpoint in contact, a press replays bitwise, also after a lift from the same
+  checkpoint, and restoring into a heavier pusher, the bare flange or the hand model is refused.
+
+```sh
+python examples/mounted_tool.py --robot panda
+python examples/mounted_tool.py --robot fr3
 ```
 
 **Contact.** The robot's collision geoms have contype 2 and conaffinity 1, so they collide with

@@ -226,7 +226,10 @@ The rest follows design section 8:
 - **Errors other than the reflex.** Limit violations, discontinuities and the like set no bits.
 - **Settings.** The impedance setters (franky-sim drops them; the profile's gains are used),
   and setCollisionBehavior's acceleration thresholds (only the nominal ones are used): #80.
-- **Loads.** `setLoad` is published to the client, but not simulated.
+- **Loads.** `setLoad`'s payload (`m_load`, `F_x_Cload`, `I_load`) is published to the client,
+  but not simulated. The end effector's parameters (`m_ee`, `F_x_Cee`, `I_ee`) are a separate
+  thing: the model's hand, above. A mounted tool would be served as the end effector, not as a
+  payload ([api.md](api.md#models); #25).
 - **Between Moves,** physics pauses (#81, above).
 - **Motion generator checks.** franky-sim runs none, and the Arm runs none, so a command
   beyond the joint or Cartesian position, velocity, acceleration or jerk limits is tracked, not
