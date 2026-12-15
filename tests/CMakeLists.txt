@@ -79,3 +79,8 @@ target_compile_definitions(profile_bench PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml"
   MJF_FR3_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/fr3/fr3.xml")
 mjf_link_mujoco(profile_bench)
+
+# MuJoCo's stage costs on a frozen physics corpus, no controller (docs/benchmark.md, #106); timing.
+add_executable(step_profile ${PROJECT_SOURCE_DIR}/bench/step_profile.cpp)
+target_link_libraries(step_profile PRIVATE mujoco::mujoco)
+mjf_link_mujoco(step_profile)

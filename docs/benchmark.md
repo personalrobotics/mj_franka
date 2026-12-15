@@ -288,3 +288,84 @@ and outputs equal at every point:
   across the CPU's four L3 domains. The best throughput is 692 edges/s at 32 workers.
 - **Batch planning.** Batches of 18 waste capacity between 9 and 17 workers. A search
   should use 18 workers per expansion, or batch across expansions as the corpus does.
+
+## Where a 1 ms step goes (#106)
+
+An earlier measurement on a planar pushing scene found that MuJoCo's physics is about 93% of an
+edge's time, and the controller about 3%. So a further speedup must come from physics or from
+parallelism. This section fixes the protocol for stage 1, the physics stages, before any of its
+timing is compared. It uses this document's statistics: one process per trial; the trial value
+is its median repetition; a percentile bootstrap of the median paired ratio over rounds, 10,000
+resamples, seed 0; and the A/A rule for the round count.
+
+**Corpus.** An external planar pushing scene with three Ts: its committed Linux plan, pinned by
+sha256 `cd47a680a9bef358…`.
+- **Builds.** Two builds of the scene, both at 10 × 1 ms with the same control law, cadence,
+  feedforward, interpolation and reflex:
+  - **P:** this library's bare Panda and its Panda profile;
+  - **L:** the Menagerie Panda with libfranka's gains.
+  The model, contact geometry and solver are the scene's. MuJoCo is 3.14.0 on both.
+- **Parents.** Each build replays the plan's targets with its own rollout, which gives its own
+  states. The corpus is the prefix both builds complete.
+- **Candidates per parent:** the scene's 24-direction ring and the plan's own action (25).
+- **Strata,** from P's rollouts:
+  - free: accepted, and no T moves on any tick;
+  - contact: accepted, and a T moves on every tick.
+- **Parent rules:**
+  - the free parent is the first boundary;
+  - the contact parent is the boundary with the most contact candidates (ties: the earliest).
+- **Exported per build, per parent** (a hook in a bench-only copy of the scene's build):
+  - the compiled model (`.mjb`);
+  - the parent's integration state;
+  - for each candidate, every physics step's `ctrl` and `qfrc_applied` as the controller wrote
+    them, and the final integration state of the candidate's full rollout.
+- **Export check.** A fresh `mjData` restored to the parent and stepped with those inputs must
+  end in that final state bit for bit, or the export fails.
+
+**Cases.**
+- `edge-free`: the free parent's first free candidate.
+- `edge-contact`: the contact parent's first contact candidate.
+- `batch-free`, `batch-contact`: all 25 candidates of each parent, including any that stop early.
+
+**Instrument.** `bench/step_profile.cpp` replays a case with nothing but MuJoCo: restore, then per
+step `mj_step1`, the recorded inputs, `mj_step2`.
+- **Modes:**
+  - **plain:** no timer callback;
+  - **timed:** `mjcb_time` set to a steady clock.
+- **Stages,** with no nested timer counted twice (the partition is in the file's header):
+  - kinematics, inertia, broad phase, narrow phase, the rest of collision;
+  - constraint making, projection, the rest of position;
+  - velocity, actuation, solve, integration, the rest of the step;
+  - outside the step.
+- **Replay check.** Every replay must end in the exported final state bit for bit, before and
+  after timing, or the run is invalid. The digest of the final states must be equal across
+  processes and modes.
+- **Counters** per step: contacts, constraint rows, solver iterations.
+
+**Trials.** `bench/step_profile.py`, on siddh.
+- Each round runs one process per variant and case: P plain, P timed, L plain, L timed, and P
+  plain again (A/A). The variant order rotates per round.
+- Each process is pinned to CPU 2 with `OMP_NUM_THREADS=1`, and runs 3 warmup repetitions and 10
+  timed ones.
+- The load is recorded before each process. Runs start only on a quiet host (load under 1).
+- 30 rounds to start. Then N = max(30, ⌈30 (w / 0.02)²⌉), rounded up to 10, where w is the
+  largest half-width of the A/A interval over the four cases. If N > 30, run the remaining rounds.
+
+**Reported.**
+- **Speed:** for each case and build, the plain time per step.
+- **Timer overhead:** timed / plain. The stage shares stand as measured only where the upper
+  bound of its interval is at most 1.05. Elsewhere they are reported as indicative.
+- **Stages:** each stage's time per step and its share, and the counters.
+- **L against P:** L / P per step, with its interval.
+- **Ranked table:** each stage's share, and the largest end-to-end gain that removing it could
+  give, by Amdahl's law. For each stage, where a change would belong: this library, MuJoCo, or
+  the scene.
+
+**The L–P difference.** The earlier measurement found P about 8% cheaper than L in contact. That
+was on another plan, now lost; this corpus measures the gap again.
+- A model table compares the two: dimensions, bodies, geoms, mesh sizes, actuators, joint
+  armature and damping, contact filters, solver options and Jacobian representation.
+- One difference at a time is moved from L to P with `MjSpec`, and the case is rolled out again.
+- A moved difference changes the trajectory, so costs are compared per contact, per constraint
+  row and per solver iteration, stage by stage, not as raw totals.
+- The cause is reported, or everything that was ruled out.
