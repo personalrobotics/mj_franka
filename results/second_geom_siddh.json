@@ -1,0 +1,145 @@
+{
+ "cases": {
+  "fr3/bare": {
+   "bitwise_equal": true,
+   "narrow_pairs_per_step": [
+    {
+     "contacts": 0.0,
+     "narrow": 8.0
+    },
+    {
+     "contacts": 0.0
+    }
+   ],
+   "second_over_base": [
+    1.038216366909082,
+    1.036257093663279,
+    1.0403885630707466
+   ],
+   "us_per_step": [
+    6.032268516719341,
+    6.263282179133967
+   ]
+  },
+  "fr3/body-table": {
+   "bitwise_equal": true,
+   "narrow_pairs_per_step": [
+    {
+     "contacts": 1.602,
+     "narrow": 10.8005
+    },
+    {
+     "contacts": 1.602,
+     "narrow": 1.864
+    }
+   ],
+   "second_over_base": [
+    1.0194284152250024,
+    1.0174947081685322,
+    1.0217805350416915
+   ],
+   "us_per_step": [
+    9.341004042653367,
+    9.518475766526535
+   ]
+  },
+  "fr3/world-table": {
+   "bitwise_equal": true,
+   "narrow_pairs_per_step": [
+    {
+     "contacts": 1.602,
+     "narrow": 1.864
+    },
+    {
+     "contacts": 1.602,
+     "narrow": 1.864
+    }
+   ],
+   "second_over_base": [
+    1.0139931237853061,
+    1.010414477734571,
+    1.0159111108864298
+   ],
+   "us_per_step": [
+    9.40073377569206,
+    9.528681432129815
+   ]
+  },
+  "panda/bare": {
+   "bitwise_equal": true,
+   "narrow_pairs_per_step": [
+    {
+     "contacts": 0.0,
+     "narrow": 7.0
+    },
+    {
+     "contacts": 0.0
+    }
+   ],
+   "second_over_base": [
+    1.0403604053620161,
+    1.039671058292485,
+    1.0423035520921178
+   ],
+   "us_per_step": [
+    5.553297844016924,
+    5.776817066362128
+   ]
+  },
+  "panda/body-table": {
+   "bitwise_equal": true,
+   "narrow_pairs_per_step": [
+    {
+     "contacts": 1.5315,
+     "narrow": 9.518
+    },
+    {
+     "contacts": 1.5315,
+     "narrow": 1.456
+    }
+   ],
+   "second_over_base": [
+    1.0168436083256216,
+    1.0142068799305517,
+    1.0191464968584603
+   ],
+   "us_per_step": [
+    8.63143536844291,
+    8.780703385127708
+   ]
+  },
+  "panda/world-table": {
+   "bitwise_equal": true,
+   "narrow_pairs_per_step": [
+    {
+     "contacts": 1.5315,
+     "narrow": 1.456
+    },
+    {
+     "contacts": 1.5315,
+     "narrow": 1.456
+    }
+   ],
+   "second_over_base": [
+    1.0104180136254794,
+    1.0094612395447329,
+    1.0119335129383855
+   ],
+   "us_per_step": [
+    8.677753590745851,
+    8.762547833612189
+   ]
+  }
+ },
+ "host": "siddh",
+ "mj_franka": "0.3.0",
+ "mujoco": "3.14.0",
+ "provenance": {
+  "cpu": 2,
+  "declared": "second / base below 1 where wasted narrow-phase pairs are removed (failed: 1.010-1.040 on every case)",
+  "issue": 106,
+  "run": "runs/20261215T192310Z-i106-second",
+  "script": "bench/second_geom.py"
+ },
+ "rounds": 30
+}

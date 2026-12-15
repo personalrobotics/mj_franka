@@ -1,0 +1,502 @@
+{
+ "provenance": {
+  "binary": "bench/step_profile, Release -O3, sha256 prefix 206e32603b6eae17",
+  "commit": "cc83318",
+  "corpus": {
+   "L": {
+    "arm_model_sha256": "fa19af29c7ebe3242008c54fbf48dff11f73483089cef04f578ef2afca97aaae",
+    "mj_franka": "0.2.0",
+    "mujoco": "3.14.0",
+    "parents": {
+     "contact": {
+      "boundary": 3,
+      "mismatch": 0,
+      "mjb_sha256": "fa19af29c7ebe3242008c54fbf48dff11f73483089cef04f578ef2afca97aaae",
+      "phys_sha256": "f3de1f0b6fdec82950b3cee72110004e5d57d559bd73a35541fb8fba794d8356",
+      "steps": 8250
+     },
+     "free": {
+      "boundary": 0,
+      "mismatch": 0,
+      "mjb_sha256": "fa19af29c7ebe3242008c54fbf48dff11f73483089cef04f578ef2afca97aaae",
+      "phys_sha256": "cd7afacb522e460f3eaf2546ebd17ae6744c4a6bd3482db7e5df3bce9fc3cfb1",
+      "steps": 8044
+     }
+    },
+    "plan_sha256": "cd47a680a9bef3581c03819d78bb2df1d6528c2759f4a77dde00b62ca9d70385",
+    "prefix": 22,
+    "scene_commit": "802fd3e8adf8f85489d83b898df90a074690054a"
+   },
+   "P": {
+    "arm_model_sha256": "c730f1aa02b155a39065c378cfacf4d0911a505ab4e978b6408e62a20aa897f4",
+    "mj_franka": "0.3.0",
+    "mujoco": "3.14.0",
+    "parents": {
+     "contact": {
+      "boundary": 3,
+      "mismatch": 0,
+      "mjb_sha256": "c730f1aa02b155a39065c378cfacf4d0911a505ab4e978b6408e62a20aa897f4",
+      "phys_sha256": "051321575cf501b67a02f1dd4b03bf7ccf93c8214e4cd7cf72da3eac9ca72184",
+      "steps": 8250
+     },
+     "free": {
+      "boundary": 0,
+      "mismatch": 0,
+      "mjb_sha256": "c730f1aa02b155a39065c378cfacf4d0911a505ab4e978b6408e62a20aa897f4",
+      "phys_sha256": "9db8747c4c27de756e88b317ffc1a8d95898255e47c5a98dd05a751329095310",
+      "steps": 8045
+     }
+    },
+    "plan_sha256": "cd47a680a9bef3581c03819d78bb2df1d6528c2759f4a77dde00b62ca9d70385",
+    "prefix": 22,
+    "scene_commit": "711b9a88daacd92655e4580dc91105ee6209137e"
+   }
+  },
+  "corpus_run": "runs/20261215T180957Z-i106",
+  "cpu": 2,
+  "host": "siddh (AMD Ryzen Threadripper PRO 7975WX, 32 cores / 64 threads, Ubuntu 24.04, g++ 13.3, governor powersave)",
+  "issue": 106,
+  "protocol": "docs/benchmark.md, Where a 1 ms step goes (#106)",
+  "run": "runs/20261215T181417Z-i106-rounds"
+ },
+ "summary": {
+  "aa_halfwidth": 0.003867944146901836,
+  "cases": {
+   "batch-contact": {
+    "L": {
+     "candidates": 25,
+     "digest_consistent": true,
+     "outside_us_per_step": 0.09213675757575854,
+     "per_step": {
+      "contacts": 2.831151515151515,
+      "iterations": 2.944,
+      "rows": 11.109454545454545
+     },
+     "stage_share_of_timed": {
+      "actuation": 0.011697295493878332,
+      "broadphase": 0.13278774486112319,
+      "collision": 0.005383667684817154,
+      "inertia": 0.02583390007910434,
+      "integrate": 0.03831422030920956,
+      "kinematics": 0.10175642581171723,
+      "make": 0.05968991046353285,
+      "narrowphase": 0.3243992006766138,
+      "position": 0.013830018290763083,
+      "project": 0.0016671719319833328,
+      "solve": 0.17240027267855035,
+      "step": 0.023254109445994882,
+      "velocity": 0.08203001709745354
+     },
+     "stages_us_per_step": {
+      "actuation": 0.15493730303030304,
+      "broadphase": 1.7588488787878789,
+      "collision": 0.07130972727272727,
+      "inertia": 0.3421846363636364,
+      "integrate": 0.5074935454545454,
+      "kinematics": 1.3478214848484849,
+      "make": 0.7906266666666667,
+      "narrowphase": 4.296851121212121,
+      "position": 0.18318642424242426,
+      "project": 0.022082636363636363,
+      "solve": 2.2835392424242427,
+      "step": 0.3080138484848485,
+      "velocity": 1.0865340303030304
+     },
+     "steps": 8250,
+     "timed_over_plain": [
+      1.043825996601284,
+      1.0409219596692771,
+      1.0457874051794394
+     ],
+     "us_per_step": 12.705240787878788,
+     "us_per_step_timed": 13.245566303030303
+    },
+    "L_over_P_per_step": [
+     1.0509829787477272,
+     1.0487069210301785,
+     1.0527461138988894
+    ],
+    "P": {
+     "aa_plain2_over_plain": [
+      1.001489660427784,
+      0.9984187128009965,
+      1.0045853397190478
+     ],
+     "candidates": 25,
+     "digest_consistent": true,
+     "outside_us_per_step": 0.10351872727272661,
+     "per_step": {
+      "contacts": 2.799878787878788,
+      "iterations": 2.838060606060606,
+      "rows": 11.010060606060605
+     },
+     "stage_share_of_timed": {
+      "actuation": 0.012148588122068312,
+      "broadphase": 0.09656442109988941,
+      "collision": 0.006591420350615019,
+      "inertia": 0.02699086086616288,
+      "integrate": 0.03961794084677655,
+      "kinematics": 0.07993084291162486,
+      "make": 0.061686865474189896,
+      "narrowphase": 0.3735243877953237,
+      "position": 0.014430250161965127,
+      "project": 0.001740266535493495,
+      "solve": 0.17059285579275543,
+      "step": 0.02424231855229725,
+      "velocity": 0.0837804987511361
+     },
+     "stages_us_per_step": {
+      "actuation": 0.1541470909090909,
+      "broadphase": 1.2252555151515152,
+      "collision": 0.0836350909090909,
+      "inertia": 0.3424729393939394,
+      "integrate": 0.5026913636363637,
+      "kinematics": 1.0142007272727274,
+      "make": 0.7827124242424244,
+      "narrowphase": 4.739455909090909,
+      "position": 0.18309790909090912,
+      "project": 0.022081333333333335,
+      "solve": 2.164563666666667,
+      "step": 0.3075981212121212,
+      "velocity": 1.063047
+     },
+     "steps": 8250,
+     "timed_over_plain": [
+      1.0488667919868369,
+      1.0451341385964636,
+      1.0509722236616863
+     ],
+     "us_per_step": 12.08863718181818,
+     "us_per_step_timed": 12.688477818181818
+    }
+   },
+   "batch-free": {
+    "L": {
+     "candidates": 25,
+     "digest_consistent": true,
+     "outside_us_per_step": 0.08921450770760893,
+     "per_step": {
+      "contacts": 3.001243162605669,
+      "iterations": 2.1764047737444057,
+      "rows": 12.003729487817006
+     },
+     "stage_share_of_timed": {
+      "actuation": 0.0137438698672302,
+      "broadphase": 0.14697402393491418,
+      "collision": 0.006299916310840245,
+      "inertia": 0.030638069427047828,
+      "integrate": 0.043602729529999454,
+      "kinematics": 0.11938994323690935,
+      "make": 0.07238323421414328,
+      "narrowphase": 0.3045226038712857,
+      "position": 0.016223563964332728,
+      "project": 0.001956935798457302,
+      "solve": 0.11233430656714537,
+      "step": 0.027103820747044385,
+      "velocity": 0.09692681986259602
+     },
+     "stages_us_per_step": {
+      "actuation": 0.1552059920437593,
+      "broadphase": 1.659739899303829,
+      "collision": 0.0711433366484336,
+      "inertia": 0.34598784808552957,
+      "integrate": 0.4923944244157135,
+      "kinematics": 1.3482399614619591,
+      "make": 0.8174052710094479,
+      "narrowphase": 3.4388955432620585,
+      "position": 0.18320854052710092,
+      "project": 0.02209917329686723,
+      "solve": 1.2685624689209347,
+      "step": 0.3060764855793137,
+      "velocity": 1.0945696792640476
+     },
+     "steps": 8044,
+     "timed_over_plain": [
+      1.0485796172272623,
+      1.045278231033813,
+      1.0532123327490308
+     ],
+     "us_per_step": 10.761266005718548,
+     "us_per_step_timed": 11.292743131526604
+    },
+    "L_over_P_per_step": [
+     0.9961020979698276,
+     0.9938509956500983,
+     0.9975096268215238
+    ],
+    "P": {
+     "aa_plain2_over_plain": [
+      1.001404208104308,
+      0.9959858794955974,
+      1.003721767789401
+     ],
+     "candidates": 25,
+     "digest_consistent": true,
+     "outside_us_per_step": 0.08598837787445499,
+     "per_step": {
+      "contacts": 3.0012430080795527,
+      "iterations": 2.1762585456805468,
+      "rows": 12.003729024238657
+     },
+     "stage_share_of_timed": {
+      "actuation": 0.01355679340921733,
+      "broadphase": 0.10994362336830234,
+      "collision": 0.006143706831974464,
+      "inertia": 0.029759591648043097,
+      "integrate": 0.04370692973660167,
+      "kinematics": 0.087876934348154,
+      "make": 0.07153942152642367,
+      "narrowphase": 0.3807966714385453,
+      "position": 0.01613163178396292,
+      "project": 0.001946414041926928,
+      "solve": 0.1116425239415984,
+      "step": 0.026796925121708455,
+      "velocity": 0.09258129223675217
+     },
+     "stages_us_per_step": {
+      "actuation": 0.15383971410814173,
+      "broadphase": 1.2476177128651336,
+      "collision": 0.06971752641392169,
+      "inertia": 0.33770574891236793,
+      "integrate": 0.4959772840273462,
+      "kinematics": 0.9972094468614047,
+      "make": 0.8118146985705406,
+      "narrowphase": 4.321202610316967,
+      "position": 0.18305845245494096,
+      "project": 0.022087507768800498,
+      "solve": 1.2668964885021752,
+      "step": 0.304086016159105,
+      "velocity": 1.0505935363579861
+     },
+     "steps": 8045,
+     "timed_over_plain": [
+      1.0526712993482676,
+      1.0496691983609916,
+      1.0554676317854401
+     ],
+     "us_per_step": 10.787807022995649,
+     "us_per_step_timed": 11.347795121193288
+    }
+   },
+   "edge-contact": {
+    "L": {
+     "candidates": 1,
+     "digest_consistent": true,
+     "outside_us_per_step": 0.10212500000000031,
+     "per_step": {
+      "contacts": 2.824242424242424,
+      "iterations": 2.7333333333333334,
+      "rows": 11.209090909090909
+     },
+     "stage_share_of_timed": {
+      "actuation": 0.012013287213358492,
+      "broadphase": 0.13811702714169932,
+      "collision": 0.00553724486543243,
+      "inertia": 0.02664060162921452,
+      "integrate": 0.03916000875163214,
+      "kinematics": 0.10455984732029715,
+      "make": 0.06085834887803686,
+      "narrowphase": 0.33870606657917,
+      "position": 0.014211239655221617,
+      "project": 0.0017199568705009553,
+      "solve": 0.14194435954295112,
+      "step": 0.024228939671700353,
+      "velocity": 0.08433815309246885
+     },
+     "stages_us_per_step": {
+      "actuation": 0.15403257575757573,
+      "broadphase": 1.770915909090909,
+      "collision": 0.07099772727272727,
+      "inertia": 0.34158181818181815,
+      "integrate": 0.5021037878787878,
+      "kinematics": 1.3406507575757576,
+      "make": 0.7803166666666667,
+      "narrowphase": 4.342838636363637,
+      "position": 0.18221439393939393,
+      "project": 0.022053030303030303,
+      "solve": 1.8199893939393936,
+      "step": 0.3106598484848485,
+      "velocity": 1.081371212121212
+     },
+     "steps": 330,
+     "timed_over_plain": [
+      1.0448947283880416,
+      1.0412555074549181,
+      1.0457675082243372
+     ],
+     "us_per_step": 12.282896212121214,
+     "us_per_step_timed": 12.821850757575758
+    },
+    "L_over_P_per_step": [
+     1.0521700536919936,
+     1.0503003638531747,
+     1.0575352365603812
+    ],
+    "P": {
+     "aa_plain2_over_plain": [
+      0.999675907683773,
+      0.9975858176188236,
+      1.0020657691239652
+     ],
+     "candidates": 1,
+     "digest_consistent": true,
+     "outside_us_per_step": 0.09748787878787679,
+     "per_step": {
+      "contacts": 2.790909090909091,
+      "iterations": 2.6818181818181817,
+      "rows": 11.093939393939394
+     },
+     "stage_share_of_timed": {
+      "actuation": 0.012578456373640448,
+      "broadphase": 0.09941184397170162,
+      "collision": 0.006833633278307576,
+      "inertia": 0.028106998958712815,
+      "integrate": 0.04076772099062246,
+      "kinematics": 0.08290020815817244,
+      "make": 0.06377244996312316,
+      "narrowphase": 0.3841350864149247,
+      "position": 0.01494126753139496,
+      "project": 0.0018064942967440174,
+      "solve": 0.1451324415057668,
+      "step": 0.025358730384045382,
+      "velocity": 0.08627105281182283
+     },
+     "stages_us_per_step": {
+      "actuation": 0.15359545454545456,
+      "broadphase": 1.2139174242424242,
+      "collision": 0.08344545454545454,
+      "inertia": 0.3432143939393939,
+      "integrate": 0.49781439393939386,
+      "kinematics": 1.0122939393939396,
+      "make": 0.7787250000000001,
+      "narrowphase": 4.690671212121212,
+      "position": 0.1824477272727273,
+      "project": 0.02205909090909091,
+      "solve": 1.7722113636363634,
+      "step": 0.3096553030303031,
+      "velocity": 1.0534553030303029
+     },
+     "steps": 330,
+     "timed_over_plain": [
+      1.0456661241219547,
+      1.0426214517241106,
+      1.04994927162902
+     ],
+     "us_per_step": 11.669039393939395,
+     "us_per_step_timed": 12.210993939393937
+    }
+   },
+   "edge-free": {
+    "L": {
+     "candidates": 1,
+     "digest_consistent": true,
+     "outside_us_per_step": 0.1110749999999996,
+     "per_step": {
+      "contacts": 3.0,
+      "iterations": 2.172727272727273,
+      "rows": 12.0
+     },
+     "stage_share_of_timed": {
+      "actuation": 0.013619022429539508,
+      "broadphase": 0.14774248575027618,
+      "collision": 0.00628510668424589,
+      "inertia": 0.030347536971805117,
+      "integrate": 0.042873935862550776,
+      "kinematics": 0.11818935334906912,
+      "make": 0.0711024150059243,
+      "narrowphase": 0.309776773250727,
+      "position": 0.016052195332422314,
+      "project": 0.0019426644812860084,
+      "solve": 0.11004406828112329,
+      "step": 0.02690456057952662,
+      "velocity": 0.09532714587415894
+     },
+     "stages_us_per_step": {
+      "actuation": 0.154475,
+      "broadphase": 1.6757825757575757,
+      "collision": 0.07128939393939394,
+      "inertia": 0.34421969696969695,
+      "integrate": 0.48630151515151515,
+      "kinematics": 1.3405734848484847,
+      "make": 0.806485606060606,
+      "narrowphase": 3.513671212121212,
+      "position": 0.18207348484848485,
+      "project": 0.022034848484848484,
+      "solve": 1.2481848484848483,
+      "step": 0.30516742424242427,
+      "velocity": 1.081256818181818
+     },
+     "steps": 330,
+     "timed_over_plain": [
+      1.048861709630308,
+      1.0464146802108696,
+      1.0533304009276894
+     ],
+     "us_per_step": 10.795509090909091,
+     "us_per_step_timed": 11.342590909090909
+    },
+    "L_over_P_per_step": [
+     1.0027543321117156,
+     0.9982854511197312,
+     1.0049177271234868
+    ],
+    "P": {
+     "aa_plain2_over_plain": [
+      0.9999178101548047,
+      0.997219430015369,
+      1.0041326759831124
+     ],
+     "candidates": 1,
+     "digest_consistent": true,
+     "outside_us_per_step": 0.10469242424242386,
+     "per_step": {
+      "contacts": 3.0,
+      "iterations": 2.172727272727273,
+      "rows": 12.0
+     },
+     "stage_share_of_timed": {
+      "actuation": 0.013529791488123335,
+      "broadphase": 0.11065435655088436,
+      "collision": 0.006132666869589477,
+      "inertia": 0.02967752784941791,
+      "integrate": 0.04329801968458202,
+      "kinematics": 0.08760731147729008,
+      "make": 0.07087353190092288,
+      "narrowphase": 0.3806795828773252,
+      "position": 0.016081298524184374,
+      "project": 0.0019432733160381073,
+      "solve": 0.1109083442581467,
+      "step": 0.026771641122855593,
+      "velocity": 0.09260592323395328
+     },
+     "stages_us_per_step": {
+      "actuation": 0.15335151515151516,
+      "broadphase": 1.254196212121212,
+      "collision": 0.06950984848484848,
+      "inertia": 0.3363757575757576,
+      "integrate": 0.490755303030303,
+      "kinematics": 0.9929727272727271,
+      "make": 0.8033060606060607,
+      "narrowphase": 4.314759090909091,
+      "position": 0.1822712121212121,
+      "project": 0.022025757575757577,
+      "solve": 1.2570750000000002,
+      "step": 0.30343939393939395,
+      "velocity": 1.0496287878787878
+     },
+     "steps": 330,
+     "timed_over_plain": [
+      1.05000803066406,
+      1.0460382151003254,
+      1.0530359992048381
+     ],
+     "us_per_step": 10.796807575757574,
+     "us_per_step_timed": 11.334359090909091
+    }
+   }
+  },
+  "complete": true,
+  "rounds": 30,
+  "rounds_needed": 30
+ }
+}

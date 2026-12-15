@@ -369,3 +369,78 @@ was on another plan, now lost; this corpus measures the gap again.
 - A moved difference changes the trajectory, so costs are compared per contact, per constraint
   row and per solver iteration, stage by stage, not as raw totals.
 - The cause is reported, or everything that was ruled out.
+
+### Results, stage 1 (siddh)
+
+Raw data:
+- `results/step_profile_siddh.json`: the stage profile;
+- `results/step_profile_bench_siddh.json`: the bench variants;
+- `results/second_geom_siddh.json`: the extra-geom study.
+
+The provenance of each is in the file: corpus hashes, the commit, the binary and the runs.
+
+**Setup.**
+- Commit cc83318, clean; CPU 2.
+- 30 rounds per study. The A/A interval's half-width is under 0.4%, so 30 rounds suffice.
+- The corpus prefix is 22 boundaries. The free parent is boundary 0: 20 free candidates and 5
+  stopped early. The contact parent is boundary 3: 25 candidates in sustained contact.
+- Every replay in every process ended bit for bit in its exported final state.
+- The timer overhead (timed / plain) has medians 1.044–1.053. The upper bound of its interval
+  exceeds 1.05 on five of the eight case and build pairs, the batch cases of P among them. So the
+  stage times below are indicative, as the protocol requires; the plain times and ratios are not
+  affected.
+- The load at each process start was 0.89–1.26 (median 1.09). About 1 of it is the benchmark's own
+  pinned process; the host was otherwise idle (0.07 at the start).
+
+**Where a step goes** (P, the batch cases; µs per step from the timed runs; the largest gain is
+Amdahl's 1 / (1 − share), from removing the stage entirely):
+
+| Stage | Free | Share | Largest gain | Contact | Share | Largest gain | Where a change would belong |
+|---|---|---|---|---|---|---|---|
+| narrow phase | 4.32 | 38% | 1.62× | 4.74 | 37% | 1.60× | the scene (below), MuJoCo |
+| solve | 1.27 | 11% | 1.13× | 2.16 | 17% | 1.21× | MuJoCo (the solver settings are fixed fidelity) |
+| broad phase | 1.25 | 11% | 1.12× | 1.23 | 10% | 1.11× | MuJoCo; the model's geom count |
+| velocity | 1.05 | 9% | 1.10× | 1.06 | 8% | 1.09× | MuJoCo |
+| kinematics | 1.00 | 9% | 1.10× | 1.01 | 8% | 1.09× | MuJoCo; the model's geom count |
+| make | 0.81 | 7% | 1.08× | 0.78 | 6% | 1.07× | MuJoCo |
+| integrate | 0.50 | 4% | 1.05× | 0.50 | 4% | 1.04× | MuJoCo |
+| the rest (inertia, step, position, actuation, collision, project, outside) | 1.15 | 10% | | 1.18 | 9% | | |
+
+The step costs 10.79 µs in free motion and 12.09 µs in contact (plain). Each step carries about
+3 contacts, 11–12 constraint rows and 2.2–2.8 solver iterations.
+
+**L against P.**
+- L / P per step is 1.006 [1.003, 1.007] free and 1.047 [1.045, 1.051] in contact (batch cases).
+  So P is cheaper in contact, as the earlier measurement found, by about 5% rather than 8%.
+- The arms' collision geometry, poses, bounding volumes, collision options and solver are
+  identical in the two models.
+- L carries 49 non-collidable visual meshes on the arm links and one extra body. These cost it
+  about +0.35 µs in kinematics and +0.45 µs in broad phase.
+- P spends +0.4 to +0.9 µs more in narrow phase. In P, about 6 arm-link pairs with the bench (a
+  large static box) reach a narrow-phase test every step, and none ever makes a contact.
+- The cause is MuJoCo's path for two bodies that each have exactly one geom: it skips the
+  bounding-box tests and keeps only the bounding-sphere filter, which a large box always passes.
+  P's links have one collision geom each, except link5, and link5 is never tested. L's links carry
+  their visual meshes, so their pairs go through the box tests and are pruned.
+- Joint armature and damping differ too (L: 0.1 and 1.0; P: 0.21–0.61 and 0). That difference
+  cannot be moved without changing the trajectory. It accounts at most for L's 3% more solver
+  iterations in contact.
+
+**Making the bench non-collidable** changes no physics: every replay is bitwise equal.
+- P becomes 0.854–0.874× as costly per step on the four cases. Its narrow phase falls from 4.32
+  to 2.92 µs (free) and from 4.74 to 3.37 µs (contact).
+- L becomes 0.948–0.968×. Here the saving is the pusher–bench pair, which also takes the
+  single-geom path.
+- Bench–T pairs are never offered.
+
+So the largest cheap gain found is in the scene: excluding the bench from the moving bodies, 13–15%
+per step on this corpus. This holds only where nothing reaches the bench.
+
+**Ruled out: a second geom on each single-geom link of the packaged arms.** This change would
+route every link through the box tests in any scene (`bench/second_geom.py`). It was tested on
+the Panda and FR3, bare, with a table on the world body, and with a table as its own body.
+- It removes 7–9 narrow-phase tests per step, and every trajectory is bitwise equal.
+- But it costs 1.010–1.040× per step, on every case.
+- Those wasted tests are nearly free where the scenery is not close to the links. The box-test
+  path and the extra geoms cost more than they save.
+- The packaged models are unchanged.
