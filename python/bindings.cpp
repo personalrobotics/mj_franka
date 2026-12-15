@@ -32,6 +32,7 @@
 #include "mj_franka/torque_law.hpp"
 #include "mj_franka/torque_session.hpp"
 #include "../src/cartesian_desired.hpp"  // the FCI shim's Cartesian desired state; internal
+#include "../src/generator_checks.hpp"   // the FCI shim's motion generator checks; internal
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -499,6 +500,49 @@ void bind_cartesian(nb::module_ &m) {
       },
       "pose"_a, "published"_a, "elbow"_a.none(), "F_T_NE"_a, "NE_T_EE"_a, "O_T_EE_c"_a, "O_dP_EE_c"_a,
       "elbow_c"_a, "delbow_c"_a, "q_d"_a, "dq_d"_a);
+
+  // Private, for the FCI shim (#79): the motion generator checks native Motion and
+  // CartesianMotion run (src/generator_checks.hpp), on a desired state the shim derived. Each
+  // returns libfranka's error name, or None.
+  const auto arr = [](const In &a, const char *name, auto &out) {
+    check_shape(a, {static_cast<long>(out.size())}, name);
+    std::copy(a.data(), a.data() + out.size(), out.begin());
+  };
+  m.def(
+      "_joint_generator_error",
+      [arr](const Panda &p, In q_d, In dq_d, In ddq_d,
+            In ddq_d_last) -> std::optional<std::string> {
+        std::array<double, 7> q, dq, ddq, ddq_last;
+        arr(q_d, "q_d", q), arr(dq_d, "dq_d", dq), arr(ddq_d, "ddq_d", ddq);
+        arr(ddq_d_last, "ddq_d_last", ddq_last);
+        const char *e =
+            generator_checks::joint_error(p.panda, p.panda.config(), q, dq, ddq, ddq_last);
+        if (!e) return std::nullopt;
+        return std::string(e);
+      },
+      "panda"_a, "q_d"_a, "dq_d"_a, "ddq_d"_a, "ddq_d_last"_a);
+  m.def(
+      "_cartesian_generator_error",
+      [arr](const Panda &p, In O_dP_EE_c, In O_ddP_EE_c, In O_ddP_EE_c_last, double delbow_c,
+            double ddelbow_c, double ddelbow_c_last, bool ik_converged, double elbow_sign,
+            In q_d, In dq_d, In ddq_d) -> std::optional<std::string> {
+        std::array<double, 6> dP, ddP, ddP_last;
+        std::array<double, 7> q, dq, ddq;
+        arr(O_dP_EE_c, "O_dP_EE_c", dP), arr(O_ddP_EE_c, "O_ddP_EE_c", ddP);
+        arr(O_ddP_EE_c_last, "O_ddP_EE_c_last", ddP_last);
+        arr(q_d, "q_d", q), arr(dq_d, "dq_d", dq), arr(ddq_d, "ddq_d", ddq);
+        const PandaConfig &pc = p.panda.config();
+        const char *e = generator_checks::cartesian_error(pc, dP, ddP, ddP_last, delbow_c,
+                                                          ddelbow_c, ddelbow_c_last);
+        // In the order native CartesianMotion reports them (its steps 4 and 5).
+        if (!e && !ik_converged)
+          e = "no inverse kinematics solution near the desired joints (model)";
+        if (!e) e = generator_checks::cartesian_joint_error(p.panda, pc, elbow_sign, q, dq, ddq);
+        if (!e) return std::nullopt;
+        return std::string(e);
+      },
+      "panda"_a, "O_dP_EE_c"_a, "O_ddP_EE_c"_a, "O_ddP_EE_c_last"_a, "delbow_c"_a, "ddelbow_c"_a,
+      "ddelbow_c_last"_a, "ik_converged"_a, "elbow_sign"_a, "q_d"_a, "dq_d"_a, "ddq_d"_a);
 }
 
 // ---- external torque control (docs/torque.md) ----

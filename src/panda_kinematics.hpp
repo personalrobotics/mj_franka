@@ -11,10 +11,9 @@
 #include <array>
 #include <cmath>
 
-namespace mj_franka::panda_kinematics {
+#include "elbow.hpp"  // kElbowFlip, elbow_sign
 
-// q_elbow-flip (rad): the elbow's sign is that of q4 - q_elbow_flip (robot_specifications.rst).
-constexpr double kElbowFlip = -0.467002423653011;
+namespace mj_franka::panda_kinematics {
 
 // Craig's DH rows (a_{i-1}, d_i, alpha_{i-1}) for joints 1..7, then the flange (theta = 0).
 constexpr double kA[8] = {0, 0, 0, 0.0825, -0.0825, 0, 0.088, 0};
@@ -120,7 +119,5 @@ inline IkResult inverse(const Pose &target, double q3, const std::array<double, 
     ++r.iterations;
   }
 }
-
-inline double elbow_sign(double q4) { return q4 > kElbowFlip ? 1.0 : -1.0; }
 
 }  // namespace mj_franka::panda_kinematics

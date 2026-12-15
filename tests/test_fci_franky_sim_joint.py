@@ -64,6 +64,19 @@ terminates", and the server now applies it for one period, as a native Motion do
              server applies it: neither franky-sim nor the Arm checks generator limits
              (reported, a follow-up)
   replay     bitwise
+Amended with #79, which adds the motion generator checks to the Arm. T2's finishing command (1 mrad
+from rest: 1 rad/s in one period) is a velocity discontinuity, which the robot refuses; before
+#79 the server applied it, and the old T2 declared that, as the gap. Now, for T2 only:
+  sequences  the client sent the same 301; the server received them (and then only repeats of
+             the finishing command); the Arm applied the 300 holds and refused the finishing
+             command (logged as refused, equal to the one sent), then held: a joint segment and
+             a reflex segment
+  effect     libfranka raises "Motion finished commanded, but the robot is still moving!"; the
+             client then reads robot mode Reflex and last_motion_errors
+             ["joint_motion_generator_velocity_discontinuity"]
+  checks     the native Motion, given the 301 commands, faults at the finishing one with the
+             error the Arm refused it with; before it, bitwise
+T1 (torque) is unchanged: the generator checks do not apply to torque commands.
 Together:
   repeat     P, P2 and PR give the same trace (commands, q, dq, applied torque, load), bitwise
   detected   N1 and N2 differ from the native Motion
@@ -329,11 +342,28 @@ def termination(name, mode):
     # libfranka's finishMotion repeats the finishing command with each state until the robot
     # leaves Move; the state after the finishing step still reads Move, so one repeat follows.
     repeat = got[301:]
-    same_received = (len(got) == 302 and [x["finished"] for x in got[:301]] == flags
-                     and all(np.array_equal(x[field], v) for x, v in zip(got, issued))
-                     and repeat[0]["finished"] and np.array_equal(repeat[0][field], issued[-1]))
-    same_applied = (len(applied) == 301 and np.array_equal(applied, issued)
-                    and len(r["server"].arm.log["segments"]) == 1)
+    segments = r["server"].arm.log["segments"]
+    if mode == "torque":
+        same_received = (len(got) == 302 and [x["finished"] for x in got[:301]] == flags
+                         and all(np.array_equal(x[field], v) for x, v in zip(got, issued))
+                         and repeat[0]["finished"]
+                         and np.array_equal(repeat[0][field], issued[-1]))
+        same_applied = (len(applied) == 301 and np.array_equal(applied, issued)
+                        and len(segments) == 1)
+    else:
+        # #79: the finishing command is refused, so the joint segment applied the 300 holds
+        # and logged the refused one; a reflex segment follows.
+        segment = segments[0]
+        rows = {k: np.array(v) for k, v in segment["rows"].items()}
+        applied = rows["command"][:, :7]
+        refused = segment.get("refused", {})
+        same_received = (len(got) >= 301 and [x["finished"] for x in got[:301]] == flags
+                         and all(np.array_equal(x[field], v) for x, v in zip(got, issued))
+                         and all(x["finished"] and np.array_equal(x[field], issued[-1])
+                                 for x in repeat))
+        same_applied = (len(applied) == 300 and np.array_equal(applied, issued[:300])
+                        and np.array_equal(refused.get("command"), issued[-1])
+                        and [s["kind"] for s in segments] == [fci.JOINT, fci.REFLEX])
     check(flags == [False] * 300 + [True] and same_received and same_applied,
           f"{name} sequences: client sent {len(sent)} (finishing {sum(flags)}, joint 7 "
           f"{[v[6] for v in issued[-2:]]}); server received {len(got)} (the last a repeat of "
@@ -346,16 +376,26 @@ def termination(name, mode):
         check(dq7 > 1e-3, f"{name} effect: joint 7 velocity after the motion {dq7:.3e} rad/s")
         result = {"dq7_after": dq7}
     else:
-        q_d7 = after.get("q_d", [np.nan] * 7)[6]
-        want = float(f32(issued[-1][6]))
-        check(q_d7 == want, f"{name} effect: q_d after the motion {q_d7!r}, finishing q_c "
-              f"rounded {want!r}")
-        equal, first, verdict = native(segment, r["server"].arm.model, "position")
-        faulted = verdict is not None and verdict[0] == "FAULT" and (
-            "limit" in verdict[1] or "discontinuity" in verdict[1])
-        check(equal and faulted, f"{name} checks: native Motion bitwise up to the finishing "
-              f"step {equal}{'' if equal else f' {first}'}; there: {verdict}")
-        result = {"native_at_finish": list(verdict) if verdict else None}
+        expected = "joint_motion_generator_velocity_discontinuity"
+        outcome = c.get("outcome", "")
+        check("Motion finished commanded, but the robot is still moving!" in outcome
+              and after.get("mode") == "Reflex"
+              and after.get("last_motion_errors") == [expected],
+              f"{name} effect: {outcome[:100]!r}; mode {after.get('mode')}, "
+              f"last_motion_errors {after.get('last_motion_errors')}")
+        # The native Motion on the 300 holds and the refused finishing command.
+        with_refused = dict(segment)
+        with_refused["rows"] = dict(segment["rows"])
+        with_refused["rows"]["command"] = list(segment["rows"]["command"]) + [
+            np.concatenate([issued[-1], np.zeros(7)])]
+        equal, first, verdict = native(with_refused, r["server"].arm.model, "position")
+        check(equal and verdict is not None and verdict[0] == "FAULT"
+              and verdict[1] == refused.get("error") == expected,
+              f"{name} checks: native Motion bitwise up to the finishing step "
+              f"{equal}{'' if equal else f' {first}'}; there: {verdict}; the Arm refused it "
+              f"with {refused.get('error')}")
+        result = {"native_at_finish": list(verdict) if verdict else None,
+                  "refused": refused.get("error")}
     equal, where = fci.replay(r["server"].arm.log, r["server"].arm.model)
     check(equal, f"{name} replay: {'bitwise' if equal else where}")
     return {**result, "sequences": bool(same_received and same_applied)}

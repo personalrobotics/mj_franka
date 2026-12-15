@@ -9,6 +9,7 @@
 #include "cartesian_desired.hpp"
 #include "cartesian_stop.hpp"
 #include "franka_rate.hpp"
+#include "generator_checks.hpp"
 #include "joint_impedance.hpp"
 #include "panda_kinematics.hpp"
 
@@ -19,23 +20,8 @@ namespace pk = panda_kinematics;
 namespace cs = cartesian_stop;
 using cs::at_rest;
 using cs::integrate;
-using cs::norm3;
 
 namespace {
-
-// The robot's Cartesian limits: translation, rotation, elbow; velocity, acceleration, jerk.
-struct CartesianLimits {
-  double trans_vel, trans_acc, trans_jerk, rot_vel, rot_acc, rot_jerk, elbow_vel, elbow_acc,
-      elbow_jerk;
-};
-// The Panda's: robot_specifications.rst, "Cartesian-space limits".
-constexpr CartesianLimits kPandaLimits{1.7, 13.0, 6500.0, 2.5, 25.0, 12500.0, 2.175, 10.0, 5000.0};
-// The FR3's: frankarobotics/docs 5f28326, control-parameters-cartesian-fr3 (docs/fr3.md).
-constexpr CartesianLimits kFr3Limits{3.0, 9.0, 4500.0, 2.5, 17.0, 8500.0, 2.62, 10.0, 5000.0};
-
-const CartesianLimits &cartesian_limits(const PandaConfig &c) {
-  return c.robot == "fr3" ? kFr3Limits : kPandaLimits;
-}
 
 bool finite(const double *v, int n) {
   for (int k = 0; k < n; ++k)
@@ -271,24 +257,10 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   const double del = n.delbow_c, ddel = n.ddelbow_c;
 
   // 4. The robot's Cartesian checks (model), at the profile's documented limits, named as
-  // libfranka names the errors.
-  {
-    const CartesianLimits &cl = cartesian_limits(pc);
-    std::array<double, 6> jerk;
-    for (int i = 0; i < 6; ++i) jerk[i] = (ddP[i] - O_ddP_EE_c_[i]) / fr::kDeltaT;
-    const double eljerk = (ddel - ddelbow_c_) / fr::kDeltaT;
-    const char *error = nullptr;
-    if (!(norm3(dP.data()) <= cl.trans_vel && norm3(dP.data() + 3) <= cl.rot_vel))
-      error = "cartesian_motion_generator_velocity_limits_violation";
-    else if (!(norm3(ddP.data()) <= cl.trans_acc && norm3(ddP.data() + 3) <= cl.rot_acc))
-      error = "cartesian_motion_generator_velocity_discontinuity";
-    else if (!(norm3(jerk.data()) <= cl.trans_jerk && norm3(jerk.data() + 3) <= cl.rot_jerk))
-      error = "cartesian_motion_generator_acceleration_discontinuity";
-    else if (!(std::abs(del) <= cl.elbow_vel && std::abs(ddel) <= cl.elbow_acc &&
-               std::abs(eljerk) <= cl.elbow_jerk))
-      error = "cartesian_motion_generator_elbow_limit_violation";
-    if (error) return fault(d, error);
-  }
+  // libfranka names the errors (generator_checks.hpp, shared with the FCI shim).
+  if (const char *error = generator_checks::cartesian_error(pc, dP, ddP, O_ddP_EE_c_, del, ddel,
+                                                            ddelbow_c_))
+    return fault(d, error);
 
   // 5. The checks the inverse kinematics implies.
   p_.ik_iterations = n.ik_iterations;
@@ -296,20 +268,10 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   if (!n.ik_converged) {
     return fault(d, "no inverse kinematics solution near the desired joints (model)");
   }
-  if (pk::elbow_sign(n.q_d[3]) != el[1]) {
-    return fault(d, "cartesian_motion_generator_elbow_sign_inconsistent");
-  }
   const std::array<double, 7> q_d = n.q_d, dq_d = n.dq_d, ddq_d = n.ddq_d;
-  for (int j = 0; j < 7; ++j) {
-    const char *error = nullptr;
-    if (!(q_d[j] >= panda_.joint_lo[j] && q_d[j] <= panda_.joint_hi[j]))
-      error = "cartesian_motion_generator_joint_position_limits_violation";
-    else if (!(std::abs(dq_d[j]) <= pc.max_velocity[j]))
-      error = "cartesian_motion_generator_joint_velocity_limits_violation";
-    else if (!(std::abs(ddq_d[j]) <= pc.max_acceleration[j]))
-      error = "cartesian_motion_generator_joint_velocity_discontinuity";
-    if (error) return fault(d, error);
-  }
+  if (const char *error =
+          generator_checks::cartesian_joint_error(panda_, pc, el[1], q_d, dq_d, ddq_d))
+    return fault(d, error);
   last_command_ = p_.command;
   last_elbow_ = p_.elbow ? p_.elbow_command : el;
   O_T_EE_c_ = T, O_dP_EE_c_ = dP, O_ddP_EE_c_ = ddP;

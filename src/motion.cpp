@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "franka_rate.hpp"
+#include "generator_checks.hpp"
 #include "joint_impedance.hpp"
 
 namespace mj_franka {
@@ -133,22 +134,10 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
   }
 
   // 3. The robot's continuity checks on the command (model), at the profile's nominal limits,
-  // named as libfranka names the errors.
-  for (int j = 0; j < 7; ++j) {
-    const double jerk = (ddq_d[j] - ddq_d_[j]) / fr::kDeltaT;
-    const char *error = nullptr;
-    if (!(q_d[j] >= panda_.joint_lo[j] && q_d[j] <= panda_.joint_hi[j]))
-      error = "joint_motion_generator_position_limits_violation";
-    else if (!(std::abs(dq_d[j]) <= pc.max_velocity[j]))
-      error = "joint_motion_generator_velocity_limits_violation";
-    else if (!(std::abs(ddq_d[j]) <= pc.max_acceleration[j]))
-      error = "joint_motion_generator_velocity_discontinuity";
-    else if (!(std::abs(jerk) <= pc.max_jerk[j]))
-      error = "joint_motion_generator_acceleration_discontinuity";
-    if (error) {
-      end(MotionStatus::kFault, error);
-      return p_;
-    }
+  // named as libfranka names the errors (generator_checks.hpp, shared with the FCI shim).
+  if (const char *error = generator_checks::joint_error(panda_, pc, q_d, dq_d, ddq_d, ddq_d_)) {
+    end(MotionStatus::kFault, error);
+    return p_;
   }
   q_d_ = q_d, dq_d_ = dq_d, ddq_d_ = ddq_d;
   p_.q_d = q_d_, p_.dq_d = dq_d_, p_.ddq_d = ddq_d_;

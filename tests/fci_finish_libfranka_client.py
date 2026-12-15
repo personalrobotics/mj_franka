@@ -5,7 +5,8 @@ whose finishing command differs from the command before it. It imports nothing f
 
 300 commands that hold (zero torque; or the first q read), then the finishing command
 (motion_finished set), which differs on joint 7: 0.5 N m; or +1 mrad. Then one read outside
-the motion. Writes every command sent and that read.
+the motion. Writes every command sent, the motion's outcome (libfranka raises if the robot
+refuses the finishing command, #79) and that read.
 """
 
 import json
@@ -24,7 +25,25 @@ def main():
         control = robot.start_torque_control()
     else:
         control = robot.start_joint_position_control(fr.ControllerMode.JointImpedance)
-    sent, q0 = [], None
+    sent, outcome = [], "completed"
+    try:
+        run(fr, control, mode, sent)
+    except Exception as e:  # libfranka's ControlException
+        outcome = f"{type(e).__name__}: {e}"
+    del control
+    after = robot.read_once()
+    Path(out).write_text(json.dumps({
+        "sent": sent, "outcome": outcome,
+        "after": {"mode": after.robot_mode.name, "q": list(after.q), "dq": list(after.dq),
+                  "q_d": list(after.q_d),
+                  "last_motion_errors": sorted(
+                      n for n in dir(after.last_motion_errors)
+                      if not n.startswith("_") and getattr(after.last_motion_errors, n) is True)}}
+    ) + "\n")
+
+
+def run(fr, control, mode, sent):
+    q0 = None
     for k in range(301):
         state, _ = control.readOnce()
         if q0 is None:
@@ -44,11 +63,6 @@ def main():
         sent.append({"message_id": round(state.time.to_sec() * 1000.0), "value": value,
                      "finished": last})
         control.writeOnce(command)
-    del control
-    after = robot.read_once()
-    Path(out).write_text(json.dumps({
-        "sent": sent, "after": {"mode": after.robot_mode.name, "q": list(after.q),
-                                "dq": list(after.dq), "q_d": list(after.q_d)}}) + "\n")
 
 
 if __name__ == "__main__":
