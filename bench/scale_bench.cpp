@@ -12,8 +12,8 @@
 //
 // pool: Pool::rollout, the library's batch, on a packaged model with its robot profile
 // (PandaConfig::panda or fr3, without the fingers for a hand-less model, as
-// mj_franka.models.config(robot, hand=False); the model's timestep must be 1 ms). Workloads, every item 100
-// ticks (1 s) unless stated, all from one parent checkpoint:
+// mj_franka.models.config(robot, hand=False); the model's timestep must be 1 ms). Workloads,
+// every item 100 ticks (1 s) unless stated, all from one parent checkpoint:
 //   free     the model as given, from its home keyframe: joint targets
 //            home + a (1 - cos(pi t / 1 s)) / 2, a = 0.3 rad times a sign pattern from the
 //            item's index on joints 1-7

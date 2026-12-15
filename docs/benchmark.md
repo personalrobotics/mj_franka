@@ -444,3 +444,121 @@ the Panda and FR3, bare, with a table on the world body, and with a table as its
 - Those wasted tests are nearly free where the scenery is not close to the links. The box-test
   path and the extra geoms cost more than they save.
 - The packaged models are unchanged.
+
+### Collision time by geom-pair class (siddh)
+
+Narrow phase is the largest stage. This measurement asks which geom pairs spend that time, and
+whether any are pairs that can never touch.
+- **Instrument.** `bench/collision_profile.cpp` replays a corpus case once, checking it bit for
+  bit, and records the positions that each step's collision detection sees. It then times
+  `mj_collision` alone at those positions, on a variant of the model.
+- **Variants.** `bench/collision_classes.py` gives each class of geoms its own collision bit.
+  Classes: arm links, tool, bench, board, objects; for the packaged scenes, arm, hand and
+  environment. It then removes one class pair at a time, or keeps only one.
+- **Oracle.** The variant that keeps every allowed pair must reproduce every step's contacts bit
+  for bit. It did, in every case, with a cost ratio within [0.995, 1.005] of the unchanged model.
+- **Packaged scenes.** They use the workload of `bench/second_geom.py`: 8 × 2000 steps.
+- 30 rounds; CPU 2; mj_franka at 9c387a0.
+- The predictions were declared in the job's header before the run.
+- Raw data: `results/collision_classes_siddh.json`.
+
+**P on the pushing scene** (µs per position; "saved" is what removing the class pair saves,
+with its interval):
+
+| Class pair | Free | Contact | Narrow-phase pairs per step | Contacts per step |
+|---|---|---|---|---|
+| object–board (the objects' support feet) | 2.44 [2.43, 2.46] | 2.28 [2.27, 2.29] | 3 / 2.6 | 3 / 2.6 |
+| arm–bench | 1.12 [1.10, 1.15] | 1.02 [1.02, 1.03] | 6 / 5.7 | 0 |
+| tool–object | 0 | 0.57 [0.56, 0.58] | 0 / 0.7 | 0 / 0.19 |
+| tool–board | 0.30 | 0.29 | 0 | 0 |
+| tool–bench | 0.20 | 0.23 | 1 | 0 |
+| arm–board | 0.19 | 0.18 | 0 | 0 |
+| object–bench | 0.13 | 0.14 | 0 | 0 |
+| arm–arm, arm–tool | not tested: the arm's bits (2, 1) allow no such pair | | | |
+| broad phase, no pair allowed | 1.13 | 1.09 | | |
+| all of `mj_collision` | 5.51 | 5.87 | | |
+
+- **The four categories.**
+  - **Arm self-collision costs nothing.** This library's arms collide only with the
+    environment, by their bits.
+  - **Arm–environment:** 1.3 µs, all of it pairs that never touch.
+  - **Tool–environment:** 0.5 µs, also never touching.
+  - **Object–environment:** the support contacts, 2.3–2.4 µs. The cost is the midphase between
+    each 3-geom object and the board's 17 geoms. These contacts are real.
+  - **Object–object** pairs never reach narrow phase on this corpus.
+- **L self-collision.** L's arm bits allow self-collision, and it costs L 0.43–0.44 µs per
+  position. That is one pair per step, never touching. The prediction was under 0.3 µs; it
+  failed.
+
+**Pairs that cannot touch within the joint limits.**
+- **On this scene.** Every moving arm geom stays at least 14.2 cm from the bench over the
+  scene's whole working envelope and every replay; the pusher stays at least 16.6 cm away.
+  link1 turns only about the vertical axis, so its 14.2 cm holds at any joint value. Those pairs
+  cost P 1.3 µs per step (11%), and the fix belongs to the scene:
+  - A second, non-collidable geom on the bench body sends its pairs through MuJoCo's
+    bounding-box test. That makes a step 0.906–0.912× as costly, with every replay bitwise
+    equal.
+  - Making the bench collide only with the objects (bits 0 and 4) gives 0.879–0.896×. That was
+    predicted at 0.84–0.89; the contact cases fell outside the range.
+- **In this library's own scenes.** With the packaged floor alone, the arm's 6–7 link–floor
+  tests cost 0.06–0.09 µs per step and the hand's 0.11–0.13 µs. That is under 4% of a 5.6–6.0 µs
+  bare step together, so the pairs that can never touch the floor cost under 2%. With a table,
+  the cost is the hand's real contacts. The broad phase alone is 0.76–0.85 µs.
+- **Verdict.** No library-wide change qualifies. Self-collision is already off, and an exclusion
+  list for unreachable link–floor pairs would save under 2% of a step. The gain is in scene
+  geometry: single-geom static bodies near the arm, and multi-geom supports.
+
+### Parallel scaling, stage 2 (siddh)
+
+`bench/scale_bench.cpp` and `bench/scale.py`:
+- **Physics only.** The corpus's 25-candidate batches, and the contact batch cycled to 256 items,
+  replayed through `Pool::each`, each item checked bit for bit.
+- **Rollouts.** `Pool::rollout` on the packaged Panda and FR3 profiles, 256 items of 100 ticks:
+  free motion with and without the hand; presses on the press example's table that hold
+  (contact) or that the reflex partly stops (mixed: 96 or 128 of 256 stop early); a 32-item
+  press batch; and 0- and 1-tick items.
+- **Pinning.** Each worker count is pinned to that many CPUs, one per physical core first, then
+  the SMT siblings (CPU i and i + 32 share a core).
+- **Rounds.** 10 rounds, the points shuffled per round; commit 8915323.
+- **Load.** The host was quiet at the start (0.68). The load recorded before each process,
+  median 2–3, includes the benchmark's own threads from the previous point.
+- **Digests.** Every case's output digest is equal across all worker counts and rounds.
+- Raw data: `results/scale_siddh.json`.
+
+| Case (items) | 1 worker (items/s) | 16 | 32 | 64 | Efficiency at 32 | 64 / 32 |
+|---|---|---|---|---|---|---|
+| Panda free, bare (256) | 324 | 15.7× | 29.9× | 35.1× | 0.94 | 1.17 |
+| Panda free, hand (256) | 169 | 15.7× | 29.9× | 35.9× | 0.93 | 1.20 |
+| Panda contact (256) | 100 | 15.7× | 29.8× | 35.6× | 0.93 | 1.19 |
+| Panda mixed (256) | 130 | 15.6× | 29.8× | 34.5× | 0.93 | 1.16 |
+| FR3 free, bare (256) | 213 | 15.6× | 29.4× | 34.8× | 0.92 | 1.18 |
+| FR3 free, hand (256) | 154 | 15.7× | 29.8× | 36.0× | 0.93 | 1.21 |
+| FR3 contact (256) | 94 | 15.7× | 29.9× | 35.9× | 0.93 | 1.20 |
+| FR3 mixed (256) | 136 | 15.6× | 29.7× | 33.5× | 0.93 | 1.13 |
+| Physics only, contact (256) | 222 | 15.8× | 30.2× | 36.7× | 0.94 | 1.22 |
+| Panda contact (32) | 99 | 14.8× | 28.7× | 19.1× | 0.90 | 0.67 |
+| Physics only, free (25) | 255 | 12.6× | 22.9× | 14.0× | 0.71 | 0.61 |
+| Physics only, contact (25) | 222 | 12.4× | 22.3× | 14.5× | 0.70 | 0.65 |
+
+- **Large batches scale to every core.** Efficiency is 0.92–0.94 at 32 workers. The prediction
+  was 0.75–0.90; this is better.
+- **SMT adds 1.13–1.22× at 64 workers.** Peak throughput: 11.4 M simulated steps/s (bare Panda,
+  free), 3.6 M in contact.
+- **Where the rest goes.** The pool's dynamic schedule was simulated on each item's solo time.
+  - In free motion, the loss at 32 workers is slowdown (1.16–1.20× per item, running together),
+    not imbalance (1.00–1.01).
+  - In contact and mixed batches it is imbalance (1.06–1.10), because item lengths differ, with
+    no slowdown (0.98–0.99).
+  - The prediction, mostly slowdown, held only for free motion.
+- **Small batches flatten between 16 and 24 workers.**
+  - Above 16 workers, a 25- or 32-item batch gives some workers a second item, so throughput
+    rises only from 12.4–14.8× to 12.9–16.1×.
+  - It peaks with one item per worker: 22.3–22.9× for 25 items at 32 workers, 28.7× for 32.
+  - SMT slows these batches: an SMT thread runs its item 1.3–1.4× slower, and the batch waits for
+    it.
+  - A latency batch should use as many workers as items, on physical cores; throughput work
+    should batch across expansions (#3).
+- **Dispatch.** A 0-tick item (restore and save) costs 9 µs on one worker, 0.09% of a 100-tick
+  item. A batch of 256 such items takes 0.17–0.21 ms at 16 or more workers.
+- **One worker is 4–5% slower per item than 2–8.** Efficiency therefore reads 1.04–1.05 at 2–8
+  workers, in every case. One worker runs on the calling thread; this was not investigated.
