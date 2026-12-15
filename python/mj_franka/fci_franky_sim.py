@@ -45,9 +45,12 @@ control on the Arm, as a native start() does. A motion's finishing command is ap
 period before the Move succeeds: libfranka documents it as the last command executed, and a
 native Motion applies it once (franky-sim alone would end the Move without it).
 
-Not yet: the Cartesian impedance controller (refused), the motion generators' limit checks and
-faults (#79), the impedance setters (#80), simulated loads, the acceleration
-thresholds, and the gripper.
+Motion generator checks (#79): the Arm runs them, as native Motion and CartesianMotion do; a
+command or a finish the robot would refuse aborts the Move with kReflexAborted and libfranka's
+error bit, as a reflex does, and Moves wait for automaticErrorRecovery.
+
+Not yet: the Cartesian impedance controller (refused), the impedance setters (#80), simulated
+loads, the acceleration thresholds, and the gripper.
 """
 
 import argparse
@@ -81,6 +84,23 @@ from mj_franka import fci
 PROTOCOL = 10
 JOINT_REFLEX, CARTESIAN_REFLEX = 6, 7  # libfranka's Error::kJointReflex, kCartesianReflex
 N_ERRORS = 41
+# The motion generator errors the Arm can name (#79), as indices of libfranka's Error enum
+# (libfranka-common's research_interface/robot/error.h, as libfranka 0.21.3 uses it). The
+# Arm's model reason for an unreachable Cartesian pose has no bit.
+GENERATOR_ERRORS = {
+    "joint_motion_generator_position_limits_violation": 12,
+    "joint_motion_generator_velocity_limits_violation": 13,
+    "joint_motion_generator_velocity_discontinuity": 14,
+    "joint_motion_generator_acceleration_discontinuity": 15,
+    "cartesian_motion_generator_elbow_limit_violation": 17,
+    "cartesian_motion_generator_velocity_limits_violation": 18,
+    "cartesian_motion_generator_velocity_discontinuity": 19,
+    "cartesian_motion_generator_acceleration_discontinuity": 20,
+    "cartesian_motion_generator_elbow_sign_inconsistent": 21,
+    "cartesian_motion_generator_joint_position_limits_violation": 27,
+    "cartesian_motion_generator_joint_velocity_limits_violation": 28,
+    "cartesian_motion_generator_joint_velocity_discontinuity": 29,
+}
 logger = logging.getLogger(__name__)
 
 
@@ -267,11 +287,14 @@ class _RobotServer(FrankaRobotServer):
         commands[RobotCommand.kAutomaticErrorRecovery] = _AutomaticErrorRecovery
 
     def reflex_errors(self):
-        """libfranka's error bits for the Arm's reflex, by the channels that tripped it."""
+        """libfranka's error bits for the Arm's reflex, by the channels that tripped it, or for
+        the motion generator check that refused a command (#79)."""
         s = self.robot.arm.state()
         bits = [False] * N_ERRORS
         bits[JOINT_REFLEX] = bool(np.any(s["joint_collision"]))
         bits[CARTESIAN_REFLEX] = bool(np.any(s["cartesian_collision"]))
+        if s["_error"] in GENERATOR_ERRORS:
+            bits[GENERATOR_ERRORS[s["_error"]]] = True
         return tuple(bits)
 
     def recover(self):
@@ -317,8 +340,11 @@ class _RobotServer(FrankaRobotServer):
                 and self.on_finish is not None):
             # libfranka: the finishing command is the "last command to be executed before the
             # motion terminates". franky-sim ends the motion on it without applying it, so it
-            # is applied here first, for one period, as a native Motion applies it.
-            self.on_finish(command)
+            # is applied here first, for one period, as a native Motion applies it. If that
+            # aborted the Move (a reflex, or a refused command or finish: #79), franky-sim must
+            # not also end it as a success.
+            if self.on_finish(command):
+                return
         super()._handle_udp_command(command_data)
 
     def start_motion(self, controller_mode, motion_generator_mode, motion_id):
@@ -400,8 +426,13 @@ class Server:
         if reflex and rs.current_motion_id:
             rs.last_motion_errors = rs.reflex_errors()  # libfranka reads them from the state
         self._send()
-        if not reflex:
-            return
+        if reflex:
+            self._abort()
+
+    def _abort(self):
+        """The Arm stopped (a reflex, or a refused command or finish): abort the Move with
+        kReflexAborted, then let the reflex hold settle."""
+        rs = self._server
         if rs.current_motion_id:
             rs.send_response(RobotCommand.kMove, rs.current_motion_id, MoveStatus.kReflexAborted)
             rs.stop_motion(send_preemption_signal=False)
@@ -416,10 +447,11 @@ class Server:
             self._step(-1)
 
     def _finish(self, command):
-        """Step a motion's finishing command, under the lockstep rule of any command."""
+        """Step a motion's finishing command, under the lockstep rule of any command, then
+        check the finish (Arm.finish). Returns whether the Move was aborted."""
         rs, robot = self._server, self._robot
         if self._stepped and rs.answered != rs.sent - 1:
-            return
+            return False
         controller, generator = rs.modes
         if controller == MoveCommandControllerMode.kExternalController:
             robot.torque_control(command.tau_J_d)
@@ -433,6 +465,16 @@ class Server:
         self._pace()
         self._step(command.message_id)
         self._stepped = True
+        if not rs.current_motion_id:  # the step aborted it
+            return True
+        if self.arm.finish() is None:
+            return False
+        # A refused finish: libfranka then raises "Motion finished commanded, but the robot is
+        # still moving!" with the errors the state carries.
+        rs.last_motion_errors = rs.reflex_errors()
+        self._send()
+        self._abort()
+        return True
 
     def serve(self, realtime=True, stop=None):
         """Run until stop (a threading.Event) is set. realtime: at most one step per

@@ -24,7 +24,8 @@ Cases:
 Negative controls, deliberate defects that the native check must detect:
   N3   CT's segment against a native CartesianMotion without the tool (no new run)
   N4   CV with the Cartesian desired state restarted from the measured pose before every
-       command, as franky-sim's own trackers have it
+       command, as franky-sim's own trackers have it; the Arm's checks off
+  N4c  N4's defect with the Arm's checks on (#79): the Arm refuses it
 
 The native reference. A native mj_franka CartesianMotion (no filter and no rate limiter: the
 client shaped the command already), with the segment's NE_T_EE, started from each Cartesian
@@ -92,6 +93,10 @@ For FX:
 Together:
   repeat     CP and CP2 give the same trace (commands, q, dq, applied torque, load), bitwise
   detected   N3 and N4 differ from the native CartesianMotion
+  refused    N4c: the client's Move raises "motion aborted by reflex" with exactly
+             cartesian_motion_generator_acceleration_discontinuity; the Arm's error is that
+             name; one reflex abort; segments [cartesian_velocity, reflex]
+             (added with the amendment for #79 below)
 
 Revised while run 1 (runs/20261213T234547Z-pr6-test) was in flight, before any of its output
 was read: W's and FC's end-pose and elbow tolerances were 1e-6 m and rad (W's elbow 1e-9 rad).
@@ -125,6 +130,13 @@ Run 2 (runs/20261213T235020Z-pr6-test): FC, E4 and the rest passed; FX failed tw
   physics pauses between Moves, so the arm's lag when a Move ends stays and a chain of relative
   Moves inherits it. The check now takes each Move's start, as FC's does; the drift the client
   sees is reported (drift).
+
+Amended for #79 (the Arm runs the motion generator checks), after run
+runs/20261215T174521Z-i79 failed "N4 client: exits 0" and passed every other check: the Arm
+refused N4's first discontinuous command (cartesian_motion_generator_acceleration_discontinuity),
+so the Move raised before N4 could complete. Not predicted. N4 tests the native check's
+sensitivity, so it now runs with the Arm's checks off (unchanged otherwise); N4c, declared
+before its first run, keeps the checks on and expects the refusal.
 
 Writes the report (deterministic: steps, hashes, outcomes) and exits 1 on any failure.
 """
@@ -331,6 +343,12 @@ def restart_from_measured(self, command, pose):
     CARTESIAN_HANDLER(self, command, pose)
 
 
+def restart_unchecked(self, command, pose):
+    """N4: restart_from_measured with the Arm's motion generator checks off."""
+    self.arm.check_commands = False
+    restart_from_measured(self, command, pose)
+
+
 CARTESIAN_HANDLER = fs._Robot.cartesian
 
 
@@ -529,10 +547,24 @@ def main():
     franky_examples(report)
 
     r = libfranka_case("N4", {"mode": "velocity", "motions": 1},
-                       defect={"cartesian": restart_from_measured})
+                       defect={"cartesian": restart_unchecked})
     equal, first, _ = natives(r["cartesian"], r["server"].arm.model)
     check(not equal and bool(r["cartesian"]), f"detected N4: native differs at {first}")
     report["cases"]["N4"] = {"detected": not equal}
+
+    error = "cartesian_motion_generator_acceleration_discontinuity"
+    r = joint.run("N4c", "fci_cartesian_libfranka_client.py",
+                  [json.dumps({"mode": "velocity", "motions": 1})],
+                  defect={"cartesian": restart_from_measured}, fails=True)
+    server = r["server"]
+    kinds = [(s["kind"], s.get("generator")) for s in server.arm.log["segments"]]
+    raised = "motion aborted by reflex" in r["stderr"] and f'["{error}"]' in r["stderr"]
+    refused = (raised and server.arm._error == error and server.counts["reflex_aborts"] == 1
+               and kinds == [(fci.JOINT, fci.CARTESIAN_VELOCITY), (fci.REFLEX, None)])
+    check(refused, f"N4c refused: client raised with [{error}] {raised}; Arm error "
+          f"{server.arm._error!r}; reflex aborts {server.counts['reflex_aborts']}; "
+          f"segments {kinds}")
+    report["cases"]["N4c"] = {"refused": refused}
 
     report["failures"] = failures
     Path(sys.argv[1]).write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")

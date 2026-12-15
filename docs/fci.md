@@ -14,22 +14,24 @@ reflex, its error bits and recovery.
 
 ## What it is
 
-`mj_franka.fci.Arm(robot, model=None, keyframe="home", record=True)` is one simulated arm, seen
-from an FCI server's backend. The server owns the protocol, the desired state it echoes, missed
-cycles, command checks, aborts and recovery. The Arm owns physics, the robot's internal
-controller, the reflex and the state the server publishes.
+`mj_franka.fci.Arm(robot, model=None, keyframe="home", record=True, check_commands=True)` is one
+simulated arm, seen from an FCI server's backend. The server owns the protocol, the desired
+state it echoes, missed cycles, aborts and recovery. The Arm owns physics, the robot's internal
+controller, the reflex, the motion generator checks ([below](#motion-generator-checks)) and the
+state the server publishes.
 
 | Call | Effect, from the next `step()` |
 |---|---|
 | `hold(q=None)` | the internal joint impedance controller holds q (default: where the arm is) |
 | `track(q_d, dq_d)` | it tracks the desired state the server computed (`JointImpedance`) |
-| `position(q_c)`, `velocity(dq_c)` | a joint motion generator's command, as the client sent it. The Arm derives the desired state as a native `Motion` does: position, `q_d = q_c` and `dq_d` its difference from the last period's `q_d` over 1 ms; velocity, `dq_d = dq_c` and `q_d` the last one advanced 1 ms. It tracks that with the internal joint impedance controller. The Arm applies no limit checks. |
-| `cartesian_pose(O_T_EE_c, elbow=None)`, `cartesian_velocity(O_dP_EE_c, elbow=None)` | a Cartesian motion generator's command (a column-major pose, or a twist in the base frame) and optional elbow `[q3, sign]`, as the client sent them. The Arm derives the desired state as a native `CartesianMotion` does, with the same compiled code: the pose, the twist that reaches it (or the pose a twist reaches), the elbow and their rates, then `q_d` by the robot model's inverse kinematics from the last `q_d`, with joint 3 at the elbow. It tracks `q_d` with the internal joint impedance controller. The Arm applies no limit checks. |
+| `position(q_c)`, `velocity(dq_c)` | a joint motion generator's command, as the client sent it. The Arm derives the desired state as a native `Motion` does: position, `q_d = q_c` and `dq_d` its difference from the last period's `q_d` over 1 ms; velocity, `dq_d = dq_c` and `q_d` the last one advanced 1 ms. It tracks that with the internal joint impedance controller. A command the robot would refuse is refused ([below](#motion-generator-checks)). |
+| `cartesian_pose(O_T_EE_c, elbow=None)`, `cartesian_velocity(O_dP_EE_c, elbow=None)` | a Cartesian motion generator's command (a column-major pose, or a twist in the base frame) and optional elbow `[q3, sign]`, as the client sent them. The Arm derives the desired state as a native `CartesianMotion` does, with the same compiled code: the pose, the twist that reaches it (or the pose a twist reaches), the elbow and their rates, then `q_d` by the robot model's inverse kinematics from the last `q_d`, with joint 3 at the elbow. It tracks `q_d` with the internal joint impedance controller. A command the robot would refuse is refused ([below](#motion-generator-checks)). |
 | `begin()` | a fresh control from the next step, as a native `start()`: a server calls it when a Move starts. A generator's desired state starts at the arm's joints, at rest, and its Cartesian desired state at their pose and elbow, published at once |
 | `torque(tau)` | the client's published torque, without gravity (`TorqueControl`, libfranka's filter and limiter off: the client applied them) |
 | `set_collision_behavior(lower_torque, upper_torque, lower_force, upper_force)` | contact flags above lower; the reflex above upper |
 | `set_ee(NE_T_EE)` | libfranka's setEE, column-major 4 × 4 |
-| `recover()` | clears the collision flags, re-arms the reflex, holds where the arm is, and publishes |
+| `finish()` | a motion generator's finish, after its finishing command was stepped: refused, as a command is, if the robot could not stop from it ([below](#motion-generator-checks)). Returns the error, or `None` |
+| `recover()` | clears the collision flags and any refusal, re-arms the reflex, holds where the arm is, and publishes |
 | `step(tag)` | one 1 ms period under the command in force; `tag` (such as the `message_id` answered) is logged |
 | `state()` | the latest state, never mutated after it is returned |
 
@@ -37,8 +39,9 @@ controller, the reflex and the state the server publishes.
   one.
 - **Threads.** Every call takes one lock, so a server's network and physics threads can share an
   Arm.
-- **After a reflex,** the arm holds where it stopped, with the reflex disarmed, and ignores
-  commands until `recover()`. The hold is a model; the real robot's behavior is not specified.
+- **After a reflex or a refused command,** the arm holds where it stopped, with the reflex
+  disarmed, and ignores commands until `recover()`. The hold is a model; the real robot's
+  behavior is not specified.
 
 **Segments.** The Arm runs as consecutive segments, each a fresh control started on the arm as
 it is:
@@ -54,6 +57,58 @@ limiter, which the Arm turns off; the applied torque is what MuJoCo applied, whi
 servo split. That is about 0.5 kB a period, so a long-running server should turn it off.
 `mj_franka.fci.replay(log, model)` repeats every segment from its start state with
 `JointImpedance` and `TorqueControl` alone, and reports the first difference.
+
+### Motion generator checks
+
+With `check_commands` (the default), the Arm runs the robot's motion generator checks (#79), with
+the same compiled code as a native `Motion` or `CartesianMotion` (`src/generator_checks.hpp`), at
+the profile's nominal limits, in the order the robot makes them:
+- **joint generators:** the desired joint position, velocity, acceleration and jerk
+  (`joint_motion_generator_position_limits_violation`, `_velocity_limits_violation`,
+  `_velocity_discontinuity`, `_acceleration_discontinuity`);
+- **Cartesian generators:** the desired twist, its rate and jerk, and the elbow's rates
+  (`cartesian_motion_generator_velocity_limits_violation`, `_velocity_discontinuity`,
+  `_acceleration_discontinuity`, `_elbow_limit_violation`); then the inverse kinematics: a pose
+  it cannot reach, the elbow's sign, and the joints' position, velocity and acceleration
+  (`_elbow_sign_inconsistent`, `_joint_position_limits_violation`,
+  `_joint_velocity_limits_violation`, `_joint_velocity_discontinuity`).
+
+A refused command is not applied. The arm stops as on a reflex: it holds where it is from that
+period, `state()` shows `_reflex` and names the check in `_error`, and commands are ignored until
+`recover()`. The log records the refused command, and `replay` stays bitwise. A pose the inverse
+kinematics cannot reach has no libfranka error bit; its `_error` is the model's reason, "no
+inverse kinematics solution near the desired joints (model)", and no bit is set.
+
+**Finishing while moving.** libfranka documents the refusal ("Motion finished commanded, but the
+robot is still moving!"), not its threshold. The Arm's rule is the stop the finish implies:
+after the finishing command, the robot holds `q_d` with `dq_d` = 0 (and, in a Cartesian motion, a
+zero twist and elbow rate). `finish()` checks that implied period as any command is checked, so a
+finish is refused when stopping in one period would break the acceleration or jerk limits. From a
+steady velocity v, that is when v / (1 ms)² exceeds the jerk limit: above 7.5e-3 rad/s on the
+Panda's joint 1 and 5e-3 rad/s on the FR3's. libfranka's own `generate_joint_position_motion`
+finishes at 1.3e-3 rad/s and is accepted. A native `Motion` uses a different rule, a rest
+threshold of 1e-3 rad/s on the desired velocity, which would refuse that example.
+
+**One checker.** A server that runs these checks itself, such as libfranka-sim with
+`--enforce-motion-limits`, constructs the Arm with `check_commands=False`, so a command is never
+judged twice. Torque commands are not checked here (`controller_torque_discontinuity`); with a
+motion generator combined with external torque (#97), whichever side owns a check must be the
+only one that runs it.
+
+[tests/test_fci_checks.py](../tests/test_fci_checks.py) checks the Arm against native `Motion`
+and `CartesianMotion` on both robots: each check with a command sequence just beyond its limit
+and one just inside, refused at the same period with the same error, or accepted;
+recovery; the finish at 1.01 and 0.99 of the implied-stop threshold; and `replay`. It needs no
+server and runs in CI on Linux and macOS.
+
+[tests/test_fci_franky_sim_limits.py](../tests/test_fci_franky_sim_limits.py) serves an FR3 to
+[a pylibfranka 0.21.3 client](../tests/fci_limits_libfranka_client.py). Results on siddh
+(`runs/20261215T175253Z-i79b`, 0d59511):
+
+| Case | Result |
+|---|---|
+| beyond a limit: joint position (from a keyframe 20 mrad below joint 7's upper limit), velocity, jerk (position and velocity generators), finish while moving; Cartesian velocity, jerk, and a joint limit through the inverse kinematics | the Move raises with exactly the expected error in `last_motion_errors` (the finish with "Motion finished commanded, but the robot is still moving!"), mode Reflex, the Arm's `_error` the same; after `automaticErrorRecovery` mode Idle with no current errors and the next Move completes; one reflex abort, 0 lost; `replay` bitwise |
+| just inside: joint position, velocity, jerk, finish; Cartesian velocity | completes, mode Idle, no errors; 0 lost; `replay` bitwise |
 
 ## The state
 
@@ -166,11 +221,13 @@ not:
   started; the shim then drops it, because it answers a state sent before that Move began. Any
   command that does so is dropped, and counted as `stale` (#85). If the robot is still moving, it aborts the Move, and
   libfranka raises "Motion finished commanded, but the robot is still moving!".
-- **Modeled.** The finishing command is applied for exactly one period, as a native mj_franka
-  `Motion` applies it. Then the Move succeeds. How many periods a robot applies it is not
-  documented. franky-sim alone ends the Move without applying it; the shim applies it first.
-- **Not modeled.** The "still moving" check, like the motion generators' limit checks: nothing
-  runs them (#79). A finishing command that a robot would refuse is applied.
+- **Modeled.** The finishing command is checked and applied for exactly one period, as a native
+  mj_franka `Motion` applies it. How many periods a robot applies it is not documented.
+  franky-sim alone ends the Move without applying it; the shim applies it first. Then the Arm
+  checks the finish ([the implied stop](#motion-generator-checks)). If it holds, the Move
+  succeeds. If not, or if the finishing command itself was refused, the Move is aborted with
+  `kReflexAborted`, and libfranka raises "Motion finished commanded, but the robot is still
+  moving!" with the error the state carries.
 - **After the motion,** physics pauses (lockstep). The arm stays as the last period left it,
   still moving or not, until the next Move. A real robot's internal controller keeps holding
   and converging. For example, franky's `waypoints.py` joint motion ends with its `q_d` within
@@ -197,6 +254,11 @@ not:
 - Moves are refused until `automaticErrorRecovery`. That recovers the Arm and publishes the
   recovered state before it replies: robot mode Idle, no error, collision flags clear.
   `last_motion_errors` keeps the reflex until the next Move starts.
+- **A refused motion generator command** takes the same path: the Move is aborted with
+  `kReflexAborted`, the state reads robot mode Reflex with the check's bit (as libfranka's
+  `Errors` names it) in `current_errors` and `last_motion_errors`, the arm holds for 500 periods,
+  and Moves wait for `automaticErrorRecovery`. libfranka raises "motion aborted by reflex!" with
+  that name at the client's next read.
 
 **Who does what.** Each of these happens exactly once:
 
@@ -223,7 +285,8 @@ The rest follows design section 8:
   effector that ignores setEE.
 
 **Not yet:**
-- **Errors other than the reflex.** Limit violations, discontinuities and the like set no bits.
+- **Errors other than the reflex and the motion generator checks.** Torque discontinuity,
+  self-collision, power and joint limits measured on the arm, and the like set no bits.
 - **Settings.** The impedance setters (franky-sim drops them; the profile's gains are used),
   and setCollisionBehavior's acceleration thresholds (only the nominal ones are used): #80.
 - **Loads.** `setLoad`'s payload (`m_load`, `F_x_Cload`, `I_load`) is published to the client,
@@ -231,10 +294,6 @@ The rest follows design section 8:
   thing: the model's hand, above. A mounted tool would be served as the end effector, not as a
   payload ([api.md](api.md#models); #25).
 - **Between Moves,** physics pauses (#81, above).
-- **Motion generator checks.** franky-sim runs none, and the Arm runs none, so a command
-  beyond the joint or Cartesian position, velocity, acceleration or jerk limits is tracked, not
-  faulted. Nor is a motion that finishes while moving, nor a Cartesian pose the inverse
-  kinematics cannot reach (it is tracked from its last iterate): #79.
 - **The rest:** the gripper, the internal Cartesian impedance controller, and `setK` (EE_T_K
   stays the identity: #80).
 
@@ -262,7 +321,7 @@ own examples from the tagged sources and runs them against the shim (design, E0,
 | `echo_robot_state`, unchanged, on a host without a realtime kernel | exits with libfranka's realtime error, as expected there |
 | `echo_robot_state`, `kIgnore` | exits 0 after printing 101 states; no step |
 | `communication_test`, `kIgnore`: a joint position move to its start, then 10 s of zero torque | exits 0 with its success-rate summary (avg 1.00); 12,009 steps, 0 lost; `replay` bitwise. (Before joint motion generators were served it was blocked at its first Move.) |
-| `generate_joint_position_motion`, `kIgnore`: libfranka's 100 Hz filter on the commands | exits 0, "Finished motion"; 7009 steps, 0 lost; both joint segments (the move to its start, then its motion) equal a native `Motion` on the received commands, bitwise; `replay` bitwise. At its finish the filtered command still moves at 1.3e-3 rad/s, so a native `Motion` would refuse the finish (`motion_finished_while_moving`, at its 1e-3 rad/s rest threshold); the shim checks nothing (#79) |
+| `generate_joint_position_motion`, `kIgnore`: libfranka's 100 Hz filter on the commands | exits 0, "Finished motion"; 7009 steps, 0 lost; both joint segments (the move to its start, then its motion) equal a native `Motion` on the received commands, bitwise; `replay` bitwise. At its finish the filtered command still moves at 1.3e-3 rad/s, so a native `Motion` would refuse the finish (`motion_finished_while_moving`, at its 1e-3 rad/s rest threshold); the Arm's implied-stop rule accepts it (#79) |
 | `generate_joint_velocity_motion`, `kIgnore` | exits 0, "Finished motion"; 4010 steps, 0 lost; both segments (position, then velocity) equal native `Motion`, bitwise; `replay` bitwise |
 | `cartesian_impedance_control`, `kIgnore`: its model from the served URDF, libfranka's 100 Hz filter; stopped after 5 s | 4989 steps, 0 lost; published equals received, bitwise; `replay` bitwise; the arm held its pose within 1.1e-10 rad |
 
@@ -296,7 +355,7 @@ test runs in CI. Results on siddh:
 | every state read after a joint step | `q_d`, `dq_d`, `ddq_d`, `tau_J_d` equal the Arm's desired state and torque, rounded to float32 |
 | a joint position Move and a Cartesian pose Move, both under the Cartesian impedance controller | both aborted (`Move command aborted!`), no step; the motion after them completes |
 | termination, torque: 300 zero torques, then a finishing 0.5 N m on joint 7 | client sent 301; server received those 301 and one repeat of the finishing command (libfranka's), which came after the Move ended; the Arm applied the 301 once each, in order, the last 0.5 N m; joint 7 then moves at 2.8e-3 rad/s; `replay` bitwise |
-| termination, joint position: 300 holds, then a finishing command 1 mrad further on joint 7 | the same sequences; the client then reads the finishing q_c as `q_d`; a native `Motion` would refuse that command (`joint_motion_generator_velocity_discontinuity`), the shim applies it (#79) |
+| termination, joint position: 300 holds, then a finishing command 1 mrad further on joint 7 | the same sequences; the client then reads the finishing q_c as `q_d`; the Arm refuses it (`joint_motion_generator_velocity_discontinuity`, as a native `Motion` does at that command): 300 commands applied, the robot in Reflex, and libfranka raises "Motion finished commanded, but the robot is still moving!" with that error (#79) |
 | negative controls: a position command tracked as a hold; velocity `q_d` from the measured q | both differ from native `Motion` (at the first and second step) |
 
 [tests/test_fci_franky_sim_cartesian.py](../tests/test_fci_franky_sim_cartesian.py) serves Cartesian
@@ -306,7 +365,7 @@ to [franky's `waypoints.py`](../tests/fci_waypoints_franky_client.py) and its
 and to [a franky client](../tests/fci_cartesian_franky_client.py) of consecutive Moves. None
 imports mj_franka. The reference is a native mj_franka `CartesianMotion` (no filter, no rate
 limiter), with the segment's tool, started from each segment's logged start and stepped with the
-commands applied. Its checks all run. The Arm runs none (#79), so a native motion that stays
+commands applied. Its checks all run, as the Arm's do (#79), so a native motion that stays
 running through a Move shows the client's commands stayed within the robot's limits,
 continuously, from the Move's first command. The test runs in CI; its checks, and the amendments
 after runs 1 and 2, are declared in the file. Results on siddh (run 3, 3740072):
@@ -320,7 +379,8 @@ after runs 1 and 2, are declared in the file. Results on siddh (run 3, 3740072):
 | franky `waypoints.py`: a joint motion, then three relative waypoints with relative elbows | both complete; segments position, cartesian_pose, each native bitwise and FINISHED; all 2477 commands carry an elbow and `q_d[2]` equals it; the last elbow is the start's q3 − 0.2 within 2.7e-9 rad; the pose reached is the start moved by the waypoints within 2.9e-8 m |
 | franky, consecutive Moves: an absolute target with an elbow, a relative turn with `ee_frame` 10 cm along x, a velocity motion | all complete, three segments, each native bitwise and FINISHED; each Move's first command within 1.4e-7 m and 2.1e-7 rad of its published start; the absolute target reached within 3.8e-8 m, the elbow within 6e-9 rad; the `ee_frame` turn swings the end effector 2.99 cm and lands within 2.6e-8 m |
 | franky `linear.py`, `asynchronous.py`, `velocity_control.py`, server paced | all complete with no error; segments as declared, `asynchronous.py`'s replaced motion and its replacement in one Move; all eight segments (joint position and velocity, Cartesian pose and velocity) native bitwise and FINISHED; each `linear.py` Move reaches its offset within 2.7e-8 m |
-| negative control: the Cartesian desired state restarted from the measured pose each period | differs from native at the second step |
+| negative control: the Cartesian desired state restarted from the measured pose each period, with the Arm's checks off | differs from native at the second step |
+| the same defect with the Arm's checks on (#79) | the Arm refuses it (`cartesian_motion_generator_acceleration_discontinuity`); the client's Move raises with that error, one reflex abort |
 
 `fci_franky_sim_examples.py` also runs libfranka's own Cartesian examples (E4, `kIgnore`,
 libfranka's 100 Hz filter):

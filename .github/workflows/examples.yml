@@ -121,6 +121,9 @@ jobs:
           # docs/fci.md: the server-neutral FCI backend core, with no server installed.
           python -I "$GITHUB_WORKSPACE/tests/test_fci_core.py" \
             "$RUNNER_TEMP/fci-core-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
+          # The Arm's motion generator checks against native Motion and CartesianMotion (#79).
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_checks.py" \
+            "$RUNNER_TEMP/fci-checks-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
           cd "$GITHUB_WORKSPACE"
           cmake -S tests/motion_libfranka -B "$RUNNER_TEMP/build-motion" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
@@ -292,6 +295,13 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_fci_franky_sim_cartesian.py" \
             "$RUNNER_TEMP/fci-cartesian-report.json" | tee "$RUNNER_TEMP/fci-cartesian.txt"
 
+      - name: Motion generator limits and the finish, refused and recovered, to pylibfranka (#79)
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_franky_sim_limits.py" \
+            "$RUNNER_TEMP/fci-limits-report.json" | tee "$RUNNER_TEMP/fci-limits.txt"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -306,4 +316,6 @@ jobs:
             ${{ runner.temp }}/fci-joint.txt
             ${{ runner.temp }}/fci-cartesian-report.json
             ${{ runner.temp }}/fci-cartesian.txt
+            ${{ runner.temp }}/fci-limits-report.json
+            ${{ runner.temp }}/fci-limits.txt
           if-no-files-found: warn

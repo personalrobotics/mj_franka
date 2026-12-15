@@ -1,10 +1,11 @@
 """A simulated arm for an FCI server to serve (issue #58): the part common to every server.
 
 An FCI server (libfranka-sim, franky-sim) speaks libfranka's network protocol. It owns the
-protocol, the desired state it echoes, missed-cycle handling, command checks, aborts and error
-recovery. A thin shim maps the server's backend contract onto an Arm, which owns the rest:
-physics, the robot's internal joint impedance controller, external torque control, the collision
-reflex, and the state the server publishes (docs/design/fci_server.md, section 3).
+protocol, the desired state it echoes, missed-cycle handling, aborts and error recovery. A thin
+shim maps the server's backend contract onto an Arm, which owns the rest: physics, the robot's
+internal joint impedance controller, external torque control, the collision reflex, the motion
+generator checks unless the server runs its own (check_commands), and the state the server
+publishes (docs/design/fci_server.md, section 3).
 
 This module imports no server. It uses only Motion's and TorqueControl's own primitives:
 - **Joint segments.** A JointImpedance tracks a desired state: one the server hands over (a hold
@@ -77,10 +78,19 @@ class Arm:
     robot is "panda" or "fr3"; model defaults to the packaged one and must have the robot's 1 ms
     timestep. The arm starts at keyframe, holding its joints. With record, every step is kept in
     log for replay(), about 0.5 kB a step: a server that runs for hours should turn it off.
+
+    With check_commands (the default), the Arm runs the robot's motion generator checks (#79):
+    a joint or Cartesian generator command beyond the profile's limits, a Cartesian pose the
+    inverse kinematics cannot reach, or (finish()) a finish the robot could not stop from, is
+    refused, and the arm stops as on a reflex, with the error libfranka names in state()
+    "_error". A server that runs the checks itself, such as libfranka-sim with
+    --enforce-motion-limits, passes False, so that only one checker runs.
     """
 
-    def __init__(self, robot="fr3", model=None, keyframe="home", record=True):
+    def __init__(self, robot="fr3", model=None, keyframe="home", record=True,
+                 check_commands=True):
         self.robot = robot
+        self.check_commands = bool(check_commands)
         self.model = model if model is not None else mj_franka.models.load(robot)
         self.data = mujoco.MjData(self.model)
         mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key(keyframe).id)
@@ -100,6 +110,7 @@ class Arm:
         self._in_reflex = False
         self._record = record
         self._reason = ""
+        self._error = None  # the motion generator check that refused a command (#79)
         self.period = 0
         self.log = {"robot": robot, "segments": []}
         self._state = None
@@ -194,6 +205,7 @@ class Arm:
         with self._lock:
             self._collision = np.zeros(13)
             self._reason = ""
+            self._error = None
             self._command = (JOINT, self.data.qpos[:7].copy(), np.zeros(7))
             self._in_reflex = False
             self._restart = True
@@ -227,6 +239,9 @@ class Arm:
                         generator == CARTESIAN_POSE, a, b, self._f_t_ne_cols, _cols(self._ne_t_ee),
                         c["O_T_EE_c"], c["O_dP_EE_c"], c["elbow_c"], c["delbow_c"], q_last,
                         dq_last)
+                    error = self._cartesian_error(segment, n, c) if self.check_commands else None
+                    if error:
+                        return self._refuse(error, segment, a_raw, b_raw, tag)
                     self._cartesian_desired = {k: np.array(n[k], dtype=float) for k in (
                         "O_T_EE_c", "O_dP_EE_c", "O_ddP_EE_c", "elbow_c")}
                     self._cartesian_desired["delbow_c"] = float(n["delbow_c"])
@@ -242,11 +257,17 @@ class Arm:
                             "ik": (bool(n["ik_converged"]), int(n["ik_iterations"]),
                                    float(n["ik_residual"]))})
                 else:
+                    raw = a.copy()
                     if generator == POSITION:
                         a, b = a, (a - q_last) / DT
                     elif generator == VELOCITY:
                         a, b = q_last + a * DT, a
                     desired = (a, b, (b - dq_last) / DT)
+                    if generator and self.check_commands:
+                        error = mj_franka._core._joint_generator_error(
+                            segment["panda"], *desired, self._desired[2])
+                        if error:
+                            return self._refuse(error, segment, raw, None, tag)
                     self._rest_cartesian(a)
                 self._desired = desired
                 segment.setdefault("generator", generator)
@@ -279,6 +300,78 @@ class Arm:
                 raise RuntimeError(f"the {kind} control ended: {control.reason}")
             self._publish(np.array(r.load), applied, published, desired)
             return self._state
+
+    def finish(self):
+        """A motion generator's finish, after its finishing command has been stepped: the
+        robot then stops the generator, holding q_d with dq_d = 0 (and, in a Cartesian motion,
+        a zero twist and elbow rate) from the next period. With check_commands, that implied
+        stop is checked as any command is (the acceleration and jerk it implies); a finish the
+        robot could not stop from is refused as a command is. Returns the error, or None.
+
+        This is the model's rule for a finish while moving: libfranka documents the refusal
+        ("Motion finished commanded, but the robot is still moving!"), not the threshold.
+        libfranka's own generate_joint_position_motion finishes at 1.3e-3 rad/s."""
+        with self._lock:
+            segment = self._segment
+            generator = None if segment is None else segment.get("generator")
+            if not self.check_commands or self._in_reflex or not generator:
+                return None
+            q_d, dq_d, ddq_d = self._desired
+            stop_ddq = (np.zeros(7) - dq_d) / DT
+            if generator in (CARTESIAN_POSE, CARTESIAN_VELOCITY):
+                c = self._cartesian_desired
+                n = {"O_dP_EE_c": np.zeros(6), "O_ddP_EE_c": (np.zeros(6) - c["O_dP_EE_c"]) / DT,
+                     "delbow_c": 0.0, "ddelbow_c": (0.0 - c["delbow_c"]) / DT,
+                     "ik_converged": True, "elbow_c": c["elbow_c"],
+                     "q_d": q_d, "dq_d": np.zeros(7), "ddq_d": stop_ddq}
+                error = self._cartesian_error(segment, n, c)
+            else:
+                error = mj_franka._core._joint_generator_error(
+                    segment["panda"], q_d, np.zeros(7), stop_ddq, ddq_d)
+            if error:
+                segment["refused"] = {"period": self.period, "finish": True, "error": error}
+                self._enter_refusal(error)
+                self._publish()
+            return error
+
+    def _cartesian_error(self, segment, n, last):
+        """A Cartesian desired state n's checks, after the last period's (last), as a native
+        CartesianMotion's steps 4 and 5 make them."""
+        a = lambda x: np.asarray(x, dtype=float)  # noqa: E731
+        return mj_franka._core._cartesian_generator_error(
+            segment["panda"], a(n["O_dP_EE_c"]), a(n["O_ddP_EE_c"]), a(last["O_ddP_EE_c"]),
+            float(n["delbow_c"]), float(n["ddelbow_c"]), float(last["ddelbow_c"]),
+            bool(n["ik_converged"]), float(n["elbow_c"][1]), a(n["q_d"]), a(n["dq_d"]),
+            a(n["ddq_d"]))
+
+    def _enter_refusal(self, error):
+        self._error, self._reason = error, error
+        self._in_reflex = True
+        self._start(REFLEX)
+
+    def _refuse(self, error, segment, command, elbow, tag):
+        """Refuse a generator command: it is not applied; the arm stops as on a reflex, holding
+        where it is, and this period steps that hold. Called with the lock held."""
+        segment["refused"] = {"period": self.period, "command": command, "elbow": elbow,
+                              "error": error, "tag": int(tag)}
+        self._enter_refusal(error)
+        segment = self._segment
+        control = segment["control"]
+        r = control.step(self.data, segment["held"], np.zeros(7))
+        applied = np.array(r.tau)
+        self._rest_cartesian(self.data.qpos[:7])
+        if self._record:
+            rows = segment["rows"]
+            rows["command"].append(np.concatenate([segment["held"], np.zeros(7)]))
+            rows["tag"].append(int(tag))
+            rows["q"].append(np.array(r.q))
+            rows["dq"].append(np.array(r.dq))
+            rows["applied"].append(applied)
+            rows["published"].append(applied)
+            rows["load"].append(np.array(r.load))
+        self.period += 1
+        self._publish(np.array(r.load), applied, applied, None)
+        return self._state
 
     def _start(self, kind):
         """A new segment: a fresh control started on the arm as it is now."""
@@ -406,6 +499,9 @@ class Arm:
             "_segment": None if self._segment is None else self._segment["kind"],
             "_reflex": self._in_reflex,
             "_reason": self._reason,
+            # The motion generator check that refused a command or a finish (#79), named as
+            # libfranka names the error (or the model's reason, for an unreachable pose); None.
+            "_error": self._error,
             # The torque the period's control published, without gravity (N m), and in a joint
             # segment the desired state it tracked (q_d, dq_d, ddq_d); None before any step.
             "_published": self._published, "_desired": self._last_desired,
