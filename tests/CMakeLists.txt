@@ -87,3 +87,7 @@ mjf_link_mujoco(step_profile)
 add_executable(collision_profile ${PROJECT_SOURCE_DIR}/bench/collision_profile.cpp)
 target_link_libraries(collision_profile PRIVATE mujoco::mujoco)
 mjf_link_mujoco(collision_profile)
+# Batched rollouts against worker count, physics only and through Pool (#106 stage 2); timing.
+add_executable(scale_bench ${PROJECT_SOURCE_DIR}/bench/scale_bench.cpp)
+target_link_libraries(scale_bench PRIVATE mj_franka)
+mjf_link_mujoco(scale_bench)
