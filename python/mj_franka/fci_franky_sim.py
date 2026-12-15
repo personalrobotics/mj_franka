@@ -45,9 +45,12 @@ control on the Arm, as a native start() does. A motion's finishing command is ap
 period before the Move succeeds: libfranka documents it as the last command executed, and a
 native Motion applies it once (franky-sim alone would end the Move without it).
 
-Not yet: the Cartesian impedance controller (refused), the motion generators' limit checks and
-faults (#79), the impedance setters (#80), simulated loads, the acceleration
-thresholds, and the gripper.
+Motion generator checks (#79): the Arm runs them, as native Motion and CartesianMotion do; a
+command or a finish the robot would refuse aborts the Move with kReflexAborted and libfranka's
+error bit, as a reflex does, and Moves wait for automaticErrorRecovery.
+
+Not yet: the Cartesian impedance controller (refused), the impedance setters (#80), simulated
+loads, the acceleration thresholds, and the gripper.
 """
 
 import argparse

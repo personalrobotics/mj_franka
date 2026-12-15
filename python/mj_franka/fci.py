@@ -1,10 +1,11 @@
 """A simulated arm for an FCI server to serve (issue #58): the part common to every server.
 
 An FCI server (libfranka-sim, franky-sim) speaks libfranka's network protocol. It owns the
-protocol, the desired state it echoes, missed-cycle handling, command checks, aborts and error
-recovery. A thin shim maps the server's backend contract onto an Arm, which owns the rest:
-physics, the robot's internal joint impedance controller, external torque control, the collision
-reflex, and the state the server publishes (docs/design/fci_server.md, section 3).
+protocol, the desired state it echoes, missed-cycle handling, aborts and error recovery. A thin
+shim maps the server's backend contract onto an Arm, which owns the rest: physics, the robot's
+internal joint impedance controller, external torque control, the collision reflex, the motion
+generator checks unless the server runs its own (check_commands), and the state the server
+publishes (docs/design/fci_server.md, section 3).
 
 This module imports no server. It uses only Motion's and TorqueControl's own primitives:
 - **Joint segments.** A JointImpedance tracks a desired state: one the server hands over (a hold
