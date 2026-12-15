@@ -178,7 +178,7 @@ def received(self, data):
 HANDLER = fs._RobotServer._handle_udp_command
 
 
-def run(name, client, args, realtime=False, defect=None):
+def run(name, client, args, realtime=False, defect=None, fails=False):
     RECEIVED.clear()
     fs._RobotServer._handle_udp_command = received
     published = {}
@@ -215,11 +215,15 @@ def run(name, client, args, realtime=False, defect=None):
     joint = [s for s in server.arm.log["segments"] if s["kind"] == fci.JOINT]
     print(f"{name}: client exit {proc.returncode} in {wall:.1f} s, counts {server.counts}, "
           f"segments {[(s['kind'], s.get('generator')) for s in server.arm.log['segments']]}")
-    if proc.returncode or got is None:
+    if (proc.returncode or got is None) and not fails:
         print(proc.stdout[-1500:], proc.stderr[-1500:])
-    check(proc.returncode == 0 and got is not None, f"{name} client: exits 0 and reports")
+    if fails:  # a case that expects the client to raise: the caller checks how
+        check(proc.returncode != 0, f"{name} client: raises (exit {proc.returncode})")
+    else:
+        check(proc.returncode == 0 and got is not None, f"{name} client: exits 0 and reports")
     return {"server": server, "published": published, "client": got, "joint": joint,
-            "rows": rows_of(server.arm.log["segments"]), "received": list(RECEIVED)}
+            "rows": rows_of(server.arm.log["segments"]), "received": list(RECEIVED),
+            "stderr": proc.stderr}
 
 
 def native(segment, model, mode, finished=True):
