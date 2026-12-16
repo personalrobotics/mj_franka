@@ -1,13 +1,123 @@
 {
  "_comment": "#114 per-link selection under docs/design/collision_geometry.md's frozen rule: the fewest tested pieces within excess 5 mm and missing 2 mm (certified). Audit runs 20261216T162447Z and 20261216T170503Z (siddh). D = this selection with Franka's finger boxes; Dp = this selection with the packaged hand and fingers; C = packaged FR3 with only link5 replaced.",
  "panda": {
-  "D": {"link0": "hull", "link1": "hull", "link2": "hull", "link3": "hull", "link4": "hull", "link5": "hull", "link6": "hull", "link7": "hull", "hand": "hull", "fingers": "franka"},
-  "Dp": {"link0": "hull", "link1": "hull", "link2": "hull", "link3": "hull", "link4": "hull", "link5": "hull", "link6": "hull", "link7": "hull"},
-  "C": {}
+  "D": {
+   "link0": "hull",
+   "link1": "hull",
+   "link2": "hull",
+   "link3": "hull",
+   "link4": "hull",
+   "link5": "hull",
+   "link6": "hull",
+   "link7": "hull",
+   "hand": "hull",
+   "fingers": "franka"
+  },
+  "Dp": {
+   "link0": "hull",
+   "link1": "hull",
+   "link2": "hull",
+   "link3": "hull",
+   "link4": "hull",
+   "link5": "hull",
+   "link6": "hull",
+   "link7": "hull"
+  },
+  "C": {},
+  "PF": {
+   "fingers": "franka"
+  }
  },
  "fr3": {
-  "D": {"link0": "t0.02", "link1": "k12", "link2": "t0.03", "link3": "t0.03", "link4": "t0.03", "link5": "k9", "link6": "t0.03", "link7": "t0.1", "hand": "hull", "fingers": "franka"},
-  "Dp": {"link0": "t0.02", "link1": "k12", "link2": "t0.03", "link3": "t0.03", "link4": "t0.03", "link5": "k9", "link6": "t0.03", "link7": "t0.1"},
-  "C": {"link5": "k9"}
+  "D": {
+   "link0": "t0.02",
+   "link1": "k12",
+   "link2": "t0.03",
+   "link3": "t0.03",
+   "link4": "t0.03",
+   "link5": "k9",
+   "link6": "t0.03",
+   "link7": "t0.1",
+   "hand": "hull",
+   "fingers": "franka"
+  },
+  "Dp": {
+   "link0": "t0.02",
+   "link1": "k12",
+   "link2": "t0.03",
+   "link3": "t0.03",
+   "link4": "t0.03",
+   "link5": "k9",
+   "link6": "t0.03",
+   "link7": "t0.1"
+  },
+  "C": {
+   "link5": "k9"
+  },
+  "R4": {
+   "link0": "hull",
+   "link1": "hull",
+   "link2": "hull",
+   "link3": "hull",
+   "link4": "hull",
+   "link5": "k4",
+   "link6": "hull",
+   "link7": "hull",
+   "hand": "hull",
+   "fingers": "franka"
+  },
+  "R9": {
+   "link0": "hull",
+   "link1": "hull",
+   "link2": "hull",
+   "link3": "hull",
+   "link4": "hull",
+   "link5": "k9",
+   "link6": "hull",
+   "link7": "hull",
+   "hand": "hull",
+   "fingers": "franka"
+  },
+  "R9c32": {
+   "link0": "hull",
+   "link1": "hull",
+   "link2": "hull",
+   "link3": "hull",
+   "link4": "hull",
+   "link5": "k9",
+   "link6": "hull",
+   "link7": "hull",
+   "hand": "hull",
+   "fingers": "franka",
+   "_maxhullvert": 32
+  },
+  "R9c16": {
+   "link0": "hull",
+   "link1": "hull",
+   "link2": "hull",
+   "link3": "hull",
+   "link4": "hull",
+   "link5": "k9",
+   "link6": "hull",
+   "link7": "hull",
+   "hand": "hull",
+   "fingers": "franka",
+   "_maxhullvert": 16
+  }
+ },
+ "_comment_simple": "Simple variants (user's trade-off, after the per-link audit): Franka's own meshes as one hull each, link5 split (R4: 4 pieces, R9: 9), Franka's finger boxes; cN caps every added hull at N vertices (MuJoCo maxhullvert). PF: the packaged Panda with Franka's finger boxes. The chosen variant is the fastest of R9c16, R9c32, R9, R4 that passes the S0 gates; only it runs the held-out sets.",
+ "cost": {
+  "panda": [
+   "A",
+   "PF"
+  ],
+  "fr3": [
+   "A",
+   "B",
+   "R4",
+   "R9",
+   "R9c32",
+   "R9c16"
+  ]
  }
 }

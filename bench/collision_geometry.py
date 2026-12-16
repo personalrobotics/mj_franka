@@ -496,7 +496,10 @@ def build(robot, hand, selection, links_dir, table=False):
     Bits, classes, exclusions and physics parameters are the packaged ones."""
     spec = mujoco.MjSpec.from_file(str(PACKAGED / robot / f"{robot}{'' if hand else '_flange'}.xml"))
     coll = spec.find_default("collision")
+    cap = selection.get("_maxhullvert", -1)
     for body, label in selection.items():
+        if body.startswith("_"):
+            continue
         targets = ["left_finger", "right_finger"] if body == "fingers" else [body]
         if label == "packaged" or not all(spec.body(t) for t in targets):
             continue
@@ -515,7 +518,7 @@ def build(robot, hand, selection, links_dir, table=False):
                 for i, pc in enumerate(pieces_of(links_dir, robot, body, label)):
                     name = f"{t}_{label}_{i}"
                     spec.add_mesh(name=name, uservert=pc.vertices.ravel().tolist(),
-                                  userface=pc.faces.ravel().tolist())
+                                  userface=pc.faces.ravel().tolist(), maxhullvert=cap)
                     spec.body(t).add_geom(coll, name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name)
     if table:  # bench/self_collision.py's table scene
         spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
@@ -733,13 +736,9 @@ def grasp(args):
 
 
 def cost_variants(robot):
-    """A, B, D, and for each link D changes, B with only that link as D has it."""
-    sel = json.loads((ROOT / "bench" / "collision_geometry-selection.json").read_text())[robot]["D"]
-    out = {"A": {}, "B": VARIANTS["B"], "D": sel}
-    for body, label in sel.items():
-        if body != "fingers" and label != "hull":
-            out[f"B+{body}"] = {**VARIANTS["B"], body: label}
-    return out
+    """The variants the selection file lists for cost, by name (A and B are built in)."""
+    d = json.loads((ROOT / "bench" / "collision_geometry-selection.json").read_text())
+    return {n: VARIANTS[n] if n in VARIANTS else d[robot][n] for n in d["cost"][robot]}
 
 
 def cost(args):
@@ -761,8 +760,6 @@ def cost(args):
             key = f"{args.robot}/{'hand' if hand else 'bare'}/{scene}"
             names, models = [], []
             for name, sel in cost_variants(args.robot).items():
-                if not hand and set(sel) <= {"hand", "fingers"} and name.startswith("B+"):
-                    continue
                 spec_m = build(args.robot, hand, sel, args.links, table=scene == "table")
                 names.append(name)
                 models.append(spec_m)
