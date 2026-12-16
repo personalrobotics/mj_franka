@@ -126,7 +126,8 @@ def scene(robot, mass=MASS, gravcomp=1, bump=None, tool=True):
         body = spec.body("link7").add_body(
             name="pusher", pos=flange.pos, quat=flange.quat, gravcomp=gravcomp,
             explicitinertial=True, mass=mass, ipos=COM, inertia=INERTIA)
-        # The robot's own bits: it touches the scene and the arm, except link7 (its parent).
+        # contype 2 meets the arm's conaffinity 3, and conaffinity 1 the scene's default contype
+        # 1: it touches the scene and the arm, except link7 (its parent).
         body.add_geom(name="pusher", type=mujoco.mjtGeom.mjGEOM_CYLINDER,
                       size=[RADIUS, LENGTH / 2, 0], pos=[0, 0, LENGTH / 2], contype=2,
                       conaffinity=1)

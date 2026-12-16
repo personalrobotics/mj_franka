@@ -23,7 +23,7 @@ declared before the first run:
             rad).
   gripper   holding home 100 ticks, the controller's grasp force closes the fingers on nothing:
             no robot-robot contact at any tick, old and new bitwise equal.
-  tool      the bare arm with examples/mounted_tool.py's pusher (the robot's bits, 2 and 1),
+  tool      the bare arm with examples/mounted_tool.py's pusher (contype 2, conaffinity 1),
             joint 4 to 0.03 rad above its lower limit. old: no pusher-arm contact, no reflex.
             new: the first robot-robot contact is the pusher's with a link, and the reflex stops
             the arm in that tick.
