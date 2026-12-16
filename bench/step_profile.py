@@ -2,7 +2,7 @@
 docs/benchmark.md "Where a 1 ms step goes").
 
     python bench/step_profile.py run --binary B --corpus DIR --rounds N --out J [--cpu C]
-                                     [--warmup 3] [--reps 10]
+                                     [--warmup 3] [--reps 10] [--reference P]
     python bench/step_profile.py analyze J [--out SUMMARY]
 
 DIR holds each build's export (<build>-export.json, <build>-b<k>.mjb and .phys). The cases follow
@@ -12,7 +12,8 @@ the protocol, from the export's strata:
   batch-free     all candidates of the free parent
   batch-contact  all candidates of the contact parent
 Variants per build: plain, timed, and for the first build a second plain process (plain2: the
-A/A pair). A round runs every (variant, case) process once, the variants in an order rotated
+A/A pair). An export that lists "cases" (bench/collision_classes.py corpus) runs those
+instead. --reference names the build the others are compared with (default P). A round runs every (variant, case) process once, the variants in an order rotated
 per round; each process is pinned to --cpu (Linux). The JSON is rewritten atomically after every
 round, "complete": false until the last.
 
@@ -60,18 +61,23 @@ def write(path, data):
 def run(a):
     corpus = Path(a.corpus)
     builds = sorted(p.name.split("-")[0] for p in corpus.glob("*-export.json"))
-    builds.sort(key=lambda b: b != "P")  # P first: the reference build
+    if a.reference not in builds:
+        sys.exit(f"no build {a.reference} in {corpus}")
+    builds.sort(key=lambda b: b != a.reference)  # the reference build first
     exports = {b: json.loads((corpus / f"{b}-export.json").read_text()) for b in builds}
-    sel = {b: selection(exports[b]) for b in builds}
+    sel = {b: exports[b]["cases"] if "cases" in exports[b] else selection(exports[b])
+           for b in builds}
+    cases = list(sel[builds[0]])
     variants = [(b, m) for b in builds for m in ("plain", "timed")] + [(builds[0], "plain2")]
     out = Path(a.out)
     if out.exists():
         sys.exit(f"{out} exists; runs are never overwritten")
     data = {"complete": False, "host": platform.node(), "cpu": a.cpu, "builds": builds,
             "binary": str(Path(a.binary).resolve()), "warmup": a.warmup, "reps": a.reps,
-            "selection": {b: sel[b] for b in builds},
+            "selection": {b: sel[b] for b in builds}, "cases": cases,
             "exports": {b: {k: exports[b][k] for k in ("corpus_sha256", "arm_model_sha256",
-                                                        "parents", "provenance")}
+                                                        "parents", "provenance")
+                            if k in exports[b]}
                         for b in builds},
             "rounds": []}
     write(out, data)
@@ -80,7 +86,7 @@ def run(a):
         order = variants[r % len(variants):] + variants[: r % len(variants)]
         trials = []
         for build, mode in order:
-            for case in CASES:
+            for case in cases:
                 k, idx = sel[build][case]
                 cmd = [*pin, a.binary, str(corpus / f"{build}-b{k}.mjb"),
                        str(corpus / f"{build}-b{k}.phys"), ",".join(map(str, idx)),
@@ -119,7 +125,7 @@ def analyze(a):
     def per_step(t):
         return statistics.median(t["wall_s"]) / t["steps"]
 
-    for case in CASES:
+    for case in d.get("cases", CASES):
         c = out["cases"][case] = {}
         trial = {(t["build"], t["mode"]): [] for r in rounds for t in r if t["case"] == case}
         for r in rounds:
@@ -176,6 +182,7 @@ def main():
     r.add_argument("--cpu", type=int, default=2)
     r.add_argument("--warmup", type=int, default=3)
     r.add_argument("--reps", type=int, default=10)
+    r.add_argument("--reference", default="P")
     z = sub.add_parser("analyze")
     z.add_argument("json")
     z.add_argument("--out")
