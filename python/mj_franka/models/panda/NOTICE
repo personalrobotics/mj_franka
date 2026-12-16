@@ -10,3 +10,7 @@ replaced by joint position servos (actuator1-7), finger force motors (finger1, f
 keyframe "home"; joint armature and damping, gravity compensation, contact filtering and contact
 parameters are set; a site "grasp", a floor and simulation options are added. The remaining mesh
 files are unmodified copies.
+
+The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
+2.9.0 (https://github.com/frankarobotics/franka_description, Apache License 2.0)
+disables: robots/common/franka_arm.srdf.xacro and end_effectors/franka_hand/franka_hand.srdf.xacro.

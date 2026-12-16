@@ -196,15 +196,21 @@ between two geoms when one's contype shares a bit with the other's conaffinity. 
 geom therefore touches the robot if `contype & 3` or `conaffinity & 2` is set; MuJoCo's default,
 1 and 1, does. A geom with contype 4 and conaffinity 5, for example, never touches the robot.
 
-- **Self-collision.** Three kinds of pair are left out:
-  - MuJoCo's parent-child filter leaves out each link and the next, the hand and link7, and
-    each finger and the hand;
-  - an `<exclude>` leaves out link0 and link1, the first joint, where that filter does not
-    apply because link0 is welded to the world;
-  - an `<exclude>` leaves out the two fingers. Their joints' lower limit, width 0, is where
-    their pads meet, so a contact between them would only repeat that limit.
+- **Self-collision.** The pairs left out are the ones Franka Robotics' own MoveIt SRDF
+  disables, in franka_description 2.9.0 (`robots/common/franka_arm.srdf.xacro` and
+  `end_effectors/franka_hand/franka_hand.srdf.xacro`; the same lists for the Panda and the
+  FR3). There are 35 such pairs with the hand and 20 without it, each an `<exclude>` in the model
+  file:
+  - adjacent bodies, which MuJoCo's parent-child filter would leave out anyway, except link0 and
+    link1, because link0 is welded to the world;
+  - pairs Franka marks as never colliding, such as links two joints apart, link5 and link7, and
+    the hand and fingers against link3, link4, link6 and link7;
+  - the two fingers.
 
-  Every other pair is checked, including the hand and fingers against the links.
+  Franka's `link8`, the flange frame, is part of link7 here. Every other pair is checked,
+  including the hand and fingers against link0, link1, link2 and link5. The model files and
+  their NOTICE name the source. `tools/make_panda_model.py` reads the lists from the pinned
+  release, and [releasing.md](releasing.md) says when to move the pin.
 - **A mounted tool.** A tool geom with the robot's own bits (2 and 1) collides with the scene
   and with the arm, except the link it is mounted on (MuJoCo's parent-child filter). To keep a
   tool out of contact with the arm, give it bits the robot's do not match, such as 4 and 5
