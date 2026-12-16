@@ -490,7 +490,7 @@ def pieces_of(links_dir, robot, name, label):
     return [trimesh.load(f, force="mesh") for f in files]
 
 
-def build(robot, hand, selection, links_dir):
+def build(robot, hand, selection, links_dir, table=False):
     """The packaged model with the collision shapes of the bodies in selection replaced:
     body -> "packaged", a candidate label in links_dir, or (fingers) "franka" for Franka's boxes.
     Bits, classes, exclusions and physics parameters are the packaged ones."""
@@ -517,6 +517,9 @@ def build(robot, hand, selection, links_dir):
                     spec.add_mesh(name=name, uservert=pc.vertices.ravel().tolist(),
                                   userface=pc.faces.ravel().tolist())
                     spec.body(t).add_geom(coll, name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name)
+    if table:  # bench/self_collision.py's table scene
+        spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                size=[0.2, 0.2, 0.245], pos=[0.55, 0, 0.245])
     return spec.compile()
 
 
@@ -726,6 +729,112 @@ def grasp(args):
     print(json.dumps(out, indent=1))
 
 
+# ---------------------------------------------------------------- cost
+
+
+def cost_variants(robot):
+    """A, B, D, and for each link D changes, B with only that link as D has it."""
+    sel = json.loads((ROOT / "bench" / "collision_geometry-selection.json").read_text())[robot]["D"]
+    out = {"A": {}, "B": VARIANTS["B"], "D": sel}
+    for body, label in sel.items():
+        if body != "fingers" and label != "hull":
+            out[f"B+{body}"] = {**VARIANTS["B"], body: label}
+    return out
+
+
+def cost(args):
+    """#106's paired protocol: per round every (scene, variant), the variants in an order rotated
+    per round; full steps as in bench/self_collision.py, mj_kinematics + mj_collision at the
+    positions A's rollout visits (geometry cost apart from trajectory changes), and a Pool batch's
+    latency. One process (pin it with taskset)."""
+    sys.path.insert(0, str(ROOT / "bench"))
+    import mj_franka
+    import self_collision as sc_bench
+    from mujoco import rollout
+    members()
+    out = Path(args.out)
+    if out.exists():
+        raise SystemExit(f"{out} exists")
+    cases = {}
+    for hand in (True, False):
+        for scene in ("floor", "table"):
+            key = f"{args.robot}/{'hand' if hand else 'bare'}/{scene}"
+            names, models = [], []
+            for name, sel in cost_variants(args.robot).items():
+                if not hand and set(sel) <= {"hand", "fingers"} and name.startswith("B+"):
+                    continue
+                spec_m = build(args.robot, hand, sel, args.links, table=scene == "table")
+                names.append(name)
+                models.append(spec_m)
+            init, ctrl = sc_bench.workload(models[0])
+            trajs = [rollout.rollout(m, mujoco.MjData(m), init, ctrl)[0] for m in models]
+            qpos = trajs[0][:, :, 1:1 + models[0].nq].reshape(-1, models[0].nq)[::10]
+            cases[key] = {"names": names, "models": models, "init": init, "ctrl": ctrl, "qpos": qpos,
+                          "equal_to_A": {n: bool(np.array_equal(trajs[0], t)) for n, t in zip(names, trajs)},
+                          "geoms": {n: int(sum(1 for g in range(m.ngeom) if m.geom_contype[g] or m.geom_conaffinity[g]))
+                                    for n, m in zip(names, models)},
+                          "step": {n: [] for n in names}, "collision": {n: [] for n in names},
+                          "pool": {n: [] for n in names}}
+            log(key, "variants", names, "equal to A", cases[key]["equal_to_A"])
+    for r in range(args.rounds):
+        for key, c in cases.items():
+            k = len(c["names"])
+            for i in [(j + r) % k for j in range(k)]:
+                n, m = c["names"][i], c["models"][i]
+                d = mujoco.MjData(m)
+                ts = []
+                for _ in range(1 + sc_bench.REPS):
+                    t0 = time.perf_counter()
+                    rollout.rollout(m, d, c["init"], c["ctrl"])
+                    ts.append(time.perf_counter() - t0)
+                c["step"][n].append(float(np.median(ts[1:])) / (sc_bench.N * sc_bench.T))
+                ts = []
+                for _ in range(1 + sc_bench.REPS):
+                    t0 = time.perf_counter()
+                    for q in c["qpos"]:
+                        d.qpos[:] = q
+                        mujoco.mj_kinematics(m, d)
+                        mujoco.mj_collision(m, d)
+                    ts.append(time.perf_counter() - t0)
+                c["collision"][n].append(float(np.median(ts[1:])) / len(c["qpos"]))
+                if key.endswith("/floor"):
+                    hand = "/hand/" in key
+                    panda = mj_franka.Panda(m, mj_franka.models.config(args.robot, hand=hand))
+                    d0 = mujoco.MjData(m)
+                    mujoco.mj_resetDataKeyframe(m, d0, m.key("home").id)
+                    mujoco.mj_forward(m, d0)
+                    ctl = mj_franka.Controller(panda)
+                    ctl.reset(d0.qpos[:7].copy())
+                    cp = mj_franka.Checkpoint.capture(panda, d0, ctl)
+                    tk = np.arange(100) * 0.001
+                    tg = np.ascontiguousarray([[d0.qpos[:7] + 0.3 * np.sin(2 * np.pi * 0.5 * t + b + np.arange(7))
+                                                for t in tk] for b in np.linspace(0, np.pi, 32)])
+                    pool = mj_franka.Pool(panda, workers=16)
+                    ts = []
+                    for _ in range(1 + sc_bench.REPS):
+                        t0 = time.perf_counter()
+                        pool.rollout(cp, tg, np.full(32, 100, np.int32))
+                        ts.append(time.perf_counter() - t0)
+                    c["pool"][n].append(float(np.median(ts[1:])))
+        log(f"round {r + 1}/{args.rounds} load {os.getloadavg()[0]:.2f}")
+    res = {"robot": args.robot, "rounds": args.rounds, "mujoco": mujoco.__version__, "cases": {}}
+    for key, c in cases.items():
+        rec = {"equal_to_A": c["equal_to_A"], "geoms": c["geoms"], "positions": len(c["qpos"])}
+        for what in ("step", "collision", "pool"):
+            if not c[what][c["names"][0]]:
+                continue
+            a = np.array(c[what]["A"])
+            rec[what] = {n: {"median_us" if what != "pool" else "median_ms":
+                             float(np.median(v)) * (1e6 if what != "pool" else 1e3),
+                             "over_A": sc_bench.boot(np.array(v) / a)} for n, v in c[what].items()}
+        res["cases"][key] = rec
+        log(key, json.dumps({w: {n: round(x["over_A"][0], 3) for n, x in rec[w].items()}
+                             for w in ("step", "collision", "pool") if w in rec}))
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(res, indent=1) + "\n")
+    tmp.replace(out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -752,10 +861,15 @@ def main():
     p.add_argument("--selection")
     p.add_argument("--labels", nargs="*")
     p.add_argument("--out", required=True)
+    p = sub.add_parser("cost")
+    p.add_argument("--robot", choices=FRANKA, required=True)
+    p.add_argument("--links", required=True)
+    p.add_argument("--rounds", type=int, default=30)
+    p.add_argument("--out", required=True)
     p = sub.add_parser("grasp")
     p.add_argument("--out", required=True)
     args = ap.parse_args()
-    {"links": links, "poses": poses, "survey": survey, "probes": probes, "grasp": grasp}[args.cmd](args)
+    {"links": links, "poses": poses, "survey": survey, "probes": probes, "grasp": grasp, "cost": cost}[args.cmd](args)
 
 
 if __name__ == "__main__":
