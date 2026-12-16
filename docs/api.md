@@ -215,6 +215,14 @@ geom therefore touches the robot if `contype & 3` or `conaffinity & 2` is set; M
   and with the arm, except the link it is mounted on (MuJoCo's parent-child filter). To keep a
   tool out of contact with the arm, give it bits the robot's do not match, such as 4 and 5
   (it still touches geoms with MuJoCo's default bits), or add an `<exclude>` for each link.
+- **Self-contact and the reflex.** The reflex's external torque is the contact force on the arm
+  joints, so a self-contact counts as external load, as it would on the real arm's joint torque
+  sensors: folding the hand into link1 stops the arm on the reflex, at the first physics step in
+  which the contact acts. The 6-D wrench estimate assumes the load acts at the reflex site, so
+  for a self-contact it describes no force on the hand. With the reflex off, the limit monitor
+  stopped both arms at the impact in the test below; with both off, the arm passes through
+  contact and out again. Checkpoints and `Pool` rollouts continue through self-contact bitwise
+  as an uninterrupted run. `tests/test_self_collision.py` shows each of these on both arms.
 - **Since 0.4 (#110).** Before 0.4, the robot geoms had conaffinity 1, and no two robot geoms
   could collide: links could pass through each other. The models changed, so a checkpoint made
   on an older model is refused, as for any other model change (`PandaModel::model_id`).
