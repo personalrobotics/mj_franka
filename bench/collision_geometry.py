@@ -646,7 +646,7 @@ def probes(args):
     members()
     res = {}
     out = Path(args.out)
-    sel = json.loads(Path(args.selection).read_text())[args.robot] if args.selection else None
+    sel = json.loads(Path(args.selection).read_text())[args.robot]["D"] if args.selection else None
     for name in LINKS + ["hand"]:
         ref = reference(args.robot, name)
         pts, normals, n_rec = probe_centres(ref, hull(ref.vertices))
