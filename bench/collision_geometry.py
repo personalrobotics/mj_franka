@@ -1,0 +1,476 @@
+"""Collision geometry from Franka's description, qualified per link (#114,
+docs/design/collision_geometry.md, which defines every quantity and tolerance used here).
+
+    python bench/collision_geometry.py poses --out DIR
+    python bench/collision_geometry.py links --robot R --out DIR [--only NAME ...]
+    python bench/collision_geometry.py probes --robot R --links DIR --out DIR
+    python bench/collision_geometry.py grasp --out J
+    python bench/collision_geometry.py survey --robot R --variant V --poses P --out J [--hand 0|1]
+
+poses writes the frozen pose sets (S0-S4) of both arms as .npy, with their SHA-256 in
+poses.json. S3 needs reference distances, so it is computed here too, from the reference only.
+
+links writes, for each mesh of the arm (link0-7, and the hand), the single hull's and every
+CoACD candidate's pieces (STL, in the link frame) and their link-level metrics: excess and
+missing material against Franka's collision triangles, sampled and certified, and the upstream
+discrepancy against Franka's visual mesh.
+
+The study's own dependencies (CoACD, trimesh, FCL, pycollada, scipy, networkx, rtree) are not
+mj_franka's: bench/collision_geometry-requirements.txt pins them.
+"""
+
+import argparse
+import functools
+import hashlib
+import io
+import json
+import os
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import make_panda_model as panda_tool  # noqa: E402  (the pin and its digest)
+
+TAR = ROOT / ".cache" / f"franka_description-{panda_tool.FRANKA_DESCRIPTION}.tar.gz"
+PACKAGED = ROOT / "python" / "mj_franka" / "models"
+FRANKA = {"panda": "fer", "fr3": "fr3"}
+LINKS = [f"link{i}" for i in range(8)]
+EDGE = 0.001                # subdivision edge, m
+COVER = EDGE / np.sqrt(3)   # every surface point is within this of a sample
+TOL_EXCESS, TOL_MISSING, EPS = 0.005, 0.002, 0.001
+KS = (2, 3, 4, 6, 8, 12)
+THRESHOLDS = (0.2, 0.1, 0.05)
+
+
+def log(*a):
+    print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+# ---------------------------------------------------------------- reference geometry
+
+
+@functools.cache
+def members():
+    if not TAR.exists() or sha256(TAR) != panda_tool.FRANKA_DESCRIPTION_SHA256:
+        panda_tool.srdf_pairs()  # fetches and checks the pinned tarball
+    with tarfile.open(TAR) as t:
+        return {m.name.split("/", 1)[1]: t.extractfile(m).read()
+                for m in t.getmembers() if m.isfile() and m.name.split("/", 1)[1].startswith("meshes/")}
+
+
+def load(rel, kind):
+    import trimesh
+    return trimesh.load(io.BytesIO(members()[rel]), file_type=kind, force="mesh", process=True)
+
+
+def finger_boxes():
+    """Franka's finger collision boxes (franka_hand.xacro), left finger frame: (centre, R, half sizes)."""
+    def rx(a):
+        c, s = np.cos(a), np.sin(a)
+        return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    return [((0, 18.5e-3, 11e-3), np.eye(3), (11e-3, 7.5e-3, 10e-3)),          # screw mount
+            ((0, 6.8e-3, 2.2e-3), np.eye(3), (11e-3, 4.4e-3, 1.9e-3)),          # carriage sledge
+            ((0, 15.9e-3, 28.35e-3), rx(np.pi / 6), (8.75e-3, 3.5e-3, 11.75e-3)),  # diagonal finger
+            ((0, 7.58e-3, 45.25e-3), np.eye(3), (8.75e-3, 7.6e-3, 9.25e-3))]    # rubber tip
+
+
+def reference(robot, name):
+    """Franka's collision triangles for a link or the hand, in the body frame."""
+    if name == "hand":
+        return load("meshes/robot_ee/franka_hand_white/collision/hand.stl", "stl")
+    return load(f"meshes/robots/{FRANKA[robot]}/collision/{name}.stl", "stl")
+
+
+def visual(robot, name):
+    if name == "hand":
+        return load("meshes/robot_ee/franka_hand_white/visual/hand.dae", "dae")
+    if name == "finger":
+        return load("meshes/robot_ee/franka_hand_white/visual/finger.dae", "dae")
+    return load(f"meshes/robots/{FRANKA[robot]}/visual/{name}.dae", "dae")
+
+
+# ---------------------------------------------------------------- measurement primitives
+
+
+def samples(mesh):
+    """Vertices of the mesh subdivided until every edge is at most EDGE."""
+    import trimesh
+    v, _ = trimesh.remesh.subdivide_to_size(mesh.vertices, mesh.faces, max_edge=EDGE)
+    return np.unique(v, axis=0)
+
+
+def winding(mesh, pts, chunk=4096):
+    """Generalized winding number of mesh at pts (Van Oosterom and Strackee's solid angle)."""
+    tri = mesh.vertices[mesh.faces]
+    out = np.empty(len(pts))
+    for s in range(0, len(pts), chunk):
+        p = pts[s:s + chunk, None, None, :]
+        a, b, c = (tri[None, :, k, :] - p[:, :, 0, :] for k in range(3))
+        la, lb, lc = (np.linalg.norm(x, axis=-1) for x in (a, b, c))
+        det = np.einsum("ijk,ijk->ij", a, np.cross(b, c))
+        div = (la * lb * lc + np.einsum("ijk,ijk->ij", a, b) * lc
+               + np.einsum("ijk,ijk->ij", a, c) * lb + np.einsum("ijk,ijk->ij", b, c) * la)
+        out[s:s + chunk] = (2 * np.arctan2(det, div)).sum(1) / (4 * np.pi)
+    return out
+
+
+def inside_mesh(mesh, pts):
+    lo, hi = mesh.bounds
+    box = np.all((pts >= lo - 1e-9) & (pts <= hi + 1e-9), axis=1)
+    out = np.zeros(len(pts), bool)
+    if box.any():
+        out[box] = winding(mesh, pts[box]) >= 0.5
+    return out
+
+
+def hull(points):
+    import trimesh
+    return trimesh.convex.convex_hull(np.asarray(points))
+
+
+def inside_pieces(hulls, pts, tol=1e-9):
+    out = np.zeros(len(pts), bool)
+    for h in hulls:
+        eq = h.face_normals, -np.einsum("ij,ij->i", h.face_normals, h.vertices[h.faces[:, 0]])
+        out |= np.all(pts @ eq[0].T + eq[1] <= tol, axis=1)
+    return out
+
+
+def surface_distance(mesh, pts):
+    import trimesh
+    if len(pts) == 0:
+        return np.zeros(0)
+    _, d, _ = trimesh.proximity.closest_point(mesh, pts)
+    return d
+
+
+def compare(ref, hulls):
+    """Excess and missing material of the pieces' union against ref, sampled (m)."""
+    import trimesh
+    hs = np.vstack([samples(h) for h in hulls])
+    out_ref = ~inside_mesh(ref, hs)
+    excess = surface_distance(ref, hs[out_ref])
+    rs = samples(ref)
+    out_h = ~inside_pieces(hulls, rs, tol=1e-7)
+    union = trimesh.util.concatenate(hulls)
+    missing = surface_distance(union, rs[out_h]) if out_h.any() else np.zeros(0)
+    return {"excess_sampled_mm": round(float(excess.max(initial=0)) * 1e3, 2),
+            "excess_certified_mm": round((float(excess.max(initial=0)) + COVER) * 1e3, 2),
+            "missing_sampled_mm": round(float(missing.max(initial=0)) * 1e3, 2),
+            "missing_certified_mm": round((float(missing.max(initial=0)) + COVER) * 1e3, 2)
+            if out_h.any() else 0.0,
+            "samples": [int(len(hs)), int(len(rs))]}
+
+
+def upstream(ref, vis):
+    """R against V: the collision surface's distance from the visual surface; V against R: the
+    visual surface outside the collision mesh (both sampled, m)."""
+    rs = samples(ref)
+    r_to_v = surface_distance(vis, rs)
+    vs = vis.vertices if len(vis.vertices) > 200000 else samples(vis)
+    vout = ~inside_mesh(ref, vs)
+    v_to_r = surface_distance(ref, vs[vout])
+    return {"collision_to_visual_max_mm": round(float(r_to_v.max()) * 1e3, 2),
+            "collision_to_visual_p95_mm": round(float(np.percentile(r_to_v, 95)) * 1e3, 2),
+            "visual_outside_collision_max_mm": round(float(v_to_r.max(initial=0)) * 1e3, 2)}
+
+
+def mujoco_hull_check(pieces):
+    """Each piece's Qhull vertex count equals MuJoCo's compiled hull's."""
+    spec = mujoco.MjSpec()
+    for i, p in enumerate(pieces):
+        spec.add_mesh(name=f"p{i}", uservert=p.vertices.ravel().tolist(),
+                      userface=p.faces.ravel().tolist())
+        spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"p{i}")
+    m = spec.compile()
+    ok = True
+    for i, p in enumerate(pieces):
+        g = m.mesh_graph[m.mesh_graphadr[i]:]
+        ok &= int(g[0]) == len(hull(p.vertices).vertices)
+    return bool(ok)
+
+
+# ---------------------------------------------------------------- per-link candidates
+
+
+def candidates(ref):
+    import coacd
+    coacd.set_log_level("error")
+    yield "hull", [hull(ref.vertices)]
+    cm = coacd.Mesh(ref.vertices, ref.faces)
+    for k in KS:
+        parts = coacd.run_coacd(cm, threshold=0.02, max_convex_hull=k, seed=0)
+        yield f"k{k}", [hull(v) for v, _ in parts]
+    for t in THRESHOLDS:
+        parts = coacd.run_coacd(cm, threshold=t, seed=0)
+        yield f"t{t}", [hull(v) for v, _ in parts]
+
+
+def links(args):
+    import trimesh
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    names = args.only or LINKS + ["hand"]
+    res = {}
+    path = out / f"links-{args.robot}.json"
+    if path.exists():
+        res = json.loads(path.read_text())
+    for name in names:
+        ref = reference(args.robot, name)
+        rec = {"reference": {"tris": len(ref.faces), "watertight": bool(ref.is_watertight)},
+               "upstream": upstream(ref, visual(args.robot, name)), "candidates": {}}
+        log(args.robot, name, "upstream", rec["upstream"])
+        for label, pieces in candidates(ref):
+            d = out / args.robot / name / label
+            d.mkdir(parents=True, exist_ok=True)
+            for i, p in enumerate(pieces):
+                p.export(d / f"{i}.stl")
+            m = compare(ref, pieces)
+            m.update(pieces=len(pieces), hull_vertices=[len(p.vertices) for p in pieces],
+                     mujoco_hull_check=mujoco_hull_check(pieces))
+            m["pass"] = (m["excess_certified_mm"] <= TOL_EXCESS * 1e3
+                         and m["missing_certified_mm"] <= TOL_MISSING * 1e3)
+            rec["candidates"][label] = m
+            log(args.robot, name, label, m)
+        res[name] = rec
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(res, indent=1))
+        tmp.replace(path)
+    del trimesh
+
+
+# ---------------------------------------------------------------- bodies and poses
+
+
+BODIES = LINKS + ["hand", "left_finger", "right_finger"]
+
+
+def box_mesh(centre, rot, half):
+    import trimesh
+    t = np.eye(4)
+    t[:3, :3], t[:3, 3] = rot, centre
+    return trimesh.creation.box(extents=2 * np.asarray(half), transform=t)
+
+
+@functools.cache
+def finger_reference():
+    import trimesh
+    return trimesh.util.concatenate([box_mesh(*b) for b in finger_boxes()])
+
+
+def body_reference(robot, body):
+    return finger_reference() if body.endswith("finger") else reference(robot, body)
+
+
+def body_visual(robot, body):
+    return visual(robot, "finger" if body.endswith("finger") else body)
+
+
+@functools.cache
+def packaged(robot, hand=True, vis=False):
+    return mujoco.MjModel.from_xml_path(
+        str(PACKAGED / robot / f"{robot}{'' if hand else '_flange'}{'_visual' if vis else ''}.xml"))
+
+
+def eligible(m):
+    """Robot body pairs MuJoCo may collide: not parent and child; (excluded pairs) apart."""
+    names = [b for b in BODIES if mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, b) >= 0]
+    ex = {int(x) for x in m.exclude_signature}
+    ok, excluded = [], []
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            ia, ib = m.body(a).id, m.body(b).id
+            if m.body_parentid[ia] == ib or m.body_parentid[ib] == ia:
+                continue
+            if (min(ia, ib) << 16) + max(ia, ib) in ex:
+                excluded.append((a, b))
+            else:
+                ok.append((a, b))
+    return ok, excluded
+
+
+def pose_sets(robot):
+    m = packaged(robot)
+    lo, hi = m.jnt_range[:7, 0], m.jnt_range[:7, 1]
+    home = m.key("home").qpos
+    out = {}
+    rng = np.random.default_rng(0)
+    out["S0"] = np.array([np.r_[rng.uniform(lo, hi), home[7]] for _ in range(4000)])
+    g6, g7 = np.linspace(lo[5], hi[5], 61), np.linspace(lo[6], hi[6], 121)
+    out["grid"] = np.array([np.r_[home[:5], a, b, home[7]] for a in g6 for b in g7])
+    rng = np.random.default_rng(114001)
+    out["S1"] = np.array([np.r_[rng.uniform(lo, hi), rng.uniform(0, 0.04)] for _ in range(20000)])
+    rng = np.random.default_rng(114002)
+    s2 = []
+    for _ in range(5000):
+        q = rng.uniform(lo, hi)
+        q[3] = rng.uniform(lo[3], lo[3] + 0.3)
+        s2.append(np.r_[q, rng.uniform(0, 0.04)])
+    out["S2"] = np.array(s2)
+    rng = np.random.default_rng(114003)
+    out["S3pool"] = np.array([np.r_[rng.uniform(lo, hi), rng.uniform(0, 0.04)] for _ in range(20000)])
+    out["S4"] = np.array([np.r_[home[:7], w] for w in (0.0, 0.01, 0.02, 0.03, 0.04)])
+    return out
+
+
+# ---------------------------------------------------------------- reference distances
+
+
+class Scene:
+    """Per process: the reference, visual and MuJoCo shapes of one robot, placed per pose."""
+
+    def __init__(self, robot, model=None, hand=True, visuals=True):
+        import fcl
+        self.fcl = fcl
+        self.robot, self.hand = robot, hand
+        self.m = model if model is not None else packaged(robot, hand)
+        self.d = mujoco.MjData(self.m)
+        self.mv = packaged(robot, hand, vis=True)  # Menagerie visual geoms (group 2)
+        self.dv = mujoco.MjData(self.mv)
+        self.bodies = [b for b in BODIES if mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_BODY, b) >= 0]
+        self.pairs, self.excluded = eligible(self.m)
+        self.ref = {b: body_reference(robot, b) for b in self.bodies}
+        self.refs = {b: samples(self.ref[b]) for b in self.bodies}
+        self.ref_bvh = {b: self.bvh(self.ref[b]) for b in self.bodies}
+        self.vis = {}
+        if visuals:
+            self.vis = {b: self.bvh(body_visual(robot, b)) for b in self.bodies}
+            self.mvis = {b: [self.bvh_geom(self.mv, g) for g in range(self.mv.ngeom)
+                             if self.mv.geom_bodyid[g] == self.mv.body(b).id and self.mv.geom_group[g] == 2
+                             and self.mv.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH] for b in self.bodies}
+        self.geoms = {b: [g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] == self.m.body(b).id
+                          and (self.m.geom_contype[g] or self.m.geom_conaffinity[g])] for b in self.bodies}
+
+    def bvh(self, mesh):
+        b = self.fcl.BVHModel()
+        b.beginModel(len(mesh.vertices), len(mesh.faces))
+        b.addSubModel(np.asarray(mesh.vertices, float), np.asarray(mesh.faces, np.int32))
+        b.endModel()
+        return b
+
+    def bvh_geom(self, m, g):
+        k = m.geom_dataid[g]
+        v = m.mesh_vert[m.mesh_vertadr[k]:m.mesh_vertadr[k] + m.mesh_vertnum[k]].astype(float)
+        f = m.mesh_face[m.mesh_faceadr[k]:m.mesh_faceadr[k] + m.mesh_facenum[k]].astype(np.int32)
+        b = self.fcl.BVHModel()
+        b.beginModel(len(v), len(f))
+        b.addSubModel(v, f)
+        b.endModel()
+        return g, b
+
+    def set(self, q):
+        for m, d in ((self.m, self.d), (self.mv, self.dv)):
+            d.qpos[:] = m.key("home").qpos
+            d.qpos[:7] = q[:7]
+            if m.nq > 7:
+                d.qpos[7:9] = q[7]
+            mujoco.mj_kinematics(m, d)
+
+    def pose(self, b, d=None, m=None):
+        m, d = (m or self.m), (d if d is not None else self.d)
+        i = m.body(b).id
+        return d.xmat[i].reshape(3, 3).copy(), d.xpos[i].copy()
+
+    def obj(self, geom, R, p):
+        return self.fcl.CollisionObject(geom, self.fcl.Transform(R, p))
+
+    def d_ref(self, a, b):
+        """Reference signed distance (m): FCL distance apart; minus the deeper one-sided
+        penetration of the 1 mm samples when the triangles overlap."""
+        Ra, pa = self.pose(a)
+        Rb, pb = self.pose(b)
+        oa, ob = self.obj(self.ref_bvh[a], Ra, pa), self.obj(self.ref_bvh[b], Rb, pb)
+        if not self.fcl.collide(oa, ob, self.fcl.CollisionRequest(), self.fcl.CollisionResult()):
+            return float(self.fcl.distance(oa, ob, self.fcl.DistanceRequest(), self.fcl.DistanceResult()))
+        depth = 0.0
+        for (x, Rx, px), (y, Ry, py) in (((a, Ra, pa), (b, Rb, pb)), ((b, Rb, pb), (a, Ra, pa))):
+            pts = (self.refs[x] @ Rx.T + px - py) @ Ry      # x's samples in y's frame
+            inside = inside_mesh(self.ref[y], pts)
+            if inside.any():
+                depth = max(depth, float(surface_distance(self.ref[y], pts[inside]).max()))
+        return -depth
+
+    def d_mujoco(self, a, b):
+        ft = np.zeros(6)
+        return min(mujoco.mj_geomDistance(self.m, self.d, x, y, 0.05, ft)
+                   for x in self.geoms[a] for y in self.geoms[b])
+
+    def d_visual(self, a, b, menagerie):
+        objs = []
+        for body in (a, b):
+            if menagerie:
+                objs.append([self.obj(bv, self.dv.geom_xmat[g].reshape(3, 3).copy(), self.dv.geom_xpos[g].copy())
+                             for g, bv in self.mvis[body]])
+            else:
+                objs.append([self.obj(self.vis[body], *self.pose(body))])
+        best = 1.0
+        for x in objs[0]:
+            for y in objs[1]:
+                if self.fcl.collide(x, y, self.fcl.CollisionRequest(), self.fcl.CollisionResult()):
+                    return 0.0
+                best = min(best, self.fcl.distance(x, y, self.fcl.DistanceRequest(), self.fcl.DistanceResult()))
+        return float(best)
+
+
+def near_contact(robot, pool):
+    sc = Scene(robot, visuals=False)
+    keep = []
+    for i, q in enumerate(pool):
+        sc.set(q)
+        if any(-0.005 <= sc.d_ref(a, b) <= 0.010 for a, b in sc.pairs):
+            keep.append(i)
+        if (i + 1) % 1000 == 0:
+            log(robot, "S3 pool", i + 1, len(pool), "kept", len(keep))
+    return pool[keep]
+
+
+def _near(args):
+    robot, chunk = args
+    return near_contact(robot, chunk)
+
+
+def poses(args):
+    from concurrent.futures import ProcessPoolExecutor
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    manifest = {}
+    for robot in FRANKA:
+        sets = pose_sets(robot)
+        pool = sets.pop("S3pool")
+        chunks = np.array_split(pool, args.workers)
+        with ProcessPoolExecutor(args.workers) as ex:
+            sets["S3"] = np.vstack(list(ex.map(_near, [(robot, c) for c in chunks])))
+        for name, arr in sets.items():
+            f = out / f"{robot}-{name}.npy"
+            np.save(f, arr)
+            manifest[f.name] = {"shape": list(arr.shape), "sha256": sha256(f)}
+            log(f.name, arr.shape)
+    (out / "poses.json").write_text(json.dumps(manifest, indent=1) + "\n")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("poses")
+    p.add_argument("--out", required=True)
+    p.add_argument("--workers", type=int, default=8)
+    p = sub.add_parser("links")
+    p.add_argument("--robot", choices=FRANKA, required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--only", nargs="*")
+    args = ap.parse_args()
+    {"links": links, "poses": poses}[args.cmd](args)
+
+
+if __name__ == "__main__":
+    main()
