@@ -201,6 +201,18 @@ the tarball.
 - **Downstream.** Push-T replay against the new model identity is recorded. It is a downstream
   check, not a gate.
 
+## Addition after the per-link audit (declared before it ran)
+
+The audit (siddh run 20261216T162447Z, at d18b62a) found no candidate of at most 12 pieces within
+tolerance for FR3 link0, link2, link3, link4 and link6. The issue allows finer candidates where
+warranted, so an extended sweep tests only those links and nothing else:
+- links that failed: `max_convex_hull` 16, 20, 24 and 32, and threshold 0.03 and 0.02 uncapped;
+- intermediate counts where a pass sits just above a failure: link1 at 9, 10 and 11 pieces,
+  link5 at 9, and link7 at 5 and 7 pieces and threshold 0.15 and 0.12.
+
+The tolerances and the selection rule are unchanged. A link that still fails within the sweep is
+reported for review with its trade-off.
+
 ## Disclosure: runs before this protocol was committed
 
 - **Synthetic check.** An L-shaped prism with known answers validated the link metrics: single
