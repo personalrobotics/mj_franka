@@ -441,6 +441,7 @@ def _near(args):
 
 def poses(args):
     from concurrent.futures import ProcessPoolExecutor
+    members()  # fetch and check the pinned tarball once, before the workers
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     manifest = {}
@@ -458,6 +459,254 @@ def poses(args):
     (out / "poses.json").write_text(json.dumps(manifest, indent=1) + "\n")
 
 
+# ---------------------------------------------------------------- variants
+
+
+def pieces_of(links_dir, robot, name, label):
+    import trimesh
+    d = Path(links_dir) / robot / name / label
+    files = sorted(d.glob("*.stl"), key=lambda f: int(f.stem))
+    if not files:
+        raise SystemExit(f"{d}: no pieces")
+    return [trimesh.load(f, force="mesh") for f in files]
+
+
+def build(robot, hand, selection, links_dir):
+    """The packaged model with the collision shapes of the bodies in selection replaced:
+    body -> "packaged", a candidate label in links_dir, or (fingers) "franka" for Franka's boxes.
+    Bits, classes, exclusions and physics parameters are the packaged ones."""
+    spec = mujoco.MjSpec.from_file(str(PACKAGED / robot / f"{robot}{'' if hand else '_flange'}.xml"))
+    coll = spec.find_default("collision")
+    for body, label in selection.items():
+        targets = ["left_finger", "right_finger"] if body == "fingers" else [body]
+        if label == "packaged" or not all(spec.body(t) for t in targets):
+            continue
+        for t in targets:
+            for g in [g for g in spec.geoms if g.parent.name == t and (g.contype or g.conaffinity)]:
+                spec.delete(g)
+            if body == "fingers":
+                if label != "franka":
+                    raise SystemExit(f"fingers: {label}")
+                for i, (c, R, h) in enumerate(finger_boxes()):
+                    q = np.zeros(4)
+                    mujoco.mju_mat2Quat(q, np.asarray(R, float).ravel())
+                    spec.body(t).add_geom(coll, name=f"{t}_box{i}", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                          size=list(h), pos=list(c), quat=list(q))
+            else:
+                for i, pc in enumerate(pieces_of(links_dir, robot, body, label)):
+                    name = f"{t}_{label}_{i}"
+                    spec.add_mesh(name=name, uservert=pc.vertices.ravel().tolist(),
+                                  userface=pc.faces.ravel().tolist())
+                    spec.body(t).add_geom(coll, name=name, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=name)
+    return spec.compile()
+
+
+VARIANTS = {
+    "A": {},
+    "B": {**{b: "hull" for b in LINKS + ["hand"]}, "fingers": "franka"},
+    "E": {**{b: "t0.2" for b in LINKS + ["hand"]}, "fingers": "franka"},
+}
+
+
+def selection_of(args):
+    if args.variant in VARIANTS:
+        return VARIANTS[args.variant]
+    sel = json.loads(Path(args.selection).read_text())[args.robot]
+    return sel[args.variant] if args.variant in sel else sel
+
+
+# ---------------------------------------------------------------- survey
+
+
+def _survey(job):
+    robot, hand, selection, links_dir, qs, start = job
+    m = build(robot, hand, selection, links_dir)
+    sc = Scene(robot, model=m, hand=hand)
+    rows, excl = [], []
+    for i, q in enumerate(qs):
+        sc.set(q)
+        for a, b in sc.pairs:
+            dh = sc.d_mujoco(a, b)
+            dr = sc.d_ref(a, b)
+            if dh < 0 or dr < EPS:
+                rows.append([start + i, f"{a}-{b}", dh, dr, sc.d_visual(a, b, False), sc.d_visual(a, b, True)])
+        for a, b in sc.excluded:
+            dh = sc.d_mujoco(a, b)
+            if dh < 0:
+                excl.append([start + i, f"{a}-{b}", dh, sc.d_visual(a, b, False)])
+    return rows, excl
+
+
+def survey(args):
+    from concurrent.futures import ProcessPoolExecutor
+    members()
+    out = Path(args.out)
+    if out.exists():
+        raise SystemExit(f"{out} exists")
+    sel = selection_of(args)
+    hand = bool(args.hand)
+    qs = np.load(args.poses)
+    chunks = np.array_split(np.arange(len(qs)), args.workers * 4)
+    jobs = [(args.robot, hand, sel, args.links, qs[c], int(c[0])) for c in chunks if len(c)]
+    rows, excl, t0 = [], [], time.time()
+    with ProcessPoolExecutor(args.workers) as ex:
+        for k, (r, e) in enumerate(ex.map(_survey, jobs)):
+            rows += r
+            excl += e
+            log(f"{args.robot} {args.variant} {'hand' if hand else 'bare'} {Path(args.poses).name}: "
+                f"chunk {k + 1}/{len(jobs)}, {time.time() - t0:.0f} s")
+    m = build(args.robot, hand, sel, args.links)
+    res = {"robot": args.robot, "variant": args.variant, "hand": hand, "selection": sel,
+           "poses": Path(args.poses).name, "poses_sha256": sha256(args.poses), "n": len(qs),
+           "geoms": int(sum(1 for g in range(m.ngeom) if m.geom_contype[g] or m.geom_conaffinity[g])),
+           "columns": ["pose", "pair", "d_mujoco", "d_reference", "d_franka_visual", "d_menagerie_visual"],
+           "rows": rows, "excluded_columns": ["pose", "pair", "d_mujoco", "d_franka_visual"],
+           "excluded_rows": excl, "summary": classify(rows)}
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(res) + "\n")
+    tmp.replace(out)
+    log(json.dumps(res["summary"]))
+
+
+def classify(rows):
+    s = {"false": 0, "false_strict": 0, "missed": 0, "missed_strict": 0, "ambiguous": 0,
+         "historical_false": 0, "franka_visual_false": 0, "contacts": 0, "by_pair": {},
+         "worst_false_mm": 0.0, "worst_missed_depth_mm": 0.0}
+    for pose, pair, dh, dr, dv, dvm in rows:
+        c = s["by_pair"].setdefault(pair, {"contacts": 0, "false": 0, "false_strict": 0, "missed": 0,
+                                           "missed_strict": 0, "historical_false": 0})
+        if dh < 0:
+            s["contacts"] += 1
+            c["contacts"] += 1
+            if dr > TOL_EXCESS:
+                s["false"] += 1
+                c["false"] += 1
+            if dr > EPS:
+                s["false_strict"] += 1
+                c["false_strict"] += 1
+                s["worst_false_mm"] = max(s["worst_false_mm"], dr * 1e3)
+            if dvm > 0:
+                s["historical_false"] += 1
+                c["historical_false"] += 1
+            if dv > 0:
+                s["franka_visual_false"] += 1
+        else:
+            if dr < -TOL_MISSING:
+                s["missed"] += 1
+                c["missed"] += 1
+            if dr < -EPS:
+                s["missed_strict"] += 1
+                c["missed_strict"] += 1
+                s["worst_missed_depth_mm"] = max(s["worst_missed_depth_mm"], -dr * 1e3)
+        if (dh < 0) != (dr < 0) and abs(dr) <= (TOL_EXCESS if dh < 0 else TOL_MISSING) and abs(dr) > EPS:
+            s["ambiguous"] += 0  # inside the bands, counted by the strict classes above
+    return s
+
+
+# ---------------------------------------------------------------- probes and grasp
+
+
+def probe_centres(ref, hull_mesh):
+    import trimesh
+    rng = np.random.default_rng(114010)
+    pts, faces = trimesh.sample.sample_surface(ref, 2000, seed=114010)
+    normals = ref.face_normals[faces]
+    rs = samples(ref)
+    deep = rs[surface_distance(hull_mesh, rs) > 0.001]
+    rec = np.zeros((0, 3))
+    if len(deep):
+        idx = np.random.default_rng(114011).choice(len(deep), min(500, len(deep)), replace=False)
+        rec = deep[idx]
+        _, _, tri = trimesh.proximity.closest_point(ref, rec)
+        pts, normals = np.vstack([pts, rec]), np.vstack([normals, ref.face_normals[tri]])
+    del rng
+    return pts, normals, len(rec)
+
+
+def probes(args):
+    members()
+    res = {}
+    out = Path(args.out)
+    sel = json.loads(Path(args.selection).read_text())[args.robot] if args.selection else None
+    for name in LINKS + ["hand"]:
+        ref = reference(args.robot, name)
+        pts, normals, n_rec = probe_centres(ref, hull(ref.vertices))
+        labels = sorted({"hull", (sel or {}).get(name, "hull")} | set(args.labels or []))
+        res[name] = {"probes": len(pts), "recess_probes": n_rec}
+        for label in labels:
+            pieces = pieces_of(args.links, args.robot, name, label)
+            spec = mujoco.MjSpec()
+            for i, pc in enumerate(pieces):
+                spec.add_mesh(name=f"p{i}", uservert=pc.vertices.ravel().tolist(), userface=pc.faces.ravel().tolist())
+                spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"p{i}")
+            sph = spec.worldbody.add_geom(name="probe", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.005, 0, 0])
+            del sph
+            m = spec.compile()
+            d = mujoco.MjData(m)
+            s_id = m.geom("probe").id
+            ft = np.zeros(6)
+            stats = {}
+            for r in (0.005, 0.025):
+                for delta in (0.0, 0.003):
+                    c = pts + normals * (r + delta)
+                    keep = ~inside_mesh(ref, c)
+                    c = c[keep]
+                    dref = surface_distance(ref, c) - r
+                    m.geom_size[s_id, 0] = r
+                    dh = np.empty(len(c))
+                    for j, x in enumerate(c):
+                        m.geom_pos[s_id] = x
+                        mujoco.mj_kinematics(m, d)
+                        dh[j] = min(mujoco.mj_geomDistance(m, d, s_id, g, 0.1, ft) for g in range(len(pieces)))
+                    e = dh - dref
+                    stats[f"r{int(r * 1e3)}_d{int(delta * 1e3)}"] = {
+                        "n": int(len(c)), "excess_err_max_mm": round(float(max(-e.min(), 0)) * 1e3, 2),
+                        "missing_err_max_mm": round(float(max(e.max(), 0)) * 1e3, 2)}
+            ok = all(v["excess_err_max_mm"] <= TOL_EXCESS * 1e3 and v["missing_err_max_mm"] <= TOL_MISSING * 1e3
+                     for v in stats.values())
+            res[name][label] = {"stats": stats, "pass": ok}
+            log(args.robot, name, label, "probe pass" if ok else "probe FAIL", stats)
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(json.dumps(res, indent=1) + "\n")
+    tmp.replace(out)
+
+
+def grasp(args):
+    """Pad-to-pad distance at finger joint positions q (gripper width 2q): packaged fingers,
+    Franka's boxes, and Franka's visual finger (FCL)."""
+    import fcl
+    members()
+    out = {}
+    for robot in FRANKA:
+        for label, sel in (("packaged", {}), ("franka_boxes", {"fingers": "franka"})):
+            m = build(robot, True, sel, None)
+            d = mujoco.MjData(m)
+            gl = [g for g in range(m.ngeom) if m.geom_bodyid[g] == m.body("left_finger").id and m.geom_contype[g]]
+            gr = [g for g in range(m.ngeom) if m.geom_bodyid[g] == m.body("right_finger").id and m.geom_contype[g]]
+            ft = np.zeros(6)
+            row = {}
+            for q in (0.0, 0.01, 0.02, 0.03, 0.04):
+                d.qpos[:] = m.key("home").qpos
+                d.qpos[7:9] = q
+                mujoco.mj_kinematics(m, d)
+                row[f"{q * 1e3:.0f}"] = round(min(mujoco.mj_geomDistance(m, d, a, b, 0.2, ft)
+                                                  for a in gl for b in gr) * 1e3, 2)
+            out[f"{robot}/{label}"] = row
+        sc = Scene(robot, visuals=True)
+        row = {}
+        for q in (0.0, 0.01, 0.02, 0.03, 0.04):
+            sc.set(np.r_[sc.m.key("home").qpos[:7], q])
+            x = sc.obj(sc.vis["left_finger"], *sc.pose("left_finger"))
+            y = sc.obj(sc.vis["right_finger"], *sc.pose("right_finger"))
+            row[f"{q * 1e3:.0f}"] = round(float(fcl.distance(x, y, fcl.DistanceRequest(), fcl.DistanceResult())) * 1e3, 2)
+        out[f"{robot}/franka_visual"] = row
+    tip = finger_boxes()[3]
+    out["franka_tip_box"] = {"inner_face_y_mm": round((tip[0][1] - tip[2][1]) * 1e3, 2),
+                             "z_range_mm": [round((tip[0][2] - tip[2][2]) * 1e3, 2), round((tip[0][2] + tip[2][2]) * 1e3, 2)]}
+    Path(args.out).write_text(json.dumps(out, indent=1) + "\n")
+    print(json.dumps(out, indent=1))
+
+
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -468,8 +717,25 @@ def main():
     p.add_argument("--robot", choices=FRANKA, required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--only", nargs="*")
+    p = sub.add_parser("survey")
+    p.add_argument("--robot", choices=FRANKA, required=True)
+    p.add_argument("--variant", required=True)
+    p.add_argument("--selection")
+    p.add_argument("--links")
+    p.add_argument("--poses", required=True)
+    p.add_argument("--hand", type=int, default=1)
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("probes")
+    p.add_argument("--robot", choices=FRANKA, required=True)
+    p.add_argument("--links", required=True)
+    p.add_argument("--selection")
+    p.add_argument("--labels", nargs="*")
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("grasp")
+    p.add_argument("--out", required=True)
     args = ap.parse_args()
-    {"links": links, "poses": poses}[args.cmd](args)
+    {"links": links, "poses": poses, "survey": survey, "probes": probes, "grasp": grasp}[args.cmd](args)
 
 
 if __name__ == "__main__":
