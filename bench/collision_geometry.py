@@ -146,12 +146,20 @@ def inside_pieces(hulls, pts, tol=1e-9):
     return out
 
 
-def surface_distance(mesh, pts):
+def surface_distance(mesh, pts, chunk=2000):
+    """Exact distance from pts to the mesh's triangles, in chunks (trimesh bounds its memory)."""
     import trimesh
-    if len(pts) == 0:
-        return np.zeros(0)
-    _, d, _ = trimesh.proximity.closest_point(mesh, pts)
-    return d
+    out = np.zeros(len(pts))
+    s = 0
+    while s < len(pts):
+        try:
+            _, out[s:s + chunk], _ = trimesh.proximity.closest_point(mesh, pts[s:s + chunk])
+            s += chunk
+        except MemoryError:
+            if chunk == 1:
+                raise
+            chunk = max(1, chunk // 4)
+    return out
 
 
 def compare(ref, hulls):
