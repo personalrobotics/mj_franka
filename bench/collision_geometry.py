@@ -432,13 +432,14 @@ class Scene:
 
 def near_contact(robot, pool):
     sc = Scene(robot, visuals=False)
-    keep = []
+    keep, last = [], time.time()
     for i, q in enumerate(pool):
         sc.set(q)
         if any(-0.005 <= sc.d_ref(a, b) <= 0.010 for a, b in sc.pairs):
             keep.append(i)
-        if (i + 1) % 1000 == 0:
-            log(robot, "S3 pool", i + 1, len(pool), "kept", len(keep))
+        if time.time() - last > 120 or i + 1 == len(pool):  # a progress line at least every 2 min
+            log(robot, "S3 pool worker", os.getpid(), i + 1, len(pool), "kept", len(keep))
+            last = time.time()
     return pool[keep]
 
 
