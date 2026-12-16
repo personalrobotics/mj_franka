@@ -211,11 +211,21 @@ def mujoco_hull_check(pieces):
 # ---------------------------------------------------------------- per-link candidates
 
 
-def candidates(ref):
+def candidates(ref, extra=None):
+    """The protocol's candidates, or (extra) only the extended sweep's: labels kN (threshold
+    0.02, at most N pieces) and tT (threshold T, uncapped)."""
     import coacd
     coacd.set_log_level("error")
-    yield "hull", [hull(ref.vertices)]
     cm = coacd.Mesh(ref.vertices, ref.faces)
+    if extra:
+        for label in extra:
+            if label.startswith("k"):
+                parts = coacd.run_coacd(cm, threshold=0.02, max_convex_hull=int(label[1:]), seed=0)
+            else:
+                parts = coacd.run_coacd(cm, threshold=float(label[1:]), seed=0)
+            yield label, [hull(v) for v, _ in parts]
+        return
+    yield "hull", [hull(ref.vertices)]
     for k in KS:
         parts = coacd.run_coacd(cm, threshold=0.02, max_convex_hull=k, seed=0)
         yield f"k{k}", [hull(v) for v, _ in parts]
@@ -230,7 +240,7 @@ def links(args):
     out.mkdir(parents=True, exist_ok=True)
     names = args.only or LINKS + ["hand"]
     res = {}
-    path = out / f"links-{args.robot}{'-' + '-'.join(args.only) if args.only else ''}.json"
+    path = out / f"links-{args.robot}{'-' + '-'.join(args.only) if args.only else ''}{'-extra' if args.extra else ''}.json"
     if path.exists():
         res = json.loads(path.read_text())
     for name in names:
@@ -238,7 +248,7 @@ def links(args):
         rec = {"reference": {"tris": len(ref.faces), "watertight": bool(ref.is_watertight)},
                "upstream": upstream(ref, visual(args.robot, name)), "candidates": {}}
         log(args.robot, name, "upstream", rec["upstream"])
-        for label, pieces in candidates(ref):
+        for label, pieces in candidates(ref, args.extra):
             d = out / args.robot / name / label
             d.mkdir(parents=True, exist_ok=True)
             for i, p in enumerate(pieces):
@@ -726,6 +736,7 @@ def main():
     p.add_argument("--robot", choices=FRANKA, required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--only", nargs="*")
+    p.add_argument("--extra", nargs="*", help="extended sweep labels only (disclosed in the design doc)")
     p = sub.add_parser("survey")
     p.add_argument("--robot", choices=FRANKA, required=True)
     p.add_argument("--variant", required=True)
