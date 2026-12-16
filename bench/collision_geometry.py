@@ -658,8 +658,8 @@ def probes(args):
             for i, pc in enumerate(pieces):
                 spec.add_mesh(name=f"p{i}", uservert=pc.vertices.ravel().tolist(), userface=pc.faces.ravel().tolist())
                 spec.worldbody.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"p{i}")
-            sph = spec.worldbody.add_geom(name="probe", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.005, 0, 0])
-            del sph
+            mocap = spec.worldbody.add_body(name="probe", mocap=True)
+            mocap.add_geom(name="probe", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.005, 0, 0])
             m = spec.compile()
             d = mujoco.MjData(m)
             s_id = m.geom("probe").id
@@ -674,7 +674,7 @@ def probes(args):
                     m.geom_size[s_id, 0] = r
                     dh = np.empty(len(c))
                     for j, x in enumerate(c):
-                        m.geom_pos[s_id] = x
+                        d.mocap_pos[0] = x  # a world-body geom would not move (geom_pos is static)
                         mujoco.mj_kinematics(m, d)
                         dh[j] = min(mujoco.mj_geomDistance(m, d, s_id, g, 0.1, ft) for g in range(len(pieces)))
                     e = dh - dref
