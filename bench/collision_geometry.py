@@ -173,9 +173,9 @@ def compare(ref, hulls):
     union = trimesh.util.concatenate(hulls)
     missing = surface_distance(union, rs[out_h]) if out_h.any() else np.zeros(0)
     return {"excess_sampled_mm": round(float(excess.max(initial=0)) * 1e3, 2),
-            "excess_certified_mm": round((float(excess.max(initial=0)) + COVER) * 1e3, 2),
+            "excess_certified_mm": round((float(excess.max(initial=0)) + float(COVER)) * 1e3, 2),
             "missing_sampled_mm": round(float(missing.max(initial=0)) * 1e3, 2),
-            "missing_certified_mm": round((float(missing.max(initial=0)) + COVER) * 1e3, 2)
+            "missing_certified_mm": round((float(missing.max(initial=0)) + float(COVER)) * 1e3, 2)
             if out_h.any() else 0.0,
             "samples": [int(len(hs)), int(len(rs))]}
 
@@ -230,7 +230,7 @@ def links(args):
     out.mkdir(parents=True, exist_ok=True)
     names = args.only or LINKS + ["hand"]
     res = {}
-    path = out / f"links-{args.robot}.json"
+    path = out / f"links-{args.robot}{'-' + '-'.join(args.only) if args.only else ''}.json"
     if path.exists():
         res = json.loads(path.read_text())
     for name in names:
@@ -246,8 +246,8 @@ def links(args):
             m = compare(ref, pieces)
             m.update(pieces=len(pieces), hull_vertices=[len(p.vertices) for p in pieces],
                      mujoco_hull_check=mujoco_hull_check(pieces))
-            m["pass"] = (m["excess_certified_mm"] <= TOL_EXCESS * 1e3
-                         and m["missing_certified_mm"] <= TOL_MISSING * 1e3)
+            m["pass"] = bool(m["excess_certified_mm"] <= TOL_EXCESS * 1e3
+                             and m["missing_certified_mm"] <= TOL_MISSING * 1e3)
             rec["candidates"][label] = m
             log(args.robot, name, label, m)
         res[name] = rec
