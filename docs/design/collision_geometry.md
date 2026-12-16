@@ -153,6 +153,28 @@ Each variant keeps the packaged collision bits and SRDF exclusions. The physics 
 - S0 and the link-level metrics select. S1–S4 are evaluated only after the selection is frozen
   in a commit. The pose arrays' SHA-256 values are recorded here before evaluation.
 
+Generated on siddh by `bench/collision_geometry.py poses` at 21b557f (run 20261216T161601Z),
+before any variant was evaluated on them. Each row is 7 arm joints, then the finger joint
+position. S3 kept 1,451 of its 20,000 pool poses for the Panda and 524 for the FR3. The first
+generation run (20261216T155336Z) failed before writing any file: its workers raced to fetch
+the tarball.
+
+| File | Shape | SHA-256 |
+|---|---|---|
+| panda-S0.npy | 4000×8 | `201c2cd82a10cfd2ba91135ce8d6101268f26563595b96e9293183621dd971d8` |
+| panda-grid.npy | 7381×8 | `29f2333cec5f8ebd4e43104c82c2246d369dc5d4edee2c599faba2daf836b967` |
+| panda-S1.npy | 20000×8 | `37b847e18fffd87f1144fb490feb07a0d77b01e1e07f12314fb5b9563e7efc39` |
+| panda-S2.npy | 5000×8 | `03f4c620bf46025e96cfc98107fa97bc45ac9eb73149868bab186aff8cbc5a61` |
+| panda-S4.npy | 5×8 | `53127aec118b94fbe5f1a14b594138c540bd12b5c6c9ba183b99d595f693c31d` |
+| panda-S3.npy | 1451×8 | `b3732f77b80174d52bd6500cbbf54ac51934cade9b6e9399a0f7c664e4d293cf` |
+| fr3-S0.npy | 4000×8 | `eec982349024924296d173e1f3a50445252ee39c88ca22d56eda99a3f2641ddf` |
+| fr3-grid.npy | 7381×8 | `a2658f6bb4ce7b1a915d975b5a1d04cbc4f873158fb765e071f2f525c778ea93` |
+| fr3-S1.npy | 20000×8 | `dca335d6dca113be1eb2322df9028e37a0298ce9aea189effa2fe85909556f67` |
+| fr3-S2.npy | 5000×8 | `25bd94c185bd8012c2110c53786a5d99fdc003dbc411757e8c2598fd3d9309f7` |
+| fr3-S4.npy | 5×8 | `53127aec118b94fbe5f1a14b594138c540bd12b5c6c9ba183b99d595f693c31d` |
+| fr3-S3.npy | 524×8 | `54754eac8d68a2c47925f99569751c91a4581aaafc1b1f1d707677eed6da1466` |
+
+
 ## Gates for the assembled selection (D)
 
 1. Historical false self-contacts on S0 against Menagerie's visual meshes: zero, as in the
