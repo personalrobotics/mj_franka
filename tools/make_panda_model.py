@@ -10,9 +10,13 @@ the controller's reference arm:
     NIST's armature, no joint damping, and the Panda's torque limits as forcerange
   - the fingers' force motors finger1, finger2, armature 0.1, no damping
   - gravity compensation on every body (the robot compensates its own weight)
-  - robot geoms collide with the scene but not with each other (contype 2, conaffinity 1), with
-    the scene's contact parameters
+  - robot geoms with the scene's contact parameters
   - the grasp site, 107 mm along the hand
+One departure from mj_assembly: robot geoms have contype 2 and conaffinity 3, so they collide
+with the scene and with each other (#110); mj_assembly's conaffinity 1 left out every robot-robot
+pair. The pairs left out are Franka Robotics' own: an <exclude> for each link pair the MoveIt
+SRDF of franka_description (pinned below) disables, "Adjacent", "Never" or "Default", the same
+lists for the Panda and the FR3. Without the hand, the hand's and fingers' pairs are left out.
 Then, for a headless model: visual geoms and the meshes, materials and textures only they use are
 removed with the light (collision geometry is kept), a floor is added, the scene's options are
 set (implicitfast, elliptic cone, impratio 10) with a 1 ms timestep, the real robot's control
@@ -33,10 +37,12 @@ byte for byte. Needs mujoco==3.14.0, the version the model is checked with.
 """
 
 import argparse
+import functools
 import hashlib
 import re
 import shutil
 import sys
+import tarfile
 import tempfile
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -57,6 +63,20 @@ MENAGERIE_RAW = (
     "/franka_emika_panda"
 )
 PANDA_DIGEST = "750a61ea427dc31948e54af2e28b0ba752713e5bb21d9f0041e99518b8ff8c3d"
+
+# Franka Robotics' franka_description, whose MoveIt SRDF lists the link pairs that need no
+# collision check (disable_collisions, the same lists for the Panda, "fer", and the FR3). The pin
+# is tests/motion_libfranka's; docs/releasing.md says when to move it.
+FRANKA_DESCRIPTION = "2.9.0"
+FRANKA_DESCRIPTION_URL = (
+    "https://github.com/frankarobotics/franka_description/archive/refs/tags/"
+    f"{FRANKA_DESCRIPTION}.tar.gz")
+FRANKA_DESCRIPTION_SHA256 = "0667dd69e126c18c4af7ba6f7996a1b8178516e7a6af4a8cfef57607838ca3b0"
+SRDF_FILES = {"robots/common/franka_arm.srdf.xacro": 23,  # path: its disable_collisions count
+              "end_effectors/franka_hand/franka_hand.srdf.xacro": 18}
+# franka_description's links as this model's bodies: link8 is the flange frame, fixed to link7,
+# which here carries it (the site "flange").
+SRDF_BODY = {"leftfinger": "left_finger", "rightfinger": "right_finger", "link8": "link7"}
 
 # mj_assembly franka.py.
 JOINTS = [f"joint{i}" for i in range(1, 8)]
@@ -90,11 +110,62 @@ replaced by joint position servos (actuator1-7), finger force motors (finger1, f
 keyframe "home"; joint armature and damping, gravity compensation, contact filtering and contact
 parameters are set; a site "grasp", a floor and simulation options are added. The remaining mesh
 files are unmodified copies.
+
+The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
+{FRANKA_DESCRIPTION} (https://github.com/frankarobotics/franka_description, Apache License 2.0)
+disables: robots/common/franka_arm.srdf.xacro and end_effectors/franka_hand/franka_hand.srdf.xacro.
 """
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+@functools.cache
+def srdf_pairs():
+    """franka_description's disable_collisions pairs, as (body, body, reason) of this model in
+    the SRDF's order, from the pinned release (fetched once into .cache and checked)."""
+    tar = ROOT / ".cache" / f"franka_description-{FRANKA_DESCRIPTION}.tar.gz"
+    if not tar.exists() or sha256(tar.read_bytes()) != FRANKA_DESCRIPTION_SHA256:
+        print(f"fetching {FRANKA_DESCRIPTION_URL}", file=sys.stderr)
+        with urllib.request.urlopen(FRANKA_DESCRIPTION_URL, timeout=120) as response:
+            data = response.read()
+        if sha256(data) != FRANKA_DESCRIPTION_SHA256:
+            raise SystemExit(f"franka_description {FRANKA_DESCRIPTION}: digest {sha256(data)}")
+        tar.parent.mkdir(parents=True, exist_ok=True)
+        part = tar.with_name(tar.name + ".part")
+        part.write_bytes(data)
+        part.replace(tar)
+    pairs = []
+    with tarfile.open(tar) as t:
+        for rel, count in SRDF_FILES.items():
+            member = next(m for m in t.getmembers() if m.name.endswith("/" + rel))
+            text = t.extractfile(member).read().decode()
+            found = re.findall(r'<disable_collisions link1="\$\{prefix\}(\w+)" '
+                               r'link2="\$\{prefix\}(\w+)" reason="(\w+)"/>', text)
+            if len(found) != count or text.count("<disable_collisions") != count:
+                raise SystemExit(f"{rel}: {len(found)} disable_collisions read, {count} expected")
+            for a, b, reason in found:
+                a, b = SRDF_BODY.get(a, a), SRDF_BODY.get(b, b)
+                if a != b and {a, b} not in [set(p[:2]) for p in pairs]:
+                    pairs.append((a, b, reason))
+    return pairs
+
+
+def set_excludes(root, hand):
+    """The model's <contact>: an <exclude> per franka_description SRDF pair, without the hand's
+    and fingers' pairs when there is no hand. MuJoCo's parent-child filter already leaves out the
+    "Adjacent" pairs but link0-link1 (link0 is welded to the world); they are kept, as written."""
+    contact = root.find("contact")
+    for e in list(contact):
+        contact.remove(e)
+    hand_bodies = {"hand", "left_finger", "right_finger"}
+    contact.append(ET.Comment(
+        f" The link pairs franka_description {FRANKA_DESCRIPTION}'s SRDF disables "
+        f"({', '.join(SRDF_FILES)}; {FRANKA_DESCRIPTION_URL}) "))
+    for a, b, reason in srdf_pairs():
+        if hand or not {a, b} & hand_bodies:
+            ET.SubElement(contact, "exclude", body1=a, body2=b)
 
 
 def panda_files(xml):
@@ -184,9 +255,10 @@ def build(src, hand=True, visual=False):
         body.set("gravcomp", "1")
     collision = next(d for d in root.iter("default") if d.get("class") == "collision")
     g = collision.find("geom")
-    g.set("contype", "2"), g.set("conaffinity", "1")
+    g.set("contype", "2"), g.set("conaffinity", "3")  # robot-robot pairs too (#110)
     g.set("friction", numbers(CONTACT_FRICTION))
     g.set("solref", numbers(CONTACT_SOLREF)), g.set("solimp", numbers(CONTACT_SOLIMP))
+    set_excludes(root, hand)
     if hand:
         body = next(b for b in root.iter("body") if b.get("name") == "hand")
         site = ET.Element("site", name="grasp", pos=numbers((0, 0, GRASP_OFFSET)),

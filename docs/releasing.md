@@ -119,6 +119,11 @@ Each step that changes something outside the repository needs the maintainer's e
 - [ ] The release pull request:
   - sets `version` to `X.Y.Zrc1` and CMakeLists.txt to `X.Y.Z`;
   - updates the README's support table;
+  - checks the pinned franka_description (`FRANKA_DESCRIPTION` in `tools/make_panda_model.py`,
+    and `tests/motion_libfranka/CMakeLists.txt`) against Franka Robotics' latest release
+    (https://github.com/frankarobotics/franka_description/releases). If a newer release changes
+    the SRDF's `disable_collisions` lists or the FR3's joint limits, move both pins together,
+    regenerate the models, and say so in the release notes, since the models change;
   - gets a green candidate run. Review the artifacts and their sha256 (`report-inspect`),
     every qualify cell, and the rendered description.
 - [ ] The real-time qualification passes on siddh on the candidate run's manylinux cp312 wheel,

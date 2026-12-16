@@ -17,10 +17,11 @@ The edits, so that the profile runs through the same API as the Panda:
   - the hand as the packaged Panda's: its bodies, collision geometry and finger equality from the
     Panda source, finger force motors finger1, finger2, armature 0.1, no damping or friction, and
     the grasp site 107 mm along the hand;
-  - gravity compensation on every body, robot geoms colliding with the scene and not each other
-    (contype 2, conaffinity 1) with the Panda's contact parameters, a floor, the Panda's options
-    (implicitfast, elliptic cone, impratio 10, 1 ms), the keyframe "home" (Menagerie's, fingers
-    open), and the text "mj_franka.robot" = "fr3", which PandaModel checks against the profile.
+  - gravity compensation on every body, robot geoms colliding with the scene and with each other
+    (contype 2, conaffinity 3, and franka_description's SRDF pairs excluded, as the packaged
+    Panda's) with the Panda's contact parameters, a floor, the Panda's options (implicitfast,
+    elliptic cone, impratio 10, 1 ms), the keyframe "home" (Menagerie's, fingers open), and the
+    text "mj_franka.robot" = "fr3", which PandaModel checks against the profile.
 Visual geoms and the meshes and materials only they use are removed. The XML is edited as
 elements, so every number Menagerie states is kept as written.
 
@@ -86,6 +87,11 @@ finger force motors (finger1, finger2) and a keyframe "home"; finger armature an
 gravity compensation, contact filtering and contact parameters are set; a site "grasp", a floor,
 simulation options and a text "mj_franka.robot" are added. The remaining mesh files are
 unmodified copies.
+
+The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
+{panda.FRANKA_DESCRIPTION} (https://github.com/frankarobotics/franka_description, Apache License
+2.0) disables: robots/common/franka_arm.srdf.xacro and
+end_effectors/franka_hand/franka_hand.srdf.xacro.
 """
 
 
@@ -213,9 +219,10 @@ def build(src, hand_src, hand=True, visual=False):
     for body in root.iter("body"):
         body.set("gravcomp", "1")
     g = collision.find("geom")
-    g.set("contype", "2"), g.set("conaffinity", "1")
+    g.set("contype", "2"), g.set("conaffinity", "3")  # robot-robot pairs too (#110)
     g.set("friction", numbers(panda.CONTACT_FRICTION))
     g.set("solref", numbers(panda.CONTACT_SOLREF)), g.set("solimp", numbers(panda.CONTACT_SOLIMP))
+    panda.set_excludes(root, hand)
     if hand:
         body = next(b for b in root.iter("body") if b.get("name") == "hand")
         site = ET.Element("site", name="grasp", pos=numbers((0, 0, panda.GRASP_OFFSET)),

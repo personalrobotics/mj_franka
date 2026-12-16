@@ -39,7 +39,7 @@ FR3 as they do on the Panda:
 | Joint friction loss (N m) | 1.137 for joints 1–4; 0.763, 0.44, 0.248 for joints 5–7 | Menagerie, the same identification |
 | Servos | libfranka's joint impedance K = 600, 600, 600, 600, 250, 150, 50 and D = 50, 50, 50, 50, 30, 25, 15, as the Panda's | libfranka's example gains (`tools/make_panda_model.py`) |
 | Torque limits (N m) | 87 for joints 1–4, 12 for joints 5–7, as the servos' forcerange | Franka's `control-parameters-joint-fr3.csv` |
-| Physics | 1 ms implicitfast steps, elliptic cones, impratio 10, gravity compensation, the Panda's contact parameters; robot geoms collide with the scene, not each other | as the packaged Panda's |
+| Physics | 1 ms implicitfast steps, elliptic cones, impratio 10, gravity compensation, the Panda's contact parameters; robot geoms collide with the scene and with each other | as the packaged Panda's |
 | Home | 0, 0, 0, −1.57079, 0, 1.57079, −0.7853, fingers open 0.04 m | Menagerie's keyframe |
 
 The Panda's dynamics come from mj_assembly, which sets the armature from Isaac Lab's NIST setup,

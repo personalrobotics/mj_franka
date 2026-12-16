@@ -1,0 +1,386 @@
+{
+ "issue": 110,
+ "run": "20261216T062607Z",
+ "host": "siddh",
+ "cpu": 2,
+ "mj_franka_commit": "032ee0d5d1602a86924d027f58fd55fd166b4f72",
+ "tool": "bench/self_collision.py",
+ "variants": {
+  "base": "robot geoms 2/1: no robot-robot pairs (0.3.0)",
+  "self": "robot geoms 2/3 with Franka's SRDF exclusions (the packaged models since 0.4)",
+  "unfiltered": "robot geoms 2/3, excluding only link0-link1 and the finger pair"
+ },
+ "predictions": [
+  {
+   "declared": "self and unfiltered bitwise equal to base in all 8 scenes",
+   "result": "pass"
+  },
+  {
+   "declared": "self/base 1.00-1.03, but FR3 with the hand 1.00-1.06",
+   "result": "pass"
+  },
+  {
+   "declared": "unfiltered/base within +-0.03 of run 20261216T003346Z's self/base, floor scenes and bare table",
+   "result": "pass"
+  },
+  {
+   "declared": "self/unfiltered <= 0.95 everywhere",
+   "result": "fail",
+   "failed_on": [
+    "fr3/hand/table"
+   ]
+  }
+ ],
+ "data": {
+  "host": "siddh",
+  "mujoco": "3.14.0",
+  "mj_franka": "0.3.0",
+  "rounds": 30,
+  "cases": {
+   "panda/hand/floor": {
+    "bitwise_equal_to_base": {
+     "self": true,
+     "unfiltered": true
+    },
+    "counts": {
+     "base": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "self": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "unfiltered": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     }
+    },
+    "us_per_step": {
+     "base": 5.541820632060989,
+     "self": 5.634395667584612,
+     "unfiltered": 6.273760111071169
+    },
+    "self_over_base": [
+     1.0174477677130138,
+     1.0137435846009677,
+     1.020241237221239
+    ],
+    "unfiltered_over_base": [
+     1.131483768051932,
+     1.1298762378685865,
+     1.1344101910622004
+    ],
+    "self_over_unfiltered": [
+     0.8972165522222748,
+     0.8961654848594145,
+     0.8998882810107653
+    ]
+   },
+   "panda/hand/table": {
+    "bitwise_equal_to_base": {
+     "self": true,
+     "unfiltered": true
+    },
+    "counts": {
+     "base": {
+      "contacts_per_step": 1.55975,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.007368969266059836
+     },
+     "self": {
+      "contacts_per_step": 1.55975,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.007368969266059836
+     },
+     "unfiltered": {
+      "contacts_per_step": 1.55975,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.007368969266059836
+     }
+    },
+    "us_per_step": {
+     "base": 8.664102118927985,
+     "self": 8.754820883041248,
+     "unfiltered": 9.384745033457875
+    },
+    "self_over_base": [
+     1.0107707239291872,
+     1.009092333455253,
+     1.0142054395971463
+    ],
+    "unfiltered_over_base": [
+     1.082919002602891,
+     1.0811618786166095,
+     1.0862132231740127
+    ],
+    "self_over_unfiltered": [
+     0.9331206650133856,
+     0.9318726985835346,
+     0.9351657606134427
+    ]
+   },
+   "panda/bare/floor": {
+    "bitwise_equal_to_base": {
+     "self": true,
+     "unfiltered": true
+    },
+    "counts": {
+     "base": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "self": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "unfiltered": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     }
+    },
+    "us_per_step": {
+     "base": 3.15802640398033,
+     "self": 3.187696711393073,
+     "unfiltered": 3.8410846609622236
+    },
+    "self_over_base": [
+     1.0106421359132032,
+     1.0074868581171876,
+     1.0135021346097877
+    ],
+    "unfiltered_over_base": [
+     1.2169771871388837,
+     1.2130422004277697,
+     1.2187507812171685
+    ],
+    "self_over_unfiltered": [
+     0.8297123222575384,
+     0.8279867725012577,
+     0.831771462519617
+    ]
+   },
+   "panda/bare/table": {
+    "bitwise_equal_to_base": {
+     "self": true,
+     "unfiltered": true
+    },
+    "counts": {
+     "base": {
+      "contacts_per_step": 0.370625,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "self": {
+      "contacts_per_step": 0.370625,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "unfiltered": {
+      "contacts_per_step": 0.370625,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     }
+    },
+    "us_per_step": {
+     "base": 4.396313714096323,
+     "self": 4.410139779793099,
+     "unfiltered": 5.107106204377486
+    },
+    "self_over_base": [
+     1.0024313773575853,
+     1.0005562324510202,
+     1.0053109753954588
+    ],
+    "unfiltered_over_base": [
+     1.163100792199911,
+     1.1590899108958292,
+     1.1655831693118834
+    ],
+    "self_over_unfiltered": [
+     0.863440320440903,
+     0.8592628521205404,
+     0.8656730292162536
+    ]
+   },
+   "fr3/hand/floor": {
+    "bitwise_equal_to_base": {
+     "self": true,
+     "unfiltered": true
+    },
+    "counts": {
+     "base": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "self": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "unfiltered": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     }
+    },
+    "us_per_step": {
+     "base": 6.004234572174028,
+     "self": 6.334437202895059,
+     "unfiltered": 6.756545015377924
+    },
+    "self_over_base": [
+     1.0549193063229239,
+     1.0513007492480027,
+     1.0567198741681807
+    ],
+    "unfiltered_over_base": [
+     1.1246477887681428,
+     1.1233657274286728,
+     1.1283711105477063
+    ],
+    "self_over_unfiltered": [
+     0.9359626893522573,
+     0.9329592748145976,
+     0.9384060271479342
+    ]
+   },
+   "fr3/hand/table": {
+    "bitwise_equal_to_base": {
+     "self": true,
+     "unfiltered": true
+    },
+    "counts": {
+     "base": {
+      "contacts_per_step": 1.5746875,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.007214756599509969
+     },
+     "self": {
+      "contacts_per_step": 1.5746875,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.007214756599509969
+     },
+     "unfiltered": {
+      "contacts_per_step": 1.5746875,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.007214756599509969
+     }
+    },
+    "us_per_step": {
+     "base": 9.381887211930007,
+     "self": 9.692948078736663,
+     "unfiltered": 10.129603469977155
+    },
+    "self_over_base": [
+     1.0333680019207545,
+     1.0311183746767756,
+     1.0351605788157574
+    ],
+    "unfiltered_over_base": [
+     1.0794645570104762,
+     1.0769624898148544,
+     1.0819114993501229
+    ],
+    "self_over_unfiltered": [
+     0.9567181161944733,
+     0.9542505621665586,
+     0.9584080345115271
+    ]
+   },
+   "fr3/bare/floor": {
+    "bitwise_equal_to_base": {
+     "self": true,
+     "unfiltered": true
+    },
+    "counts": {
+     "base": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "self": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "unfiltered": {
+      "contacts_per_step": 0.0,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     }
+    },
+    "us_per_step": {
+     "base": 4.443846381036565,
+     "self": 4.480336676351726,
+     "unfiltered": 4.965729633113369
+    },
+    "self_over_base": [
+     1.0075850171133105,
+     1.005877175469887,
+     1.0091372996303805
+    ],
+    "unfiltered_over_base": [
+     1.1161500313176833,
+     1.111227544015937,
+     1.1207504001823225
+    ],
+    "self_over_unfiltered": [
+     0.9043817379511842,
+     0.8990703369430042,
+     0.9060084943903268
+    ]
+   },
+   "fr3/bare/table": {
+    "bitwise_equal_to_base": {
+     "self": true,
+     "unfiltered": true
+    },
+    "counts": {
+     "base": {
+      "contacts_per_step": 0.3736875,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "self": {
+      "contacts_per_step": 0.3736875,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     },
+     "unfiltered": {
+      "contacts_per_step": 0.3736875,
+      "self_contacts_per_step": 0.0,
+      "finger_below_limit_m": 0.0
+     }
+    },
+    "us_per_step": {
+     "base": 5.469547031680123,
+     "self": 5.5066745553631335,
+     "unfiltered": 6.007072952343152
+    },
+    "self_over_base": [
+     1.006162703772576,
+     1.0052525263152314,
+     1.0079383663656416
+    ],
+    "unfiltered_over_base": [
+     1.0977347996715476,
+     1.095513282417382,
+     1.1004569880071176
+    ],
+    "self_over_unfiltered": [
+     0.9174209669934266,
+     0.915283667793714,
+     0.9190672076477346
+    ]
+   }
+  }
+ }
+}

@@ -435,7 +435,10 @@ bool same_as_libfranka(const CartesianConfig &c, const CartesianPeriod &p,
 // libfranka's torque rate limit; the saturating case adds 5-period pulses of 15 N m on joints
 // 5-7, beyond their 12 N m limit, unfiltered and unlimited. The last two cases press joint 4,
 // unheld, into a limit with a steady 30 N m: from -3.0 rad into its lower limit (-3.0718), and
-// from -0.15 rad into its upper limit (-0.0698). The servo's control range cannot carry that
+// from -0.15 rad into its upper limit (-0.0698). Into the lower limit, joint 6 is held at 3.0 rad,
+// not home: with joint 6 at home the folded arm puts the hand about 5 cm into link1, which the
+// models collide since #110 (amended then; the folded arm is then at least 2 cm clear of
+// itself and of the floor). The servo's control range cannot carry that
 // torque there (the remainder goes into qfrc_applied); nothing touches the arm, so the reflex's
 // tau_ext, which leaves out joint-limit forces, must stay within 1e-9 N m on every joint, every
 // period, and the reflex must not trip (issue #42: an upper limit's force was counted twice).
@@ -654,6 +657,7 @@ int main(int argc, char **argv) {
     const bool at_limit = c.limit != 0;
     const double bound = c.limit < 0 ? panda.joint_lo[3] : panda.joint_hi[3];
     if (at_limit) d->qpos[panda.qadr[3]] = hold[3] = c.limit < 0 ? -3.0 : -0.15;
+    if (c.limit < 0) d->qpos[panda.qadr[5]] = hold[5] = 3.0;  // clear of link1 (#110)
     int pressed = 0;
     TorqueControl control(panda, c.config);
     control.start(d);

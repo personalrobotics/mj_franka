@@ -13,7 +13,7 @@
         <geom type="mesh" contype="0" conaffinity="0" group="2" mass="0" density="0" />
       </default>
       <default class="collision">
-        <geom type="mesh" group="3" contype="2" conaffinity="1" friction="0.75 0.005 0.0001" solref="0.004 1.0" solimp="0.99 0.999 0.0005 0.5 2.0" />
+        <geom type="mesh" group="3" contype="2" conaffinity="3" friction="0.75 0.005 0.0001" solref="0.004 1.0" solimp="0.99 0.999 0.0005 0.5 2.0" />
         <default class="fingertip_pad_collision_1">
           <geom type="box" size="0.0085 0.004 0.0085" pos="0 0.0055 0.0445" />
         </default>
@@ -192,7 +192,27 @@
     </body>
   </worldbody>
   <contact>
+    <!-- The link pairs franka_description 2.9.0's SRDF disables (robots/common/franka_arm.srdf.xacro, end_effectors/franka_hand/franka_hand.srdf.xacro; https://github.com/frankarobotics/franka_description/archive/refs/tags/2.9.0.tar.gz) -->
     <exclude body1="link0" body2="link1" />
+    <exclude body1="link0" body2="link2" />
+    <exclude body1="link0" body2="link3" />
+    <exclude body1="link0" body2="link4" />
+    <exclude body1="link1" body2="link2" />
+    <exclude body1="link1" body2="link3" />
+    <exclude body1="link1" body2="link4" />
+    <exclude body1="link2" body2="link3" />
+    <exclude body1="link2" body2="link4" />
+    <exclude body1="link2" body2="link6" />
+    <exclude body1="link3" body2="link4" />
+    <exclude body1="link3" body2="link5" />
+    <exclude body1="link3" body2="link6" />
+    <exclude body1="link3" body2="link7" />
+    <exclude body1="link4" body2="link5" />
+    <exclude body1="link4" body2="link6" />
+    <exclude body1="link4" body2="link7" />
+    <exclude body1="link5" body2="link6" />
+    <exclude body1="link5" body2="link7" />
+    <exclude body1="link6" body2="link7" />
   </contact>
   <actuator>
     <general name="actuator1" joint="joint1" gaintype="fixed" biastype="affine" gainprm="600.0" biasprm="0.0 -600.0 -50.0" ctrlrange="-2.8973 2.8973" forcerange="-87.0 87.0" />

@@ -75,7 +75,7 @@ mjModel *sphere_scene(const char *panda_xml, const SphereTask &task) {
   for (int i = 0; i < 3; ++i) g->pos[i] = task.center[i];
   const float rgba[4] = {0.85f, 0.35f, 0.25f, 1.0f};
   std::copy(rgba, rgba + 4, g->rgba);
-  g->contype = 1, g->conaffinity = 2;  // the arm's collision geoms: contype 2, conaffinity 1
+  g->contype = 1, g->conaffinity = 2;  // the arm's collision geoms: contype 2, conaffinity 3
   g->priority = 1;
   g->solref[0] = 0.05, g->solref[1] = 1.0;
   g->friction[0] = 0.1, g->friction[1] = 0.005, g->friction[2] = 0.0001;

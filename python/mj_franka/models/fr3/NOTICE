@@ -15,3 +15,8 @@ finger force motors (finger1, finger2) and a keyframe "home"; finger armature an
 gravity compensation, contact filtering and contact parameters are set; a site "grasp", a floor,
 simulation options and a text "mj_franka.robot" are added. The remaining mesh files are
 unmodified copies.
+
+The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
+2.9.0 (https://github.com/frankarobotics/franka_description, Apache License
+2.0) disables: robots/common/franka_arm.srdf.xacro and
+end_effectors/franka_hand/franka_hand.srdf.xacro.

@@ -505,7 +505,8 @@ with its interval):
   bare step together, so the pairs that can never touch the floor cost under 2%. With a table,
   the cost is the hand's real contacts. The broad phase alone is 0.76–0.85 µs.
 - **Verdict.** No library-wide change qualifies. Self-collision is already off, and an exclusion
-  list for unreachable link–floor pairs would save under 2% of a step. The gain is in scene
+  list for unreachable link–floor pairs would save under 2% of a step. (Since 0.4, #110 turns
+  self-collision on; its cost is measured there.) The gain is in scene
   geometry: single-geom static bodies near the arm, and multi-geom supports.
 
 ### Parallel scaling, stage 2 (siddh)
@@ -562,3 +563,38 @@ with its interval):
   item. A batch of 256 such items takes 0.17–0.21 ms at 16 or more workers.
 - **One worker is 4–5% slower per item than 2–8.** Efficiency therefore reads 1.04–1.05 at 2–8
   workers, in every case. One worker runs on the calling thread; this was not investigated.
+
+## Self-collision cost (#110)
+
+Since 0.4 the packaged Panda and FR3 collide with themselves, leaving out the pairs Franka
+Robotics' MoveIt configuration disables (`docs/api.md`, Contact). This measures what that costs,
+and what the exclusions save.
+- **Variants** (`bench/self_collision.py`), on the 8 packaged scenes of `bench/second_geom.py`:
+  - base: robot geoms 2/1, no robot-robot pairs (0.3.0);
+  - self: robot geoms 2/3 with Franka's exclusions (the packaged models);
+  - unfiltered: robot geoms 2/3, excluding only link0–link1 and the finger pair.
+- 30 rounds in rotated order; CPU 2; mj_franka at 032ee0d. The predictions were declared in the
+  job's header before the run.
+- Raw data: `results/self_collision_siddh.json`.
+
+| Scene | base µs/step | unfiltered | self | self / base [95% CI] | self / unfiltered |
+|---|---|---|---|---|---|
+| panda hand floor | 5.54 | 6.27 | 5.63 | 1.017 [1.014, 1.020] | 0.897 [0.896, 0.900] |
+| panda hand table | 8.66 | 9.38 | 8.75 | 1.011 [1.009, 1.014] | 0.933 [0.932, 0.935] |
+| panda bare floor | 3.16 | 3.84 | 3.19 | 1.011 [1.007, 1.014] | 0.830 [0.828, 0.832] |
+| panda bare table | 4.40 | 5.11 | 4.41 | 1.002 [1.001, 1.005] | 0.863 [0.859, 0.866] |
+| fr3 hand floor | 6.00 | 6.76 | 6.33 | 1.055 [1.051, 1.057] | 0.936 [0.933, 0.938] |
+| fr3 hand table | 9.38 | 10.13 | 9.69 | 1.033 [1.031, 1.035] | 0.957 [0.954, 0.958] |
+| fr3 bare floor | 4.44 | 4.97 | 4.48 | 1.008 [1.006, 1.009] | 0.904 [0.899, 0.906] |
+| fr3 bare table | 5.47 | 6.01 | 5.51 | 1.006 [1.005, 1.008] | 0.917 [0.915, 0.919] |
+
+- **Every trajectory is bitwise equal** across the three variants: no motion here brings the arm
+  into contact with itself. Pass.
+- **Self-collision costs 0.2–1.7% on the Panda and 0.6–5.5% on the FR3.** Predicted 1.00–1.03,
+  and 1.00–1.06 for the FR3 with the hand. Pass.
+- **The cost without the exclusions reproduced the first measurement** (8–22%, within ±0.03 of
+  each scene's earlier ratio). Pass.
+- **The exclusions remove 4–17% of the step.** Predicted at least 5% everywhere: fails on the FR3
+  with the hand on the table, which saves 4.3%. The FR3's hand–link5 pair is not excluded, and its
+  link5 collision hull overlaps the hand at poses where the meshes are apart (#114), so that pair
+  still reaches the narrow phase every step. It is also why the FR3 with the hand costs the most.

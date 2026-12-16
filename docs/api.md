@@ -190,12 +190,48 @@ python examples/mounted_tool.py --robot panda
 python examples/mounted_tool.py --robot fr3
 ```
 
-**Contact.** The robot's collision geoms have contype 2 and conaffinity 1, so they collide with
-the scene but not with each other. MuJoCo makes a contact between two geoms when one's contype
-shares a bit with the other's conaffinity. A scene or tool geom therefore touches the robot if
-`contype & 1` or `conaffinity & 2` is set; MuJoCo's default, 1 and 1, does. A geom with
-contype 4 and conaffinity 5, for example, never touches the robot. A tool geom with the robot's
-own bits (2 and 1) collides with the scene but not with the arm.
+**Contact.** The robot's collision geoms (links, hand and fingers) have contype 2 and
+conaffinity 3, so they collide with the scene and with each other. MuJoCo makes a contact
+between two geoms when one's contype shares a bit with the other's conaffinity. A scene or tool
+geom therefore touches the robot if `contype & 3` or `conaffinity & 2` is set; MuJoCo's default,
+1 and 1, does. A geom with contype 4 and conaffinity 5, for example, never touches the robot.
+
+- **Self-collision.** The pairs left out are the ones Franka Robotics' own MoveIt SRDF
+  disables, in franka_description 2.9.0 (`robots/common/franka_arm.srdf.xacro` and
+  `end_effectors/franka_hand/franka_hand.srdf.xacro`; the same lists for the Panda and the
+  FR3). There are 35 such pairs with the hand and 20 without it, each an `<exclude>` in the model
+  file:
+  - adjacent bodies, which MuJoCo's parent-child filter would leave out anyway, except link0 and
+    link1, because link0 is welded to the world;
+  - pairs Franka marks as never colliding, such as links two joints apart, link5 and link7, and
+    the hand and fingers against link3, link4, link6 and link7;
+  - the two fingers.
+
+  Franka's `link8`, the flange frame, is part of link7 here. Every other pair is checked,
+  including the hand and fingers against link0, link1, link2 and link5. The model files and
+  their NOTICE name the source. `tools/make_panda_model.py` reads the lists from the pinned
+  release, and [releasing.md](releasing.md) says when to move the pin.
+- **A mounted tool.** A tool geom with contype 2 and conaffinity 1, as in
+  `examples/mounted_tool.py`, collides with the scene and with the arm, except the link it is
+  mounted on (MuJoCo's parent-child filter). With the arm, its contype 2 meets the arm's
+  conaffinity 3; with a scene geom of MuJoCo's default bits, the scene's contype 1 meets its
+  conaffinity 1. Before 0.4 the arm's conaffinity was 1, so such a tool missed the arm. To keep a
+  tool out of contact with the arm, give it bits the robot's do not match, such as 4 and 5
+  (it still touches geoms with MuJoCo's default bits), or add an `<exclude>` for each link.
+- **Self-contact and the reflex.** The reflex's external torque is the contact force on the arm
+  joints, so in simulation a self-contact counts as external load: folding the hand into link1
+  stops the arm on the reflex, at the first physics step in which the contact acts. Whether the
+  real arm's reflex does the same is not verified (#7). The 6-D wrench estimate assumes the
+  load acts at the reflex site, so for a self-contact it describes no force on the hand. With the
+  reflex off, the limit monitor stopped both arms at the impact in the test below; with both off,
+  the arm passes through contact and out again. Checkpoints and `Pool` rollouts continue through
+  self-contact bitwise as an uninterrupted run. `tests/test_self_collision.py` shows each of
+  these on both arms.
+- **Since 0.4 (#110).** Before 0.4, the robot geoms had conaffinity 1, and no two robot geoms
+  could collide: links could pass through each other. The models changed, so a checkpoint made
+  on an older model is refused, as for any other model change (`PandaModel::model_id`).
+  Motions that bring no two robot geoms or tool and arm into contact are unchanged, bit for
+  bit.
 
 **Visual geometry.** The `visual=True` variants keep Menagerie's meshes and materials in geom
 group 2 (drawn by default; the collision geometry is group 3, hidden), with contype and
