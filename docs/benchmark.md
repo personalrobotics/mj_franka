@@ -505,7 +505,8 @@ with its interval):
   bare step together, so the pairs that can never touch the floor cost under 2%. With a table,
   the cost is the hand's real contacts. The broad phase alone is 0.76–0.85 µs.
 - **Verdict.** No library-wide change qualifies. Self-collision is already off, and an exclusion
-  list for unreachable link–floor pairs would save under 2% of a step. The gain is in scene
+  list for unreachable link–floor pairs would save under 2% of a step. (Since 0.4, #110 turns
+  self-collision on; its cost is measured there.) The gain is in scene
   geometry: single-geom static bodies near the arm, and multi-geom supports.
 
 ### Parallel scaling, stage 2 (siddh)

@@ -13,7 +13,7 @@
         <geom type="mesh" contype="0" conaffinity="0" group="2" mass="0" density="0" />
       </default>
       <default class="collision">
-        <geom type="mesh" group="3" contype="2" conaffinity="1" friction="0.75 0.005 0.0001" solref="0.004 1.0" solimp="0.99 0.999 0.0005 0.5 2.0" />
+        <geom type="mesh" group="3" contype="2" conaffinity="3" friction="0.75 0.005 0.0001" solref="0.004 1.0" solimp="0.99 0.999 0.0005 0.5 2.0" />
         <default class="fingertip_pad_collision_1">
           <geom type="box" size="0.0085 0.004 0.0085" pos="0 0.0055 0.0445" />
         </default>

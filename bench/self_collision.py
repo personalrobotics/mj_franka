@@ -5,10 +5,12 @@
 For panda and fr3, with the hand and without it (bare flange), in two scenes (floor: the
 packaged floor only; table: a 40 x 40 x 49 cm table on the world body, as
 examples/downstream/press.cpp), two variants:
-  base  the packaged model (robot geoms contype 2, conaffinity 1: no robot-robot pair)
-  self  every robot geom (links, hand, fingers) given contype 2, conaffinity 3: robot-robot
-        pairs allowed, MuJoCo's parent, weld and <exclude> filters unchanged, and every pair
-        with other geoms as before (bits 1/1 scenery, 2/1 tools now also touch the robot)
+  base  every robot geom (links, hand, fingers) given contype 2, conaffinity 1, the packaged
+        models' bits before 0.4: no robot-robot pair
+  self  every robot geom given contype 2, conaffinity 3, the packaged models' bits since 0.4:
+        robot-robot pairs allowed, MuJoCo's parent, weld and <exclude> filters unchanged, and
+        every pair with other geoms as before (bits 1/1 scenery, 2/1 tools now also touch the
+        robot)
 Workload (bench/second_geom.py's): 8 open-loop rollouts of 2000 steps (1 ms) of joint targets
 home + 0.4 sin(2 pi 0.5 t + k pi / 4 + j) on joints 1-7, the fingers' controls at the home
 keyframe's; mujoco.rollout, one thread. Reported per case: whether the variants' trajectories are
@@ -40,10 +42,9 @@ def model(robot, hand, scene, self_collision):
     if scene == "table":
         spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
                                 size=[0.2, 0.2, 0.245], pos=[0.55, 0, 0.245])
-    if self_collision:
-        for g in spec.geoms:
-            if g.parent.name.startswith(ROBOT) and (g.contype or g.conaffinity):
-                g.contype, g.conaffinity = 2, 3
+    for g in spec.geoms:
+        if g.parent.name.startswith(ROBOT) and (g.contype or g.conaffinity):
+            g.contype, g.conaffinity = 2, 3 if self_collision else 1
     return spec.compile()
 
 

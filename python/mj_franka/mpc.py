@@ -20,7 +20,7 @@ def sphere_scene(task=None, robot="panda"):
     g = spec.worldbody.add_geom(name="sphere", type=mujoco.mjtGeom.mjGEOM_SPHERE,
                                 size=[task.radius, 0, 0], pos=list(task.center),
                                 rgba=[0.85, 0.35, 0.25, 1])
-    g.contype, g.conaffinity = 1, 2  # the arm's collision geoms: contype 2, conaffinity 1
+    g.contype, g.conaffinity = 1, 2  # the arm's collision geoms: contype 2, conaffinity 3
     g.priority = 1
     g.solref = [0.05, 1.0]
     g.friction = [0.1, 0.005, 0.0001]

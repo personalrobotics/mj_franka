@@ -190,12 +190,30 @@ python examples/mounted_tool.py --robot panda
 python examples/mounted_tool.py --robot fr3
 ```
 
-**Contact.** The robot's collision geoms have contype 2 and conaffinity 1, so they collide with
-the scene but not with each other. MuJoCo makes a contact between two geoms when one's contype
-shares a bit with the other's conaffinity. A scene or tool geom therefore touches the robot if
-`contype & 1` or `conaffinity & 2` is set; MuJoCo's default, 1 and 1, does. A geom with
-contype 4 and conaffinity 5, for example, never touches the robot. A tool geom with the robot's
-own bits (2 and 1) collides with the scene but not with the arm.
+**Contact.** The robot's collision geoms (links, hand and fingers) have contype 2 and
+conaffinity 3, so they collide with the scene and with each other. MuJoCo makes a contact
+between two geoms when one's contype shares a bit with the other's conaffinity. A scene or tool
+geom therefore touches the robot if `contype & 3` or `conaffinity & 2` is set; MuJoCo's default,
+1 and 1, does. A geom with contype 4 and conaffinity 5, for example, never touches the robot.
+
+- **Self-collision.** Three kinds of pair are left out:
+  - MuJoCo's parent-child filter leaves out each link and the next, the hand and link7, and
+    each finger and the hand;
+  - an `<exclude>` leaves out link0 and link1, the first joint, where that filter does not
+    apply because link0 is welded to the world;
+  - an `<exclude>` leaves out the two fingers. Their joints' lower limit, width 0, is where
+    their pads meet, so a contact between them would only repeat that limit.
+
+  Every other pair is checked, including the hand and fingers against the links.
+- **A mounted tool.** A tool geom with the robot's own bits (2 and 1) collides with the scene
+  and with the arm, except the link it is mounted on (MuJoCo's parent-child filter). To keep a
+  tool out of contact with the arm, give it bits the robot's do not match, such as 4 and 5
+  (it still touches geoms with MuJoCo's default bits), or add an `<exclude>` for each link.
+- **Since 0.4 (#110).** Before 0.4, the robot geoms had conaffinity 1, and no two robot geoms
+  could collide: links could pass through each other. The models changed, so a checkpoint made
+  on an older model is refused, as for any other model change (`PandaModel::model_id`).
+  Motions that bring no two robot geoms or tool and arm into contact are unchanged, bit for
+  bit.
 
 **Visual geometry.** The `visual=True` variants keep Menagerie's meshes and materials in geom
 group 2 (drawn by default; the collision geometry is group 3, hidden), with contype and

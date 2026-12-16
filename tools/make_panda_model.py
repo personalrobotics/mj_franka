@@ -10,9 +10,14 @@ the controller's reference arm:
     NIST's armature, no joint damping, and the Panda's torque limits as forcerange
   - the fingers' force motors finger1, finger2, armature 0.1, no damping
   - gravity compensation on every body (the robot compensates its own weight)
-  - robot geoms collide with the scene but not with each other (contype 2, conaffinity 1), with
-    the scene's contact parameters
+  - robot geoms with the scene's contact parameters
   - the grasp site, 107 mm along the hand
+One departure from mj_assembly: robot geoms have contype 2 and conaffinity 3, so they collide
+with the scene and with each other (#110); mj_assembly's conaffinity 1 left out every robot-robot
+pair. MuJoCo's parent-child filter and the <exclude> of link0 and link1 (link0 is welded to the
+world, where that filter does not apply) leave out the adjacent links. A second <exclude> leaves
+out the two fingers: their joints' lower limit, width 0, is where their pads meet (0.13 mm
+apart), so a contact between them would only repeat that limit.
 Then, for a headless model: visual geoms and the meshes, materials and textures only they use are
 removed with the light (collision geometry is kept), a floor is added, the scene's options are
 set (implicitfast, elliptic cone, impratio 10) with a 1 ms timestep, the real robot's control
@@ -184,9 +189,11 @@ def build(src, hand=True, visual=False):
         body.set("gravcomp", "1")
     collision = next(d for d in root.iter("default") if d.get("class") == "collision")
     g = collision.find("geom")
-    g.set("contype", "2"), g.set("conaffinity", "1")
+    g.set("contype", "2"), g.set("conaffinity", "3")  # robot-robot pairs too (#110)
     g.set("friction", numbers(CONTACT_FRICTION))
     g.set("solref", numbers(CONTACT_SOLREF)), g.set("solimp", numbers(CONTACT_SOLIMP))
+    if hand:  # the finger joints' lower limit (width 0) is where the pads meet (#110)
+        ET.SubElement(root.find("contact"), "exclude", body1="left_finger", body2="right_finger")
     if hand:
         body = next(b for b in root.iter("body") if b.get("name") == "hand")
         site = ET.Element("site", name="grasp", pos=numbers((0, 0, GRASP_OFFSET)),

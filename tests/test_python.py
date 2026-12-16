@@ -5,7 +5,9 @@
 Through mj_franka's Python API on mujoco's own MjModel and MjData:
   models      the packaged Panda (mj_franka.models) has the reference scene's arm: joints,
               actuators, bodies, collision geoms and grasp site bitwise; its profile runs 10
-              interpolated 1 ms steps per tick
+              interpolated 1 ms steps per tick. Amended for #110: the collision geoms' conaffinity
+              is 3 (self-collision), the reference's 1, and is checked as 3; every other field
+              still equals the reference's
   pool        every corpus edge in one Pool.rollout call (4 workers, per-item parents) returns
               each child's world and controller state bitwise, and the reference's ticks; the
               reflex-terminated edges stop on the reflex
@@ -144,15 +146,20 @@ def main():
         if packaged.body_gravcomp[pid] != model.body_gravcomp[rid]:
             differ.append(f"body {name} gravcomp")
 
+    # conaffinity departs from the reference on purpose (#110): 3 in the packaged arm, so robot
+    # geoms also collide with each other, against the reference's 1.
     def collision(m, name):
         b = m.body(name).id
-        fields = ("type", "size", "pos", "quat", "contype", "conaffinity", "friction", "solref",
-                  "solimp")
+        fields = ("type", "size", "pos", "quat", "contype", "friction", "solref", "solimp")
         return [tuple(raw(m.geom(g), f) for f in fields)
                 for g in range(m.ngeom) if m.geom_bodyid[g] == b and m.geom_contype[g]]
 
     differ.extend(f"body {n} collision geoms" for n in bodies
                   if collision(packaged, n) != collision(model, n))
+    differ.extend(f"body {n} conaffinity" for n in bodies
+                  for g in range(packaged.ngeom)
+                  if packaged.geom_bodyid[g] == packaged.body(n).id and packaged.geom_contype[g]
+                  and packaged.geom_conaffinity[g] != 3)
     if differ:
         sys.exit(f"FAIL models: the packaged Panda differs from the reference arm: {differ}")
     profile = mj_franka.models.config("panda")

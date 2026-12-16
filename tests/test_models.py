@@ -18,6 +18,11 @@ For each robot (mj_franka.models.ROBOTS), declared before the first run:
   config     Panda(hand-less model, models.config(robot, hand=False)) validates, and with
              models.config(robot) raises ValueError (no finger motors); the hand-less config has
              no fingers and its reflex site is "flange"
+  self       (#110, added before its first run) with the hand, joint 4 0.075 rad above its
+             lower limit and the rest at home: the folded arm brings the hand and fingers into
+             link0 and link1, so the model has robot-robot contacts, hand-link1 among them, the
+             deepest at least 30 mm; the same model with the robot geoms' conaffinity set back to
+             1 (before 0.4) has none
   visual     for each of the two models and its visual variant: the same nq, nv, nu, nbody and
              mass; every added geom is a mesh in group 2 with contype and conaffinity 0; the
              other geoms equal, in order. A press (joint 2 down 0.15 rad over 1 s) through
@@ -111,6 +116,37 @@ def quat_mul(a, b):
     out = np.zeros(4)
     mujoco.mju_mulQuat(out, a, b)
     return out
+
+
+def robot_contacts(m, q):
+    """{(body, body): deepest distance} over the contacts between two robot bodies at qpos q."""
+    d = mujoco.MjData(m)
+    d.qpos[:] = q
+    mujoco.mj_forward(m, d)
+    out = {}
+    for c in d.contact[: d.ncon]:
+        pair = tuple(sorted(m.body(m.geom_bodyid[g]).name for g in c.geom))
+        if "world" not in pair:
+            out[pair] = min(out.get(pair, 0.0), float(c.dist))
+    return out
+
+
+def self_collision(robot, r):
+    """Joint 4 0.075 rad above its lower limit, the rest at home: the hand meets the base."""
+    m = models.load(robot)
+    q = m.key("home").qpos.copy()
+    q[3] = m.jnt_range[3, 0] + 0.075
+    new = robot_contacts(m, q)
+    for g in range(m.ngeom):
+        if m.geom_contype[g]:
+            m.geom_conaffinity[g] = 1
+    old = robot_contacts(m, q)
+    deepest = min(new.values(), default=0.0)
+    check(("hand", "link1") in new and deepest <= -0.03 and not old,
+          f"{robot} self-collision: folded elbow, robot-robot contacts {sorted(new)}, deepest "
+          f"{deepest * 1e3:.1f} mm; with conaffinity 1: {sorted(old) or 'none'}")
+    r["self_collision"] = {"pairs": ["-".join(p) for p in sorted(new)],
+                           "deepest_mm": round(deepest * 1e3, 1)}
 
 
 def flange_check(robot, hand_m, bare_m):
@@ -261,6 +297,7 @@ def main():
             refused = True
         check(ok and refused and list(c.fingers) == ["", ""] and c.reflex_site == "flange",
               f"{robot} config: the hand-less config validates, the hand config is refused")
+        self_collision(robot, r)
 
         for hand in (True, False):
             kind = "hand" if hand else "flange"
