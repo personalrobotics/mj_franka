@@ -1,0 +1,4 @@
+# bench/official_dynamics.py only (#115); not mj_franka's runtime dependencies.
+mujoco==3.14.0
+numpy==2.5.5
+pyyaml==6.0.5
