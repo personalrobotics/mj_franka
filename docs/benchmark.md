@@ -288,3 +288,277 @@ and outputs equal at every point:
   across the CPU's four L3 domains. The best throughput is 692 edges/s at 32 workers.
 - **Batch planning.** Batches of 18 waste capacity between 9 and 17 workers. A search
   should use 18 workers per expansion, or batch across expansions as the corpus does.
+
+## Where a 1 ms step goes (#106)
+
+An earlier measurement on a planar pushing scene found that MuJoCo's physics is about 93% of an
+edge's time, and the controller about 3%. So a further speedup must come from physics or from
+parallelism. This section fixes the protocol for stage 1, the physics stages, before any of its
+timing is compared. It uses this document's statistics: one process per trial; the trial value
+is its median repetition; a percentile bootstrap of the median paired ratio over rounds, 10,000
+resamples, seed 0; and the A/A rule for the round count.
+
+**Corpus.** An external planar pushing scene with three Ts: its committed Linux plan, pinned by
+sha256 `cd47a680a9bef358…`.
+- **Builds.** Two builds of the scene, both at 10 × 1 ms with the same control law, cadence,
+  feedforward, interpolation and reflex:
+  - **P:** this library's bare Panda and its Panda profile;
+  - **L:** the Menagerie Panda with libfranka's gains.
+  The model, contact geometry and solver are the scene's. MuJoCo is 3.14.0 on both.
+- **Parents.** Each build replays the plan's targets with its own rollout, which gives its own
+  states. The corpus is the prefix both builds complete.
+- **Candidates per parent:** the scene's 24-direction ring and the plan's own action (25).
+- **Strata,** from P's rollouts:
+  - free: accepted, and no T moves on any tick;
+  - contact: accepted, and a T moves on every tick.
+- **Parent rules:**
+  - the free parent is the first boundary;
+  - the contact parent is the boundary with the most contact candidates (ties: the earliest).
+- **Exported per build, per parent** (a hook in a bench-only copy of the scene's build):
+  - the compiled model (`.mjb`);
+  - the parent's integration state;
+  - for each candidate, every physics step's `ctrl` and `qfrc_applied` as the controller wrote
+    them, and the final integration state of the candidate's full rollout.
+- **Export check.** A fresh `mjData` restored to the parent and stepped with those inputs must
+  end in that final state bit for bit, or the export fails.
+
+**Cases.**
+- `edge-free`: the free parent's first free candidate.
+- `edge-contact`: the contact parent's first contact candidate.
+- `batch-free`, `batch-contact`: all 25 candidates of each parent, including any that stop early.
+
+**Instrument.** `bench/step_profile.cpp` replays a case with nothing but MuJoCo: restore, then per
+step `mj_step1`, the recorded inputs, `mj_step2`.
+- **Modes:**
+  - **plain:** no timer callback;
+  - **timed:** `mjcb_time` set to a steady clock.
+- **Stages,** with no nested timer counted twice (the partition is in the file's header):
+  - kinematics, inertia, broad phase, narrow phase, the rest of collision;
+  - constraint making, projection, the rest of position;
+  - velocity, actuation, solve, integration, the rest of the step;
+  - outside the step.
+- **Replay check.** Every replay must end in the exported final state bit for bit, before and
+  after timing, or the run is invalid. The digest of the final states must be equal across
+  processes and modes.
+- **Counters** per step: contacts, constraint rows, solver iterations.
+
+**Trials.** `bench/step_profile.py`, on siddh.
+- Each round runs one process per variant and case: P plain, P timed, L plain, L timed, and P
+  plain again (A/A). The variant order rotates per round.
+- Each process is pinned to CPU 2 with `OMP_NUM_THREADS=1`, and runs 3 warmup repetitions and 10
+  timed ones.
+- The load is recorded before each process. Runs start only on a quiet host (load under 1).
+- 30 rounds to start. Then N = max(30, ⌈30 (w / 0.02)²⌉), rounded up to 10, where w is the
+  largest half-width of the A/A interval over the four cases. If N > 30, run the remaining rounds.
+
+**Reported.**
+- **Speed:** for each case and build, the plain time per step.
+- **Timer overhead:** timed / plain. The stage shares stand as measured only where the upper
+  bound of its interval is at most 1.05. Elsewhere they are reported as indicative.
+- **Stages:** each stage's time per step and its share, and the counters.
+- **L against P:** L / P per step, with its interval.
+- **Ranked table:** each stage's share, and the largest end-to-end gain that removing it could
+  give, by Amdahl's law. For each stage, where a change would belong: this library, MuJoCo, or
+  the scene.
+
+**The L–P difference.** The earlier measurement found P about 8% cheaper than L in contact. That
+was on another plan, now lost; this corpus measures the gap again.
+- A model table compares the two: dimensions, bodies, geoms, mesh sizes, actuators, joint
+  armature and damping, contact filters, solver options and Jacobian representation.
+- One difference at a time is moved from L to P with `MjSpec`, and the case is rolled out again.
+- A moved difference changes the trajectory, so costs are compared per contact, per constraint
+  row and per solver iteration, stage by stage, not as raw totals.
+- The cause is reported, or everything that was ruled out.
+
+### Results, stage 1 (siddh)
+
+Raw data:
+- `results/step_profile_siddh.json`: the stage profile;
+- `results/step_profile_bench_siddh.json`: the bench variants;
+- `results/second_geom_siddh.json`: the extra-geom study.
+
+The provenance of each is in the file: corpus hashes, the commit, the binary and the runs.
+
+**Setup.**
+- Commit cc83318, clean; CPU 2.
+- 30 rounds per study. The A/A interval's half-width is under 0.4%, so 30 rounds suffice.
+- The corpus prefix is 22 boundaries. The free parent is boundary 0: 20 free candidates and 5
+  stopped early. The contact parent is boundary 3: 25 candidates in sustained contact.
+- Every replay in every process ended bit for bit in its exported final state.
+- The timer overhead (timed / plain) has medians 1.044–1.053. The upper bound of its interval
+  exceeds 1.05 on five of the eight case and build pairs, the batch cases of P among them. So the
+  stage times below are indicative, as the protocol requires; the plain times and ratios are not
+  affected.
+- The load at each process start was 0.89–1.26 (median 1.09). About 1 of it is the benchmark's own
+  pinned process; the host was otherwise idle (0.07 at the start).
+
+**Where a step goes** (P, the batch cases; µs per step from the timed runs; the largest gain is
+Amdahl's 1 / (1 − share), from removing the stage entirely):
+
+| Stage | Free | Share | Largest gain | Contact | Share | Largest gain | Where a change would belong |
+|---|---|---|---|---|---|---|---|
+| narrow phase | 4.32 | 38% | 1.62× | 4.74 | 37% | 1.60× | the scene (below), MuJoCo |
+| solve | 1.27 | 11% | 1.13× | 2.16 | 17% | 1.21× | MuJoCo (the solver settings are fixed fidelity) |
+| broad phase | 1.25 | 11% | 1.12× | 1.23 | 10% | 1.11× | MuJoCo; the model's geom count |
+| velocity | 1.05 | 9% | 1.10× | 1.06 | 8% | 1.09× | MuJoCo |
+| kinematics | 1.00 | 9% | 1.10× | 1.01 | 8% | 1.09× | MuJoCo; the model's geom count |
+| make | 0.81 | 7% | 1.08× | 0.78 | 6% | 1.07× | MuJoCo |
+| integrate | 0.50 | 4% | 1.05× | 0.50 | 4% | 1.04× | MuJoCo |
+| the rest (inertia, step, position, actuation, collision, project, outside) | 1.15 | 10% | | 1.18 | 9% | | |
+
+The step costs 10.79 µs in free motion and 12.09 µs in contact (plain). Each step carries about
+3 contacts, 11–12 constraint rows and 2.2–2.8 solver iterations.
+
+**L against P.**
+- L / P per step is 1.006 [1.003, 1.007] free and 1.047 [1.045, 1.051] in contact (batch cases).
+  So P is cheaper in contact, as the earlier measurement found, by about 5% rather than 8%.
+- The arms' collision geometry, poses, bounding volumes, collision options and solver are
+  identical in the two models.
+- L carries 49 non-collidable visual meshes on the arm links and one extra body. These cost it
+  about +0.35 µs in kinematics and +0.45 µs in broad phase.
+- P spends +0.4 to +0.9 µs more in narrow phase. In P, about 6 arm-link pairs with the bench (a
+  large static box) reach a narrow-phase test every step, and none ever makes a contact.
+- The cause is MuJoCo's path for two bodies that each have exactly one geom: it skips the
+  bounding-box tests and keeps only the bounding-sphere filter, which a large box always passes.
+  P's links have one collision geom each, except link5, and link5 is never tested. L's links carry
+  their visual meshes, so their pairs go through the box tests and are pruned.
+- Joint armature and damping differ too (L: 0.1 and 1.0; P: 0.21–0.61 and 0). That difference
+  cannot be moved without changing the trajectory. It accounts at most for L's 3% more solver
+  iterations in contact.
+
+**Making the bench non-collidable** changes no physics: every replay is bitwise equal.
+- P becomes 0.854–0.874× as costly per step on the four cases. Its narrow phase falls from 4.32
+  to 2.92 µs (free) and from 4.74 to 3.37 µs (contact).
+- L becomes 0.948–0.968×. Here the saving is the pusher–bench pair, which also takes the
+  single-geom path.
+- Bench–T pairs are never offered.
+
+So the largest cheap gain found is in the scene: excluding the bench from the moving bodies, 13–15%
+per step on this corpus. This holds only where nothing reaches the bench.
+
+**Ruled out: a second geom on each single-geom link of the packaged arms.** This change would
+route every link through the box tests in any scene (`bench/second_geom.py`). It was tested on
+the Panda and FR3, bare, with a table on the world body, and with a table as its own body.
+- It removes 7–9 narrow-phase tests per step, and every trajectory is bitwise equal.
+- But it costs 1.010–1.040× per step, on every case.
+- Those wasted tests are nearly free where the scenery is not close to the links. The box-test
+  path and the extra geoms cost more than they save.
+- The packaged models are unchanged.
+
+### Collision time by geom-pair class (siddh)
+
+Narrow phase is the largest stage. This measurement asks which geom pairs spend that time, and
+whether any are pairs that can never touch.
+- **Instrument.** `bench/collision_profile.cpp` replays a corpus case once, checking it bit for
+  bit, and records the positions that each step's collision detection sees. It then times
+  `mj_collision` alone at those positions, on a variant of the model.
+- **Variants.** `bench/collision_classes.py` gives each class of geoms its own collision bit.
+  Classes: arm links, tool, bench, board, objects; for the packaged scenes, arm, hand and
+  environment. It then removes one class pair at a time, or keeps only one.
+- **Oracle.** The variant that keeps every allowed pair must reproduce every step's contacts bit
+  for bit. It did, in every case, with a cost ratio within [0.995, 1.005] of the unchanged model.
+- **Packaged scenes.** They use the workload of `bench/second_geom.py`: 8 × 2000 steps.
+- 30 rounds; CPU 2; mj_franka at 9c387a0.
+- The predictions were declared in the job's header before the run.
+- Raw data: `results/collision_classes_siddh.json`.
+
+**P on the pushing scene** (µs per position; "saved" is what removing the class pair saves,
+with its interval):
+
+| Class pair | Free | Contact | Narrow-phase pairs per step | Contacts per step |
+|---|---|---|---|---|
+| object–board (the objects' support feet) | 2.44 [2.43, 2.46] | 2.28 [2.27, 2.29] | 3 / 2.6 | 3 / 2.6 |
+| arm–bench | 1.12 [1.10, 1.15] | 1.02 [1.02, 1.03] | 6 / 5.7 | 0 |
+| tool–object | 0 | 0.57 [0.56, 0.58] | 0 / 0.7 | 0 / 0.19 |
+| tool–board | 0.30 | 0.29 | 0 | 0 |
+| tool–bench | 0.20 | 0.23 | 1 | 0 |
+| arm–board | 0.19 | 0.18 | 0 | 0 |
+| object–bench | 0.13 | 0.14 | 0 | 0 |
+| arm–arm, arm–tool | not tested: the arm's bits (2, 1) allow no such pair | | | |
+| broad phase, no pair allowed | 1.13 | 1.09 | | |
+| all of `mj_collision` | 5.51 | 5.87 | | |
+
+- **The four categories.**
+  - **Arm self-collision costs nothing.** This library's arms collide only with the
+    environment, by their bits.
+  - **Arm–environment:** 1.3 µs, all of it pairs that never touch.
+  - **Tool–environment:** 0.5 µs, also never touching.
+  - **Object–environment:** the support contacts, 2.3–2.4 µs. The cost is the midphase between
+    each 3-geom object and the board's 17 geoms. These contacts are real.
+  - **Object–object** pairs never reach narrow phase on this corpus.
+- **L self-collision.** L's arm bits allow self-collision, and it costs L 0.43–0.44 µs per
+  position. That is one pair per step, never touching. The prediction was under 0.3 µs; it
+  failed.
+
+**Pairs that cannot touch within the joint limits.**
+- **On this scene.** Every moving arm geom stays at least 14.2 cm from the bench over the
+  scene's whole working envelope and every replay; the pusher stays at least 16.6 cm away.
+  link1 turns only about the vertical axis, so its 14.2 cm holds at any joint value. Those pairs
+  cost P 1.3 µs per step (11%), and the fix belongs to the scene:
+  - A second, non-collidable geom on the bench body sends its pairs through MuJoCo's
+    bounding-box test. That makes a step 0.906–0.912× as costly, with every replay bitwise
+    equal.
+  - Making the bench collide only with the objects (bits 0 and 4) gives 0.879–0.896×. That was
+    predicted at 0.84–0.89; the contact cases fell outside the range.
+- **In this library's own scenes.** With the packaged floor alone, the arm's 6–7 link–floor
+  tests cost 0.06–0.09 µs per step and the hand's 0.11–0.13 µs. That is under 4% of a 5.6–6.0 µs
+  bare step together, so the pairs that can never touch the floor cost under 2%. With a table,
+  the cost is the hand's real contacts. The broad phase alone is 0.76–0.85 µs.
+- **Verdict.** No library-wide change qualifies. Self-collision is already off, and an exclusion
+  list for unreachable link–floor pairs would save under 2% of a step. The gain is in scene
+  geometry: single-geom static bodies near the arm, and multi-geom supports.
+
+### Parallel scaling, stage 2 (siddh)
+
+`bench/scale_bench.cpp` and `bench/scale.py`:
+- **Physics only.** The corpus's 25-candidate batches, and the contact batch cycled to 256 items,
+  replayed through `Pool::each`, each item checked bit for bit.
+- **Rollouts.** `Pool::rollout` on the packaged Panda and FR3 profiles, 256 items of 100 ticks:
+  free motion with and without the hand; presses on the press example's table that hold
+  (contact) or that the reflex partly stops (mixed: 96 or 128 of 256 stop early); a 32-item
+  press batch; and 0- and 1-tick items.
+- **Pinning.** Each worker count is pinned to that many CPUs, one per physical core first, then
+  the SMT siblings (CPU i and i + 32 share a core).
+- **Rounds.** 10 rounds, the points shuffled per round; commit 8915323.
+- **Load.** The host was quiet at the start (0.68). The load recorded before each process,
+  median 2–3, includes the benchmark's own threads from the previous point.
+- **Digests.** Every case's output digest is equal across all worker counts and rounds.
+- Raw data: `results/scale_siddh.json`.
+
+| Case (items) | 1 worker (items/s) | 16 | 32 | 64 | Efficiency at 32 | 64 / 32 |
+|---|---|---|---|---|---|---|
+| Panda free, bare (256) | 324 | 15.7× | 29.9× | 35.1× | 0.94 | 1.17 |
+| Panda free, hand (256) | 169 | 15.7× | 29.9× | 35.9× | 0.93 | 1.20 |
+| Panda contact (256) | 100 | 15.7× | 29.8× | 35.6× | 0.93 | 1.19 |
+| Panda mixed (256) | 130 | 15.6× | 29.8× | 34.5× | 0.93 | 1.16 |
+| FR3 free, bare (256) | 213 | 15.6× | 29.4× | 34.8× | 0.92 | 1.18 |
+| FR3 free, hand (256) | 154 | 15.7× | 29.8× | 36.0× | 0.93 | 1.21 |
+| FR3 contact (256) | 94 | 15.7× | 29.9× | 35.9× | 0.93 | 1.20 |
+| FR3 mixed (256) | 136 | 15.6× | 29.7× | 33.5× | 0.93 | 1.13 |
+| Physics only, contact (256) | 222 | 15.8× | 30.2× | 36.7× | 0.94 | 1.22 |
+| Panda contact (32) | 99 | 14.8× | 28.7× | 19.1× | 0.90 | 0.67 |
+| Physics only, free (25) | 255 | 12.6× | 22.9× | 14.0× | 0.71 | 0.61 |
+| Physics only, contact (25) | 222 | 12.4× | 22.3× | 14.5× | 0.70 | 0.65 |
+
+- **Large batches scale to every core.** Efficiency is 0.92–0.94 at 32 workers. The prediction
+  was 0.75–0.90; this is better.
+- **SMT adds 1.13–1.22× at 64 workers.** Peak throughput: 11.4 M simulated steps/s (bare Panda,
+  free), 3.6 M in contact.
+- **Where the rest goes.** The pool's dynamic schedule was simulated on each item's solo time.
+  - In free motion, the loss at 32 workers is slowdown (1.16–1.20× per item, running together),
+    not imbalance (1.00–1.01).
+  - In contact and mixed batches it is imbalance (1.06–1.10), because item lengths differ, with
+    no slowdown (0.98–0.99).
+  - The prediction, mostly slowdown, held only for free motion.
+- **Small batches flatten between 16 and 24 workers.**
+  - Above 16 workers, a 25- or 32-item batch gives some workers a second item, so throughput
+    rises only from 12.4–14.8× to 12.9–16.1×.
+  - It peaks with one item per worker: 22.3–22.9× for 25 items at 32 workers, 28.7× for 32.
+  - SMT slows these batches: an SMT thread runs its item 1.3–1.4× slower, and the batch waits for
+    it.
+  - A latency batch should use as many workers as items, on physical cores; throughput work
+    should batch across expansions (#3).
+- **Dispatch.** A 0-tick item (restore and save) costs 9 µs on one worker, 0.09% of a 100-tick
+  item. A batch of 256 such items takes 0.17–0.21 ms at 16 or more workers.
+- **One worker is 4–5% slower per item than 2–8.** Efficiency therefore reads 1.04–1.05 at 2–8
+  workers, in every case. One worker runs on the calling thread; this was not investigated.

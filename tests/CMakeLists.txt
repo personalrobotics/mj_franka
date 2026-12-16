@@ -79,3 +79,15 @@ target_compile_definitions(profile_bench PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml"
   MJF_FR3_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/fr3/fr3.xml")
 mjf_link_mujoco(profile_bench)
+
+# MuJoCo's stage costs on a frozen physics corpus, no controller (docs/benchmark.md, #106); timing.
+add_executable(step_profile ${PROJECT_SOURCE_DIR}/bench/step_profile.cpp)
+target_link_libraries(step_profile PRIVATE mujoco::mujoco)
+mjf_link_mujoco(step_profile)
+add_executable(collision_profile ${PROJECT_SOURCE_DIR}/bench/collision_profile.cpp)
+target_link_libraries(collision_profile PRIVATE mujoco::mujoco)
+mjf_link_mujoco(collision_profile)
+# Batched rollouts against worker count, physics only and through Pool (#106 stage 2); timing.
+add_executable(scale_bench ${PROJECT_SOURCE_DIR}/bench/scale_bench.cpp)
+target_link_libraries(scale_bench PRIVATE mj_franka)
+mjf_link_mujoco(scale_bench)
