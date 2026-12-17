@@ -1,0 +1,118 @@
+{
+ "cpp_fr3": {
+  "model_id": "cca6adf1fdd515d4",
+  "qpos_sha256": "f409c2c7fe8f9111aef72d439730899d2d94408892edf93f4f16d97c5e51490a"
+ },
+ "cpp_panda": {
+  "model_id": "76ac01ff4dfe362c",
+  "qpos_sha256": "eefff203906951c668759e54920e290677188c27a995b8b34ee7246c59ed4989"
+ },
+ "mj_franka": "0.3.0",
+ "mujoco": "3.14.0",
+ "variants": {
+  "fr3": {
+   "edited": {
+    "free": "5b738bae89d606895f76df096c67d8beebbbf506137a13da58ab32e20f0585ed",
+    "model_id": "cca6adf1fdd515d4"
+   },
+   "free": "e39e81ed6183608cd4e264555537372582f95c3f3682bbea1bd9532a808ca17a",
+   "free_ticks": 200,
+   "mjb_sha256": "b571671debedd97040894a089e533f47dd0fed9dcf6ef36878cbf2245a62da05",
+   "model_id": "49343b198a46ab16",
+   "press": "076f5dea9cb9f52d0b1838eef4119f30a993328f7c9ed449aea4bd3044f82b65",
+   "press_ticks": 71,
+   "press_touched": 2
+  },
+  "fr3_flange": {
+   "edited": {
+    "free": "8b512a8d23e5c1b3b997de1d6e25a69629bf89ac23e92ca415687bd99b4a2140",
+    "model_id": "07f69a28c1a7d968"
+   },
+   "free": "9d199285390d1eb0ba3e0e7174c34e840eee31fadc282bc6cd445b68324b4eef",
+   "free_ticks": 200,
+   "mjb_sha256": "9374d318aa21045840d8bbb62571f8d66aa568c90d5a001195174f69c5849577",
+   "model_id": "e3ddb387c0cbab0e",
+   "press": "37a7352cf58de31d9bcb4fe11b2e0cbfd9164474a9ce0342e06c9803c0d579ea",
+   "press_ticks": 82,
+   "press_touched": 1
+  },
+  "fr3_flange_visual": {
+   "edited": {
+    "free": "8b512a8d23e5c1b3b997de1d6e25a69629bf89ac23e92ca415687bd99b4a2140",
+    "model_id": "0a3d7df882dea3f5"
+   },
+   "free": "9d199285390d1eb0ba3e0e7174c34e840eee31fadc282bc6cd445b68324b4eef",
+   "free_ticks": 200,
+   "mjb_sha256": "9dd76a78c83840919aaa47d206b2cec7647334a3a449b64de58855e4db59810e",
+   "model_id": "8c7a57f92f6bfafb",
+   "press": "37a7352cf58de31d9bcb4fe11b2e0cbfd9164474a9ce0342e06c9803c0d579ea",
+   "press_ticks": 82,
+   "press_touched": 1
+  },
+  "fr3_visual": {
+   "edited": {
+    "free": "5b738bae89d606895f76df096c67d8beebbbf506137a13da58ab32e20f0585ed",
+    "model_id": "2b28e0f2842206b9"
+   },
+   "free": "e39e81ed6183608cd4e264555537372582f95c3f3682bbea1bd9532a808ca17a",
+   "free_ticks": 200,
+   "mjb_sha256": "0429aae1cf189906ab0a6e5f023a7248ad195fde50a71a9bb423058d8bdc2436",
+   "model_id": "da49c3169c85c183",
+   "press": "076f5dea9cb9f52d0b1838eef4119f30a993328f7c9ed449aea4bd3044f82b65",
+   "press_ticks": 71,
+   "press_touched": 2
+  },
+  "panda": {
+   "edited": {
+    "free": "0ab4aaf3bf1347aa16ceea8da5bbd30c88a951563386325d8dd863fae989f1ee",
+    "model_id": "76ac01ff4dfe362c"
+   },
+   "free": "8d24bc09e8ca2806dc59738064f21c82392154bd15663b36536a50196d9facf2",
+   "free_ticks": 200,
+   "mjb_sha256": "846ad89593418ef06b53d9fee66d3f52f9192f7d17347bce6ef134ace68fd3f8",
+   "model_id": "7657e21fb643a5f5",
+   "press": "e3481b72500b05564832e4f801e4eabbefd279c36e262200a86b2fd1b9a03462",
+   "press_ticks": 69,
+   "press_touched": 2
+  },
+  "panda_flange": {
+   "edited": {
+    "free": "f401537670fa335d8ead4ccdbe5767d20c01ab4645879c114af2ceb9c32961c0",
+    "model_id": "16d8f6fb84cec197"
+   },
+   "free": "820f16ad02123bb9039753aadc323835dfbf8baf8817bab82432bba94440a51b",
+   "free_ticks": 200,
+   "mjb_sha256": "06490a69d62865f3f3db7367960f323327ca718300b830e6dee14bf63ca0c341",
+   "model_id": "2f411cbbe54d3924",
+   "press": "afe4a2f059def58fc0f4148ae4f54f747bf49641b9917a6cc9c8fbec190495ca",
+   "press_ticks": 76,
+   "press_touched": 1
+  },
+  "panda_flange_visual": {
+   "edited": {
+    "free": "f401537670fa335d8ead4ccdbe5767d20c01ab4645879c114af2ceb9c32961c0",
+    "model_id": "2c664d86203de1a9"
+   },
+   "free": "820f16ad02123bb9039753aadc323835dfbf8baf8817bab82432bba94440a51b",
+   "free_ticks": 200,
+   "mjb_sha256": "a89d5ec81a1390c7f725c3caecc5cc1af83ee59630bade30ac6f212aaadff4b0",
+   "model_id": "f2a7f42738213476",
+   "press": "afe4a2f059def58fc0f4148ae4f54f747bf49641b9917a6cc9c8fbec190495ca",
+   "press_ticks": 76,
+   "press_touched": 1
+  },
+  "panda_visual": {
+   "edited": {
+    "free": "0ab4aaf3bf1347aa16ceea8da5bbd30c88a951563386325d8dd863fae989f1ee",
+    "model_id": "508f8d9308036ed8"
+   },
+   "free": "8d24bc09e8ca2806dc59738064f21c82392154bd15663b36536a50196d9facf2",
+   "free_ticks": 200,
+   "mjb_sha256": "0bfe3d199ffcc54703f1651fa8f8fac72072fa70836cff56c8593b365df8d22b",
+   "model_id": "7a059daeb02ced7d",
+   "press": "e3481b72500b05564832e4f801e4eabbefd279c36e262200a86b2fd1b9a03462",
+   "press_ticks": 69,
+   "press_touched": 2
+  }
+ }
+}
