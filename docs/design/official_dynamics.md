@@ -22,6 +22,10 @@ plus the digest of every input file. It also rewrites the generated block of thi
 Two runs give byte-identical outputs, including a run from a fresh environment built from the
 requirements file.
 
+2026-12-16: the inventory describes the packaged models as of commit 5f9ac49. Since then the
+packaged FR3 takes `fr3/inertials.yaml` exactly for link1–7 (Phase 3, below), so rerunning it on
+a later commit gives different FR3 rows. Check out 5f9ac49 to reproduce it.
+
 ### Method and frames
 
 - **Packaged values.** Each of the four packaged XML files per arm is compiled with mujoco
@@ -279,6 +283,8 @@ URDF `<dynamics>` attributes: D=1, K=7000, damping=0.003, friction=0.2, mu_coulo
    - masses agree within 4.7e-6 kg (sum 15.494813 vs 15.494801 kg);
    - COMs agree within 5e-5 mm;
    - rel F is at most 1.8e-6.
+
+   (2026-12-16: links 1–7 of the packaged FR3 now carry these values exactly; see Phase 3.)
 5. **link0 is welded to the world, so these values do not move the arm.** The packaged FR3's
    link0 has no `<inertial>`, and its collision geoms have mass 0 and density 0, so the link
    compiles to 0 kg. The packaged Panda's link0 is 0.629769 kg. Franka gives 2.3966 kg for both
@@ -647,14 +653,16 @@ P3 principal moments (kg m²): link1 0.00175, 0.703, 0.707; link2 -0.0254, 0.017
 
 4000 states: 1000 extended, 1000 moving, 1000 reversal, 1000 static. C·dq from the Coriolis matrix against RNEA − g: 3.9e-14.
 
-**F1, packaged FR3.** Armature 0.195, 0.195, 0.195, 0.195, 0.074, 0.074, 0.074. Round-off tolerance: fail ['M_abs', 'g_abs', 'c_abs', 'ddq_rel']; 6-digit rounding bound: pass.
+F1 is `python/mj_franka/models/fr3/fr3_flange.xml` (sha256 `5acb091ab907…`). 2026-12-16: the packaged FR3 now takes franka_description 2.9.0 robots/fr3/inertials.yaml exactly for link1-7 (tools/make_fr3_model.py, #115), so F1 is that model. The earlier F1, with Menagerie's 6-digit inertials, is recorded in commit 5f9ac49.
+
+**F1, packaged FR3.** Armature 0.195, 0.195, 0.195, 0.195, 0.074, 0.074, 0.074. Round-off tolerance: pass; 6-digit rounding bound: pass.
 
 | quantity | abs: median | p95 | worst | rel: median | p95 | worst | worst state |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| M (kg m²) | 1.91e-06 | 2.57e-06 | 2.86e-06 | 5.22e-07 | 6.08e-07 | 7e-07 | 1387 (moving) |
-| g (N m) | 1.75e-05 | 2.78e-05 | 2.97e-05 | 5.43e-07 | 6.32e-07 | 2.07e-06 | 3584 (extended) |
-| C·dq (N m) | 3.01e-06 | 9.75e-06 | 2.29e-05 | 5.85e-07 | 1.24e-06 | 3.67e-06 | 2120 (extended) |
-| ddq (rad/s²) | 0.00251 | 0.00535 | 0.00856 | 4.65e-07 | 7.2e-07 | 4.86e-06 | 1114 (moving) |
+| M (kg m²) | 4.19e-15 | 8.45e-15 | 1.41e-14 | 1.25e-15 | 2.18e-15 | 4.62e-15 | 1734 (moving) |
+| g (N m) | 2.06e-14 | 4.61e-14 | 8.48e-14 | 7.09e-16 | 1.63e-15 | 7.4e-15 | 3136 (extended) |
+| C·dq (N m) | 1.03e-14 | 3.77e-14 | 1.03e-13 | 2.19e-15 | 6.21e-15 | 3.71e-14 | 843 (moving) |
+| ddq (rad/s²) | 3.51e-10 | 1.44e-09 | 4.92e-09 | 5.37e-14 | 2.01e-13 | 4.79e-13 | 3870 (extended) |
 | M + armature | 0.411 | 0.411 | 0.411 | 0.11 | 0.267 | 0.387 | 668 (static) |
 | ddq with armature | 5.55e+03 | 1.04e+04 | 1.19e+04 | 0.998 | 0.999 | 0.999 | 984 (static) |
 
@@ -707,6 +715,9 @@ P3 principal moments (kg m²): link1 0.00175, 0.703, 0.707; link2 -0.0254, 0.017
    - F2 (exact `fr3/inertials.yaml`) agrees with libfranka 0.21.3's `RobotModel` replication to
      round-off on 4,000 states: M 1.4e-14, g 8.9e-14, C·dq 1.1e-13, ddq relative 6.1e-13.
    - F1 (packaged) stays within its 6-digit rounding bound: relative ≤ 3.7e-6, ddq ≤ 4.9e-6.
+   - 2026-12-16: the packaged FR3 now takes `fr3/inertials.yaml` exactly, so F1 meets the
+     round-off tolerance too (Phase 3). The generated results above are for the new model; the
+     figures in the previous bullet are from the earlier one, recorded in commit 5f9ac49.
    - The reference has no rotor inertia: the URDF carries no armature, and Pinocchio's armature
      is 0. The packaged FR3's armature (0.195, 0.074) is extra relative to it.
    - The limit differences between `test/fr3.urdf` and 2.9.0 are unchanged (Inventory) and are
@@ -717,3 +728,27 @@ P3 principal moments (kg m²): link1 0.00175, 0.703, 0.707; link2 -0.0254, 0.017
    - Whether a physical controller's `getRobotModel()` URDF equals libfranka's test fixture.
    - The Pinocchio version libfranka 0.21.3 builds against (here pin 4.1.0).
    - Whether either robot's controller adds rotor inertia outside these models.
+
+## Phase 3: the packaged FR3 takes Franka's inertials
+
+Decided 2026-12-16: the Panda keeps its packaged inertials, and the FR3 takes franka_description
+2.9.0 `robots/fr3/inertials.yaml` exactly. `tools/make_fr3_model.py` writes each `<inertial>` of
+link1–7 from that file, with its numbers as written:
+- `pos` is the origin xyz (every rpy is 0, so the tensor is in the link frame);
+- `mass`;
+- `fullinertia` is xx yy zz xy xz yz, about the COM.
+
+link0 keeps no `<inertial>`: it is welded to the world (Inventory, finding 5). The hand,
+armature, damping, frictionloss, geometry, controllers, gravity compensation and contact
+exclusions are unchanged, and so is the Panda.
+
+Checked on all four FR3 variants, the compiled models against those of commit 5f9ac49:
+- mass, COM and full inertia tensor of link1–7 equal the yaml to 6.9e-15 relative at worst;
+- every other body's inertial arrays are bitwise unchanged;
+- the arrays that differ are the inertials and quantities MuJoCo derives from them at compile
+  time (`body_subtreemass`, `body_invweight0`, `dof_invweight0`, `dof_M0`, `dof_length`,
+  `actuator_acc0`, `bvh_aabb`, and `stat` mean inertia, mass and size). Every joint, actuator,
+  geom and contact array, `exclude_signature` included, is bitwise unchanged.
+
+With the new model as F1, `fr3` gives (Phase 2 results): worst M 1.4e-14 kg m², g 8.5e-14 N m,
+C·dq 1.0e-13 N m, ddq relative 4.8e-13. That is within the round-off tolerance.

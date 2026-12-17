@@ -70,6 +70,10 @@ EPS_PROJECT = 1e-6  # kg m^2, the projection margin
 TOL = {  # Panda "agrees with the reference" (protocol), rigid-only, held-out states
     "M_rel_worst": 0.05, "g_abs_worst": 1.0, "g_rel_worst": 0.05, "c_abs_worst": 0.5,
     "c_rel_worst": 0.10, "c_rel_floor": 0.1, "ddq_rel_p95": 0.10, "ddq_rel_worst": 0.25}
+# F1 is whatever FR3 is packaged; its results changed with the model (git history keeps both).
+F1_NOTE = ("2026-12-16: the packaged FR3 now takes franka_description 2.9.0 robots/fr3/inertials.yaml "
+           "exactly for link1-7 (tools/make_fr3_model.py, #115), so F1 is that model. The earlier F1, "
+           "with Menagerie's 6-digit inertials, is recorded in commit 5f9ac49.")
 FR3_TOL = {"M_abs": 1e-10, "g_abs": 1e-9, "c_abs": 1e-9, "ddq_rel": 1e-8,
            "rounding_rel": 1e-5, "rounding_ddq_rel": 1e-3}
 IU = np.triu_indices(7)
@@ -667,7 +671,9 @@ def fr3(args):
            "states": {"count": n, "kinds": {k: kinds.count(k) for k in sorted(set(kinds))}, "seed": FR3_SEED},
            "torques": {"seed": FR3_SEED + 1, "draws_per_state": 1, "fraction_of_effort": TAU_FRACTION},
            "coriolis_matrix_vs_rnea_minus_g_max_abs": cdiff, "tolerance": FR3_TOL,
-           "candidates": out, "limits": lf["limits"]}
+           "candidates": out, "limits": lf["limits"],
+           "F1_packaged_model": {"file": "python/mj_franka/models/fr3/fr3_flange.xml",
+                                 "sha256": inv.sha256(flange.read_bytes()), "note": F1_NOTE}}
     write(args.out, res)
 
 
@@ -766,6 +772,9 @@ def report(args):
              f"{fr['pinocchio']}, `test/fr3.urdf`)\n")
     w.append(f"{fr['states']['count']} states: " + ", ".join(f"{v} {k}" for k, v in fr["states"]["kinds"].items())
              + f". C·dq from the Coriolis matrix against RNEA − g: {fr['coriolis_matrix_vs_rnea_minus_g_max_abs']:.2g}.\n")
+    if "F1_packaged_model" in fr:
+        f1 = fr["F1_packaged_model"]
+        w.append(f"F1 is `{f1['file']}` (sha256 `{f1['sha256'][:12]}…`). {f1['note']}\n")
     for k, label in (("F1_packaged", "F1, packaged FR3"), ("F2_exact_yaml", "F2, exact `fr3/inertials.yaml`")):
         c = fr["candidates"][k]
         w.append(f"**{label}.** Armature {', '.join(f'{x:g}' for x in c['armature'])}. "
