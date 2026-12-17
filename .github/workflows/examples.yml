@@ -138,6 +138,10 @@ jobs:
           # The Arm's motion generator checks against native Motion and CartesianMotion (#79).
           python -I "$GITHUB_WORKSPACE/tests/test_fci_checks.py" \
             "$RUNNER_TEMP/fci-checks-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
+          # docs/fci.md#loads: setLoad's payload in the plant, against native MuJoCo (#94).
+          python -I "$GITHUB_WORKSPACE/tests/test_payload.py" \
+            "$RUNNER_TEMP/payload-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
+          python -I "$GITHUB_WORKSPACE/examples/payload.py" | tee -a "$RUNNER_TEMP/motion.txt"
           cd "$GITHUB_WORKSPACE"
           cmake -S tests/motion_libfranka -B "$RUNNER_TEMP/build-motion" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
@@ -252,6 +256,7 @@ jobs:
             ${{ runner.temp }}/franky-report.json
             ${{ runner.temp }}/franky.txt
             ${{ runner.temp }}/motion-report.json
+            ${{ runner.temp }}/payload-report.json
             ${{ runner.temp }}/motion-session-report.json
             ${{ runner.temp }}/cartesian-report.json
             ${{ runner.temp }}/cartesian-session-report.json
@@ -326,6 +331,13 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_fci_franky_sim_limits.py" \
             "$RUNNER_TEMP/fci-limits-report.json" | tee "$RUNNER_TEMP/fci-limits.txt"
 
+      - name: setLoad accepted, refused and carried by the plant, to pylibfranka (#94)
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_franky_sim_load.py" \
+            "$RUNNER_TEMP/fci-load-report.json" | tee "$RUNNER_TEMP/fci-load.txt"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -342,4 +354,6 @@ jobs:
             ${{ runner.temp }}/fci-cartesian.txt
             ${{ runner.temp }}/fci-limits-report.json
             ${{ runner.temp }}/fci-limits.txt
+            ${{ runner.temp }}/fci-load-report.json
+            ${{ runner.temp }}/fci-load.txt
           if-no-files-found: warn

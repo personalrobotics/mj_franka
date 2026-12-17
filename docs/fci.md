@@ -129,7 +129,8 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 | `joint_collision`, `cartesian_collision` | 1.0 where it exceeded the upper threshold at the reflex; kept until `recover()` | |
 | `O_T_EE` | the robot model's kinematics (`CartesianMotion.forward`) at q, with F_T_EE | m; base frame |
 | `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default), `set_ee`, their product, identity | |
-| `m_ee`, `F_x_Cee`, `I_ee` | the hand and fingers in the model, at the start state | kg; m in the flange frame; kg m² about the centre of mass, flange frame |
+| `m_ee`, `F_x_Cee`, `I_ee` | the end effector: every body beyond link7 (the hand and fingers, a mounted tool, or none), at the start state. A constant, as a configured end effector is: it does not follow the fingers | kg; m in the flange frame; kg m² about the centre of mass, flange frame |
+| `m_load`, `F_x_Cload`, `I_load` | `set_load`'s payload, as given; zero until one is set ([Loads](#loads)) | kg; m in the flange frame; kg m² about the centre of mass, flange frame's axes, column-major |
 | `_time`, `_period`, `_segment`, `_reflex`, `_reason` | not wire fields; a shim must not send them | |
 | `O_T_EE_c`, `O_T_EE_d`, `O_dP_EE_c`, `O_dP_EE_d`, `O_ddP_EE_c`, `elbow_c`, `delbow_c`, `ddelbow_c` | the Cartesian desired state. In a Cartesian motion, a native `CartesianMotion`'s. At a Move's start (`begin()`), the arm's pose and elbow, at rest, as a native start. Otherwise the pose and elbow of the period's desired joints (the measured ones in torque control), at rest. The desired and commanded values are the same. | m, m/s, m/s²; rad, rad/s; base frame |
 | `elbow`, `elbow_d` | q3 and the sign of q4 − q_elbow-flip (−0.467 rad), of the measured and the desired joints | rad |
@@ -138,8 +139,67 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 K is the stiffness frame, which equals EE here because EE_T_K is the identity.
 
 **Not provided.** The server owns `q_d`, `dq_d`, `ddq_d` and `tau_J_d`. The Arm does not
-compute `dtau_J`, `theta`, `dtheta`, `O_ddP_O`, the accelerometers, or the load fields
-(`m_load`, `I_load`, `F_x_Cload`). A shim leaves those to the server.
+compute `dtau_J`, `theta`, `dtheta`, `O_ddP_O`, or the accelerometers. A shim leaves those to
+the server. Nor does it publish `m_total`, `F_x_Ctotal` and `I_total`: libfranka's client computes
+them from the end effector and load fields.
+
+## Loads
+
+`Arm.set_load(m_load, F_x_Cload, I_load)` is libfranka's `setLoad` (#94): a payload carried by
+the flange, in addition to the end effector.
+
+- **Units and frames, as libfranka 0.21.3's:**
+  - `m_load` in kg;
+  - `F_x_Cload` (3, m): from the flange to the payload's centre of mass, in the flange frame;
+  - `I_load` (9, column-major, kg m²): about that centre of mass, in the flange frame's axes.
+  - The flange frame is 0.107 m along link7's z axis, with link7's axes.
+- **The plant carries it.** Its mass and inertia are added to link7's (parallel axis theorem) in
+  the Arm's own copy of its model. Gravity compensation covers it, as the robot covers a
+  configured load. `tau_J` holds its weight, and the external torque and wrench do not see it.
+- **The end effector and the payload are counted once each.** The end effector is the model's
+  bodies beyond link7, published as `m_ee`, `F_x_Cee` and `I_ee`. The payload is published as
+  given. libfranka's client combines the two.
+- **When it takes effect.** At the next step, which starts a fresh control, as
+  `set_collision_behavior` does. The state carries over unchanged.
+- **Replacing and clearing.** A load replaces the last one. `m_load = 0` clears it, and the Arm
+  runs on the model it was given again, bitwise.
+- **Refused before anything changes.** A load that is not finite, has a negative mass or the
+  wrong shape, or whose inertia is asymmetric, not positive semidefinite or breaks the triangle
+  inequality, raises `ValueError` naming the field. The last load stays in force.
+- **Isolation.** The model passed to the Arm is never changed, so another Arm on the same model
+  is unaffected.
+- **Logs and checkpoints.** The log records each segment's load, and `replay` rebuilds it. A
+  native checkpoint records the model it was taken on: it continues under the same load and is
+  refused under another.
+- **A real robot may differ.** libfranka does not document when a load takes effect or whether
+  it may change during a motion. Through franky-sim, a load sent during a Move is refused ("not
+  possible").
+
+[examples/payload.py](../examples/payload.py) sets a load on a held arm from the installed
+package, and checks the change in `tau_J` against the payload's weight at its moment arm.
+
+[tests/test_payload.py](../tests/test_payload.py) compares each case with a native MuJoCo model
+built independently: the payload as a separate body on link7 at the flange. It covers both
+robots; the hand, the bare flange and an offset pusher; and loads zero, added, replaced and
+cleared. Its checks and tolerances are declared in the file. Results (macOS arm64; the CI runs
+Linux and macOS):
+
+| Check | Tolerance | Worst, over both robots and the three plants |
+|---|---|---|
+| Mass matrix; gravity torque and `qfrc_bias` at a nonzero velocity, three nonvertical poses | 1e-12 kg m²; 1e-10 N m | 8.9e-16; 1.4e-14 |
+| `tau_J` change against J_Fᵀ [f; r × f], holding still | 1e-9 N m | 1.2e-14 (float32 on the wire: 2.0e-6) |
+| A 1000-period accelerating sweep against a native JointImpedance on the native model | 1e-9 rad, 1e-7 rad/s | 2.2e-16 rad, 2.6e-15 rad/s |
+| Omitted, double-counted, and inertia rotated 90° about z: detected | ≥ 1e3 × tolerance | ≥ 3.5e9 × |
+| Published fields combined by libfranka's formulas, against the native bodies beyond link7 | 1e-12 | 1.3e-16 (float32: 4.8e-8) |
+| L2 after L1 equals L2 alone; cleared is the given model; its trace equals native | bitwise | pass |
+| Another Arm on the same model; the model's bytes | bitwise | unchanged |
+| `replay` across zero, L1, L2 and cleared; a native checkpoint under L1 | bitwise; refused under the base and L2 | pass |
+| Eight invalid loads | refused, naming the field; state unchanged | pass |
+| No load: `tests/test_fci_core.py` and `tests/test_fci_checks.py` reports | byte-identical to before | identical |
+
+The hand's published `I_ee` describes its fingers at the start state, open. With the fingers
+closed by the grasp force it differs by 4.5e-5 kg m² (the mass and centre of mass do not
+change).
 
 ## What has been checked
 
@@ -263,6 +323,17 @@ not:
   and Moves wait for `automaticErrorRecovery`. libfranka raises "motion aborted by reflex!" with
   that name at the client's next read.
 
+**Loads.** `setLoad` reaches the Arm ([Loads](#loads)); franky-sim alone accepts every load and
+simulates none.
+- Between Moves, the load is accepted. The state that shows it is published before the reply,
+  and the next Move runs under it.
+- During a Move, it is refused with `kCommandNotPossibleRejected`.
+- An invalid load is refused with `kInvalidArgumentRejected`.
+- libfranka raises `CommandException` on either refusal, and the last load stays in force.
+
+[tests/test_fci_franky_sim_load.py](../tests/test_fci_franky_sim_load.py) checks this against
+[a pylibfranka 0.21.3 client](../tests/fci_load_libfranka_client.py), in CI.
+
 **Who does what.** Each of these happens exactly once:
 
 | | Where | How it is checked |
@@ -281,7 +352,7 @@ The rest follows design section 8:
   `dq_d` is a smoothed difference, and in velocity mode its `q_d` is the measured q.
 - **In a Cartesian motion,** the same, with `q_d` from the inverse kinematics.
 - **The Arm** owns q, dq, `tau_J`, the external torque and wrench, the contact and collision
-  flags, `O_T_EE`, the end-effector frames, the hand's inertia, and the Cartesian desired state
+  flags, `O_T_EE`, the end-effector frames, the hand's inertia, the load fields, and the Cartesian desired state
   and elbows (the state table above). libfranka's filter and limiter and franky's motions start
   from `O_T_EE_c`, `O_dP_EE_c`, `O_ddP_EE_c` and the elbow fields, so they must be the robot
   model's. franky-sim's own estimates come from its pinocchio model of q_d, with a different end
@@ -292,10 +363,6 @@ The rest follows design section 8:
   self-collision, power and joint limits measured on the arm, and the like set no bits.
 - **Settings.** The impedance setters (franky-sim drops them; the profile's gains are used),
   and setCollisionBehavior's acceleration thresholds (only the nominal ones are used): #80.
-- **Loads.** `setLoad`'s payload (`m_load`, `F_x_Cload`, `I_load`) is published to the client,
-  but not simulated. The end effector's parameters (`m_ee`, `F_x_Cee`, `I_ee`) are a separate
-  thing: the model's hand, above. A mounted tool would be served as the end effector, not as a
-  payload ([api.md](api.md#models); #25).
 - **Between Moves,** physics pauses (#81, above).
 - **The rest:** the gripper, the internal Cartesian impedance controller, and `setK` (EE_T_K
   stays the identity: #80).

@@ -21,8 +21,9 @@ The tool is the end effector, not a payload. libfranka keeps the two apart:
   its configured end effector. --out reports these three values as a server would serve them.
 - **An additional payload**, such as an object the tool holds: set with setLoad (m_load,
   F_x_Cload, I_load), which libfranka says "is not for setting end effector parameters".
-  m_total, F_x_Ctotal and I_total combine the two. mj_franka has no setLoad: a payload is a
-  body in the scene, and this example has none (m_load = 0).
+  m_total, F_x_Ctotal and I_total combine the two. Here a payload would be a body in the scene
+  (behind an FCI server, mj_franka.fci.Arm.set_load serves setLoad: docs/fci.md, "Loads"); this
+  example has none (m_load = 0).
 
 Three frames, as libfranka names them:
 - F, the mechanical flange: the packaged site "flange", 0.107 m along link7's z axis;

@@ -246,10 +246,11 @@ tool either way. gravcomp decides where the tool's weight is counted:
   properties: give the body an explicit mass, `ipos` and inertia, and they are counted once.
 - **An additional payload** is what libfranka's `setLoad` sets (`m_load`, `F_x_Cload`,
   `I_load`), such as an object the tool holds; `setLoad` "is not for setting end effector
-  parameters". `m_total`, `F_x_Ctotal` and `I_total` combine the two. mj_franka has no `setLoad`:
-  a payload is a body in the scene. Attached rigidly with `gravcomp=1`, it is compensated, as a
-  declared payload is; held by contact, it is not, and its weight reaches the reflex's external
-  load through the contact.
+  parameters". `m_total`, `F_x_Ctotal` and `I_total` combine the two. In a scene, a payload is a
+  body: attached rigidly with `gravcomp=1`, it is compensated, as a declared payload is; held by
+  contact, it is not, and its weight reaches the reflex's external load through the contact.
+  Behind an FCI server, `setLoad` itself is served: `mj_franka.fci.Arm.set_load` adds the payload
+  to the plant ([fci.md](fci.md#loads); #94).
 
 A scene for the bare arm brings its own surface.
 
