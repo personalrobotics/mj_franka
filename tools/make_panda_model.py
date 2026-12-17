@@ -292,6 +292,8 @@ def build(src, hand=True, visual=False):
     for tag in ("tendon", "actuator", "keyframe"):
         root.remove(root.find(tag))
     root.find("compiler").set("autolimits", "true")
+    # Every body's inertia is its <inertial>: no geom can add to it (#119).
+    root.find("compiler").set("inertiafromgeom", "false")
 
     # mj_assembly panda_spec(): joint armature and damping, gravcomp, contact, the grasp site.
     joints = {j.get("name"): j for j in root.iter("joint") if j.get("name")}

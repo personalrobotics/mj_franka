@@ -14,8 +14,12 @@ The edits, so that the profile runs through the same API as the Panda:
     tools/make_panda_model.py pins, 2.9.0), robots/fr3/inertials.yaml, the numbers as written:
     origin xyz as pos, mass, and the inertia tensor about the COM as fullinertia (#115; libfranka
     computes the FR3's dynamics from the same file). link0 is left as Menagerie writes it, with
-    no <inertial>: it is welded to the world, so its mass moves nothing. The hand's inertials
-    and every other number still come from Menagerie;
+    no <inertial>: it is welded to the world, so its mass moves nothing. Franka's link0 values
+    (2.3966 kg) were not adopted in #119: they change no physics, but MuJoCo computes spatial
+    quantities about the root body's subtree center of mass, which they move, so every rollout
+    would differ by round-off (1e-17 rad). inertiafromgeom="false": no geom adds to any body's
+    inertia, so link0 stays at 0 kg whatever its collision geometry. The hand's inertials and
+    every other number still come from Menagerie;
   - the arm's joint armature, damping and frictionloss as Menagerie writes them (identified in
     torque control, Menagerie's changelog 2025-04-25), not the Panda's;
   - the arm's position servos actuator1..7 with libfranka's joint impedance K and D (the
@@ -333,6 +337,9 @@ def build(src, hand_src, hand=True, visual=False):
     for tag in ("actuator", "keyframe"):
         root.remove(root.find(tag))
     root.find("compiler").set("autolimits", "true")
+    # Every body's inertia is its <inertial>: no geom can add to it (#119). A body without one
+    # (the welded base and link0) has none.
+    root.find("compiler").set("inertiafromgeom", "false")
 
     # The hand as the packaged Panda's; gravcomp, contact and the grasp site.
     joints = {j.get("name"): j for j in root.iter("joint") if j.get("name")}
