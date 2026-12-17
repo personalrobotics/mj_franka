@@ -30,7 +30,8 @@ FR3 as they do on the Panda:
 | | Value | Source |
 |---|---|---|
 | Arm | The FR3, original revision (not FR3 v2) | MuJoCo Menagerie `franka_fr3`, commit 526cc49, which Menagerie derives from Franka's `franka_description` |
-| Hand | The Franka Hand: the same product, bodies and collision geometry as the packaged Panda's | Menagerie `franka_emika_panda`, commit feadf76 |
+| Hand | The Franka Hand: the same product, bodies and collision geometry as the packaged Panda's; each finger collides as Franka's four boxes | Menagerie `franka_emika_panda`, commit feadf76; the boxes from `franka_description` 2.9.0 `franka_hand.xacro` |
+| Arm collision geometry | Franka's FR3 collision meshes, each colliding as its convex hull, except link5 as nine convex pieces ([design](design/collision_geometry.md), #114) | `franka_description` 2.9.0 `meshes/robots/fr3/collision`; link5's pieces pinned in `tools/fr3_link5_collision` |
 | Kinematics | The same as the Panda's: Craig DH a, d, α, the 0.107 m flange, the elbow flip at −0.467 rad | Franka's robot specifications ([frankarobotics/docs](https://github.com/frankarobotics/docs) at 5f28326); `src/panda_kinematics.hpp` serves both |
 | Hand mount | The flange (link7 + 0.107 m along z), −45° about z, as the Panda's; the grasp site 107 mm along the hand | as `franka_description` composes `fr3` with `franka_hand` |
 | Joint ranges (rad) | [−2.9007, 2.9007], [−1.8361, 1.8361], [−2.9007, 2.9007], [−3.0770, −0.1169], [−2.8763, 2.8763], [0.4398, 4.6216], [−3.0508, 3.0508] | Menagerie (2026-10-05), equal to Franka's `control-parameters-joint-fr3.csv` |

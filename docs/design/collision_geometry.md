@@ -1,8 +1,9 @@
 # Design: collision geometry from Franka's description (#114)
 
-**Status: protocol frozen before any variant is compared.** Results will be appended below the
-protocol. Nothing here changes the packaged models until the per-link selection has been
-reviewed.
+**Status: decided.** The protocol below was frozen before any variant was compared. The
+results, the selection that was adopted and its departures from the protocol's gates are in
+[Results and decision](#results-and-decision); the data are in
+`results/collision_geometry_siddh.json`.
 
 **Principle.** Collision geometry follows Franka Robotics' official robot description. This
 study adds only the approximation that MuJoCo requires: each mesh geom collides as its convex
@@ -229,3 +230,118 @@ reported for review with its trade-off.
 
 Visual assets, inertias, joint dynamics, finger behaviour (#112), exclusion policy (#113),
 friction, margins, controller settings, and physical trials.
+
+## Results and decision
+
+### Per-link audit (siddh runs 20261216T162447Z and 20261216T170503Z)
+
+Certified distances in mm: how far the collision shape reaches past Franka's collision mesh
+(excess) and falls short of it (missing). Tolerance: excess 5, missing 2.
+
+| Link | Panda (`fer`): one hull, excess | FR3 (`fr3`): one hull, excess | FR3: fewest pieces within tolerance |
+|---|---|---|---|
+| link0 | 0.65–0.98 (every link convex) | 18.9 | 69 pieces, 4.3 |
+| link1 | | 35.9 | 12, 4.3 |
+| link2 | | 36.1 | 11, 3.9 |
+| link3 | | 32.1 | 25, 4.1 |
+| link4 | | 33.8 | 23, 3.4 |
+| link5 | | 71.5 | 9, 3.6 |
+| link6 | | 19.0 | 24, 4.2 |
+| link7 | | 8.7 | 7, 4.9 |
+| hand | 0.7 | 0.7 | 1 |
+
+External probes (spheres of 5 and 25 mm) agree: the Panda's hulls pass (excess ≤ 0.4 mm), the
+FR3's fail (up to 79 mm on link5), and every selected FR3 decomposition passes (excess ≤ 4.0,
+missing ≤ 0.03). The grasp gate passes for Franka's finger boxes: their pads meet within 0.04 mm
+of the commanded width at every opening tested.
+
+The full per-link selection (D) costs 1.19–1.74 times the packaged step (Mac one-round smoke),
+mostly from link0's 69 pieces. The user asked for the simplest geometry that is correct where
+it matters and no slower than today. That gave the simple variants of
+`bench/collision_geometry-selection.json`: Franka's own meshes as one hull each, link5 split,
+Franka's finger boxes, and optional vertex caps.
+
+### Survey (S0 and the wrist grid; siddh runs 20261216T170727Z and 20261216T182305Z)
+
+FR3 with the hand (bare in brackets). false: a MuJoCo contact where Franka's meshes are more than
+5 mm apart; missed: Franka's meshes overlap by more than 2 mm with no MuJoCo contact; historical
+false: a MuJoCo contact where Menagerie's visual meshes do not touch.
+
+| Variant | false | worst (mm) | missed | historical false | hand–link5 false, S0 / grid |
+|---|---|---|---|---|---|
+| A, packaged at 15d5bed | 73 (20) | 44.1 | 0 (0) | 99 (32) | 45 / 95 |
+| B, Franka hulls | 70 | 43.7 | 0 | 101 | 42 / 87 |
+| R4, link5 in 4 pieces | 12 (4) | 22.0 | 0 (0) | 36 (12) | 0 / 0 |
+| **R9, link5 in 9 pieces** | **12 (4)** | **22.0** | **0 (0)** | **36 (12)** | **0 / 0** |
+| R9, hulls capped at 32 vertices | 9 (2) | 18.2 | 3 (2) | 26 (6) | 0 / 0 |
+| R9, hulls capped at 16 vertices | 6 (1) | 18.2 | 20 (11) | 20 (5) | 0 / 0 |
+
+The vertex caps cut corners off the hulls and miss contacts up to 8.5 mm deep, so they were
+rejected. The Panda's packaged link5 (Menagerie's three pieces) is tighter than Franka's
+single-mesh link5: with Franka's link5 hull the Panda has 321 historical false contacts on S0,
+against 58. The Panda keeps its geometry; its misses against Franka's link5 (229 on S0) are the
+reference's inflation, not missed contacts of the model.
+
+Franka's finger boxes on the Panda (PF): false 11 / 13 (S0 / grid) as packaged, missed 229 / 389
+against 229 / 417, historical false 59 / 61 against 58 / 34. Neutral, and adopted on both arms
+for consistency with Franka's description.
+
+### Held-out survey of R9 (siddh run 20261216T190338Z)
+
+| Set (poses) | contacts | false | worst (mm) | missed | hand–link5 false | historical false |
+|---|---|---|---|---|---|---|
+| S1 random (20,000) | 2037 (1170) | 98 (33) | 29.1 | 0 (0) | 0 | 217 (93) |
+| S2 folded (5,000) | 3994 (2334) | 173 (69) | 30.9 | 0 (0) | 0 | 408 (173) |
+| S3 near contact (524) | 1178 (588) | 78 (27) | 29.5 | 0 (0) | 0 | 177 (72) |
+| S4 named poses (5) | 0 (0) | 0 (0) | — | 0 (0) | 0 | 0 (0) |
+
+### Cost (siddh, 30 paired rounds, ratio to A, median [95% bootstrap interval])
+
+| Scene | R4 step | **R9 step** | R9 collision at A's positions | R9 Pool latency |
+|---|---|---|---|---|
+| FR3 hand, floor | 0.978 | **0.997** [0.993, 0.999] | 0.992 | 0.99 [0.89, 1.02] |
+| FR3 hand, table | 0.821 | **0.835** [0.832, 0.838] | 0.858 | — |
+| FR3 bare, floor | 1.013 | **1.029** [1.025, 1.032] | 1.095 | 0.97 [0.92, 1.07] |
+| FR3 bare, table | 1.004 | **1.020** [1.018, 1.022] | 1.005 | — |
+| Panda hand, floor (PF) | | 0.995 | 0.983 | 0.97 |
+| Panda hand, table (PF) | | 0.827 | 0.851 | — |
+
+In the floor scenes every variant's trajectories equal A's bitwise, so those ratios are geometry
+cost alone. In the table scenes the finger boxes change the trajectory: the collision column,
+timed at A's positions, is the like-for-like measure there.
+
+### Decision
+
+- **FR3: R9.** Franka's FR3 collision meshes, one convex hull each, except link5 in the nine
+  CoACD pieces pinned in `tools/fr3_link5_collision` (their manifest records the source digest,
+  CoACD 1.0.14 parameters, host, run and audit). The declared rule chose the fastest simple
+  variant that passes the gates; R4 is 1–5% faster, but its link5 reaches 8.0 mm past Franka's
+  mesh, outside the 5 mm per-link tolerance, and R9's 3.6 mm is within it.
+- **Panda: unchanged arm geometry.**
+- **Both arms: Franka's four finger boxes.**
+- **Generated models.** `tools/make_fr3_model.py` and `tools/make_panda_model.py` produce them,
+  and `--check` reproduces them byte for byte. MuJoCo's hulls of the packaged FR3 equal those of
+  the evaluated R9 to 1.3e-8 m per vertex (the study built hulls from vertex arrays, the models
+  ship Franka's meshes). Masses, inertias, joints, actuators and contact exclusions are bitwise
+  unchanged.
+
+### Departures from the protocol
+
+- **Gates 1 and 2 are not met, by decision.** The FR3's single hulls of link0, link1 and link2
+  reach 19–36 mm past Franka's meshes. They give false self-contacts against link5–link7, the hand
+  and the fingers: 2–5% of contacts on the held-out sets, up to 31 mm (table above), and
+  historical false contacts on S0 (36 with the hand, 12 bare; the packaged model had 99 and 32).
+  Meeting the gates takes the full per-link selection, at 1.2–1.7 times the step cost; it was
+  not adopted, and no other decomposition is pursued for now. Gate 3 is met: no hand–link5 false
+  contact on S0, the grid or any held-out set. No contact is missed on any set.
+- **The single hulls also make the FR3 larger than Franka's description against the scene**: an
+  object can be touched up to 36 mm from Franka's link1 and link2 meshes, 19 mm from link0 and
+  link6, 32–34 mm from link3 and link4, and 9 mm from link7 (external probes, above).
+- **The simple variants** (B, R4, R9, the capped R9, PF) and their selection rule were added
+  after the per-link audit, at the user's request, and declared in
+  `bench/collision_geometry-selection.json` before they ran.
+- **R9's held-out sets ran before the cost runs had chosen between R4 and R9.** The two classify
+  every S0 and grid pose the same way, so the held-out results could not decide between them.
+- **Behaviour and downstream checks** run as the PR's regression suite; Push-T replay against the
+  new model identity remains a downstream check.
+
