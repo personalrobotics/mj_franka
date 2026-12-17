@@ -78,6 +78,14 @@ declared before the first run:
              cpp          with --cpp DIR, spec_edit on export()'s .mjb of joint2 frictionloss 0.25
                           (spec-edit-<robot>-mjb.bin and .txt) has the same model_id and qpos as
                           the MjSpec edit and models.load(calibration=...), bitwise
+  tool       (declared before its first run) a tool given entirely by geometry keeps the mass MuJoCo
+             infers from it, on all 8 variants: a body on link7 with one cylinder (radius 1 cm,
+             half-length 5 cm, centred 5 cm along z), first with MuJoCo's default density 1000
+             kg/m^3 and no mass, then with geom mass 0.1 kg and no <inertial>, compiles with mass
+             rho pi r^2 2h (resp. 0.1), center of mass (0, 0, 0.05) and the cylinder's tensor
+             (I_zz = m r^2 / 2, I_xx = I_yy = m (3 r^2 + (2h)^2) / 12), within 1e-12 relative;
+             link7's own mass is unchanged and its subtree mass grows by the tool's. Guards the
+             packaged compiler settings: inertiafromgeom="false" once made such a tool massless
 Amended after the edits' run 1 (macOS arm64), the failure kept in the record: the collision edit
 was the left finger's first box, which the press never touches (only the right finger's
 fingertip box does, on both arms), so it could not change the press; its arrays were as
@@ -617,6 +625,38 @@ def calibration(robot, report, cpp):
         out["cpp"] = {"model_id": cpp_id, "qpos_sha256": hashlib.sha256(cpp_q).hexdigest()}
 
 
+def tool(robot, hand, visual):
+    """The geometry-only tool checks (see the docstring) on one variant."""
+    r, h = 0.01, 0.05
+    base = models.load(robot, hand, visual)
+    oks, masses = [], []
+    for mass in (None, 0.1):
+        spec = models.spec(robot, hand, visual)
+        body = spec.body("link7").add_body(name="tool", pos=[0, 0, 0.2], gravcomp=1)
+        kw = {} if mass is None else {"mass": mass}
+        body.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[r, h, 0], pos=[0, 0, h],
+                      contype=0, conaffinity=0, **kw)
+        m = spec.compile()
+        b = m.body("tool").id
+        want = 1000.0 * np.pi * r * r * 2 * h if mass is None else mass
+        izz, ixx = want * r * r / 2, want * (3 * r * r + (2 * h) ** 2) / 12
+        t = tensor(m, "tool")
+        link7 = m.body("link7").id
+        ok = (abs(m.body_mass[b] - want) <= 1e-12 * want
+              and np.allclose(m.body_ipos[b], [0, 0, h], rtol=0, atol=1e-15)
+              and np.allclose(t, np.diag([ixx, ixx, izz]), rtol=1e-12, atol=0)
+              and m.body_mass[link7] == base.body_mass[link7]
+              and abs(m.body_subtreemass[link7] - base.body_subtreemass[link7] - want)
+              <= 1e-12 * m.body_subtreemass[link7])
+        oks.append(bool(ok))
+        masses.append(float(m.body_mass[b]))
+    n = name(robot, hand, visual)
+    check(all(oks), f"tool {n}: a geometry-only tool keeps its inferred mass ({masses[0]:.6g} kg "
+                    f"from density, {masses[1]:.6g} kg from geom mass), center and tensor; link7 "
+                    f"unchanged, its subtree heavier by the tool")
+    return masses
+
+
 def package_digests():
     root = Path(models.__file__).parent
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -666,6 +706,7 @@ def main():
                   and mjb(models.load(robot, hand, visual)) == mjb(loaded),
                   f"isolation {n}: another spec and a later load() are unchanged")
             v["edited"] = {"model_id": f"{mj_franka.model_id(e):016x}", "free": digest(erows)}
+            report.setdefault("tool", {})[n] = tool(robot, hand, visual)
 
     for robot in models.ROBOTS:
         edits(robot, report)
