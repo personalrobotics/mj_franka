@@ -522,3 +522,198 @@ Torques are as for the Panda, with one draw per state.
 miss them by its 6-digit inertials. It is also held to a rounding bound: relative norm error
 ≤ 1e-5 for M, g and C·dq, and ≤ 1e-3 for ddq. The limit differences are recorded separately,
 from the inventory.
+
+## Phase 2: results
+
+### Reproduce
+
+```sh
+pip install -r bench/official_dynamics-requirements.txt   # Python 3.12
+python -I bench/official_dynamics_eval.py provenance --out bench/official_dynamics-provenance.json
+python -I bench/official_dynamics_eval.py panda --out bench/official_dynamics-panda.json
+python -I bench/official_dynamics_eval.py fr3 --out bench/official_dynamics-fr3.json
+python -I bench/official_dynamics_eval.py report --provenance bench/official_dynamics-provenance.json \
+    --panda bench/official_dynamics-panda.json --fr3 bench/official_dynamics-fr3.json \
+    --doc docs/design/official_dynamics.md
+```
+
+Each command writes byte-identical output when run twice. The protocol was committed in
+`31c7f5a`, before any candidate was run.
+
+<!-- phase2:begin (bench/official_dynamics_eval.py report) -->
+#### Provenance checks
+
+- The 32 random states regenerate bit for bit: True.
+- `fer.urdf` in Pinocchio against the reference: M 4e-15, g 2.1e-14, g_alt 2.8e-14, C·dq 2.2e-14, flange pose 6.9e-16.
+- The flange pose from franka_description 2.9.0's `fer` kinematics against the reference: 1.2e-15.
+- fer-model-fit's prior equals the packaged Panda's inertials: True.
+- **Rotor inertia.**
+  - Minimum M diagonal over the states: 0.08562, 0.537, 0.04723, 0.5844, 0.008696, 0.02222, 0.001272.
+  - Reflected inertia (motor_inertia × gear_ratio²): 0.6057, 0.6057, 0.4625, 0.4625, 0.2055, 0.2055, 0.2055.
+  - Regressor rank: 44 for the links alone, 49 with armature.
+  - Each armature column's residual against all other columns: 2.5e-15, 3e-15, 0.56, 0.65, 0.74, 0.78, 0.81. Joints 1–2 are not separable.
+  - Armature estimates: 0.0051, 0.014, 5.4e-15, -1.6e-15, 2.3e-15, 2.6e-15, -2.5e-16, with a fit residual of 3.6e-14.
+  - With the reflected armature forced into the fit, the residual is 0.326.
+
+#### Panda candidates against the reference
+
+Each table gives errors per state: abs is ‖Δ‖ (Frobenius for M), rel is ‖Δ‖/‖ref‖. There are 40 states; ddq uses 4 torque draws per state. Per-entry and per-joint errors are in the JSON.
+
+**P1, packaged Panda (held out).** Armature 0.6057, 0.6057, 0.4625, 0.4625, 0.2055, 0.2055, 0.2055. Agrees: **no** (fails M_rel_worst, c_rel_worst, ddq_rel_p95, ddq_rel_worst); identical to round-off: no.
+
+| quantity | abs: median | p95 | worst | rel: median | p95 | worst | worst state |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| M (kg m²) | 0.0583 | 0.08 | 0.0907 | 0.022 | 0.0492 | 0.0597 | 32 (random) |
+| g (N m) | 0.112 | 0.209 | 0.22 | 0.00434 | 0.0126 | 0.0279 | 19 (random) |
+| g_alt (N m) | 0.111 | 0.207 | 0.219 | 0.00476 | 0.0122 | 0.0265 | 19 (random) |
+| C·dq (N m) | 0.0965 | 0.278 | 0.304 | 0.0327 | 0.117 | 0.133 | 36 (random) |
+| ddq (rad/s²) | 449 | 1.11e+03 | 3.32e+03 | 0.73 | 0.851 | 0.949 | 51 (random) |
+| M + armature | 1.16 | 1.18 | 1.18 | 0.355 | 0.972 | 1.11 | 32 (random) |
+| ddq with armature | 638 | 1.36e+03 | 3.49e+03 | 0.991 | 0.996 | 0.998 | 48 (random) |
+
+Packaged gravcomp against gravcomp 0, max |Δ qfrc_bias|: 0.
+
+**P2, franka_description 2.9.0 `fer`, link4 projected (held out).** Armature 0.6057, 0.6057, 0.4625, 0.4625, 0.2055, 0.2055, 0.2055. Agrees: **no** (fails M_rel_worst, g_abs_worst, g_rel_worst, c_abs_worst, c_rel_worst, ddq_rel_p95, ddq_rel_worst); identical to round-off: no.
+
+| quantity | abs: median | p95 | worst | rel: median | p95 | worst | worst state |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| M (kg m²) | 0.536 | 0.814 | 0.864 | 0.176 | 0.205 | 0.222 | 11 (random) |
+| g (N m) | 2.47 | 5.9 | 6.03 | 0.117 | 0.181 | 0.189 | 1 (ready) |
+| g_alt (N m) | 2.42 | 5.82 | 5.97 | 0.117 | 0.182 | 0.189 | 1 (ready) |
+| C·dq (N m) | 0.621 | 2.42 | 3.93 | 0.192 | 0.266 | 0.289 | 11 (random) |
+| ddq (rad/s²) | 2.66e+03 | 5.27e+03 | 5.59e+03 | 4.21 | 6.98 | 15.5 | 50 (random) |
+| M + armature | 0.891 | 0.986 | 1 | 0.271 | 0.831 | 0.948 | 32 (random) |
+| ddq with armature | 638 | 1.36e+03 | 3.49e+03 | 0.991 | 0.996 | 0.998 | 51 (random) |
+
+The link4 projection:
+- principal moments 0.00367994, 0.00795554, 0.0127366 → 0.00404732, 0.00832292, 0.0123692;
+- each moment moved by +0.0003674, +0.0003674 and -0.0003674 kg m², eigenvectors kept;
+- ‖ΔI‖_F = 0.0006363 kg m², 4.12% of ‖I‖_F;
+- ΔI (xx yy zz xy xz yz) = 0.0001367 0.0001856 4.511e-05 0.0002048 -0.0002727 0.0002421.
+
+MuJoCo against Pinocchio for P2, max abs: M 3.6e-15, g 3.6e-14, g_alt 3.2e-14, C·dq 2.5e-14.
+
+**P3, franka-rs `fer.urdf` (in-sample only).** Armature 0, 0, 0, 0, 0, 0, 0. Agrees: **yes**; identical to round-off: yes.
+
+| quantity | abs: median | p95 | worst | rel: median | p95 | worst | worst state |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| M (kg m²) | 3.36e-15 | 4.33e-15 | 5.95e-15 | 1.05e-15 | 2.9e-15 | 3.42e-15 | 32 (random) |
+| g (N m) | 6.44e-15 | 2.15e-14 | 2.41e-14 | 2.93e-16 | 7.6e-16 | 8.92e-16 | 27 (random) |
+| g_alt (N m) | 8.93e-15 | 1.67e-14 | 2.89e-14 | 3.71e-16 | 8.8e-16 | 9.21e-16 | 10 (random) |
+| C·dq (N m) | 8.55e-15 | 2.55e-14 | 3.25e-14 | 2.81e-15 | 1.07e-14 | 1.7e-14 | 31 (random) |
+| ddq (rad/s²) | 1.51e-11 | 6.6e-11 | 2.3e-10 | 2.57e-14 | 1.25e-13 | 4.89e-13 | 50 (random) |
+| M + armature | 3.36e-15 | 4.33e-15 | 5.95e-15 | 1.05e-15 | 2.9e-15 | 3.42e-15 | 32 (random) |
+| ddq with armature | 1.51e-11 | 6.6e-11 | 2.3e-10 | 2.57e-14 | 1.25e-13 | 4.89e-13 | 50 (random) |
+
+**P3p, franka-rs projected (in-sample only).** Armature 0.6057, 0.6057, 0.4625, 0.4625, 0.2055, 0.2055, 0.2055. Agrees: **no** (fails ddq_rel_p95, ddq_rel_worst); identical to round-off: no.
+
+| quantity | abs: median | p95 | worst | rel: median | p95 | worst | worst state |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| M (kg m²) | 0.039 | 0.0505 | 0.0511 | 0.0134 | 0.0338 | 0.036 | 4 (limit_corner) |
+| g (N m) | 1.18e-14 | 3.82e-14 | 4.61e-14 | 5.44e-16 | 1.26e-15 | 1.44e-15 | 31 (random) |
+| g_alt (N m) | 1.49e-14 | 4e-14 | 4.63e-14 | 6.72e-16 | 1.46e-15 | 1.71e-15 | 31 (random) |
+| C·dq (N m) | 0.0427 | 0.123 | 0.196 | 0.0144 | 0.0601 | 0.0814 | 31 (random) |
+| ddq (rad/s²) | 236 | 632 | 2.75e+03 | 0.35 | 0.582 | 0.843 | 50 (random) |
+| M + armature | 1.16 | 1.16 | 1.16 | 0.35 | 0.973 | 1.09 | 32 (random) |
+| ddq with armature | 638 | 1.36e+03 | 3.49e+03 | 0.991 | 0.996 | 0.998 | 51 (random) |
+
+**NC, packaged Panda with hand: negative control (held out).** Armature 0.6057, 0.6057, 0.4625, 0.4625, 0.2055, 0.2055, 0.2055. Agrees: **no** (fails M_rel_worst, g_abs_worst, g_rel_worst, c_abs_worst, c_rel_worst, ddq_rel_p95, ddq_rel_worst); identical to round-off: no.
+
+| quantity | abs: median | p95 | worst | rel: median | p95 | worst | worst state |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| M (kg m²) | 0.432 | 0.935 | 1.02 | 0.191 | 0.261 | 0.29 | 21 (random) |
+| g (N m) | 3.02 | 6.72 | 6.93 | 0.134 | 0.227 | 0.29 | 11 (random) |
+| g_alt (N m) | 3.01 | 6.64 | 6.84 | 0.134 | 0.226 | 0.291 | 11 (random) |
+| C·dq (N m) | 0.793 | 2.77 | 3.99 | 0.244 | 0.461 | 0.731 | 11 (random) |
+| ddq (rad/s²) | 486 | 1.16e+03 | 3.35e+03 | 0.787 | 0.887 | 0.959 | 51 (random) |
+| M + armature | 1.48 | 1.9 | 2 | 0.495 | 1.11 | 1.16 | 4 (limit_corner) |
+| ddq with armature | 638 | 1.36e+03 | 3.49e+03 | 0.992 | 0.996 | 0.998 | 48 (random) |
+
+#### Physical feasibility (per link: mass, PD, triangle, min pseudo-inertia eigenvalue)
+
+| link | fer 2.9.0 | P2 | P3 franka-rs | P3p |
+| --- | --- | --- | --- | --- |
+| link1 | 2.791 kg, PD y, tri y, 0.0019 | 2.791 kg, PD y, tri y, 0.0019 | 4.971 kg, PD y, tri NO, -0.0014 | 4.971 kg, PD y, tri y, 5e-07 |
+| link2 | 2.542 kg, PD y, tri y, 0.0017 | 2.542 kg, PD y, tri y, 0.0017 | 0.6469 kg, PD NO, tri NO, -0.028 | 0.6469 kg, PD y, tri y, 5e-07 |
+| link3 | 2.251 kg, PD y, tri y, 0.00037 | 2.251 kg, PD y, tri y, 0.00037 | 3.226 kg, PD NO, tri NO, -0.0054 | 3.226 kg, PD y, tri y, 5e-07 |
+| link4 | 2.204 kg, PD y, tri NO, -0.00055 | 2.204 kg, PD y, tri y, 5e-07 | 3.589 kg, PD NO, tri NO, -0.0061 | 3.589 kg, PD y, tri y, 5e-07 |
+| link5 | 2.285 kg, PD y, tri y, 0.0011 | 2.285 kg, PD y, tri y, 0.0011 | 1.225 kg, PD NO, tri NO, -0.0094 | 1.225 kg, PD y, tri y, 5e-07 |
+| link6 | 1.353 kg, PD y, tri y, 0.00038 | 1.353 kg, PD y, tri y, 0.00038 | 1.665 kg, PD NO, tri NO, -0.0028 | 1.665 kg, PD y, tri y, 5e-07 |
+| link7 | 0.3597 kg, PD y, tri y, 8.7e-05 | 0.3597 kg, PD y, tri y, 8.7e-05 | 0.7347 kg, PD y, tri NO, -0.00088 | 0.7347 kg, PD y, tri y, 5e-07 |
+
+P3 principal moments (kg m²): link1 0.00175, 0.703, 0.707; link2 -0.0254, 0.0176, 0.0478; link3 -0.00648, 0.0418, 0.0462; link4 -0.00222, 0.0324, 0.0424; link5 -0.00113, 0.0272, 0.0447; link6 -0.00343, 0.00151, 0.00375; link7 0.000329, 0.0067, 0.00879.
+
+#### FR3 against libfranka 0.21.3's RobotModel (Pinocchio 4.1.0, `test/fr3.urdf`)
+
+4000 states: 1000 extended, 1000 moving, 1000 reversal, 1000 static. C·dq from the Coriolis matrix against RNEA − g: 3.9e-14.
+
+**F1, packaged FR3.** Armature 0.195, 0.195, 0.195, 0.195, 0.074, 0.074, 0.074. Round-off tolerance: fail ['M_abs', 'g_abs', 'c_abs', 'ddq_rel']; 6-digit rounding bound: pass.
+
+| quantity | abs: median | p95 | worst | rel: median | p95 | worst | worst state |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| M (kg m²) | 1.91e-06 | 2.57e-06 | 2.86e-06 | 5.22e-07 | 6.08e-07 | 7e-07 | 1387 (moving) |
+| g (N m) | 1.75e-05 | 2.78e-05 | 2.97e-05 | 5.43e-07 | 6.32e-07 | 2.07e-06 | 3584 (extended) |
+| C·dq (N m) | 3.01e-06 | 9.75e-06 | 2.29e-05 | 5.85e-07 | 1.24e-06 | 3.67e-06 | 2120 (extended) |
+| ddq (rad/s²) | 0.00251 | 0.00535 | 0.00856 | 4.65e-07 | 7.2e-07 | 4.86e-06 | 1114 (moving) |
+| M + armature | 0.411 | 0.411 | 0.411 | 0.11 | 0.267 | 0.387 | 668 (static) |
+| ddq with armature | 5.55e+03 | 1.04e+04 | 1.19e+04 | 0.998 | 0.999 | 0.999 | 984 (static) |
+
+**F2, exact `fr3/inertials.yaml`.** Armature 0.195, 0.195, 0.195, 0.195, 0.074, 0.074, 0.074. Round-off tolerance: pass; 6-digit rounding bound: pass.
+
+| quantity | abs: median | p95 | worst | rel: median | p95 | worst | worst state |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| M (kg m²) | 4.18e-15 | 8.42e-15 | 1.44e-14 | 1.25e-15 | 2.2e-15 | 4.8e-15 | 1734 (moving) |
+| g (N m) | 2.06e-14 | 4.6e-14 | 8.94e-14 | 7.21e-16 | 1.62e-15 | 7.69e-15 | 3136 (extended) |
+| C·dq (N m) | 1.03e-14 | 3.78e-14 | 1.1e-13 | 2.22e-15 | 6.4e-15 | 2.86e-14 | 1414 (reversal) |
+| ddq (rad/s²) | 3.71e-10 | 1.86e-09 | 5.23e-09 | 7.17e-14 | 2.97e-13 | 6.11e-13 | 1659 (moving) |
+| M + armature | 0.411 | 0.411 | 0.411 | 0.11 | 0.267 | 0.387 | 668 (static) |
+| ddq with armature | 5.55e+03 | 1.04e+04 | 1.19e+04 | 0.998 | 0.999 | 0.999 | 984 (static) |
+
+<!-- phase2:end -->
+
+### Phase 2 findings
+
+1. **The Panda reference is a rigid-body model, with no hand, no payload and no rotor inertia.**
+   The `no_load` dump has `m_total` = 0. For joints 3–7 the armature is identifiable, and it
+   fits as ≤ 5e-15. For joints 1–2 the minimum diagonals of M (0.086 and 0.537) lie below the
+   reflected 0.6057. Comparisons with armature therefore measure a convention gap, not a model
+   error. With armature, every candidate's ddq differs by ≈99%.
+2. **Rigid-only, on held-out states, the packaged Panda (P1) is closest, but it does not meet
+   the declared tolerance.**
+   - Medians: M 2.2%, g 0.43%, C·dq 3.3%.
+   - Failures: M worst 6.0% against 5%; C·dq worst 13% against 10%; ddq p95 85% against 10%.
+   - The wrist accounts for most of the error. The reference M₇₇ RMS is 0.00127 kg m², and the
+     packaged one is off by up to 0.0036 there. The wrist entries also drive ddq through M⁻¹.
+3. **franka_description 2.9.0 `fer` (P2) is far from libfranka's Panda model.**
+   - Median errors: M 18%, g 12% (up to 6.0 N m), C·dq 19%.
+   - That is the same order as the negative control, which counts a 0.76 kg hand that is not
+     there: M 19%, g 13%.
+   - Adopting `fer` would move the Panda away from the robot's own controller model. **This
+     needs a decision before any Panda migration.**
+4. **The link4 projection:**
+   - minimum Frobenius norm, ε = 1e-6 kg m²;
+   - all three principal moments move by 3.67e-4 kg m²: the two smaller ones up, the largest
+     down;
+   - ‖ΔI‖_F = 6.36e-4 kg m², or 4.1% of ‖I‖_F;
+   - mass and COM are unchanged, and MuJoCo and Pinocchio agree to 3.6e-14.
+5. **franka-rs's identified parameters (P3) reproduce the reference to round-off, but only on
+   the states they were fitted to.** No held-out state exists in the fixture.
+   - They are not physical: links 2–6 have a negative principal moment, and all seven links
+     fail the triangle inequality or the pseudo-inertia condition (min eigenvalue −0.028).
+   - Projected (P3p, MuJoCo), they keep g exact but miss M by up to 3.6% and ddq by 58% at p95.
+6. **The negative control fails every criterion**, so the tolerance is tight enough to detect a
+   double-counted hand.
+7. **FR3.**
+   - F2 (exact `fr3/inertials.yaml`) agrees with libfranka 0.21.3's `RobotModel` replication to
+     round-off on 4,000 states: M 1.4e-14, g 8.9e-14, C·dq 1.1e-13, ddq relative 6.1e-13.
+   - F1 (packaged) stays within its 6-digit rounding bound: relative ≤ 3.7e-6, ddq ≤ 4.9e-6.
+   - The reference has no rotor inertia: the URDF carries no armature, and Pinocchio's armature
+     is 0. The packaged FR3's armature (0.195, 0.074) is extra relative to it.
+   - The limit differences between `test/fr3.urdf` and 2.9.0 are unchanged (Inventory) and are
+     recorded in `bench/official_dynamics-fr3.json`.
+8. **Not verified.**
+   - The Panda library's digest, robot, serial number and system version. The book says "real
+     FER", "system 4.2.1", but the harness also accepts a simulator image.
+   - Whether a physical controller's `getRobotModel()` URDF equals libfranka's test fixture.
+   - The Pinocchio version libfranka 0.21.3 builds against (here pin 4.1.0).
+   - Whether either robot's controller adds rotor inertia outside these models.
