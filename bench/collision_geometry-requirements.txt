@@ -1,0 +1,12 @@
+# bench/collision_geometry.py only (#114); not mj_franka's runtime dependencies.
+mujoco==3.14.0
+numpy==2.5.5
+coacd==1.0.14
+trimesh==5.2.5
+python-fcl==0.7.0.11
+pycollada==0.9.3
+scipy==1.18.1
+networkx==3.7
+rtree==1.4.1
+shapely==2.2.0
+mapbox-earcut==2.1.0

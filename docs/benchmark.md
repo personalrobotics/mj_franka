@@ -598,3 +598,35 @@ and what the exclusions save.
   with the hand on the table, which saves 4.3%. The FR3's hand–link5 pair is not excluded, and its
   link5 collision hull overlaps the hand at poses where the meshes are apart (#114), so that pair
   still reaches the narrow phase every step. It is also why the FR3 with the hand costs the most.
+  Since #114 the FR3's link5 is nine convex pieces and no longer overlaps the hand there; the
+  cost of that change is below.
+
+## Collision geometry cost (#114)
+
+Since #114 the FR3 collides as Franka's FR3 collision meshes, one convex hull each except link5
+(nine pieces), and both arms' fingers as Franka's four boxes each
+([design](design/collision_geometry.md)). The cost was measured on siddh as for #110: 30 paired
+rounds over the packaged models before the change (A), full steps of `bench/self_collision.py`'s
+workloads, `mj_kinematics` + `mj_collision` at A's recorded positions, and `Pool` latency (32
+items, 16 workers). Ratios to A, median [95% bootstrap interval]:
+
+| Scene | A µs/step | step | collision at A's positions | Pool latency |
+|---|---|---|---|---|
+| FR3 hand floor | 6.10 | 0.997 [0.993, 0.999] | 0.992 [0.991, 0.994] | 0.99 [0.89, 1.02] |
+| FR3 hand table | 9.37 | 0.835 [0.832, 0.838] | 0.858 [0.856, 0.860] | — |
+| FR3 bare floor | 4.33 | 1.029 [1.025, 1.032] | 1.095 [1.092, 1.097] | 0.97 [0.92, 1.07] |
+| FR3 bare table | 5.31 | 1.020 [1.018, 1.022] | 1.005 [1.003, 1.007] | — |
+| Panda hand floor | 5.41 | 0.995 [0.993, 0.998] | 0.983 [0.982, 0.985] | 0.97 [0.93, 1.05] |
+| Panda hand table | 8.41 | 0.827 [0.825, 0.829] | 0.851 [0.849, 0.854] | — |
+| Panda bare floor | 3.06 | 1.001 [0.997, 1.005] | 1.000 [0.998, 1.003] | 0.99 [0.91, 1.02] |
+| Panda bare table | 4.24 | 0.999 [0.995, 1.000] | 0.983 [0.983, 0.986] | — |
+
+- **With the hand, both arms are as fast or faster**: the finger boxes are cheaper than the finger
+  mesh and pads, by 14–17% on the table, where the fingers are near the surface.
+- **The bare FR3 is 2–3% slower per step**: link5's nine pieces cost 9.5% more collision time on
+  the floor scene, where no robot geom is near the floor.
+- In the floor scenes every trajectory equals A's bitwise. On the table the finger boxes and the
+  FR3's meshes change the motion, so there the collision column is the like-for-like measure.
+- Data: `results/collision_geometry_siddh.json` (`cost`); method: `bench/collision_geometry.py
+  cost`.
+

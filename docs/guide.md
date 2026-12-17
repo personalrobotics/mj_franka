@@ -157,21 +157,21 @@ python examples/press.py
 
 <!-- check: output press -->
 ```text
-contact checkpoint at t = 1.390 s, joint 2 target +0.0404 rad
+contact checkpoint at t = 1.240 s, joint 2 target +0.0389 rad
 8 siblings in one Pool.rollout call:
  depth [rad]    stop  ticks  joint 2 [rad]
-       0.006    NONE    100         0.0417
-       0.012    NONE    100         0.0434
-       0.018    NONE    100         0.0451
-       0.024    NONE    100         0.0467
-       0.030    NONE    100         0.0483
-       0.036  REFLEX     38         0.0459
-       0.042  REFLEX     33         0.0454
-       0.048  REFLEX     30         0.0450
+       0.006    NONE    100         0.0401
+       0.012    NONE    100         0.0419
+       0.018    NONE    100         0.0437
+       0.024    NONE    100         0.0454
+       0.030    NONE    100         0.0470
+       0.036  REFLEX     38         0.0448
+       0.042  REFLEX     34         0.0443
+       0.048  REFLEX     30         0.0440
 selected depth 0.030 rad; replayed from the checkpoint, the batch's child equals: library-stepped True, caller-stepped True
-depth 0.036 rad stopped on the reflex in tick 38, physics step 4 of 10 (batch: tick 38, step 4)
-  requested joint 2 +0.0715 rad, measured +0.0459 rad
-  reflex use 1.002: force z at the grasp site +20.04 against its threshold 20
+depth 0.036 rad stopped on the reflex in tick 38, physics step 9 of 10 (batch: tick 38, step 9)
+  requested joint 2 +0.0700 rad, measured +0.0448 rad
+  reflex use 1.001: force z at the grasp site +20.02 against its threshold 20
 ```
 
 The calls that matter:
@@ -210,13 +210,13 @@ collision reflex), `TASK` (a judge function's verdict; the C++ API takes one), o
 counts the ticks that ran, including the stopping tick, and `stop_substep` gives the physics step
 within that tick. Three different things are involved, and only the reflex event explains a stop:
 
-- **Requested target.** This is the joint target you sent for the tick, here +0.0715 rad. The
+- **Requested target.** This is the joint target you sent for the tick, here +0.0700 rad. The
   controller ramps its reference to it over the tick.
-- **Measured joints.** This is where the arm is, here +0.0459 rad: the table holds the hand up.
+- **Measured joints.** This is where the arm is, here +0.0448 rad: the table holds the hand up.
   The gap between the two loads the servo, and that load pushes on the table.
 - **Reflex event.** The robot stops when an estimated external joint torque or wrench at the
   grasp site exceeds its threshold, which is 20 (N·m or N). `reflex use` is the largest ratio of
-  load to threshold. Here the vertical force reached 20.04 N in physics step 4 of tick 38. In
+  load to threshold. Here the vertical force reached 20.02 N in physics step 9 of tick 38. In
   your own loop, `controller.tick` returns this in `TickResult`: `reflex`, `reflex_use`, `load`
   and `substeps`.
 
@@ -253,21 +253,21 @@ It prints exactly what the Python example prints. CI checks this on both runners
 
 <!-- check: output cpp-press -->
 ```text
-contact checkpoint at t = 1.390 s, joint 2 target +0.0404 rad
+contact checkpoint at t = 1.240 s, joint 2 target +0.0389 rad
 8 siblings in one Pool.rollout call:
  depth [rad]    stop  ticks  joint 2 [rad]
-       0.006    NONE    100         0.0417
-       0.012    NONE    100         0.0434
-       0.018    NONE    100         0.0451
-       0.024    NONE    100         0.0467
-       0.030    NONE    100         0.0483
-       0.036  REFLEX     38         0.0459
-       0.042  REFLEX     33         0.0454
-       0.048  REFLEX     30         0.0450
+       0.006    NONE    100         0.0401
+       0.012    NONE    100         0.0419
+       0.018    NONE    100         0.0437
+       0.024    NONE    100         0.0454
+       0.030    NONE    100         0.0470
+       0.036  REFLEX     38         0.0448
+       0.042  REFLEX     34         0.0443
+       0.048  REFLEX     30         0.0440
 selected depth 0.030 rad; replayed from the checkpoint, the batch's child equals: library-stepped True, caller-stepped True
-depth 0.036 rad stopped on the reflex in tick 38, physics step 4 of 10 (batch: tick 38, step 4)
-  requested joint 2 +0.0715 rad, measured +0.0459 rad
-  reflex use 1.002: force z at the grasp site +20.04 against its threshold 20
+depth 0.036 rad stopped on the reflex in tick 38, physics step 9 of 10 (batch: tick 38, step 9)
+  requested joint 2 +0.0700 rad, measured +0.0448 rad
+  reflex use 1.001: force z at the grasp site +20.02 against its threshold 20
 ```
 
 The C++ calls have the same names as the Python ones:

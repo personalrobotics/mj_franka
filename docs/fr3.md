@@ -30,7 +30,8 @@ FR3 as they do on the Panda:
 | | Value | Source |
 |---|---|---|
 | Arm | The FR3, original revision (not FR3 v2) | MuJoCo Menagerie `franka_fr3`, commit 526cc49, which Menagerie derives from Franka's `franka_description` |
-| Hand | The Franka Hand: the same product, bodies and collision geometry as the packaged Panda's | Menagerie `franka_emika_panda`, commit feadf76 |
+| Hand | The Franka Hand: the same product, bodies and collision geometry as the packaged Panda's; each finger collides as Franka's four boxes | Menagerie `franka_emika_panda`, commit feadf76; the boxes from `franka_description` 2.9.0 `franka_hand.xacro` |
+| Arm collision geometry | Franka's FR3 collision meshes, each colliding as its convex hull, except link5 as nine convex pieces ([design](design/collision_geometry.md), #114) | `franka_description` 2.9.0 `meshes/robots/fr3/collision`; link5's pieces pinned in `tools/fr3_link5_collision` |
 | Kinematics | The same as the Panda's: Craig DH a, d, α, the 0.107 m flange, the elbow flip at −0.467 rad | Franka's robot specifications ([frankarobotics/docs](https://github.com/frankarobotics/docs) at 5f28326); `src/panda_kinematics.hpp` serves both |
 | Hand mount | The flange (link7 + 0.107 m along z), −45° about z, as the Panda's; the grasp site 107 mm along the hand | as `franka_description` composes `fr3` with `franka_hand` |
 | Joint ranges (rad) | [−2.9007, 2.9007], [−1.8361, 1.8361], [−2.9007, 2.9007], [−3.0770, −0.1169], [−2.8763, 2.8763], [0.4398, 4.6216], [−3.0508, 3.0508] | Menagerie (2026-10-05), equal to Franka's `control-parameters-joint-fr3.csv` |
@@ -99,10 +100,10 @@ the same report byte for byte.
 | Check | Panda | FR3 (macOS arm64) |
 |---|---|---|
 | Quickstart | exit 0 | exit 0 |
-| Contact before the split | 20 of 20 ticks, split at 1.39 s | 20 of 20 ticks, split at 1.59 s |
+| Contact before the split | 20 of 20 ticks, split at 1.24 s | 20 of 20 ticks, split at 1.43 s |
 | 25 siblings, 0.002 to 0.050 rad | 15 held, 10 stopped on the reflex; 1 and 4 workers give the same children | 14 held, 11 stopped on the reflex; the same children with 1 and 4 workers |
 | Replay of the deepest press that held | 0.030 rad: equal to its batch child bitwise, both ways | 0.028 rad: equal bitwise, both ways |
-| Replay of the first reflex stop | 0.032 rad: tick 43, step 10, as the batch | 0.030 rad: tick 45, step 6, as the batch |
+| Replay of the first reflex stop | 0.032 rad: tick 44, step 10, as the batch | 0.030 rad: tick 47, step 5, as the batch |
 | Refused | the FR3 model with the Panda profile; a Panda checkpoint into an FR3 controller | |
 
 The reflex's load leaves out the FR3's joint friction, as it leaves out joint limits: friction acts

@@ -152,12 +152,12 @@ reflex, recovers, then tracks a second sweep. The checks are declared in the fil
 |---|---|---|
 | Importing `mj_franka.fci` imports no server | pass | pass |
 | Segments | joint, torque, reflex, joint | the same |
-| Reflex | period 8916, Cartesian force z (channel 9) | period 8944, the same channel |
+| Reflex | period 8798, Cartesian force z (channel 9) | period 8828, the same channel |
 | Contact flags before the reflex; flags cleared by `recover()` | pass | pass |
 | Commands ignored during the reflex: applied = held; sending 0 instead of 5 N m changes nothing, bitwise | pass | pass |
-| Subsequent sweep: joint 1 error at its end (≤ 1e-2 rad) | 3.5e-3 rad | 9.3e-4 rad |
-| `replay`, from logged start states with the primitives alone | 10,416 periods, bitwise | 10,444 periods, bitwise |
-| `O_T_EE` against MuJoCo's flange and F_T_EE (≤ 1e-12) | 8.9e-16 at the start, 1.3e-15 at the reflex | 8.9e-16, 1.0e-15 |
+| Subsequent sweep: joint 1 error at its end (≤ 1e-2 rad) | 3.4e-3 rad | 9.2e-4 rad |
+| `replay`, from logged start states with the primitives alone | 10,298 periods, bitwise | 10,328 periods, bitwise |
+| `O_T_EE` against MuJoCo's flange and F_T_EE (≤ 1e-12) | 8.9e-16 at the start, 7.8e-16 at the reflex | 8.9e-16, 1.1e-15 |
 | `m_ee` | 0.76 kg | 0.76 kg |
 | The hand's force on the table points down (libfranka's sign; declared as "the table's force points up" before #58 PR 4) | z −20.0 N | z −20.0 N |
 

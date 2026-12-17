@@ -8,8 +8,9 @@ variants keep them); the *_flange*.xml variants leave out the hand and its finge
 "flange"; the actuators, tendons and keyframes are
 replaced by joint position servos (actuator1-7), finger force motors (finger1, finger2) and a
 keyframe "home"; joint armature and damping, gravity compensation, contact filtering and contact
-parameters are set; a site "grasp", a floor and simulation options are added. The remaining mesh
-files are unmodified copies.
+parameters are set; the fingers' collision geometry is replaced by the boxes of
+franka_description's end_effectors/common/franka_hand.xacro; a site "grasp", a floor and
+simulation options are added. The remaining mesh files are unmodified copies.
 
 The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
 2.9.0 (https://github.com/frankarobotics/franka_description, Apache License 2.0)

@@ -160,17 +160,17 @@ mpc_handoff --realtime                    # also the nominal run on the wall clo
 
 | Run | What it shows (macOS arm64 and Linux x86-64) |
 |---|---|
-| nominal | Every decision on time (40 ticks): a new plan every 100 ticks, 52 switches, every prediction exact. Contact begins between a snapshot and its handoff twice, and is predicted. Reaches the goal at tick 8653. |
+| nominal | Every decision on time (40 ticks): a new plan every 100 ticks, 52 switches, every prediction exact. Contact begins between a snapshot and its handoff once, and is predicted. Reaches the goal at tick 8654. |
 | schedule | Decisions on time, exactly at T, one tick late, then three plans late by 1200 ticks each. Each switches exactly at T, or never. A republished older plan is refused as stale. The plan that last switched runs out of targets after its 3500 and its last target is held for 200 ticks, until the next plan switches. Reaches the goal. |
-| stale | The baseline that branches from the snapshot's state as if it were T's: its largest state error at T is 0.043 rad and 0.18 rad/s. It also reaches the goal here. |
+| stale | The baseline that branches from the snapshot's state as if it were T's: its largest state error at T is 0.043 rad and 0.16 rad/s. It also reaches the goal here. |
 | perturbed | A 20 N push on the executor's link7 alone, between a snapshot and its handoff: that plan is refused as invalid, and the next decision, snapshotted at that tick, switches. |
 
 In every run, the executor thread allocated nothing.
 
 The nominal run, as `examples/mpc_sphere.py` prints it: decisions 1–11 each show a reflex stop, a
 slide and a clear among their candidates, and select a slide 6 cm wide of the sphere. The arm
-reaches the sphere and slides over it; 20 of the 52 switched plans execute ticks in contact. It
-reaches the goal within 10 mm at tick 8653 (8.65 s), 5.15 s after the first handoff. At 400 N/m
+reaches the sphere and slides over it; 19 of the 52 switched plans execute ticks in contact. It
+reaches the goal within 10 mm at tick 8654 (8.65 s), 5.15 s after the first handoff. At 400 N/m
 the first decision selects a slide 9 cm wide; with `--w-contact 0.5`, a 16 cm detour.
 
 ## Checked from Python
@@ -329,13 +329,13 @@ on 15 workers). `SphereMpc` replaced it: on a robot, time does not stop while th
 `--robot fr3` runs the same scene, candidates, scoring rule and gains with the packaged FR3. None
 of them was retuned for it: the sweep that chose them ran on the Panda (below). The run meets
 every exit condition above:
-- it reaches the goal (10.0 mm) at tick 9359, against the Panda's 8653;
-- 60 decisions, 59 switched and none late;
+- it reaches the goal (10.0 mm) at tick 9294, against the Panda's 8654;
+- 59 decisions, 58 switched and none late;
 - every executed tick equals its scored trace bitwise, 21 plans of them in contact;
 - a reflex stop, a slide and a clear among the candidates at decisions 1–10.
 
 The route differs. Like the Panda, the FR3 first slides over the sphere. It slides longer, keeps
-touching it around decisions 33–39, then clears it on the far side. The examples workflow runs it
+touching it around decisions 34–39, then clears it on the far side. The examples workflow runs it
 on both runners. The Panda's run is unchanged by `--robot`: the same output, log and traces,
 bitwise.
 

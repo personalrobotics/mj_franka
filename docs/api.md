@@ -233,6 +233,18 @@ geom therefore touches the robot if `contype & 3` or `conaffinity & 2` is set; M
   Motions that bring no two robot geoms or tool and arm into contact are unchanged, bit for
   bit.
 
+**Collision geometry (#114).** MuJoCo collides each mesh as its convex hull. The Panda's links
+are Franka's collision meshes, all nearly convex, with link5 in Menagerie's three pieces. The FR3's
+are Franka's FR3 collision meshes, link5 in nine convex pieces, the others one hull each. Both
+hands are Franka's hand mesh, and each finger is Franka's four boxes. The FR3's single hulls of
+link0–link4, link6 and link7 reach up to 36 mm (link1 and link2) beyond Franka's meshes, so
+the FR3 can touch an object, or itself, where Franka's meshes are still apart: on random
+configurations 2–5% of its self-contacts are such false contacts, between link0–link2 and
+link5–link7, the hand or the fingers. No contact between Franka's meshes is missed. The evidence,
+the cost and the departure from the study's original acceptance criteria are in
+[design/collision_geometry.md](design/collision_geometry.md); the models changed, so checkpoints
+from earlier models are refused (`PandaModel::model_id`).
+
 **Visual geometry.** The `visual=True` variants keep Menagerie's meshes and materials in geom
 group 2 (drawn by default; the collision geometry is group 3, hidden), with contype and
 conaffinity 0 and no mass. They add no contact and change no dynamics: the same controls give the

@@ -16,7 +16,12 @@ The edits, so that the profile runs through the same API as the Panda:
     Panda's), the joint ranges as ctrlrange and the FR3's torque limits (87, 12 N m) as forcerange;
   - the hand as the packaged Panda's: its bodies, collision geometry and finger equality from the
     Panda source, finger force motors finger1, finger2, armature 0.1, no damping or friction, and
-    the grasp site 107 mm along the hand;
+    the grasp site 107 mm along the hand; each finger collides as Franka's four boxes
+    (franka_hand.xacro), as on the Panda;
+  - the arm's collision geometry Franka's FR3 collision meshes (franka_description, pinned in
+    tools/make_panda_model.py), which MuJoCo collides as their convex hulls, but link5 as nine
+    convex pieces pinned in tools/fr3_link5_collision (#114; docs/design/collision_geometry.md:
+    the single hull of Menagerie's link5, the Panda's mesh, reached 71 mm past Franka's FR3 mesh);
   - gravity compensation on every body, robot geoms colliding with the scene and with each other
     (contype 2, conaffinity 3, and franka_description's SRDF pairs excluded, as the packaged
     Panda's) with the Panda's contact parameters, a floor, the Panda's options (implicitfast,
@@ -38,6 +43,7 @@ byte for byte. Needs mujoco==3.14.0.
 
 import argparse
 import copy
+import json
 import re
 import shutil
 import sys
@@ -64,6 +70,12 @@ MENAGERIE_RAW = (
 )
 FR3_DIGEST = "84a92f27e8b849bcb93950131948c58872a86ed4a89e83b43e4e62b83be0e5ea"
 
+# The arm's collision geometry (#114): Franka's FR3 collision meshes from franka_description, one
+# convex hull each as MuJoCo collides them, but link5, whose hull is 71 mm too large, as the nine
+# pieces pinned in LINK5 (its manifest.json: source, CoACD parameters, digests, audit).
+LINK5 = ROOT / "tools" / "fr3_link5_collision"
+FRANKA_MESHES = "meshes/robots/fr3/collision"
+
 JOINTS = [f"joint{i}" for i in range(1, 8)]
 # Franka's FR3 joint torque limits (frankarobotics/docs control-parameters-joint-fr3.csv), the
 # same as the Panda's.
@@ -85,8 +97,12 @@ fr3_linkN to linkN); the Franka Hand, its collision geometry and finger equality
 the flange; the actuators and keyframes are replaced by joint position servos (actuator1-7),
 finger force motors (finger1, finger2) and a keyframe "home"; finger armature and damping,
 gravity compensation, contact filtering and contact parameters are set; a site "grasp", a floor,
-simulation options and a text "mj_franka.robot" are added. The remaining mesh files are
-unmodified copies.
+simulation options and a text "mj_franka.robot" are added. The arm's collision meshes
+link0-link4, link6 and link7 are unmodified copies of franka_description {panda.FRANKA_DESCRIPTION}'s
+meshes/robots/fr3/collision (https://github.com/frankarobotics/franka_description, Apache License
+2.0); link5_collision_0-8 are convex pieces of its link5 (tools/fr3_link5_collision); the
+fingers' collision boxes are its franka_hand.xacro's. The remaining mesh files are unmodified
+copies.
 
 The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
 {panda.FRANKA_DESCRIPTION} (https://github.com/frankarobotics/franka_description, Apache License
@@ -128,6 +144,31 @@ def fetch():
     shutil.rmtree(CACHE, ignore_errors=True)
     part.replace(CACHE)
     return CACHE
+
+
+def link5_pieces():
+    """The pinned link5 pieces' file names, refused unless each matches its manifest digest and the
+    manifest's source is the pinned franka_description's link5."""
+    manifest = json.loads((LINK5 / "manifest.json").read_text())
+    source = panda.franka_file(f"{FRANKA_MESHES}/link5.stl")
+    if (manifest["source"]["franka_description"] != panda.FRANKA_DESCRIPTION
+            or manifest["source"]["sha256"] != panda.sha256(source)):
+        raise SystemExit(f"{LINK5}/manifest.json: not from the pinned link5")
+    for name, digest in manifest["pieces"].items():
+        if panda.sha256((LINK5 / name).read_bytes()) != digest:
+            raise SystemExit(f"{LINK5}/{name}: digest does not match the manifest")
+    return sorted(manifest["pieces"], key=lambda n: int(re.search(r"(\d+)\.stl$", n)[1]))
+
+
+def mesh_source(f, src, hand_src):
+    """A mesh file's bytes: the arm's collision meshes from franka_description, link5's pieces
+    from LINK5, the rest (visual meshes, the hand) from Menagerie."""
+    if re.fullmatch(r"link[0-7]\.stl", f):
+        return panda.franka_file(f"{FRANKA_MESHES}/{f}")
+    if f.startswith("link5_collision_"):
+        return (LINK5 / f).read_bytes()
+    origin = src / "assets" / f
+    return (origin if origin.exists() else hand_src / "assets" / f).read_bytes()
 
 
 def build(src, hand_src, hand=True, visual=False):
@@ -187,6 +228,20 @@ def build(src, hand_src, hand=True, visual=False):
         link7.remove(flange)
         link7.append(ET.Element("site", name="flange",
                                 pos=numbers((0, 0, panda.FLANGE_OFFSET)), size="0.002"))
+
+    if hand:  # Franka's finger boxes, on both arms (#114)
+        panda.franka_fingers(root)
+    link5 = next(b for b in root.iter("body") if b.get("name") == "link5")
+    single = link5.find("geom[@name='link5_collision']")
+    at = list(link5).index(single)
+    link5.remove(single)
+    mesh = asset.find("mesh[@name='link5_coll']")
+    mesh_at = list(asset).index(mesh)
+    asset.remove(mesh)
+    for i, piece in enumerate(link5_pieces()):
+        asset.insert(mesh_at + i, ET.Element("mesh", name=f"link5_coll_{i}", file=piece))
+        link5.insert(at + i, ET.Element("geom", name=f"link5_collision_{i}", mesh=f"link5_coll_{i}",
+                                        attrib={"class": "collision"}))
 
     # Headless: drop the visual geoms (class "visual"), and the meshes and materials only they use.
     parents = {child: parent for parent in root.iter() for child in parent}
@@ -272,10 +327,7 @@ def write(out, src, hand_src):
         xml, files = build(src, hand_src, hand, visual)
         (out / f"fr3{suffix}.xml").write_text(xml)
         for f in files:
-            origin = src / "assets" / f
-            if not origin.exists():  # the hand's
-                origin = hand_src / "assets" / f
-            shutil.copyfile(origin, out / "assets" / f)
+            (out / "assets" / f).write_bytes(mesh_source(f, src, hand_src))
     # Both are the Apache License 2.0: the arm's copy adds the license's own appendix.
     if (hand_src / "LICENSE").read_text().strip() not in (src / "LICENSE").read_text():
         raise SystemExit("the two Menagerie LICENSE files differ in their terms: ship both")
