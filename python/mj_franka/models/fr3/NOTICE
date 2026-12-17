@@ -9,7 +9,8 @@ Modified by mj_franka (tools/make_fr3_model.py): in fr3.xml and fr3_flange.xml t
 geometry and the meshes and materials only it uses are removed (the *_visual.xml variants keep
 them, the hand's materials renamed hand_<name>); the *_flange*.xml variants leave out the hand,
 replace the attachment site by a site "flange" and have no floor; the arm's elements are renamed (fr3_jointN to jointN,
-fr3_linkN to linkN); the Franka Hand, its collision geometry and finger equality are attached at
+fr3_linkN to linkN); the inertials of link1-link7 are replaced by those of franka_description's
+robots/fr3/inertials.yaml (below); the Franka Hand, its collision geometry and finger equality are attached at
 the flange; the actuators and keyframes are replaced by joint position servos (actuator1-7),
 finger force motors (finger1, finger2) and a keyframe "home"; finger armature and damping,
 gravity compensation, contact filtering and contact parameters are set; a site "grasp", a floor,
@@ -23,4 +24,6 @@ copies.
 The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
 2.9.0 (https://github.com/frankarobotics/franka_description, Apache License
 2.0) disables: robots/common/franka_arm.srdf.xacro and
-end_effectors/franka_hand/franka_hand.srdf.xacro.
+end_effectors/franka_hand/franka_hand.srdf.xacro. The inertials of link1-link7 (position of
+the center of mass, mass and inertia tensor) are copied as written from that release's
+robots/fr3/inertials.yaml.

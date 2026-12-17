@@ -35,7 +35,8 @@ FR3 as they do on the Panda:
 | Kinematics | The same as the Panda's: Craig DH a, d, α, the 0.107 m flange, the elbow flip at −0.467 rad | Franka's robot specifications ([frankarobotics/docs](https://github.com/frankarobotics/docs) at 5f28326); `src/panda_kinematics.hpp` serves both |
 | Hand mount | The flange (link7 + 0.107 m along z), −45° about z, as the Panda's; the grasp site 107 mm along the hand | as `franka_description` composes `fr3` with `franka_hand` |
 | Joint ranges (rad) | [−2.9007, 2.9007], [−1.8361, 1.8361], [−2.9007, 2.9007], [−3.0770, −0.1169], [−2.8763, 2.8763], [0.4398, 4.6216], [−3.0508, 3.0508] | Menagerie (2026-10-05), equal to Franka's `control-parameters-joint-fr3.csv` |
-| Joint armature (kg m²) | 0.195 for joints 1–4, 0.074 for joints 5–7 | Menagerie, identified in torque control (2025-04-25) |
+| Link inertials | link1–7: mass, center of mass and full inertia tensor as Franka states them, the same values libfranka's dynamics model uses; link0 is welded and has none; the hand's are the Panda's | `franka_description` 2.9.0 `robots/fr3/inertials.yaml`, copied as written; the hand from Menagerie `franka_emika_panda` |
+| Joint armature (kg m²) | 0.195 for joints 1–4, 0.074 for joints 5–7. libfranka's dynamics model has no rotor inertia, so this armature comes on top of the rigid-body model it computes | Menagerie, identified in torque control (2025-04-25) |
 | Joint damping (N m s/rad) | 0.21 | Menagerie, the same identification |
 | Joint friction loss (N m) | 1.137 for joints 1–4; 0.763, 0.44, 0.248 for joints 5–7 | Menagerie, the same identification |
 | Servos | libfranka's joint impedance K = 600, 600, 600, 600, 250, 150, 50 and D = 50, 50, 50, 50, 30, 25, 15, as the Panda's | libfranka's example gains (`tools/make_panda_model.py`) |
