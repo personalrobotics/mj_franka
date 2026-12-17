@@ -55,7 +55,15 @@
     <mesh name="link2_coll" file="link2.stl" />
     <mesh name="link3_coll" file="link3.stl" />
     <mesh name="link4_coll" file="link4.stl" />
-    <mesh name="link5_coll" file="link5.stl" />
+    <mesh name="link5_coll_0" file="link5_collision_0.stl" />
+    <mesh name="link5_coll_1" file="link5_collision_1.stl" />
+    <mesh name="link5_coll_2" file="link5_collision_2.stl" />
+    <mesh name="link5_coll_3" file="link5_collision_3.stl" />
+    <mesh name="link5_coll_4" file="link5_collision_4.stl" />
+    <mesh name="link5_coll_5" file="link5_collision_5.stl" />
+    <mesh name="link5_coll_6" file="link5_collision_6.stl" />
+    <mesh name="link5_coll_7" file="link5_collision_7.stl" />
+    <mesh name="link5_coll_8" file="link5_collision_8.stl" />
     <mesh name="link6_coll" file="link6.stl" />
     <mesh name="link7_coll" file="link7.stl" />
   </asset>
@@ -98,7 +106,15 @@
                   <geom mesh="link5_0" material="white" class="visual" />
                   <geom mesh="link5_1" material="white" class="visual" />
                   <geom mesh="link5_2" material="black" class="visual" />
-                  <geom name="link5_collision" class="collision" mesh="link5_coll" />
+                  <geom class="collision" name="link5_collision_0" mesh="link5_coll_0" />
+                  <geom class="collision" name="link5_collision_1" mesh="link5_coll_1" />
+                  <geom class="collision" name="link5_collision_2" mesh="link5_coll_2" />
+                  <geom class="collision" name="link5_collision_3" mesh="link5_coll_3" />
+                  <geom class="collision" name="link5_collision_4" mesh="link5_coll_4" />
+                  <geom class="collision" name="link5_collision_5" mesh="link5_coll_5" />
+                  <geom class="collision" name="link5_collision_6" mesh="link5_coll_6" />
+                  <geom class="collision" name="link5_collision_7" mesh="link5_coll_7" />
+                  <geom class="collision" name="link5_collision_8" mesh="link5_coll_8" />
                   <body name="link6" quat="1 1 0 0" gravcomp="1">
                     <inertial pos="0.0597131 -0.0410295 -0.0101693" quat="0.621301 0.552665 0.510011 0.220081" mass="1.81704" diaginertia="0.0175039 0.0161123 0.00193529" />
                     <joint name="joint6" axis="0 0 1" range="0.4398 4.6216" armature="0.074" frictionloss="0.44" />

@@ -96,6 +96,18 @@ CONTACT_SOLIMP = (0.99, 0.999, 0.0005, 0.5, 2.0)
 CONTACT_FRICTION = (0.75, 0.005, 0.0001)
 # Menagerie's keyframe "home" (arm, then fingers).
 HOME = (0.0, 0.0, 0.0, -1.57079, 0.0, 1.57079, -0.7853, 0.04, 0.04)
+# Franka's finger collision boxes (franka_description end_effectors/common/franka_hand.xacro,
+# leftfinger): (pos, quat, half sizes) in the finger's frame, in metres. The rightfinger's are the
+# same boxes in its own frame (its diagonal box's rpy (-pi/6, 0, pi) is the left's pi/6 composed
+# with the box's own half turn about z), and the right finger body here is the left's turned by pi
+# about z, as in the xacro.
+FINGER_BOXES = (
+    ((0.0, 0.0185, 0.011), (1.0, 0.0, 0.0, 0.0), (0.011, 0.0075, 0.01)),  # screw mount
+    ((0.0, 0.0068, 0.0022), (1.0, 0.0, 0.0, 0.0), (0.011, 0.0044, 0.0019)),  # carriage sledge
+    ((0.0, 0.0159, 0.02835), (0.9659258262890683, 0.25881904510252074, 0.0, 0.0),
+     (0.00875, 0.0035, 0.01175)),  # diagonal finger, rpy (pi/6, 0, 0)
+    ((0.0, 0.00758, 0.04525), (1.0, 0.0, 0.0, 0.0), (0.00875, 0.0076, 0.00925)),  # rubber tip
+)
 
 NOTICE = f"""\
 This directory is derived from MuJoCo Menagerie's franka_emika_panda
@@ -122,9 +134,8 @@ def sha256(data):
 
 
 @functools.cache
-def srdf_pairs():
-    """franka_description's disable_collisions pairs, as (body, body, reason) of this model in
-    the SRDF's order, from the pinned release (fetched once into .cache and checked)."""
+def franka_tarball():
+    """The pinned franka_description release, fetched once into .cache and checked."""
     tar = ROOT / ".cache" / f"franka_description-{FRANKA_DESCRIPTION}.tar.gz"
     if not tar.exists() or sha256(tar.read_bytes()) != FRANKA_DESCRIPTION_SHA256:
         print(f"fetching {FRANKA_DESCRIPTION_URL}", file=sys.stderr)
@@ -136,8 +147,21 @@ def srdf_pairs():
         part = tar.with_name(tar.name + ".part")
         part.write_bytes(data)
         part.replace(tar)
+    return tar
+
+
+def franka_file(rel):
+    """A file of the pinned franka_description, by its path inside the release."""
+    with tarfile.open(franka_tarball()) as t:
+        return t.extractfile(f"franka_description-{FRANKA_DESCRIPTION}/{rel}").read()
+
+
+@functools.cache
+def srdf_pairs():
+    """franka_description's disable_collisions pairs, as (body, body, reason) of this model in
+    the SRDF's order, from the pinned release."""
     pairs = []
-    with tarfile.open(tar) as t:
+    with tarfile.open(franka_tarball()) as t:
         for rel, count in SRDF_FILES.items():
             member = next(m for m in t.getmembers() if m.name.endswith("/" + rel))
             text = t.extractfile(member).read().decode()
@@ -150,6 +174,27 @@ def srdf_pairs():
                 if a != b and {a, b} not in [set(p[:2]) for p in pairs]:
                     pairs.append((a, b, reason))
     return pairs
+
+
+def franka_fingers(root):
+    """Replace each finger's collision geometry (the finger mesh and the fingertip pads) by
+    Franka's boxes (FINGER_BOXES, #114), and drop the pads' default classes."""
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for d in [d for d in root.iter("default")
+              if d.get("class", "").startswith("fingertip_pad_collision")]:
+        parents[d].remove(d)
+    for body in root.iter("body"):
+        if body.get("name") not in ("left_finger", "right_finger"):
+            continue
+        for g in [g for g in body.findall("geom") if g.get("class") != "visual"]:
+            body.remove(g)
+        at = len([e for e in body if e.tag != "geom" or e.get("class") == "visual"])
+        for pos, quat, size in FINGER_BOXES:
+            box = ET.Element("geom", type="box", size=numbers(size), pos=numbers(pos),
+                             **({} if quat == (1.0, 0.0, 0.0, 0.0) else {"quat": numbers(quat)}),
+                             attrib={"class": "collision"})
+            body.insert(at, box)
+            at += 1
 
 
 def set_excludes(root, hand):
@@ -218,6 +263,8 @@ def build(src, hand=True, visual=False):
     if not hand:
         link7.remove(link7.find("body[@name='hand']"))
         root.remove(root.find("equality"))
+    if hand:
+        franka_fingers(root)
     # Headless: drop the visual geoms (Menagerie's class "visual") and the light.
     parents = {child: parent for parent in root.iter() for child in parent}
     if not visual:

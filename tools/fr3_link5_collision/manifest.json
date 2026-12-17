@@ -1,0 +1,46 @@
+{
+ "_comment": "FR3 link5 collision pieces (#114): CoACD's decomposition of Franka's FR3 link5 collision mesh, each piece its convex hull, in link5's frame (metres). CoACD's output differs between platforms at the same seed, so the pieces evaluated in the study are pinned here rather than regenerated; tools/make_fr3_model.py checks these digests. Evidence: docs/design/collision_geometry.md.",
+ "source": {
+  "franka_description": "2.9.0",
+  "file": "meshes/robots/fr3/collision/link5.stl",
+  "sha256": "c174872b06547dc6acdd027679e476d4cddffe0224cb048763bdbf4f68fe7542"
+ },
+ "generator": {
+  "command": "python bench/collision_geometry.py links --robot fr3 --only link5 --extra k9 --out DIR",
+  "requirements": "bench/collision_geometry-requirements.txt",
+  "coacd": "1.0.14",
+  "threshold": 0.02,
+  "max_convex_hull": 9,
+  "seed": 0,
+  "host": "Linux x86_64 (siddh)",
+  "commit": "12ee78c",
+  "run": "20261216T170503Z-i114-extra"
+ },
+ "audit": {
+  "excess_certified_mm": 3.63,
+  "missing_certified_mm": 0.6,
+  "hull_vertices": [
+   57,
+   37,
+   34,
+   19,
+   37,
+   56,
+   39,
+   40,
+   43
+  ],
+  "mujoco_hull_check": true
+ },
+ "pieces": {
+  "link5_collision_0.stl": "bb3c8a5d18f5ad8f5946ea9d59f26571188ce4b586dfafff29728ae162e14a13",
+  "link5_collision_1.stl": "3650a37583437c01c82217fafb598c13c27a783487a709d705bba95c1179a38e",
+  "link5_collision_2.stl": "6bbbc50d65f130b49a299cd8f091b5d66482bb62c1ef4b8c63fbfdb5b6d34c56",
+  "link5_collision_3.stl": "0cb2922f40461670d66791e0fabae8fca251c4d3d29ac55d4070bfb6d022bf94",
+  "link5_collision_4.stl": "25468ce5458c55e9a3b20173ff587b6c2acaa60a49200523859b750541e37cdf",
+  "link5_collision_5.stl": "1a1b9427b89e07a7882ceb281a97b55096d93545f1a2d4b4978f77ad9f87dcec",
+  "link5_collision_6.stl": "25c1a5ae36abbdf4e5bd06303c75cab871cff418ba1c0813da6cf563c3400700",
+  "link5_collision_7.stl": "de6dfc15d9415226e83da067ec055d833b708de3332e08a4488c01541b060a54",
+  "link5_collision_8.stl": "f70cc609d1b8f197673e8a13afd2964360ab543bf8a79192479ec07f489ba05e"
+ }
+}
