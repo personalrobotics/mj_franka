@@ -24,8 +24,13 @@ methods take one internal lock, so a server's network and physics threads can sh
 Every step is logged with the command it applied, and every segment with the world state it
 started from. replay(log) repeats the session with the primitives alone, from those states, so
 a server run can be compared with native mj_franka bitwise (#25).
+
+A payload (set_load, libfranka's setLoad) is part of the simulated plant: its mass and inertia
+are added to link7's, which gravity compensation covers, as the robot covers a configured load
+(#94). Each segment records the load it ran under, and replay() rebuilds it.
 """
 
+import copy
 import threading
 
 import mujoco
@@ -41,7 +46,11 @@ _GENERATORS = (POSITION, VELOCITY, CARTESIAN_POSE, CARTESIAN_VELOCITY)
 _ELBOW_FLIP = -0.467002423653011
 DT = 1e-3  # the control period, libfranka's kDeltaT
 _STATE = mujoco.mjtState.mjSTATE_INTEGRATION
-_HAND = ("hand", "left_finger", "right_finger")
+# libfranka's flange frame F in link7's frame: 0.107 m along link7's z axis, link7's axes
+# (franka_description's joint8; the packaged hand-less models' site "flange").
+_FLANGE = np.array([0.0, 0.0, 0.107])
+# Refusal tolerances for a load's inertia, relative to its largest entry or moment.
+_SYMMETRY, _PHYSICAL = 1e-9, 1e-12
 
 
 def _world(model, data):
@@ -64,12 +73,96 @@ def _elbow(q):
     return np.array([q[2], 1.0 if q[3] > _ELBOW_FLIP else -1.0])
 
 
-def _panda(model, robot, upper, armed):
+def _config(robot, hand, reflex_site):
+    config = mj_franka.models.config(robot, hand)
+    if reflex_site is not None:
+        config.reflex_site = reflex_site
+    return config
+
+
+def _panda(model, robot, upper, armed, hand=True, reflex_site=None):
     """The robot's profile with the reflex thresholds upper (13), armed or not."""
-    config = mj_franka.models.config(robot)
+    config = _config(robot, hand, reflex_site)
     config.reflex_thresholds = [float(x) for x in upper]
     config.reflex = bool(armed)
     return mj_franka.Panda(model, config)
+
+
+def _payload(m_load, F_x_Cload, I_load):
+    """setLoad's arguments, checked: the mass (kg), the flange-to-centre-of-mass translation
+    (3, m, in the flange frame) and the inertia about the centre of mass (9, column-major,
+    kg m^2, in the flange frame's axes). Raises ValueError naming the field."""
+    try:
+        m = np.asarray(m_load, dtype=float)
+        c = np.asarray(F_x_Cload, dtype=float)
+        i = np.asarray(I_load, dtype=float)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"setLoad: not numbers ({e})") from None
+    for name, value, shape in (("m_load", m, ()), ("F_x_Cload", c, (3,)), ("I_load", i, (9,))):
+        if value.shape != shape:
+            raise ValueError(f"setLoad: {name} must have shape {shape}, not {value.shape}")
+        if not np.all(np.isfinite(value)):
+            raise ValueError(f"setLoad: {name} must be finite")
+    if m < 0:
+        raise ValueError(f"setLoad: m_load must not be negative ({float(m)} kg)")
+    tensor = _matrix(i, 3)
+    scale = max(float(np.max(np.abs(tensor))), np.finfo(float).tiny)
+    if np.max(np.abs(tensor - tensor.T)) > _SYMMETRY * scale:
+        raise ValueError("setLoad: I_load must be symmetric")
+    tensor = (tensor + tensor.T) / 2
+    moments = np.linalg.eigvalsh(tensor)
+    if moments[0] < -_PHYSICAL * scale:
+        raise ValueError(f"setLoad: I_load must be positive semidefinite (principal moments "
+                         f"{moments.tolist()} kg m^2)")
+    if moments[2] > moments[0] + moments[1] + _PHYSICAL * scale:
+        raise ValueError(f"setLoad: I_load's principal moments {moments.tolist()} kg m^2 break "
+                         f"the triangle inequality")
+    return {"m_load": float(m), "F_x_Cload": c.copy(), "I_load": i.copy(), "tensor": tensor}
+
+
+def _loaded(base, payload):
+    """A copy of base with payload (as _payload returns it) added to link7's inertial: the
+    combined mass, centre of mass and inertia (parallel axis theorem), and MuJoCo's constants
+    recomputed. base is not changed. With no payload mass, base itself."""
+    if payload is None or payload["m_load"] == 0:
+        return base
+    model = copy.deepcopy(base)
+    b = model.body("link7").id
+    if model.body_simple[b]:
+        raise ValueError("setLoad: link7 is a simple body in this model; not supported")
+    rot = np.empty(9)
+    mujoco.mju_quat2Mat(rot, model.body_iquat[b])
+    rot = rot.reshape(3, 3)
+    m7, c7 = float(model.body_mass[b]), model.body_ipos[b].copy()
+    i7 = rot @ np.diag(model.body_inertia[b]) @ rot.T
+    ml, cl = payload["m_load"], _FLANGE + payload["F_x_Cload"]
+    mass = m7 + ml
+    com = (m7 * c7 + ml * cl) / mass
+
+    def shift(m, r):
+        return m * (r @ r * np.eye(3) - np.outer(r, r))
+
+    inertia = i7 + shift(m7, c7 - com) + payload["tensor"] + shift(ml, cl - com)
+    moments, axes = np.linalg.eigh((inertia + inertia.T) / 2)
+    if np.linalg.det(axes) < 0:
+        axes[:, 0] = -axes[:, 0]
+    quat = np.empty(4)
+    mujoco.mju_mat2Quat(quat, axes.flatten())
+    model.body_mass[b] = mass
+    model.body_ipos[b] = com
+    model.body_iquat[b] = quat
+    model.body_inertia[b] = moments
+    model.body_sameframe[b] = 0  # the inertial frame is not the body's
+    mujoco.mj_setConst(model, mujoco.MjData(model))
+    return model
+
+
+def _public(payload):
+    """The load as published: the arguments as given, or none."""
+    if payload is None:
+        return {"m_load": 0.0, "F_x_Cload": np.zeros(3), "I_load": np.zeros(9)}
+    return {k: (payload[k].copy() if k != "m_load" else payload[k])
+            for k in ("m_load", "F_x_Cload", "I_load")}
 
 
 class Arm:
@@ -85,20 +178,28 @@ class Arm:
     refused, and the arm stops as on a reflex, with the error libfranka names in state()
     "_error". A server that runs the checks itself, such as libfranka-sim with
     --enforce-motion-limits, passes False, so that only one checker runs.
+
+    hand=False serves the hand-less arm (models.config(robot, hand=False)): the bare flange, or
+    a tool mounted on it, with the reflex's wrench at reflex_site if given (as in
+    examples/mounted_tool.py). The end effector the Arm publishes (m_ee, F_x_Cee, I_ee) is
+    every body beyond link7: the hand and fingers, a tool, or nothing.
     """
 
     def __init__(self, robot="fr3", model=None, keyframe="home", record=True,
-                 check_commands=True):
+                 check_commands=True, hand=True, reflex_site=None):
         self.robot = robot
         self.check_commands = bool(check_commands)
-        self.model = model if model is not None else mj_franka.models.load(robot)
+        self._hand_model, self._reflex_site = bool(hand), reflex_site
+        self.model = model if model is not None else mj_franka.models.load(robot, hand)
+        self._base = self.model  # the model without a payload; never changed
+        self._payload = None
         self.data = mujoco.MjData(self.model)
         mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key(keyframe).id)
         mujoco.mj_forward(self.model, self.data)
         self._lock = threading.Lock()
         # libfranka's setCollisionBehavior: contact above lower, the reflex above upper. Until a
         # client sets them, both are the profile's reflex thresholds.
-        upper = np.array(mj_franka.models.config(robot).reflex_thresholds, dtype=float)
+        upper = np.array(mj_franka.models.config(robot, hand).reflex_thresholds, dtype=float)
         self._lower, self._upper = upper.copy(), upper.copy()
         self._ne_t_ee = np.eye(4)
         self._kinematics()
@@ -112,9 +213,11 @@ class Arm:
         self._reason = ""
         self._error = None  # the motion generator check that refused a command (#79)
         self.period = 0
-        self.log = {"robot": robot, "segments": []}
+        self.log = {"robot": robot, "hand": self._hand_model, "reflex_site": reflex_site,
+                    "segments": []}
         self._state = None
         self._load, self._applied = np.zeros(13), np.zeros(7)
+        self._published_load = _public(None)
         self._published = self._last_desired = None
         self._desired = None
         self._rest_cartesian(self.data.qpos[:7])
@@ -198,6 +301,35 @@ class Arm:
             self._ne_t_ee = _matrix(ne_t_ee)
             self._kinematics()
             self._rest_cartesian(self.data.qpos[:7])
+            self._publish()
+
+    def set_load(self, m_load, F_x_Cload, I_load):
+        """libfranka's setLoad: a payload carried by the flange, in addition to the end
+        effector. m_load in kg; F_x_Cload (3, m) from the flange to its centre of mass, in the
+        flange frame; I_load (9, column-major, kg m^2) about its centre of mass, in the flange
+        frame's axes. The load replaces the last one; m_load = 0 clears it.
+
+        The plant carries it from the next step, which starts a fresh control, as
+        set_collision_behavior does: link7's inertial is the arm's plus the load's, and gravity
+        compensation covers it. The state carries over unchanged. A load that is not finite,
+        has a negative mass, or whose inertia is asymmetric, not positive semidefinite or
+        breaks the triangle inequality, raises ValueError naming the field, and the last load
+        stays. The model passed in is never changed: a copy carries the load, so a checkpoint
+        taken under one load is refused under another (a different model)."""
+        payload = _payload(m_load, F_x_Cload, I_load)
+        published = _public(payload)  # as given, also when a zero mass clears the load
+        if payload["m_load"] == 0:
+            payload = None  # libfranka: a zero mass has no inertia
+        model = _loaded(self._base, payload)
+        with self._lock:
+            world = _world(self.model, self.data)
+            data = mujoco.MjData(model)
+            mujoco.mj_setState(model, data, world, _STATE)
+            mujoco.mj_forward(model, data)
+            self.model, self.data = model, data
+            self._payload, self._published_load = payload, published
+            self._kinematics()
+            self._restart = True
             self._publish()
 
     def recover(self):
@@ -376,7 +508,8 @@ class Arm:
     def _start(self, kind):
         """A new segment: a fresh control started on the arm as it is now."""
         armed = kind != REFLEX
-        panda = _panda(self.model, self.robot, self._upper, armed)
+        panda = _panda(self.model, self.robot, self._upper, armed, self._hand_model,
+                       self._reflex_site)
         if kind == TORQUE:
             control = mj_franka.TorqueControl(
                 panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
@@ -391,6 +524,7 @@ class Arm:
         self._desired = (self.data.qpos[:7].copy(), np.zeros(7), np.zeros(7))
         self._rest_cartesian(self.data.qpos[:7])
         segment["ne_t_ee"] = self._ne_t_ee.copy()
+        segment["payload"] = self._payload
         segment["O_T_EE_c"] = self._cartesian_desired["O_T_EE_c"].copy()
         self.log["segments"].append(segment)
         self._segment = segment
@@ -410,7 +544,8 @@ class Arm:
 
     def _kinematics(self):
         self._cartesian = mj_franka.CartesianMotion(
-            _panda(self.model, self.robot, self._upper, True),
+            _panda(self.model, self.robot, self._upper, True, self._hand_model,
+                   self._reflex_site),
             self._cartesian_config())
         self._f_t_ne_cols = _cols(self._cartesian_config().F_T_NE)
 
@@ -432,11 +567,15 @@ class Arm:
         return f_t_ne, f_t_ne @ self._ne_t_ee
 
     def _hand_inertia(self):
-        """The hand's and fingers' mass, centre of mass and inertia in the flange frame, at the
-        start state: m_ee, F_x_Cee, I_ee."""
+        """The end effector's mass, centre of mass and inertia in the flange frame, at the
+        start state: m_ee, F_x_Cee, I_ee. The end effector is every body beyond link7 (the
+        hand and fingers, a tool); with none, all zero."""
         m, d = self.model, self.data
-        ids = [m.body(name).id for name in _HAND]
+        link7 = m.body("link7").id
+        ids = [i for i in range(m.nbody) if self._beyond(i, link7)]
         mass = sum(m.body_mass[i] for i in ids)
+        if mass == 0:
+            return {"m_ee": 0.0, "F_x_Cee": np.zeros(3), "I_ee": np.zeros(9)}
         com = sum(m.body_mass[i] * d.xipos[i] for i in ids) / mass
         inertia = np.zeros((3, 3))
         for i in ids:
@@ -449,6 +588,13 @@ class Arm:
         rot, pos = o_t_f[:3, :3], o_t_f[:3, 3]
         return {"m_ee": float(mass), "F_x_Cee": rot.T @ (com - pos),
                 "I_ee": _cols(rot.T @ inertia @ rot)}
+
+    def _beyond(self, i, link7):
+        while i > 0:
+            i = self.model.body_parentid[i]
+            if i == link7:
+                return True
+        return False
 
     def _publish(self, load=None, applied=None, published=None, desired=None):
         """Publish the arm as it is now. Without load and applied (no step since the last
@@ -465,7 +611,8 @@ class Arm:
         # RobotState defines the external estimates with the opposite sign: "forces applied by
         # the robot to the environment are positive". Its wrench is at the reflex site, in the
         # base frame; move it to K (= EE: EE_T_K is the identity), in the base frame and in K.
-        site = d.site_xpos[m.site(mj_franka.models.config(self.robot).reflex_site).id]
+        site = d.site_xpos[m.site(
+            _config(self.robot, self._hand_model, self._reflex_site).reflex_site).id]
         force = -load[7:10]
         moment = -load[10:13] + np.cross(site - o_t_ee[:3, 3], force)
         rot = o_t_ee[:3, :3]
@@ -485,6 +632,12 @@ class Arm:
             "F_T_EE": _cols(f_t_ee), "EE_T_K": _cols(np.eye(4)),
             "m_ee": self._hand["m_ee"], "F_x_Cee": self._hand["F_x_Cee"].copy(),
             "I_ee": self._hand["I_ee"].copy(),
+            # setLoad's payload, as configured (#94): kg, m in the flange frame, column-major
+            # kg m^2 about its centre of mass. Not combined with the end effector: libfranka's
+            # client computes m_total, F_x_Ctotal and I_total.
+            "m_load": self._published_load["m_load"],
+            "F_x_Cload": self._published_load["F_x_Cload"].copy(),
+            "I_load": self._published_load["I_load"].copy(),
             # The Cartesian desired state (model): in a Cartesian motion as a native
             # CartesianMotion's; at a Move's start the arm's pose and elbow; otherwise the pose
             # and elbow of the desired joints. Rates are zero outside Cartesian motions. The
@@ -515,16 +668,20 @@ def _arrays(rows):
 def replay(log, model):
     """Repeat a logged session natively, segment by segment, with the primitives alone.
 
-    Each segment starts from its logged world state, with a fresh JointImpedance or
-    TorqueControl on the same profile, and steps its logged commands. Returns
+    Each segment starts from its logged world state, on model with the segment's payload
+    (Arm.set_load), with a fresh JointImpedance or TorqueControl on the same profile, and steps
+    its logged commands. Returns
     (equal, first_difference): equal is True when every step's q, dq, applied torque and load
     equal the log's bitwise; otherwise first_difference names the segment, step and field.
     """
+    base = model
     for s, segment in enumerate(log["segments"]):
         rows = _arrays(segment["rows"])
+        model = _loaded(base, segment.get("payload"))
         data = mujoco.MjData(model)
         mujoco.mj_setState(model, data, segment["start"], _STATE)
-        panda = _panda(model, log["robot"], segment["upper"], segment["armed"])
+        panda = _panda(model, log["robot"], segment["upper"], segment["armed"],
+                       log.get("hand", True), log.get("reflex_site"))
         if segment["kind"] == TORQUE:
             control = mj_franka.TorqueControl(
                 panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))

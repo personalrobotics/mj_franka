@@ -51,8 +51,13 @@ Motion generator checks (#79): the Arm runs them, as native Motion and Cartesian
 command or a finish the robot would refuse aborts the Move with kReflexAborted and libfranka's
 error bit, as a reflex does, and Moves wait for automaticErrorRecovery.
 
-Not yet: the Cartesian impedance controller (refused), the impedance setters (#80), simulated
-loads, the acceleration thresholds, and the gripper.
+Loads (#94): setLoad's payload is carried by the simulated plant from the next period
+(Arm.set_load), and published as configured (m_load, F_x_Cload, I_load). It is refused during a
+Move (kCommandNotPossibleRejected), and an invalid one (kInvalidArgumentRejected); a refused
+load leaves the last one in force. franky-sim alone accepts every setLoad.
+
+Not yet: the Cartesian impedance controller (refused), the impedance setters (#80), the
+acceleration thresholds, and the gripper.
 """
 
 import argparse
@@ -74,6 +79,7 @@ try:
         RobotCommand,
         RobotMode,
         SetCollisionBehaviorCommand,
+        SetLoadCommand,
         UDPCommand,
     )
 except ImportError as e:  # pragma: no cover - depends on the optional server
@@ -190,12 +196,10 @@ class _Robot(BaseRobot):
         self.arm.set_ee(ne_t_ee)
 
     def set_load(self, load_mass, F_x_Cload, load_inertia):
+        # Called by _SetLoad once the Arm has accepted the load; it raises ValueError on an
+        # invalid one, before anything changes. franky-sim's own model takes it too.
+        self.arm.set_load(load_mass, F_x_Cload, load_inertia)
         super().set_load(load_mass, F_x_Cload, load_inertia)
-        if load_mass != 0.0:
-            # A raised exception would stop franky-sim's server, so the load is accepted,
-            # published, and not simulated.
-            logger.warning("setLoad(%g kg): published to the client but not simulated",
-                           load_mass)
 
     @property
     def state(self):
@@ -210,6 +214,7 @@ class _Robot(BaseRobot):
             O_T_EE=tuple(s["O_T_EE"]), F_T_EE=tuple(s["F_T_EE"]), F_T_NE=tuple(s["F_T_NE"]),
             NE_T_EE=tuple(s["NE_T_EE"]), EE_T_K=tuple(s["EE_T_K"]),
             m_ee=s["m_ee"], F_x_Cee=tuple(s["F_x_Cee"]), I_ee=tuple(s["I_ee"]),
+            m_load=s["m_load"], F_x_Cload=tuple(s["F_x_Cload"]), I_load=tuple(s["I_load"]),
             tau_ext_hat_filtered=tuple(s["tau_ext_hat_filtered"]),
             O_F_ext_hat_K=tuple(s["O_F_ext_hat_K"]), K_F_ext_hat_K=tuple(s["K_F_ext_hat_K"]),
             O_T_EE_d=tuple(s["O_T_EE_d"]), O_T_EE_c=tuple(s["O_T_EE_c"]),
@@ -257,6 +262,25 @@ class _SetCollisionBehavior(SetCollisionBehaviorCommand):
         self.reply(server, 0)
 
 
+class _SetLoad(SetLoadCommand):
+    """franky-sim accepts every load, also during a Move; here the Arm carries it, and refuses
+    an invalid one. libfranka raises CommandException on either refusal."""
+
+    def handle(self, server):
+        if server.current_motion_id:
+            logger.warning("setLoad rejected: a Move is running")
+            self.reply(server, 1)  # kCommandNotPossibleRejected
+            return
+        try:
+            server.robot.set_load(self.m_load, self.F_x_Cload, self.I_load)
+        except ValueError as e:
+            logger.warning("setLoad rejected: %s", e)
+            self.reply(server, 2)  # kInvalidArgumentRejected
+            return
+        server.send_state()  # the loaded state before the reply, as after a recovery
+        self.reply(server, 0)
+
+
 class _AutomaticErrorRecovery(AutomaticErrorRecoveryCommand):
     """franky-sim always succeeds without effect; here the Arm recovers."""
 
@@ -283,10 +307,11 @@ class _RobotServer(FrankaRobotServer):
         self.modes = None  # the running Move's controller and generator modes
         self.on_finish = None  # called with a motion's finishing command, before it ends it
         super().__init__(robot, [host], robot_server_version=PROTOCOL)
-        # Private in franky-sim 3b2423f: the two handlers it has no hook for (design, F2).
+        # Private in franky-sim 3b2423f: the handlers it has no hook for (design, F2).
         commands = self._FrankaServer__command_class_map
         commands[RobotCommand.kSetCollisionBehavior] = _SetCollisionBehavior
         commands[RobotCommand.kAutomaticErrorRecovery] = _AutomaticErrorRecovery
+        commands[RobotCommand.kSetLoad] = _SetLoad
 
     def reflex_errors(self):
         """libfranka's error bits for the Arm's reflex, by the channels that tripped it, or for
