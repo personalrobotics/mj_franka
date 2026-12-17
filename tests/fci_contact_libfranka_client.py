@@ -27,7 +27,7 @@ from fci_franky_sim_client import law  # noqa: E402
 PRESS = [0.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0]  # joint 2 forward: the hand goes down
 LIFT = [0.0, -0.15, 0.0, 0.0, 0.0, 0.0, 0.0]
 AGAIN = [0.03, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-RATE = 0.05  # rad/s: the hand meets the table slowly, as in tests/test_fci_core.py
+RATE = 0.01  # rad/s: the hand meets the table slowly, as tests/test_fci_core.py presses
 
 
 def errors(e):
