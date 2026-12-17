@@ -8,6 +8,11 @@ upper force). The torque law is tests/fci_franky_sim_client.py's joint impedance
 a goal that leaves the motion's first q toward an offset at RATE, unshaped. A motion runs
 `steps` commands counted from the first state that moved, or until libfranka raises. Writes
 what the client saw.
+
+The goal advances by that count, one period per state read since the arm first moved, never by
+the commands sent: until the first step the client may read the paused state more than once,
+depending on the wall clock (tests/fci_franky_sim_client.py), and only one of those commands
+is stepped (#117).
 """
 
 import json
@@ -53,7 +58,7 @@ def motion(fr, robot, offset, steps):
                 start, offset = q, np.array(offset)
             if counted or not np.array_equal(q, start):
                 counted += 1
-            goal = start + offset * min(1.0, (sent + 1) * 1e-3 * RATE / np.max(np.abs(offset)))
+            goal = start + offset * min(1.0, (counted + 1) * 1e-3 * RATE / np.max(np.abs(offset)))
             control.writeOnce(fr.Torques(law(q, dq, goal).tolist()))
             sent += 1
         control.readOnce()

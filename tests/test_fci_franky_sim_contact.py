@@ -59,6 +59,13 @@ Amended after run 3 (runs/20261213T222321Z-pr4-test), checks unchanged: franky's
 jumped 6 cm, and the hand reached the table in 0.2 s; the impact crossed franky's own thresholds
 (20 N m, 30 N) in one period, before any -5 N state. The target now eases down through franky's
 target filter (time constant 1.5 s), as run 2 slowed the pylibfranka press.
+Amended for #117, checks unchanged: `repeat` failed intermittently under CPU contention (CI run
+49943763142; runs/20261217T005835Z-i114-flake-contended). Before a motion's first step the
+client sometimes read the paused state twice and sent two commands, which the server handled
+together and stepped once; the client's goal advanced per command sent, so it ran a period
+ahead. Contended, every failure had such a pair, 7 of 30 runs
+(runs/20261217T053713Z-i117-probe2). The goal now advances per state read after the arm first
+moved: 0 of 30 failed there, every trace the usual one, bitwise.
 
 Writes the report (deterministic: steps, periods, hashes, outcomes) and exits 1 on any failure.
 """
