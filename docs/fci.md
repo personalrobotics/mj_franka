@@ -205,8 +205,11 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
   wall-clock time.
 - While idle, and in a motion until its first command, the paused state is republished every
   millisecond, because libfranka waits for a state in the new mode before it sends a command. A
-  client may answer several of these paused states. They are the same arm, so whichever command
-  arrives first takes the step.
+  client may answer several of these paused states, and how many depends on the wall clock.
+  Commands that arrive together before the first step take one step, under the last of them. So
+  a run is repeatable, bitwise, for a client whose commands depend only on the states it reads.
+  A client that counts its own commands (a goal advanced per command sent, say) can differ by a
+  period from run to run (#117).
 - `realtime` (the default; `--no-realtime` turns it off) only spaces the steps at least 1 ms apart.
 - If no answer to the latest state arrives within 0.5 s, the step runs under the command in
   force and counts as lost.
