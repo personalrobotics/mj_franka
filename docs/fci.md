@@ -332,16 +332,16 @@ own examples from the tagged sources and runs them against the shim (design, E0,
 under the hand. It drives the shim with [a pylibfranka client](../tests/fci_contact_libfranka_client.py)
 and with [a franky 2.1.0 client](../tests/fci_contact_franky_client.py) that reacts to the
 contact force, as franky's own reaction example does. Neither imports mj_franka. The test runs
-in CI, and its checks (and the amendments after its first three runs) are declared in the file.
-Results on siddh:
+in CI, and its checks (and their amendments) are declared in the file.
+Results on siddh (run `20261217T060333Z-i117-verify`, at 0.4's collision geometry and FR3 inertials):
 
 | Case | Result |
 |---|---|
-| pylibfranka, thresholds 5 / 20: a slow press onto the table | contact flags first; the reflex after 1448 commands; `ControlException` "motion aborted by reflex! ["cartesian_reflex"]"; mode Reflex, `cartesian_reflex` in `current_errors` and `last_motion_errors` |
+| pylibfranka, thresholds 5 / 20: a slow press onto the table | contact flags first; the reflex after 1426 commands; `ControlException` "motion aborted by reflex! ["cartesian_reflex"]"; mode Reflex, `cartesian_reflex` in `current_errors` and `last_motion_errors` |
 | the same, then a Move, `automaticErrorRecovery`, a lift, a reconnect and a small motion | the Move before recovery aborted; after recovery Idle with no error; the lift, the reconnect (Idle, no error) and the motion complete |
-| the same press with upper thresholds 200 N m and 300 N | completes with contact flags and no reflex; `O_F_ext_hat_K` z −50.8 N at its end |
+| the same press with upper thresholds 200 N m and 300 N | completes with contact flags and no reflex; `O_F_ext_hat_K` z −51.2 N at its end |
 | the server for all of these | 0 lost; `replay` bitwise; the thresholds the Arm used are the client's; the reflex run twice gives one trace |
-| franky: a Cartesian impedance motion down, `TorqueReaction(Measure.FORCE_Z < -5.0, TorqueStopMotion())`, then a lift | the force reaction fired at 1.55 s with z −8.27 N, before the 3 s timeout; no error; the lift completes |
+| franky: a Cartesian impedance motion down, `TorqueReaction(Measure.FORCE_Z < -5.0, TorqueStopMotion())`, then a lift | the force reaction fired at 1.50 s with z −11.26 N, before the 3 s timeout; no error; the lift completes |
 | franky without the table (negative control) | the force reaction never fires; the timeout does |
 
 [tests/test_fci_franky_sim_joint.py](../tests/test_fci_franky_sim_joint.py) serves joint motion
