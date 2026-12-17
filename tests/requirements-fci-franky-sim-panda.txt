@@ -1,0 +1,10 @@
+# The optional FCI shim serving a Panda (robot protocol v5, #24) and its test clients
+# (docs/fci.md). Not dependencies of mj_franka: install them beside it, resolved together, in a
+# venv of their own (franky-control here bundles libfranka 0.9.2; the FR3's in
+# tests/requirements-fci-franky-sim.txt bundles 0.21.3). Linux x86-64.
+# franky-control's libfranka 0.9.2 build is on franky's index for robot server version 5.
+--extra-index-url https://timschneider42.github.io/franky/whl/by-robot-server-version/5/
+franky-sim @ git+https://github.com/TimSchneider42/franky-sim@3b2423f0580432dc291daaf4cd86bcd31c71b7de
+franky-control==2.1.0+libfranka.0.9.2
+# Only for the pairing check: a protocol v10 client the Panda refuses.
+pylibfranka==0.21.3

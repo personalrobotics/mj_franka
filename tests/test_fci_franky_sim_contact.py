@@ -1,7 +1,7 @@
 """Contact, collision thresholds, the reflex, error bits, recovery and a subsequent motion,
 through franky-sim to unchanged libfranka clients (#58, PR 4).
 
-    python tests/test_fci_franky_sim_contact.py <report.json>
+    python tests/test_fci_franky_sim_contact.py <report.json> [--robot panda <client>]
 
 Needs Linux x86-64 and tests/requirements-fci-franky-sim.txt (franky-sim, pylibfranka 0.21.3,
 franky-control 2.1.0). Each case serves a fresh FR3 in-process (mj_franka.fci_franky_sim,
@@ -18,6 +18,11 @@ Cases:
   F   franky (the acceptance test): an impedance motion 6 cm down with franky's force reaction
       (FORCE_Z < -5 N), then a lift
   F0  F without the table (negative control)
+
+With --robot panda (#24): the same cases on the Panda, served at robot protocol v5, with the
+same table. R, R2 and H run <client>, tests/fci_libfranka092_client.cpp's contact mode (libfranka
+0.9.2, the same commands and report); F and F0 run the same franky client, here franky-control
+2.1.0+libfranka.0.9.2 (tests/requirements-fci-franky-sim-panda.txt). The same checks.
 
 Declared before the first run:
   thresholds   R: the Arm's thresholds are the client's (lower and upper, 13 each); H likewise
@@ -113,8 +118,11 @@ def check(ok, what):
     return ok
 
 
+ROBOT, CLIENT = "fr3", None  # main() sets the Panda's from the command line
+
+
 def scene(table=True):
-    spec = mujoco.MjSpec.from_file(str(mj_franka.models.path("fr3")))
+    spec = mujoco.MjSpec.from_file(str(mj_franka.models.path(ROBOT)))
     if table:
         spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
                                 size=[0.2, 0.2, 0.245], pos=[0.55, 0.0, 0.245])
@@ -138,14 +146,16 @@ def digest(rows):
 
 def run(name, client, args, table=True):
     model = scene(table)
-    server = fs.Server("fr3", HOST, model=model)
+    server = fs.Server(ROBOT, HOST, model=model)
     stop = threading.Event()
     thread = threading.Thread(target=server.serve, kwargs={"realtime": False, "stop": stop})
     thread.start()
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "client.json"
         t0 = time.perf_counter()
-        proc = subprocess.run([sys.executable, "-I", str(HERE / client), HOST, str(out), *args],
+        command = ([CLIENT, "contact"] if client == "fci_contact_libfranka_client.py" and CLIENT
+                   else [sys.executable, "-I", str(HERE / client)])
+        proc = subprocess.run([*command, HOST, str(out), *args],
                               capture_output=True, text=True, timeout=300)
         stop.set()
         thread.join()
@@ -188,9 +198,14 @@ def libfranka_case(name, thresholds):
 
 
 def main():
-    if len(sys.argv) != 2:
+    global ROBOT, CLIENT
+    if len(sys.argv) not in (2, 5) or (len(sys.argv) == 5 and sys.argv[2:4] != ["--robot",
+                                                                               "panda"]):
         sys.exit(__doc__)
     report = {"mj_franka": mj_franka.__version__, "mujoco": mujoco.__version__, "cases": {}}
+    if len(sys.argv) == 5:
+        ROBOT, CLIENT = "panda", sys.argv[4]
+        report["robot"] = ROBOT
 
     # R and R2: the reflex, recovery, a subsequent motion, a reconnect.
     results = {}

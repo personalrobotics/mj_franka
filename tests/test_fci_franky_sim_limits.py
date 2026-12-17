@@ -1,6 +1,6 @@
 """The motion generator checks through franky-sim, to an unchanged pylibfranka client (#79).
 
-    python tests/test_fci_franky_sim_limits.py <report.json>
+    python tests/test_fci_franky_sim_limits.py <report.json> [--robot panda <client>]
 
 Needs Linux x86-64 and tests/requirements-fci-franky-sim.txt. Each case serves a fresh FR3 (the
 packaged model at home, or at a keyframe "near", joint 7 20 mrad short of its upper limit)
@@ -21,6 +21,11 @@ Cases:
   cartesian jerk  an angular acceleration step of 1.01 x the rotational jerk limit x DT
   cartesian limit from "near", a rotation taking joint 7 2 mrad past its limit
   cartesian finish a rotation at a steady 1.01 x the rotational jerk limit x DT^2, then finish
+
+With --robot panda (#24): the same cases on the Panda, built from its limits, served at robot
+protocol v5, and run by <client>, tests/fci_libfranka092_client.cpp's limits mode (libfranka
+0.9.2, the same commands and report); needs tests/requirements-fci-franky-sim-panda.txt. The
+same checks.
 
 Declared before the first run. For each beyond case:
   refused    the Move raises libfranka's ControlException: "Motion finished commanded, but the
@@ -56,7 +61,8 @@ sys.path.insert(0, str(HERE))
 from test_fci_checks import DT, model_near, s_curve  # noqa: E402
 
 HOST = "127.0.0.1"
-ROT_VEL, ROT_JERK = 2.5, 8500.0  # the FR3's (src/generator_checks.hpp; docs/fr3.md)
+# The rotational velocity, acceleration and jerk limits (src/generator_checks.hpp; docs/fr3.md)
+ROTATION = {"fr3": (2.5, 17.0, 8500.0), "panda": (2.5, 25.0, 12500.0)}
 failures = []
 
 
@@ -67,10 +73,11 @@ def check(ok, what):
     return ok
 
 
-def cases():
-    cfg = mj_franka.models.config("fr3")
+def cases(robot):
+    cfg = mj_franka.models.config(robot)
+    ROT_VEL, rot_acc, ROT_JERK = ROTATION[robot]
     vmax, amax, jmax = cfg.max_velocity[0], cfg.max_acceleration[0], cfg.max_jerk[0]
-    near, hi7 = model_near("fr3", 6)
+    near, hi7 = model_near(robot, 6)
     q7 = near.key("near").qpos[6]
     out = []
     for f, side in ((1.01, "beyond"), (0.99, "inside")):
@@ -92,7 +99,7 @@ def cases():
         v = np.concatenate([v, np.full(10, v[-1])])
         out.append(("finish", side, None, "home", "position", 0, np.cumsum(v) * DT,
                     "joint_motion_generator_acceleration_discontinuity"))
-        w = s_curve(f * ROT_VEL, 0.5 * min(17.0, amax), 0.5 * min(ROT_JERK, jmax))
+        w = s_curve(f * ROT_VEL, 0.5 * min(rot_acc, amax), 0.5 * min(ROT_JERK, jmax))
         w = np.concatenate([w, np.full(5, w[-1]), w[::-1]])
         out.append(("cartesian", side, None, "home", "twist", 0, w,
                     "cartesian_motion_generator_velocity_limits_violation"))
@@ -114,17 +121,17 @@ def cases():
     return out
 
 
-def run(name, model, keyframe, case):
-    server = fs.Server("fr3", HOST, model=model, keyframe=keyframe)
+def run(name, model, keyframe, case, robot="fr3", client=None):
+    server = fs.Server(robot, HOST, model=model, keyframe=keyframe)
     stop = threading.Event()
     thread = threading.Thread(target=server.serve, kwargs={"realtime": False, "stop": stop})
     thread.start()
     try:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "client.json"
-            client = HERE / "fci_limits_libfranka_client.py"
-            proc = subprocess.run([sys.executable, "-I", str(client), HOST, str(out),
-                                   json.dumps(case)],
+            command = ([client, "limits"] if client else
+                       [sys.executable, "-I", str(HERE / "fci_limits_libfranka_client.py")])
+            proc = subprocess.run([*command, HOST, str(out), json.dumps(case)],
                                   capture_output=True, text=True, timeout=600)
             got = json.loads(out.read_text()) if out.exists() else None
     finally:
@@ -138,13 +145,17 @@ def run(name, model, keyframe, case):
 
 
 def main():
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 5) or (len(sys.argv) == 5 and sys.argv[2:4] != ["--robot",
+                                                                               "panda"]):
         sys.exit(__doc__)
+    robot, client = ("panda", sys.argv[4]) if len(sys.argv) == 5 else ("fr3", None)
     report = {"mj_franka": mj_franka.__version__, "cases": {}}
-    for name, side, model, key, kind, joint, values, expected in cases():
+    if robot != "fr3":
+        report["robot"] = robot
+    for name, side, model, key, kind, joint, values, expected in cases(robot):
         tag = f"{name} {side}"
         case = {"kind": kind, "joint": joint, "values": [float(x) for x in values]}
-        server, got = run(tag, model, key, case)
+        server, got = run(tag, model, key, case, robot, client)
         outcome = got.get("move", ["missing", 0])[0]
         after = got.get("after_move", {})
         arm_error = server.arm.state()["_error"] if side == "inside" else next(
