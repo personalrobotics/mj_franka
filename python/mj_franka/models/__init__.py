@@ -21,11 +21,17 @@ Each robot also comes without the hand and with visual geometry (docs/api.md, "M
     for rendering; the dynamics are the same.
 """
 
+import hashlib
+import os
+import tempfile
+from importlib import metadata
 from pathlib import Path
 
 import mujoco
 
-from .._core import Config
+from .._core import Config, model_id
+from . import _calibration
+from ._calibration import CalibrationError as CalibrationError
 
 ROBOTS = ("panda", "fr3")
 
@@ -44,18 +50,80 @@ def path(robot="panda", hand=True, visual=False):
     return Path(__file__).with_name(robot) / f"{robot}{suffix}.xml"
 
 
-def load(robot="panda", hand=True, visual=False):
+def load(robot="panda", hand=True, visual=False, *, calibration=None):
     """The robot's packaged scene, compiled: the arm at the world origin, 1 ms physics steps, and
-    the keyframe "home"; with the hand, on a floor. hand and visual as for path()."""
-    return mujoco.MjModel.from_xml_path(str(path(robot, hand, visual)))  # path() checks the name
+    the keyframe "home"; with the hand, on a floor. hand and visual as for path(). calibration:
+    a lab's measured parameters (a mapping, or a .json or .yaml file) to replace the packaged
+    ones; load(..., calibration=c) is spec(..., calibration=c).compile()."""
+    if calibration is None:
+        return mujoco.MjModel.from_xml_path(str(path(robot, hand, visual)))  # path() checks it
+    return spec(robot, hand, visual, calibration=calibration).compile()
 
 
-def spec(robot="panda", hand=True, visual=False):
+def spec(robot="panda", hand=True, visual=False, *, calibration=None):
     """The robot's packaged scene as a new mujoco.MjSpec, to edit before compiling (MuJoCo's
     model editing API). Each call parses the file afresh, so specs are independent of each other
     and of the packaged files; the meshes resolve from the package. spec(...).compile() is
-    load(...), bitwise. hand and visual as for path()."""
-    return mujoco.MjSpec.from_file(str(path(robot, hand, visual)))  # path() checks the name
+    load(...), bitwise. hand and visual as for path(). calibration: as for load(), applied to
+    the new spec; a calibration that cannot be applied raises CalibrationError naming every
+    refused field, and nothing is changed."""
+    s = mujoco.MjSpec.from_file(str(path(robot, hand, visual)))  # path() checks the name
+    if calibration is not None:
+        _calibrate(s, robot, hand, calibration)
+    return s
+
+
+def _calibrate(s, robot, hand, calibration):
+    data, source = _calibration.read(calibration)
+    valid = _calibration.validate(data, robot, hand, s, baseline_id(robot))
+    return valid, source, _calibration.apply(s, valid)
+
+
+def baseline_id(robot="panda"):
+    """The identity of the robot's packaged calibratable parameters (joint damping, frictionloss
+    and armature; link masses, centers of mass and inertias), the same for every variant: a
+    calibration states it as base_model, and is refused by a package whose parameters differ."""
+    return _calibration.baseline_id(robot, mujoco.MjSpec.from_file(str(path(robot))))
+
+
+def calibration_report(robot="panda", hand=True, visual=False, *, calibration):
+    """What a calibration changes in a variant, as a dict that json.dumps(..., sort_keys=True)
+    writes the same every time: the schema, robot, variant, baseline_id, the packaged file's
+    sha256, the source file's name and sha256 (None for a mapping), the sha256 of the validated
+    calibration, every change (target, field, before, after, units), the mj_franka and MuJoCo
+    versions, and the compiled model's model_id as 16 hex digits."""
+    s = mujoco.MjSpec.from_file(str(path(robot, hand, visual)))
+    valid, source, changes = _calibrate(s, robot, hand, calibration)
+    return {
+        "schema_version": _calibration.SCHEMA_VERSION,
+        "robot": robot,
+        "variant": {"hand": hand, "visual": visual},
+        "baseline_id": baseline_id(robot),
+        "packaged_sha256": hashlib.sha256(path(robot, hand, visual).read_bytes()).hexdigest(),
+        "source": source,
+        "calibration_sha256": _calibration.digest(valid),
+        "changes": changes,
+        "versions": {"mj_franka": metadata.version("mj_franka"), "mujoco": mujoco.__version__},
+        "model_id": f"{model_id(s.compile()):016x}",
+    }
+
+
+def export(file, robot="panda", hand=True, visual=False, *, calibration=None):
+    """Write the compiled variant, calibrated or not, as a MuJoCo binary model (.mjb) for C++:
+    mj_loadModel(file, NULL) gives the model this package compiles, bitwise, with the same
+    model_id (MJCF from MjSpec.to_xml keeps 6 digits and would not). The file is replaced
+    atomically: on failure the old one stays. Returns the path."""
+    file = Path(file)
+    model = load(robot, hand, visual, calibration=calibration)
+    fd, tmp = tempfile.mkstemp(dir=file.parent, prefix=f".{file.name}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        mujoco.mj_saveModel(model, tmp, None)
+        os.replace(tmp, file)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return file
 
 
 def config(robot="panda", hand=True):
