@@ -138,6 +138,86 @@ checkpoints of the original are refused. In C++ the same edit is MuJoCo's `mj_pa
 bitwise. In MuJoCo 3.14, `MjSpec.to_xml()` writes numbers to 6 significant digits, so its output is
 not the same model.
 
+**Calibrating a model.** `load()` and `spec()` take `calibration=`: a lab's measured physical
+parameters, which replace the packaged ones. It is a mapping, a `.json` file, or a `.yaml` file
+(`pip install "mj-franka[calibration]"` for PyYAML). Schema 1 holds:
+
+- `schema_version` (1), `robot`, and `base_model`, which is `models.baseline_id(robot)` when the
+  parameters were measured.
+- `joints`: `joint1` to `joint7`, each with `damping` (N m s/rad), `frictionloss` (N m) and
+  `armature` (kg m²).
+- `links`: `link1` to `link7`, `hand`, `left_finger` and `right_finger`, each with `mass` (kg),
+  `com` (m, in the link's frame) and `inertia` (`[xx, yy, zz, xy, xz, yz]`, kg m², about the
+  center of mass, in the link's frame).
+
+Every given value replaces the packaged one, and a link's omitted fields keep theirs.
+
+<!-- check: python calibrate -->
+```python
+import json
+import tempfile
+from pathlib import Path
+
+import mujoco
+import mj_franka
+from mj_franka import models
+
+calibration = {  # illustrative values only
+    "schema_version": 1,
+    "robot": "panda",
+    "base_model": models.baseline_id("panda"),
+    "joints": {"joint2": {"frictionloss": 0.18, "damping": 0.4}},
+    "links": {"link3": {"mass": 3.3}},
+}
+with tempfile.TemporaryDirectory() as tmp:
+    file = Path(tmp) / "panda-lab.json"  # to share: this file
+    file.write_text(json.dumps(calibration, indent=1))
+    model = models.load("panda", calibration=file)
+    panda = mj_franka.Panda(model, models.config("panda"))
+    report = models.calibration_report("panda", calibration=file)  # to audit
+    for change in report["changes"]:
+        print(change["target"], change["field"], change["before"], "->", change["after"],
+              change["units"])
+    mjb = models.export(Path(tmp) / "panda-lab.mjb", "panda", calibration=file)  # for C++
+    exported = mj_franka.model_id(mujoco.MjModel.from_binary_path(str(mjb)))
+    print(report["model_id"] == f"{exported:016x}" == f"{mj_franka.model_id(model):016x}")
+print(models.load("panda").dof_frictionloss[1])  # no calibration: the packaged model
+```
+
+<!-- check: output calibrate -->
+```
+joints.joint2 frictionloss 0.0 -> 0.18 N m
+joints.joint2 damping 0.0 -> 0.4 N m s/rad
+links.link3 mass 3.228604 -> 3.3 kg
+True
+0.0
+```
+
+**What is refused.** A calibration that cannot be applied raises `models.CalibrationError`, which
+names every refused field and gives the reason. Nothing is repaired or coerced. The refused cases
+are:
+
+- another robot, or a `base_model` that is not this package's (the packaged parameters it was
+  measured against have changed);
+- an unknown or repeated key, or a value of the wrong shape;
+- anything but a finite real number. This includes a string such as YAML 1.1's `1e-06`: write
+  `1.0e-06`;
+- a negative passive parameter, or a mass that is not positive;
+- an inertia that is not positive definite or breaks the triangle inequality;
+- a hand link on `hand=False`.
+
+**Using the result.**
+- *Same calibration on every variant.* The same file applies to all four variants, since
+  `baseline_id` covers the parameters they share.
+- *Recovering the original.* Load without `calibration`.
+- *Audit record.* `calibration_report()` gives the record to keep with results: the source file's
+  sha256, every change with its packaged value, the versions and the calibrated `model_id`.
+- *C++.* `export()` writes the compiled model as `.mjb`, atomically. C++ loads it with
+  `mj_loadModel` and gets the same model, bitwise, with the same `model_id`.
+  [examples/downstream/spec_edit.cpp](../examples/downstream/spec_edit.cpp) does this in CI.
+- *Rebuilding.* As with any edit, build a new `Panda` and pools on the calibrated model. Its
+  checkpoints are its own: those of the packaged model are refused.
+
 **The flange.** The site `flange` is libfranka's flange frame F: on `link7`, 0.107 m along its z
 axis, oriented as `link7`. The hand model mounts the hand at the same point, turned −45° about z.
 
