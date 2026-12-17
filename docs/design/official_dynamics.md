@@ -329,3 +329,196 @@ URDF `<dynamics>` attributes: D=1, K=7000, damping=0.003, friction=0.2, mu_coulo
 10. **Variants.** Every `*_flange`, `*_visual` and `*_flange_visual` variant compiles to the same
     body inertials, body frames and joint parameters as its base model, on all the bodies they
     share. Every visual geom has mass 0 and density 0, the FR3's included.
+
+## Phase 2: the Panda reference
+
+### Provenance
+
+The source is [franka-rs](https://github.com/BarisYazici/franka-rs) at commit
+`43fe3d1fe24681cecfd1b1bfdd1d9a7c4a5cf9ee`. Each file read is cached under
+`.cache/franka-rs-<commit>/`, and its SHA-256 is pinned in `bench/official_dynamics_eval.py`. The
+repository is treated as data: its code is read, never built or run. Citations below are
+`path:line` at that commit. libfranka 0.9.2 sources are cited the same way, cached under
+`.cache/libfranka-0.9.2/` and also pinned.
+
+- **License.** Apache-2.0 (`LICENSE:1-2`; GitHub reports `Apache-2.0`).
+- **What the reference is.** `crates/franka-rs/tests/data/model_reference_fer.json` is a dump of the
+  C entry points of an FER's closed-source model library, `libfcimodels_x64.so`, as streamed by
+  `LoadModelLibrary` on FCI v5.
+  - Its own record: `meta.source`, `model_library_bytes` = 329592 (JSON line 2), and
+    `tools/fer-model-fit/src/main.rs:293-311`.
+  - libfranka 0.9.2 dlopens the same library (`src/model_library.cpp:20,39-40`).
+  - franka-rs calls `M_NE`, `c_NE` and `g_NE` itself, with the signatures of libfranka 0.9.2's
+    `src/libfcimodels.h:17-21,43-54` (`crates/franka-rs/src/model/so_backend/symbols.rs:33-52`;
+    `so_backend/mod.rs:19-58`). libfranka's `model.cpp` is not in the call path, but it only
+    forwards to those three entry points (0.9.2 `src/model.cpp:189-243`).
+  - The book says the library is 329,592 bytes "on system 4.2.1" and comes from "a real FER"
+    (`docs/book/src/reference/model.md:49-51,69`). The library itself is not committed or
+    hashed. The test harness also allows a library taken from "the FER simulator image"
+    (`crates/franka-rs/tests/fer_model_conformance/fixture.rs:12-17`). **The robot, its serial
+    number, its system version and the library's digest cannot be verified from the repository.**
+- **Load, EE frame and payload.**
+  - The fixture has four load configurations (`tools/fer-model-fit/src/fixture.rs:133-175`).
+    Only `no_load` is used here: `m_total` = 0, `F_x_Ctotal` = 0, `I_total` = 0, and
+    `F_T_EE` = `EE_T_K` = identity.
+  - In libfranka, `m_total` is the "weight of the attached total load including end effector"
+    (0.9.2 `include/franka/model.h:190-200`). `no_load` therefore excludes the Franka Hand, and
+    so does the reference.
+  - The other three configurations carry the hand plus a 0.5 kg payload (`m_total` = 1.23) and
+    are not used, since the payload is zero throughout.
+- **Quantities and conventions.**
+  - Per state: `mass` (49 values, column-major, kg m²), `coriolis`, `gravity` and `gravity_alt`
+    (7 values each, N m), plus poses and body and zero Jacobians for ten frames.
+  - Gravity vectors: `gravity_earth` [0, 0, −9.81] and `gravity_earth_alt` [0.1, −0.2, −9.7].
+  - `coriolis` is the vector c = C(q, dq) dq (0.9.2 `model.h:210-232`). `c_NE` takes no gravity.
+  - `gravity` is the torque vector g(q), with the same sign as Pinocchio's
+    `computeGeneralizedGravity` and MuJoCo's `qfrc_bias` at dq = 0.
+- **States.** There are 40:
+  - `zero` (dq = 0), `ready` (dq = 1), six joint-limit corners (dq = ±0.5), and 32 random states;
+  - the random states are drawn uniformly from the Panda's joint box, with dq inside the velocity
+    limits, by `splitmix64` with seed 20260905 (`tools/fer-model-fit/src/fixture.rs:16-119`).
+- **How `fer-model-fit` identifies the parameters** (`tools/fer-model-fit/src/fit.rs`,
+  `README.md:38-52`).
+  - Rigid-body dynamics is linear in ten parameters per link (`m`, `m·c`, and the inertia about
+    the joint origin; `src/fer.rs:15-20`). The regressor is built from finite unit steps of
+    franka-rs's own backend (`fit.rs:81-93`).
+  - The observations are the 28 unique mass-matrix entries plus gravity along +x, +y and −z, at
+    no load (`fit.rs:27-53`). Coriolis is not fitted.
+  - States: 8 fixed states plus 200 random ones, from the same seed (`main.rs:34,38,90-93`).
+  - Solver: truncated SVD (cutoff 1e-12), giving the minimum-norm correction from a prior
+    (`fit.rs:95-130`). The prior is labelled "`franka_description`'s published `<inertial>`
+    elements" (`src/fer.rs:51-95`), **but its values are the packaged Panda's (Menagerie)
+    inertials, digit for digit, not franka_description 2.9.0's `fer`** (link1 is 4.970684 kg).
+  - Physical feasibility is **not enforced**. The fit only reports the smallest pseudo-inertia
+    eigenvalue, and an alternating-projection search over the exact-fit family (`fit.rs:174-286`).
+    The tool reports that family's best as −1.496e-2, i.e. no exact fit is physical
+    (`crates/franka-rs/tests/data/fer.urdf:15-20`; `model.md:95-100`).
+- **`fer.urdf`** (`crates/franka-rs/tests/data/fer.urdf`) is the fit's output, written by
+  `src/fer.rs:162-236`.
+  - It describes the arm only, with no hand and no meshes; link8 is the flange.
+  - Its joint origins and axes are franka_description's `fer` kinematics, identical to 2.9.0's
+    `kinematics.yaml` and to the packaged link frames (Inventory finding 1).
+  - Its inertials are about each link's COM, in that link's frame.
+  - Some moments are negative, e.g. link2 `ixx` = −0.01044 and link6 `ixx` = −0.00307
+    (`fer.urdf:45,101`).
+- **Checks run here** (results below, under `provenance`; observed before this protocol was
+  written).
+  - The 32 random states regenerate bit for bit from `splitmix64(20260905)`.
+  - Through Pinocchio, `fer.urdf` reproduces the `no_load` reference to round-off: M 4.0e-15,
+    g 2.1e-14, g_alt 2.8e-14, C·dq 2.2e-14.
+  - **The reference M contains no reflected rotor inertia.**
+    - The minimum M₇₇ over the 40 states is 0.00127 kg m², against a reflected 0.2055 for
+      joint 7.
+    - A least-squares fit of the reference M and g, with Pinocchio's regressor (70 link
+      parameters) plus 7 armature columns, gives armature (3.5e-15 … 2.5e-16) for joints 3–7.
+      Those joints are identifiable: each column's residual against the others is 0.56–0.81.
+    - Joints 1 and 2 are not separable from the link parameters. But M₁₁ (min 0.0856) and M₂₂
+      (min 0.537) are below the reflected 0.6057, which no positive semi-definite rigid part can
+      offset.
+    - Forcing the reflected armature into the fit leaves a residual of 0.33 kg m².
+- **Held-out status.** Every one of the 40 fixture states is in the set the fit used. The q
+  values are a prefix of the same `splitmix64` stream (`main.rs:34-38,92,295`). For the franka-rs
+  candidate, then, the fixture has **no held-out state**: M and g were fitted directly, and C·dq
+  follows from the same parameters. No other candidate was built from these data.
+
+### Phase 2 protocol
+
+This protocol was fixed before any candidate was evaluated against the reference.
+
+**Panda reference.** `model_reference_fer.json`, `no_load`, at all 40 states. Gravity is
+`gravity_earth`; `gravity_alt` is reported as well.
+
+**Fit and held-out.**
+- For candidate P3 (franka-rs) all 40 states are fit states. Its results are labelled
+  in-sample, and it has no held-out evidence.
+- For P1, P2 and the negative control, all 40 states are held out.
+- The held-out results decide. P3 cannot be declared to match on held-out evidence.
+
+**Candidates.** All candidates are bare-flange (no hand), all have zero payload, and all are
+evaluated at the reference's q, dq.
+- **P1: the packaged Panda.**
+  - Built from `panda_flange.xml` via MjSpec with every body's `gravcomp` set to 0.
+  - Gravity compensation in MuJoCo is a passive force, so it is outside `qfrc_bias` anyway. The
+    difference between the two models is recorded.
+  - The rigid M is `mj_fullM` − diag(`dof_armature`); g is `qfrc_bias(q, 0)`; C·dq is
+    `qfrc_bias(q, dq)` − `qfrc_bias(q, 0)`.
+- **P2: franka_description 2.9.0 `fer`, with link4 projected.**
+  - The same MjSpec model, with only the link0–7 inertials replaced (mass, COM, `fullinertia`)
+    from `robots/fer/inertials.yaml`.
+  - link4's tensor about the COM is projected, in Frobenius norm, onto
+    {λᵢ ≥ ε, λᵢ + λⱼ − λₖ ≥ ε}, with ε = 1e-6 kg m², keeping the eigenvectors (a spectral set),
+    the mass and the COM.
+  - Checked independently in Pinocchio (pin 4.1.0) from a URDF carrying the same numbers. MuJoCo
+    and Pinocchio must agree to 1e-10 (absolute; kg m², N m).
+- **P3: the franka-rs `fer.urdf`.**
+  - Evaluated in Pinocchio exactly as written. MuJoCo cannot compile its negative moments.
+  - Its feasibility is reported per link: mass > 0, I_c positive definite, the triangle
+    inequalities, and the minimum eigenvalue of the pseudo-inertia.
+  - **P3p** is a separate, explicitly projected variant: the same per-link spectral projection
+    (ε = 1e-6), evaluated in MuJoCo.
+- **NC: negative control.** The packaged `panda.xml`, with the hand and fingers at q = 0 and
+  `gravcomp` 0, evaluated on the 7 arm DOF. It counts the hand once more than the reference,
+  which is exactly the error that double-counting produces.
+
+**Quantities.** Each is reported twice: **rigid-only** (armature 0, the reference's own
+convention), and **with armature** (M + diag(armature), then ddq again).
+- Mass matrix M (28 unique entries).
+- g at `gravity_earth` and at `gravity_alt`.
+- C·dq.
+- ddq = M⁻¹(τ − c − g), for torques τ = f ⊙ effort, where f ~ U(−0.1, 0.1)⁷ from
+  `numpy.random.default_rng(115)`, with 4 draws per state in fixture order. Effort is
+  (87, 87, 87, 87, 12, 12, 12) N m.
+
+Damping, friction and other passive forces are outside every comparison.
+
+**Metrics.**
+- Per entry (M) and per joint (g, c, ddq), in both forms:
+  - absolute error;
+  - relative error, |Δ| / RMS of that entry or joint over the reference states.
+- Per state, the relative norm error: ‖ΔM‖_F/‖M‖_F and ‖Δv‖₂/‖v‖₂. A state is skipped where
+  ‖v_ref‖ < 1e-9 (C·dq at dq = 0).
+- Each is summarised by its median, p95 (numpy `percentile`, linear) and worst, with the state
+  index and kind of the worst.
+
+**Panda tolerance: "agrees with the reference".** Over the held-out states, a candidate agrees
+only if every one of these holds, rigid-only:
+- worst ‖ΔM‖_F/‖M‖_F ≤ 0.05;
+- worst ‖Δg‖ ≤ 1.0 N m and worst ‖Δg‖/‖g‖ ≤ 0.05;
+- worst ‖Δc‖ ≤ 0.5 N m, and worst ‖Δc‖/‖c‖ ≤ 0.10 over states with ‖c_ref‖ ≥ 0.1 N m;
+- for ddq, p95 ‖Δddq‖/‖ddq‖ ≤ 0.10 and worst ≤ 0.25.
+
+"Identical to round-off" means every absolute error is ≤ 1e-9. **The negative control must
+fail.** If it passes, the tolerance is too loose, and the evaluation stops and is reported.
+
+**Hand convention.** The reference counts the hand zero times, so every candidate counts it zero
+times. The hand enters only the negative control.
+
+**FR3.** The reference is libfranka 0.21.3's `RobotModel`, replicated in pin 4.1.0 from the pinned
+`test/fr3.urdf`:
+- `buildModelFromXML` (`src/robot_model.cpp:27`);
+- last link `link8` (`src/robot_model.h:224`, `robot_model.cpp:29-34`);
+- zero load, where `updateInertiaIfNeeded` adds a zero `Inertia` (`robot_model.cpp:78-101`);
+- M from `crba`, upper triangle mirrored (`robot_model.cpp:110-125`);
+- C·dq from `computeCoriolisMatrix` (`robot_model.cpp:127-147`, which `Model::coriolis` calls,
+  `src/model.cpp:186-194`); the RNEA − g form (`robot_model.cpp:149-175`) is also checked;
+- g from `computeGeneralizedGravity` with [0, 0, −9.81] (`robot_model.cpp:177-200`).
+
+FR3 candidates:
+- **F1:** the packaged `fr3_flange.xml`, with `gravcomp` 0.
+- **F2:** the same model with link0–7 inertials replaced by `robots/fr3/inertials.yaml` exactly.
+
+FR3 states: 4,000 from `numpy.random.default_rng(1150)`, 1,000 of each kind, with q uniform in
+2.9.0 `joint_limits.yaml` unless stated:
+- static: dq = 0;
+- moving: dq uniform within the 2.9.0 velocity limits;
+- reversal: 500 pairs (q, dq) and (q, −dq);
+- extended: q4 uniform in [−0.30, −0.1169] (elbow nearly straight), q6 uniform in
+  [1.2, 2.2], and dq as for moving.
+
+Torques are as for the Panda, with one draw per state.
+
+**FR3 tolerances.** F2 must agree to round-off: every absolute error ≤ 1e-10 (M, kg m²) or
+≤ 1e-9 (g, C·dq, N m), and ddq relative ≤ 1e-8. F1 is held to the same bounds and is expected to
+miss them by its 6-digit inertials. It is also held to a rounding bound: relative norm error
+≤ 1e-5 for M, g and C·dq, and ≤ 1e-3 for ddq. The limit differences are recorded separately,
+from the inventory.
