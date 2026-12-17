@@ -29,9 +29,21 @@ Declared before the first run (posted on #24):
   E5 modes                  franky's linear, asynchronous and velocity examples, its Cartesian
                             client (an elbow, an end-effector frame, a velocity motion) and its
                             waypoint client, each unchanged: every motion completes, no error.
+                            (Amended after run 1, below: the pacing of each.)
                             The C++ client's two torque Moves complete, and every state it read
                             equals the Arm state the server published for that message, exactly
                             (float64). For every case: no cycle lost, replay(log) bitwise.
+
+Amended after run 1 (siddh runs/20261217T233519Z-i24-run), checks unchanged:
+- E3 hung: the test waited for stock franky-sim's start line on a pipe its Python block-buffers.
+  It reads it unbuffered now, with a time limit. No E3 result from run 1.
+- E5 failed for franky's asynchronous.py, refused with
+  cartesian_motion_generator_joint_velocity_limits_violation 0.78 m out, joint 4 at 2.12 rad/s
+  (the Panda's limit 2.175). Every case here served without pacing; the FR3's suite runs the
+  examples and the Cartesian client server paced (test_fci_franky_sim_cartesian.py FX, FC), and
+  asynchronous.py replaces its motion after a wall-clock 0.5 s, so how far the first motion got
+  depends on the pacing. Unpaced, the FR3 refuses it too (joint velocity discontinuity, 0.78 m
+  out; runs/i24-probe diag_async). Each franky client is now paced as on the FR3.
 
 Writes the report (deterministic: outcomes, worst errors, versions) and exits 1 on any failure.
 """
@@ -68,10 +80,10 @@ def check(ok, what):
     return ok
 
 
-def serve(robot, on_publish=None):
+def serve(robot, on_publish=None, realtime=False):
     server = fs.Server(robot, HOST, on_publish=on_publish)
     stop = threading.Event()
-    thread = threading.Thread(target=server.serve, kwargs={"realtime": False, "stop": stop})
+    thread = threading.Thread(target=server.serve, kwargs={"realtime": realtime, "stop": stop})
     thread.start()
 
     def close():
@@ -225,8 +237,10 @@ def pairing(report):
         report["E4"][f"{client} -> {robot}"] = last
 
 
-FRANKY_CLIENTS = ("fci_franky_examples_client.py", "fci_cartesian_franky_client.py",
-                  "fci_waypoints_franky_client.py")
+# Each with the pacing tests/test_fci_franky_sim_cartesian.py runs it with on the FR3 (FX, FC,
+# W): the examples wait on the wall clock (asynchronous.py replaces its motion after 0.5 s).
+FRANKY_CLIENTS = (("fci_franky_examples_client.py", True), ("fci_cartesian_franky_client.py", True),
+                  ("fci_waypoints_franky_client.py", False))
 
 
 def outcomes(got):
@@ -252,8 +266,8 @@ def server_checks(name, server):
 
 def modes(report, client_binary):
     report["E5"] = {}
-    for client in FRANKY_CLIENTS:
-        server, close = serve("panda")
+    for client, realtime in FRANKY_CLIENTS:
+        server, close = serve("panda", realtime=realtime)
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 out = Path(tmp) / "client.json"
