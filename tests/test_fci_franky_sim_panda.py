@@ -171,14 +171,21 @@ def identity(report, samples):
 
 
 def negative(report, samples):
+    # Unbuffered, so its "listening" line reaches the pipe as printed.
     stock = subprocess.Popen(
-        [sys.executable, "-m", "franky_sim.run_server", "-s", "mujoco", "--hostname", HOST,
+        [sys.executable, "-u", "-m", "franky_sim.run_server", "-s", "mujoco", "--hostname", HOST,
          "--robot-server-version", "5"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, start_new_session=True)
-    try:
-        for line in stock.stdout:  # wait until it listens
+    ready = threading.Event()
+
+    def listen():
+        for line in stock.stdout:
             if "Connect to the server" in line:
-                break
+                ready.set()
+    threading.Thread(target=listen, daemon=True).start()
+    try:
+        if not check(ready.wait(120), "E3 stock franky-sim: listening"):
+            return
         with tempfile.TemporaryDirectory() as tmp:
             proc, got = identity_client(tmp, samples)
     finally:
