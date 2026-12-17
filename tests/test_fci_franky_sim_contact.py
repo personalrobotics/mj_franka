@@ -67,6 +67,17 @@ ahead. Contended, every failure had such a pair, 7 of 30 runs
 (runs/20261217T053713Z-i117-probe2). The goal now advances per state read after the arm first
 moved: 0 of 30 failed there, every trace the usual one, bitwise.
 
+Amended for #112, checks unchanged: R's press failed `reflex` in CI (run 50130549959): no contact
+flag came before the reflex. The press was marginal on every hand model. Probed on fci.Arm with
+the client's law (without the shim's libfranka path), at 0.05 rad/s the hand's impact on the table
+peaked, in its first period of contact, at 20.06 (Panda) and 19.73 (FR3) against the threshold of
+20 on the earlier hand model, whose fingertips sank up to 10 mm past their limit, and at 21.72
+and 20.78 with the fingers at their limit. The client now presses at 0.01 rad/s, the rate of
+tests/test_fci_core.py's press, which its comment already claimed: there the impact peaks at 4.0
+to 8.6 and the reflex comes from the sustained press, between periods 6915 and 7088, on both
+robots and both hand models. The press runs 9000 commands instead of 3000, so that it reaches the
+reflex.
+
 Writes the report (deterministic: steps, periods, hashes, outcomes) and exits 1 on any failure.
 """
 
@@ -172,7 +183,7 @@ def thresholds_reached(name, r, thresholds):
 
 
 def libfranka_case(name, thresholds):
-    case = {"thresholds": thresholds, "steps": 3000}
+    case = {"thresholds": thresholds, "steps": 9000}
     return run(name, "fci_contact_libfranka_client.py", [json.dumps(case)])
 
 

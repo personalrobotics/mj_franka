@@ -31,10 +31,13 @@ struct PandaConfig {
                                     "joint5", "joint6", "joint7"};
   std::array<std::string, 7> actuators{"actuator1", "actuator2", "actuator3", "actuator4",
                                        "actuator5", "actuator6", "actuator7"};
-  // The hand's two finger force motors, commanded to -grasp_force every tick. Empty names: no
-  // hand. Grasp initialization (closing onto a part, the force ramp) belongs to the task.
+  // The hand's two finger force motors. grasp_force is the total grasp force (Franka's grasping
+  // force, the sum over both fingers): each motor is commanded to -grasp_force / 2 every tick. It
+  // must be >= 0 and grasp_force / 2 within each motor's ctrlrange (the packaged models: 70 N
+  // total, Franka's continuous maximum). Empty names: no hand. Grasp initialization (closing onto
+  // a part, the force ramp) belongs to the task.
   std::array<std::string, 2> fingers{"finger1", "finger2"};
-  double grasp_force = 60.0;  // N per finger
+  double grasp_force = 60.0;  // N, total
 
   // One target per tick, held for substeps physics steps; tick must equal substeps * timestep.
   double tick = 0.01;
@@ -66,8 +69,13 @@ struct PandaConfig {
   std::array<double, 7> max_torque{87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0};
   double max_torque_rate = 1000.0;
 
-  // The frozen reference's controller (docs/contract.md): the defaults above.
-  static PandaConfig assembly_m1() { return PandaConfig{}; }
+  // The frozen reference's controller (docs/contract.md): the defaults above, but its grasp of
+  // 60 N on each finger, 120 N total.
+  static PandaConfig assembly_m1() {
+    PandaConfig c;
+    c.grasp_force = 120.0;
+    return c;
+  }
 
   // The Panda as the real robot runs it: each tick's target interpolated over 10 physics steps
   // of 1 ms, the 1 kHz of libfranka's control loop (docs/hardware.md). Needs a 1 ms model

@@ -89,8 +89,17 @@ ARM_KP = (600.0, 600.0, 600.0, 600.0, 250.0, 150.0, 50.0)
 ARM_KD = (50.0, 50.0, 50.0, 50.0, 30.0, 25.0, 15.0)
 ARM_ARMATURE = (0.6057, 0.6057, 0.4625, 0.4625, 0.2055, 0.2055, 0.2055)
 ARM_EFFORT = (87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0)
-GRASP_FORCE = 60.0
-FINGER_ARMATURE = 0.1
+# The Franka Hand's drive (#112; docs/api.md, "The Franka Hand"). The controller's grasp_force
+# is the total grasp force, Franka's grasping force, split F/2 per finger motor.
+GRASP_FORCE_MAX = 70.0  # N total, continuous: Franka Hand manual R50010 v1.2 (30-70 N)
+FINGER_FORCE = GRASP_FORCE_MAX / 2  # N: each finger motor's ctrlrange bound
+# The drive's force-speed line, as finger-joint damping: Franka's 50 mm/s per finger (the same
+# manual) at the continuous maximum, 35 N / 0.05 m/s.
+FINGER_DAMPING = 700.0  # N s/m
+# Not published: the drive's reflected inertia. A modeling assumption chosen for numerical
+# stability, pending identification on hardware: with FINGER_DAMPING it puts h b / m at 0.46 for
+# the 1 ms step; above about 1 the fingers chatter in contact (#112, runs 4-6).
+FINGER_ARMATURE = 1.5  # kg
 GRASP_OFFSET = 0.107
 FLANGE_OFFSET = 0.107  # libfranka's F: link7 + 0.107 m along z (franka_description's flange)
 VARIANTS = {"": (True, False), "_flange": (False, False), "_visual": (True, True),
@@ -232,6 +241,13 @@ def fetch():
 numbers = ops.numbers
 
 
+def finger_dynamics():
+    """A finger joint's passive dynamics: the drive's reflected inertia and force-speed line, and
+    limits as stiff as the hand's contacts (the end stops are rigid)."""
+    return {"armature": repr(FINGER_ARMATURE), "damping": repr(FINGER_DAMPING),
+            "solreflimit": ops.numbers(CONTACT_SOLREF), "solimplimit": ops.numbers(CONTACT_SOLIMP)}
+
+
 def build(src, hand=True, visual=False):
     """Edit Menagerie's XML as text elements, so every number it states is kept as written.
     hand=False leaves out the Franka Hand; visual=True keeps the visual geometry. The steps by
@@ -259,8 +275,10 @@ def build(src, hand=True, visual=False):
     dynamics = {name: {"armature": repr(ARM_ARMATURE[i]), "damping": "0"}
                 for i, name in enumerate(JOINTS)}
     for name in ("finger_joint1", "finger_joint2") if hand else ():
-        dynamics[name] = {"armature": repr(FINGER_ARMATURE), "damping": "0"}
+        dynamics[name] = finger_dynamics()
     ops.joint_dynamics(root, dynamics)
+    if hand:
+        ops.finger_coupling(root, CONTACT_SOLREF, CONTACT_SOLIMP)
     ops.gravcomp(root)
     ops.collision_defaults(next(d for d in root.iter("default") if d.get("class") == "collision"),
                            CONTACT_FRICTION, CONTACT_SOLREF, CONTACT_SOLIMP)
@@ -273,7 +291,7 @@ def build(src, hand=True, visual=False):
     # The scene: mj_assembly scene.py OPTION but a 1 ms timestep (the robot's 1 kHz control loop,
     # PandaConfig::panda()), and a floor.
     ops.scene(root, hand, CONTACT_FRICTION, CONTACT_SOLREF, CONTACT_SOLIMP)
-    ops.servos(root, JOINTS, ranges, ARM_KP, ARM_KD, ARM_EFFORT, hand, GRASP_FORCE)
+    ops.servos(root, JOINTS, ranges, ARM_KP, ARM_KD, ARM_EFFORT, hand, FINGER_FORCE)
     ops.home_keyframe(root, HOME, hand)
 
     ET.indent(root, "  ")

@@ -102,6 +102,20 @@ PandaModel::PandaModel(const mjModel *model, PandaConfig config) : m_(model), c_
   const bool hand = !c_.fingers[0].empty() || !c_.fingers[1].empty();
   for (int i = 0; i < 2; ++i)
     fingers[i] = hand ? id(m_, mjOBJ_ACTUATOR, c_.fingers[i], "finger actuator") : -1;
+  if (hand && !(std::isfinite(c_.grasp_force) && c_.grasp_force >= 0))
+    throw std::invalid_argument("grasp_force must be finite and >= 0 N, got " +
+                                std::to_string(c_.grasp_force));
+  for (int i = 0; hand && i < 2; ++i) {
+    const int a = fingers[i];
+    const double f = -c_.grasp_force / 2;
+    if (m_->actuator_ctrllimited[a] &&
+        (f < m_->actuator_ctrlrange[2 * a] || f > m_->actuator_ctrlrange[2 * a + 1]))
+      throw std::invalid_argument(
+          "grasp_force " + std::to_string(c_.grasp_force) + " N (the total, " +
+          std::to_string(-f) + " N per finger) exceeds finger actuator '" + c_.fingers[i] +
+          "''s ctrlrange [" + std::to_string(m_->actuator_ctrlrange[2 * a]) + ", " +
+          std::to_string(m_->actuator_ctrlrange[2 * a + 1]) + "]");
+  }
   if (c_.reflex) reflex_site = id(m_, mjOBJ_SITE, c_.reflex_site, "reflex site");
   config_id_ = hash_config(c_);
   nint_ = mj_stateSize(m_, mjSTATE_INTEGRATION);
