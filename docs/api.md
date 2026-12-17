@@ -106,6 +106,38 @@ instead of `grasp`. `links(robot, hand=True)` names the robot's bodies, base fir
 the hand, the arm's joints, actuators, gains, bodies and collision geometry are the hand model's,
 bitwise ([tests/test_models.py](../tests/test_models.py)).
 
+**Editing a model.** `spec()` takes the same arguments and returns the packaged scene as a new
+`mujoco.MjSpec`, MuJoCo's own model editing API: edit it, then compile it.
+
+<!-- check: python spec-edit -->
+```python
+import mj_franka
+from mj_franka import models
+
+spec = models.spec("panda")
+spec.joint("joint2").frictionloss = 0.18  # illustrative value only
+model = spec.compile()
+panda = mj_franka.Panda(model, models.config("panda"))
+print(model.dof_frictionloss[model.joint("joint2").dofadr[0]],
+      mj_franka.model_id(model) != mj_franka.model_id(models.load("panda")))
+```
+
+<!-- check: output spec-edit -->
+```
+0.18 True
+```
+
+Each call parses the file again, so specs are independent of one another, and the packaged files
+never change. Unedited, `spec(...).compile()` is `load(...)`, bitwise, for all eight variants. A
+`Panda` and its pools are built on one compiled model; build new ones after an edit. An edited
+model has its own identity, `mj_franka.model_id(model)`, the value its checkpoints record, so
+checkpoints of the original are refused. In C++ the same edit is MuJoCo's `mj_parseXML`, then
+`mjs_findElement` and `mj_compile`, on the installed XML:
+[examples/downstream/spec_edit.cpp](../examples/downstream/spec_edit.cpp), which
+[tests/test_model_editing.py](../tests/test_model_editing.py) requires to agree with `spec()`
+bitwise. In MuJoCo 3.14, `MjSpec.to_xml()` writes numbers to 6 significant digits, so its output is
+not the same model.
+
 **The flange.** The site `flange` is libfranka's flange frame F: on `link7`, 0.107 m along its z
 axis, oriented as `link7`. The hand model mounts the hand at the same point, turned −45° about z.
 

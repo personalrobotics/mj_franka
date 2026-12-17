@@ -3,6 +3,10 @@
     model = mj_franka.models.load("panda")      # a headless scene: the arm on a floor
     panda = mj_franka.Panda(model, mj_franka.models.config("panda"))
 
+    spec = mj_franka.models.spec("panda")       # the same scene as a mujoco.MjSpec, to edit
+    spec.joint("joint2").frictionloss = 0.18    # illustrative value only
+    model = spec.compile()
+
 Two robots, each with the Franka Hand, through the same API:
   - "panda": the Franka Emika Panda (FER), MuJoCo Menagerie's model with collision geometry
     only, the controller's joint servos and finger force motors, and gravity compensation;
@@ -44,6 +48,14 @@ def load(robot="panda", hand=True, visual=False):
     """The robot's packaged scene, compiled: the arm at the world origin, 1 ms physics steps, and
     the keyframe "home"; with the hand, on a floor. hand and visual as for path()."""
     return mujoco.MjModel.from_xml_path(str(path(robot, hand, visual)))  # path() checks the name
+
+
+def spec(robot="panda", hand=True, visual=False):
+    """The robot's packaged scene as a new mujoco.MjSpec, to edit before compiling (MuJoCo's
+    model editing API). Each call parses the file afresh, so specs are independent of each other
+    and of the packaged files; the meshes resolve from the package. spec(...).compile() is
+    load(...), bitwise. hand and visual as for path()."""
+    return mujoco.MjSpec.from_file(str(path(robot, hand, visual)))  # path() checks the name
 
 
 def config(robot="panda", hand=True):
