@@ -44,7 +44,8 @@ mjf_link_mujoco(press)  # the rpath to the mujoco wheel's libmujoco
 The config finds MuJoCo in the mujoco wheel of the same environment, with no Python at configure
 time. It refuses another MuJoCo version, and a `MUJOCO_LIBRARY`, `MUJOCO_INCLUDE_DIR` or existing
 `mujoco::mujoco` target that names a different file. `mj_franka_PANDA_XML` and
-`mj_franka_FR3_XML` are the packaged models' paths.
+`mj_franka_FR3_XML` are the packaged models' paths, and `mj_franka_MODELS_DIR` the directory of
+every variant ([api.md](api.md#models)).
 [examples/downstream/](../examples/downstream/) is a complete project.
 
 ## Without CMake

@@ -49,3 +49,9 @@ add_executable(mpc_handoff mpc_handoff.cpp)
 target_link_libraries(mpc_handoff PRIVATE mj_franka::mj_franka)
 target_compile_definitions(mpc_handoff PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(mpc_handoff)
+
+# A packaged model edited with MuJoCo's mjSpec API before compiling (docs/api.md, issue #119);
+# offline. tests/test_model_editing.py checks it against mj_franka.models.spec().
+add_executable(spec_edit spec_edit.cpp)
+target_link_libraries(spec_edit PRIVATE mj_franka::mj_franka)
+mjf_link_mujoco(spec_edit)
