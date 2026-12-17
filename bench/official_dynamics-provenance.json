@@ -1,0 +1,137 @@
+{
+ "franka_rs_commit": "43fe3d1fe24681cecfd1b1bfdd1d9a7c4a5cf9ee",
+ "inputs": {
+  "franka-rs/LICENSE": "4378390edea9443020a29891f6966a61377c8b11bb28f83ea7bbe8cb23e3ab81",
+  "franka-rs/crates/franka-rs/tests/data/model_reference_fer.json": "c67b22eee40cf77e30eea0ef08a7902a315566925bb65e55916216bb7463f841",
+  "franka-rs/crates/franka-rs/tests/data/fer.urdf": "150b25c810bce23e1956a9427c391b7ffd2d54bb115be2ba71b7a00a461de3bb",
+  "franka-rs/crates/franka-rs/tests/fer_model_conformance/fixture.rs": "a3a198df690e30890e3a5585372deffb3f0f9b0b18bfe2dce5f86028e74b5d51",
+  "franka-rs/crates/franka-rs/src/model/so_backend/mod.rs": "6eb487df797ffaa8fe926339d56e95804977eb4188e3af268a22f38c4103c57d",
+  "franka-rs/crates/franka-rs/src/model/so_backend/symbols.rs": "0b11beef89aaf6d6bc7de4df9ec631a3d37ee31bad0eda400775845a7c4bc575",
+  "franka-rs/docs/book/src/reference/model.md": "9cd6a10be25df73d4fa15c5d642e9cb1dedd50d6a832795ae4d21b4f4d7f13cd",
+  "franka-rs/tools/fer-model-fit/README.md": "98e91d2aacdc4edd016581c3e14cfbe469c17609821a8314dcdffbae064ec1c6",
+  "franka-rs/tools/fer-model-fit/src/fer.rs": "b7aaaa6cb9b1141ebf08416ebc36ccde2f0c17fa50107298fa35ec531fcbb749",
+  "franka-rs/tools/fer-model-fit/src/fit.rs": "41a9c91019cd499ab12f5f1ce1efd07165fbcebcf184fadde528f09012cd484c",
+  "franka-rs/tools/fer-model-fit/src/fixture.rs": "042fefaf9a205cb183687f37a94ebe53664fca738520551a458f6a86d408d6bb",
+  "franka-rs/tools/fer-model-fit/src/main.rs": "6717f946a7f51ddd5d3032059bd72a8dc500630acbf3eab9d37485303a2f5b33",
+  "libfranka-0.9.2/src/libfcimodels.h": "b01db38b705a9482e8fc3a4b8dc7dd1e6244021e4286ccfa40ca6494c13cd19e",
+  "libfranka-0.9.2/src/model_library.cpp": "06287c6196048e0642d7c45e45c45afde87bfa42c768bcb03d1cc11d3774bf4c",
+  "libfranka-0.9.2/src/model.cpp": "bcc6c15476dbb5c41bb968b761405c0e5b478fccfb4e70abe0296881adbb50ad",
+  "libfranka-0.9.2/include/franka/model.h": "b7b210105c6bad71bf022d8aed02715340db776f75926540d7c50c23083524a2",
+  "libfranka-0.21.3/src/robot_model.cpp": "3f1930291b13afa6e31bafb1d6586f7e3e7f7c78834cd568a0cc2e0590bf0496",
+  "libfranka-0.21.3/src/robot_model.h": "5b0a395292f53daaca774e61ec24a053f59c3587363650f8d516879318e7221a",
+  "libfranka-0.21.3/src/model.cpp": "d045202429ca6e28ee38c3d7464d46390f1abf62ae35c454ad75d6bd0c96d3a5"
+ },
+ "fixture_meta": {
+  "generator": "tools/fer-model-fit",
+  "source": "libfcimodels_x64.so served by LoadModelLibrary on FCI v5",
+  "model_library_bytes": 329592,
+  "urdf_sha256": "150b25c810bce23e1956a9427c391b7ffd2d54bb115be2ba71b7a00a461de3bb",
+  "rng": "splitmix64",
+  "rng_seed": 20260905,
+  "random_sample_count": 32,
+  "jacobian_layout": "6x7 column-major, rows [vx,vy,vz,wx,wy,wz]",
+  "pose_layout": "4x4 column-major",
+  "gravity_earth": [
+   0.0,
+   0.0,
+   -9.81
+  ],
+  "gravity_earth_alt": [
+   0.1,
+   -0.2,
+   -9.7
+  ],
+  "q_min": [
+   -2.8973,
+   -1.7628,
+   -2.8973,
+   -3.0718,
+   -2.8973,
+   -0.0175,
+   -2.8973
+  ],
+  "q_max": [
+   2.8973,
+   1.7628,
+   2.8973,
+   -0.0698,
+   2.8973,
+   3.7525,
+   2.8973
+  ],
+  "frames": [
+   "Joint1",
+   "Joint2",
+   "Joint3",
+   "Joint4",
+   "Joint5",
+   "Joint6",
+   "Joint7",
+   "Flange",
+   "EndEffector",
+   "Stiffness"
+  ]
+ },
+ "states": {
+  "count": 40,
+  "kinds": {
+   "limit_corner": 6,
+   "random": 32,
+   "ready": 1,
+   "zero": 1
+  },
+  "random_regenerated_bit_for_bit": true
+ },
+ "fer_urdf_vs_reference_max_abs": {
+  "M": 3.99680288865e-15,
+  "g": 2.13162820728e-14,
+  "g_alt": 2.84217094304e-14,
+  "c": 2.20379270388e-14,
+  "flange_pose": 6.93889390391e-16
+ },
+ "flange_pose_franka_description_2_9_0_vs_reference_max_abs": 1.16573417586e-15,
+ "rotor_inertia": {
+  "M_diag_min_over_states": [
+   0.0856161953326,
+   0.537034417949,
+   0.0472252501443,
+   0.584385904375,
+   0.0086959846171,
+   0.0222233132481,
+   0.00127225312248
+  ],
+  "reflected_motor_inertia_times_gear_ratio_squared": [
+   0.605721456,
+   0.605721456,
+   0.462474144,
+   0.462474144,
+   0.205544064,
+   0.205544064,
+   0.205544064
+  ],
+  "regressor_rank_links": 44,
+  "regressor_rank_links_plus_armature": 49,
+  "armature_column_residual_vs_others": [
+   2.54711914925e-15,
+   3.02964278398e-15,
+   0.563094781273,
+   0.647392534709,
+   0.73863629851,
+   0.776344444347,
+   0.809477330464
+  ],
+  "armature_estimate_min_norm": [
+   0.00511855638698,
+   0.014269284926,
+   5.41233724505e-15,
+   -1.63671159958e-15,
+   2.30544749957e-15,
+   2.61943244872e-15,
+   -2.49800180541e-16
+  ],
+  "fit_residual_max": 3.5527136788e-14,
+  "residual_with_reflected_armature_forced": 0.326482611285
+ },
+ "prior_is_packaged_panda": true,
+ "fit_state_overlap": "the 32 random fixture states are the first 32 of the 200 the fit drew (same splitmix64 seed, main.rs:34-38,92,295); the 8 fixed states are shared"
+}

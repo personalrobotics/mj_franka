@@ -1,0 +1,5531 @@
+{
+ "issue": 115,
+ "command": "python bench/official_dynamics.py inventory",
+ "conventions": {
+  "units": "kg, m, kg m^2, rad, N m",
+  "inertia": "full tensor about the COM in Franka's link frame; entries xx yy zz xy xz yz",
+  "packaged_inertial": "MuJoCo body_ipos, R(body_iquat) diag(body_inertia) R^T, moved into Franka's link frame through both models' poses at q = 0",
+  "diff": "packaged minus Franka; rel = diff / Franka; rel_frobenius = |dI|_F / |I_Franka|_F",
+  "rpy": "URDF fixed-axis roll, pitch, yaw: R = Rz(yaw) Ry(pitch) Rx(roll)",
+  "hand_mount": "Franka: link7 -> link8 (kinematics.yaml joint8) -> hand (rpy_ee, xyz_ee)",
+  "significant_digits": 12
+ },
+ "sources": {
+  "franka_description": {
+   "version": "2.9.0",
+   "url": "https://github.com/frankarobotics/franka_description/archive/refs/tags/2.9.0.tar.gz",
+   "sha256": "0667dd69e126c18c4af7ba6f7996a1b8178516e7a6af4a8cfef57607838ca3b0",
+   "files": {
+    "end_effectors/common/franka_hand.xacro": "6edc70dc552caa2596f40695f17dec8afd4eb489d67e36e5d0327d3ee4705ed1",
+    "end_effectors/common/utils.xacro": "29043c9cbd7aa7e0359c1da12c220e78a8ba2467432381ba1975c6295e3e98cd",
+    "end_effectors/franka_hand/inertials.yaml": "6f09ae9ac8838e61d33167d0e6358fd3a61082b432028063805ff6625bc69207",
+    "robots/common/franka_arm.xacro": "3c19225fa490120bb0276faa83b5d8dedab56d21fc0b64a677d5c61136fde81e",
+    "robots/common/franka_robot.xacro": "5f9adfd8570b2f6fea16fb95fc1453f9a6ae2cb382dfd6d1deaf67efa62f90c2",
+    "robots/common/utils.xacro": "b6819d3530d760ae8f4a318348d0125f3a2ae67bf03bfc965060d8388fd060f7",
+    "robots/fer/dynamics.yaml": "e65e145114b431bd17cdebc58b88c43505f0658472cca6ffbc9c32b7a198f79b",
+    "robots/fer/fer.urdf.xacro": "740255b6a268863ea19d02dd93c8cf9cdd176af096eb5bd4185d4bb7ec6d2afc",
+    "robots/fer/inertials.yaml": "213cbf35de6645bee36e8e60f9707ad69972738a12dcb1ec496ed720fb7ffc66",
+    "robots/fer/joint_limits.yaml": "c531201d06715a3c90a9d793748b14d83f5b512c007dd56e3dc712eee6106ec7",
+    "robots/fer/kinematics.yaml": "44326830a6773dd6611cdf9947045eeb3276ea4e3ca47a05272816c862c8e386",
+    "robots/fr3/dynamics.yaml": "e65e145114b431bd17cdebc58b88c43505f0658472cca6ffbc9c32b7a198f79b",
+    "robots/fr3/fr3.urdf.xacro": "8f068b2f9093e36fe7dfb7dbb811eb77b86c2aa4215bb2624217784458031a89",
+    "robots/fr3/inertials.yaml": "02a39046b36303f748c9755b48610b7600fb819d54828475514c36915ae54a89",
+    "robots/fr3/joint_limits.yaml": "42e999184f37689568b58f320d062859053f03c62c8b49bf00a00d69f20d7a65",
+    "robots/fr3/kinematics.yaml": "44326830a6773dd6611cdf9947045eeb3276ea4e3ca47a05272816c862c8e386"
+   }
+  },
+  "libfranka_urdf": {
+   "version": "0.21.3",
+   "url": "https://raw.githubusercontent.com/frankarobotics/libfranka/0.21.3/test/fr3.urdf",
+   "sha256": "86cc04711b376a1a0760f5572cebd27aa92e70b357dbeb4709282650799295f9"
+  },
+  "packaged": {
+   "python/mj_franka/models/panda/panda.xml": "48583e358fe2fbdaf75e54f88ac35a7fd118a90ec349a1c3e21dc49cc105a69b",
+   "python/mj_franka/models/panda/panda_flange.xml": "1a564ccf5999089b154c5ab88e28cc89ee7ed22942860aa17b84669e2f5d7b78",
+   "python/mj_franka/models/panda/panda_visual.xml": "4a319990c35650ab1d896d99cb7935d6818ddef35a8e077d7436eef814bb3f1c",
+   "python/mj_franka/models/panda/panda_flange_visual.xml": "b4c21543feb18aebdd9ff50ec994a44b83db546ebc98c43bb11efad9e3ade1a6",
+   "python/mj_franka/models/fr3/fr3.xml": "a9dd3865f17c81e63c4fbc2543697394f125d5a17b2bc4993186967899d388a7",
+   "python/mj_franka/models/fr3/fr3_flange.xml": "3dd2187c7cedc66348e000952722483a543f43aacd3b07c697cc12f037d0d5fd",
+   "python/mj_franka/models/fr3/fr3_visual.xml": "36c993734802b9dad43f242d7b7fcf065ddc88d07777ccf30b49f74ca34b52d1",
+   "python/mj_franka/models/fr3/fr3_flange_visual.xml": "c93ccb3d9378d8934e29437019ac3fab4d307119c47a13b45280f84b9088d2bc"
+  },
+  "mujoco": "3.14.0",
+  "numpy": "2.5.5",
+  "pyyaml": "6.0.5"
+ },
+ "xacro": {
+  "arm_joints": {
+   "joint1": {
+    "type": "revolute",
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "origin": "kinematics.yaml joint1",
+    "at": "robots/common/franka_arm.xacro:47"
+   },
+   "joint2": {
+    "type": "revolute",
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "origin": "kinematics.yaml joint2",
+    "at": "robots/common/franka_arm.xacro:62"
+   },
+   "joint3": {
+    "type": "revolute",
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "origin": "kinematics.yaml joint3",
+    "at": "robots/common/franka_arm.xacro:77"
+   },
+   "joint4": {
+    "type": "revolute",
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "origin": "kinematics.yaml joint4",
+    "at": "robots/common/franka_arm.xacro:92"
+   },
+   "joint5": {
+    "type": "revolute",
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "origin": "kinematics.yaml joint5",
+    "at": "robots/common/franka_arm.xacro:108"
+   },
+   "joint6": {
+    "type": "revolute",
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "origin": "kinematics.yaml joint6",
+    "at": "robots/common/franka_arm.xacro:123"
+   },
+   "joint7": {
+    "type": "revolute",
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ],
+    "origin": "kinematics.yaml joint7",
+    "at": "robots/common/franka_arm.xacro:139"
+   },
+   "joint8": {
+    "type": "fixed",
+    "axis": null,
+    "origin": "kinematics.yaml joint8",
+    "at": "robots/common/franka_arm.xacro:150"
+   }
+  },
+  "fer_ee": {
+   "rpy": [
+    0.0,
+    0.0,
+    -0.785398163397
+   ],
+   "rpy_at": "robots/fer/fer.urdf.xacro:29",
+   "xyz": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "xyz_at": "robots/fer/fer.urdf.xacro:26"
+  },
+  "fr3_ee": {
+   "rpy": [
+    0.0,
+    0.0,
+    -0.785398163397
+   ],
+   "rpy_at": "robots/fr3/fr3.urdf.xacro:29",
+   "xyz": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "xyz_at": "robots/fr3/fr3.urdf.xacro:26"
+  },
+  "hand_tcp": {
+   "xyz": [
+    0.0,
+    0.0,
+    0.1034
+   ],
+   "rpy": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "at": "robots/common/franka_robot.xacro:32"
+  },
+  "finger_joints": {
+   "finger_joint1": {
+    "type": "prismatic",
+    "xyz": [
+     0.0,
+     0.0,
+     0.0584
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     1.0,
+     0.0
+    ],
+    "effort": 100.0,
+    "lower": 0.0,
+    "upper": 0.04,
+    "velocity": 0.2,
+    "damping": 0.3,
+    "mimic": false,
+    "at": "end_effectors/common/franka_hand.xacro:116"
+   },
+   "finger_joint2": {
+    "type": "prismatic",
+    "xyz": [
+     0.0,
+     0.0,
+     0.0584
+    ],
+    "rpy": [
+     0.0,
+     0.0,
+     3.14159265359
+    ],
+    "axis": [
+     0.0,
+     1.0,
+     0.0
+    ],
+    "effort": 100.0,
+    "lower": 0.0,
+    "upper": 0.04,
+    "velocity": 0.2,
+    "damping": 0.3,
+    "mimic": true,
+    "at": "end_effectors/common/franka_hand.xacro:124"
+   }
+  }
+ },
+ "arms": {
+  "panda": {
+   "franka_robot_type": "fer",
+   "packaged": {
+    "": "python/mj_franka/models/panda/panda.xml",
+    "_flange": "python/mj_franka/models/panda/panda_flange.xml",
+    "_visual": "python/mj_franka/models/panda/panda_visual.xml",
+    "_flange_visual": "python/mj_franka/models/panda/panda_flange_visual.xml"
+   },
+   "bodies": {
+    "link0": {
+     "packaged_body": "link0",
+     "upstream_at": "robots/fer/inertials.yaml:5",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:35",
+     "mass": {
+      "previous": 0.629769,
+      "upstream": 2.3966,
+      "abs": -1.766831,
+      "rel": -0.737223983977
+     },
+     "com": {
+      "previous": [
+       -0.041018,
+       -0.00014,
+       0.049974
+      ],
+      "upstream": [
+       -0.0172,
+       0.0004,
+       0.0745
+      ],
+      "diff_mm": 34.1923003028
+     },
+     "inertia": {
+      "previous": [
+       0.00315,
+       0.00388,
+       0.004285,
+       8.29039999994e-07,
+       0.00015,
+       8.2299e-06
+      ],
+      "upstream": [
+       0.009,
+       0.0115,
+       0.0085,
+       0.0,
+       0.002,
+       0.0
+      ],
+      "max_abs": 0.00762,
+      "rel_frobenius": 0.63110260679,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00313051078467,
+       0.0038798390919,
+       0.00430465012343
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00673443556293,
+       0.0107655644371,
+       0.0115
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link1": {
+     "packaged_body": "link1",
+     "upstream_at": "robots/fer/inertials.yaml:17",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:38",
+     "mass": {
+      "previous": 4.970684,
+      "upstream": 2.7907,
+      "abs": 2.179984,
+      "rel": 0.781160282366
+     },
+     "com": {
+      "previous": [
+       0.003875,
+       0.002081,
+       -0.04762
+      ],
+      "upstream": [
+       0.00033,
+       -0.02204,
+       -0.04762
+      ],
+      "diff_mm": 24.3801079981
+     },
+     "inertia": {
+      "previous": [
+       0.70337,
+       0.70661,
+       0.009117,
+       -0.000139,
+       0.006772,
+       0.019169
+      ],
+      "upstream": [
+       0.01564782655,
+       0.01439883526,
+       0.00500443991,
+       5.31236e-06,
+       -3.676721e-05,
+       -0.00248480843
+      ],
+      "max_abs": 0.69221116474,
+      "rel_frobenius": 44.1238920436,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00852455627754,
+       0.703435429234,
+       0.707137014489
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00438759428853,
+       0.0150152653897,
+       0.0156482420418
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link2": {
+     "packaged_body": "link2",
+     "upstream_at": "robots/fer/inertials.yaml:29",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:42",
+     "mass": {
+      "previous": 0.646926,
+      "upstream": 2.542,
+      "abs": -1.895074,
+      "rel": -0.745505114083
+     },
+     "com": {
+      "previous": [
+       -0.003141,
+       -0.02872,
+       0.003495
+      ],
+      "upstream": [
+       0.00038,
+       -0.09211,
+       0.01908
+      ],
+      "diff_mm": 65.372637747
+     },
+     "inertia": {
+      "previous": [
+       0.007962,
+       0.02811,
+       0.025995,
+       -0.003925,
+       0.010254,
+       0.000704
+      ],
+      "upstream": [
+       0.01662427728,
+       0.00462501261,
+       0.01545124526,
+       3.086077e-05,
+       8.3594e-06,
+       0.0035589983
+      ],
+      "max_abs": 0.02348498739,
+      "rel_frobenius": 1.33098293998,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00273425049799,
+       0.0283001069368,
+       0.0310326425652
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00355977812138,
+       0.0165138512938,
+       0.0166269057348
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link3": {
+     "packaged_body": "link3",
+     "upstream_at": "robots/fer/inertials.yaml:41",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:46",
+     "mass": {
+      "previous": 3.228604,
+      "upstream": 2.2513,
+      "abs": 0.977304,
+      "rel": 0.434106516235
+     },
+     "com": {
+      "previous": [
+       0.027518,
+       0.039252,
+       -0.066502
+      ],
+      "upstream": [
+       0.05152,
+       0.01696,
+       -0.02971
+      ],
+      "diff_mm": 49.261349271
+     },
+     "inertia": {
+      "previous": [
+       0.037242,
+       0.036155,
+       0.01083,
+       -0.004761,
+       -0.011396,
+       -0.012805
+      ],
+      "upstream": [
+       0.00631741992,
+       0.00866285493,
+       0.00657804051,
+       0.00097309955,
+       0.00292525834,
+       0.00093469224
+      ],
+      "max_abs": 0.03092458008,
+      "rel_frobenius": 3.79945436156,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00124635444072,
+       0.0414792572707,
+       0.0415013882886
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00351889455856,
+       0.00762545182678,
+       0.0104139689747
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link4": {
+     "packaged_body": "link4",
+     "upstream_at": "robots/fer/inertials.yaml:53",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:50",
+     "mass": {
+      "previous": 3.587895,
+      "upstream": 2.2037,
+      "abs": 1.384195,
+      "rel": 0.62812315651
+     },
+     "com": {
+      "previous": [
+       -0.05317,
+       0.104419,
+       0.027454
+      ],
+      "upstream": [
+       -0.05113,
+       0.05825,
+       0.01698
+      ],
+      "diff_mm": 47.3861038386
+     },
+     "inertia": {
+      "previous": [
+       0.025853,
+       0.019552,
+       0.028323,
+       0.007796,
+       -0.001332,
+       0.008641
+      ],
+      "upstream": [
+       0.00784585566,
+       0.00649543136,
+       0.01003079917,
+       -0.00339591957,
+       0.00158704074,
+       -0.00181477884
+      ],
+      "max_abs": 0.01829220083,
+      "rel_frobenius": 2.34587340508,
+      "previous_physical": true,
+      "previous_principal": [
+       0.0106200833338,
+       0.028148276242,
+       0.0349596404241
+      ],
+      "upstream_physical": false,
+      "upstream_principal": [
+       0.00367993771782,
+       0.00795553597835,
+       0.0127366124938
+      ],
+      "upstream_mujoco_compiles": false,
+      "upstream_balanceinertia_principal": [
+       0.00812402873,
+       0.00812402873,
+       0.00812402873
+      ]
+     }
+    },
+    "link5": {
+     "packaged_body": "link5",
+     "upstream_at": "robots/fer/inertials.yaml:65",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:54",
+     "mass": {
+      "previous": 1.225946,
+      "upstream": 2.2855,
+      "abs": -1.059554,
+      "rel": -0.463598337344
+     },
+     "com": {
+      "previous": [
+       -0.011953,
+       0.041065,
+       -0.038437
+      ],
+      "upstream": [
+       -5e-05,
+       0.0373,
+       -0.0928
+      ],
+      "diff_mm": 55.7780638154
+     },
+     "inertia": {
+      "previous": [
+       0.035549,
+       0.029474,
+       0.008627,
+       -0.002117,
+       -0.004037,
+       0.000229
+      ],
+      "upstream": [
+       0.02297014781,
+       0.02095060919,
+       0.00430606551,
+       -9.49345e-06,
+       -2.063156e-05,
+       0.00382345782
+      ],
+      "max_abs": 0.01257885219,
+      "rel_frobenius": 0.558621683494,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00803437047261,
+       0.0288530912607,
+       0.0367625382667
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00346977049068,
+       0.0217867291652,
+       0.0229703228541
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link6": {
+     "packaged_body": "link6",
+     "upstream_at": "robots/fer/inertials.yaml:77",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:60",
+     "mass": {
+      "previous": 1.666555,
+      "upstream": 1.353,
+      "abs": 0.313555,
+      "rel": 0.23174796748
+     },
+     "com": {
+      "previous": [
+       0.060149,
+       -0.014117,
+       -0.010517
+      ],
+      "upstream": [
+       0.06572,
+       -0.00371,
+       0.00153
+      ],
+      "diff_mm": 16.866294762
+     },
+     "inertia": {
+      "previous": [
+       0.001964,
+       0.004354,
+       0.005433,
+       0.000109,
+       -0.001158,
+       0.000341
+      ],
+      "upstream": [
+       0.00087964522,
+       0.00277796968,
+       0.00286701969,
+       -0.00021487814,
+       -0.00011911662,
+       1.274322e-05
+      ],
+      "max_abs": 0.00256598031,
+      "rel_frobenius": 0.872994915554,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00159786506924,
+       0.0043103737042,
+       0.00584276122657
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00084884648021,
+       0.002793650264,
+       0.00288213784579
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link7": {
+     "packaged_body": "link7",
+     "upstream_at": "robots/fer/inertials.yaml:89",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:64",
+     "mass": {
+      "previous": 0.735522,
+      "upstream": 0.35973,
+      "abs": 0.375792,
+      "rel": 1.04465015428
+     },
+     "com": {
+      "previous": [
+       0.010517,
+       -0.004252,
+       0.061597
+      ],
+      "upstream": [
+       0.00089,
+       -0.00044,
+       0.05491
+      ],
+      "diff_mm": 12.3258444741
+     },
+     "inertia": {
+      "previous": [
+       0.012516,
+       0.010027,
+       0.004815,
+       -0.000428,
+       -0.001196,
+       -0.000741
+      ],
+      "upstream": [
+       0.00019541063,
+       0.00019210361,
+       0.00017936256,
+       1.65231e-06,
+       1.48826e-06,
+       -1.31132e-06
+      ],
+      "max_abs": 0.01232058937,
+      "rel_frobenius": 50.5709055404,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00451802998092,
+       0.0101054771444,
+       0.0127344928747
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.000179061140113,
+       0.000191673606473,
+       0.000196142053414
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "hand": {
+     "packaged_body": "hand",
+     "upstream_at": "end_effectors/franka_hand/inertials.yaml:5",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:68",
+     "mass": {
+      "previous": 0.73,
+      "upstream": 0.6544,
+      "abs": 0.0756,
+      "rel": 0.115525672372
+     },
+     "com": {
+      "previous": [
+       -0.01,
+       -3.49198252283e-10,
+       0.03
+      ],
+      "upstream": [
+       -3.76e-05,
+       0.0119128,
+       0.020726
+      ],
+      "diff_mm": 18.0878772088
+     },
+     "inertia": {
+      "previous": [
+       0.001,
+       0.0025,
+       0.0017,
+       -5.23797417107e-11,
+       -2.7791488249e-19,
+       -3.17617053123e-19
+      ],
+      "upstream": [
+       0.00186,
+       0.0003,
+       0.00174,
+       0.0,
+       0.0,
+       -2e-05
+      ],
+      "max_abs": 0.0022,
+      "rel_frobenius": 0.921187383985,
+      "previous_physical": true,
+      "previous_principal": [
+       0.001,
+       0.0017,
+       0.0025
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.000299722275785,
+       0.00174027772421,
+       0.00186
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "leftfinger": {
+     "packaged_body": "left_finger",
+     "upstream_at": "end_effectors/franka_hand/inertials.yaml:18",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:72",
+     "mass": {
+      "previous": 0.015,
+      "upstream": 0.0291,
+      "abs": -0.0141,
+      "rel": -0.484536082474
+     },
+     "com": {
+      "previous": [
+       -1.38777878078e-16,
+       3.46944695195e-17,
+       0.0
+      ],
+      "upstream": [
+       0.0,
+       0.015285,
+       0.0219675
+      ],
+      "diff_mm": 26.7619558562
+     },
+     "inertia": {
+      "previous": [
+       2.375e-06,
+       2.375e-06,
+       7.5e-07,
+       -9.93326991947e-30,
+       6.45159596914e-22,
+       -6.45159596914e-22
+      ],
+      "upstream": [
+       8.49e-06,
+       8.53e-06,
+       1.77e-06,
+       0.0,
+       0.0,
+       -1.06e-06
+      ],
+      "max_abs": 6.155e-06,
+      "rel_frobenius": 0.723183774965,
+      "previous_physical": true,
+      "previous_principal": [
+       7.5e-07,
+       2.375e-06,
+       2.375e-06
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       1.60768437318e-06,
+       8.49e-06,
+       8.69231562682e-06
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "rightfinger": {
+     "packaged_body": "right_finger",
+     "upstream_at": "end_effectors/franka_hand/inertials.yaml:18",
+     "packaged_at": "python/mj_franka/models/panda/panda.xml:80",
+     "mass": {
+      "previous": 0.015,
+      "upstream": 0.0291,
+      "abs": -0.0141,
+      "rel": -0.484536082474
+     },
+     "com": {
+      "previous": [
+       1.38777878078e-16,
+       -4.16333634234e-17,
+       0.0
+      ],
+      "upstream": [
+       0.0,
+       0.015285,
+       0.0219675
+      ],
+      "diff_mm": 26.7619558562
+     },
+     "inertia": {
+      "previous": [
+       2.375e-06,
+       2.375e-06,
+       7.5e-07,
+       1.1896094474e-29,
+       -6.45159596914e-22,
+       6.45159596914e-22
+      ],
+      "upstream": [
+       8.49e-06,
+       8.53e-06,
+       1.77e-06,
+       0.0,
+       0.0,
+       -1.06e-06
+      ],
+      "max_abs": 6.155e-06,
+      "rel_frobenius": 0.723183774965,
+      "previous_physical": true,
+      "previous_principal": [
+       7.5e-07,
+       2.375e-06,
+       2.375e-06
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       1.60768437318e-06,
+       8.49e-06,
+       8.69231562682e-06
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    }
+   },
+   "frames": {
+    "link0": {
+     "packaged": {
+      "parent": "world",
+      "pos": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "world",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        1.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "base_joint (identity)"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 0.0
+    },
+    "link1": {
+     "packaged": {
+      "parent": "link0",
+      "pos": [
+       0.0,
+       0.0,
+       0.333
+      ],
+      "quat": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link0",
+      "xyz": [
+       0.0,
+       0.0,
+       0.333
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        1.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "robots/fer/kinematics.yaml:3"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 0.0
+    },
+    "link2": {
+     "packaged": {
+      "parent": "link1",
+      "pos": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       -0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link1",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        1.0
+       ],
+       [
+        0.0,
+        -1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fer/kinematics.yaml:12"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link3": {
+     "packaged": {
+      "parent": "link2",
+      "pos": [
+       0.0,
+       -0.316,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link2",
+      "xyz": [
+       0.0,
+       -0.316,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        -1.0
+       ],
+       [
+        0.0,
+        1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fer/kinematics.yaml:21"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link4": {
+     "packaged": {
+      "parent": "link3",
+      "pos": [
+       0.0825,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link3",
+      "xyz": [
+       0.0825,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        -1.0
+       ],
+       [
+        0.0,
+        1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fer/kinematics.yaml:30"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link5": {
+     "packaged": {
+      "parent": "link4",
+      "pos": [
+       -0.0825,
+       0.384,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       -0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link4",
+      "xyz": [
+       -0.0825,
+       0.384,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        1.0
+       ],
+       [
+        0.0,
+        -1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fer/kinematics.yaml:39"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link6": {
+     "packaged": {
+      "parent": "link5",
+      "pos": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link5",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        -1.0
+       ],
+       [
+        0.0,
+        1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fer/kinematics.yaml:48"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link7": {
+     "packaged": {
+      "parent": "link6",
+      "pos": [
+       0.088,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link6",
+      "xyz": [
+       0.088,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        -1.0
+       ],
+       [
+        0.0,
+        1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fer/kinematics.yaml:57"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "hand": {
+     "packaged": {
+      "parent": "link7",
+      "pos": [
+       0.0,
+       0.0,
+       0.107
+      ],
+      "quat": [
+       0.923879539193,
+       0.0,
+       0.0,
+       -0.382683416234
+      ]
+     },
+     "upstream": {
+      "parent": "link7",
+      "xyz": [
+       0.0,
+       0.0,
+       0.107
+      ],
+      "R": [
+       [
+        0.707106781187,
+        0.707106781187,
+        0.0
+       ],
+       [
+        -0.707106781187,
+        0.707106781187,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "robots/fer/fer.urdf.xacro:29"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.00075874835e-06
+    },
+    "leftfinger": {
+     "packaged": {
+      "parent": "hand",
+      "pos": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "quat": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "hand",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        1.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "end_effectors/common/franka_hand.xacro:116"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 0.0
+    },
+    "rightfinger": {
+     "packaged": {
+      "parent": "hand",
+      "pos": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "quat": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     },
+     "upstream": {
+      "parent": "hand",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "R": [
+       [
+        -1.0,
+        -1.22464679915e-16,
+        0.0
+       ],
+       [
+        1.22464679915e-16,
+        -1.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "end_effectors/common/franka_hand.xacro:124"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 7.01670929853e-15
+    }
+   },
+   "sites": {
+    "flange": {
+     "packaged": {
+      "body": "link7",
+      "pos": [
+       0.0,
+       0.0,
+       0.107
+      ],
+      "quat": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "frame": "link8 in link7",
+      "at": "robots/fer/kinematics.yaml:67"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 0.0
+    },
+    "grasp": {
+     "packaged": {
+      "body": "hand",
+      "pos": [
+       0.0,
+       0.0,
+       0.107
+      ],
+      "quat": [
+       0.0,
+       0.0,
+       1.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "frame": "hand_tcp in hand",
+      "at": "robots/common/franka_robot.xacro:32"
+     },
+     "diff_mm": 3.6,
+     "diff_deg": 180.0
+    }
+   },
+   "joints": {
+    "joint1": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -2.8973,
+       2.8973
+      ],
+      "range_at": "python/mj_franka/models/panda/panda.xml:7",
+      "at": "python/mj_franka/models/panda/panda.xml:40",
+      "armature": 0.6057,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -2.8973,
+       2.8973
+      ],
+      "forcerange": [
+       -87.0,
+       87.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:47",
+      "lower": -2.8973,
+      "upper": 2.8973,
+      "velocity": 2.175,
+      "effort": 87.0,
+      "limits_at": "robots/fer/joint_limits.yaml:3",
+      "position_based_velocity_limits": null,
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 4.206399e-05,
+       "gear_ratio": 120.0
+      },
+      "dynamics_at": "robots/fer/dynamics.yaml:5",
+      "motor_inertia_times_gear_ratio_squared": 0.605721456
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link0",
+       "pos": [
+        0.0,
+        0.0,
+        0.333
+       ],
+       "quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link0",
+       "xyz": [
+        0.0,
+        0.0,
+        0.333
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "at": "robots/fer/kinematics.yaml:3"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 0.0
+     }
+    },
+    "joint2": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -1.7628,
+       1.7628
+      ],
+      "range_at": "python/mj_franka/models/panda/panda.xml:44",
+      "at": "python/mj_franka/models/panda/panda.xml:44",
+      "armature": 0.6057,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -1.7628,
+       1.7628
+      ],
+      "forcerange": [
+       -87.0,
+       87.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:62",
+      "lower": -1.7628,
+      "upper": 1.7628,
+      "velocity": 2.175,
+      "effort": 87.0,
+      "limits_at": "robots/fer/joint_limits.yaml:10",
+      "position_based_velocity_limits": null,
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 4.206399e-05,
+       "gear_ratio": 120.0
+      },
+      "dynamics_at": "robots/fer/dynamics.yaml:16",
+      "motor_inertia_times_gear_ratio_squared": 0.605721456
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link1",
+       "pos": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        -0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link1",
+       "xyz": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         1.0
+        ],
+        [
+         0.0,
+         -1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fer/kinematics.yaml:12"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint3": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -2.8973,
+       2.8973
+      ],
+      "range_at": "python/mj_franka/models/panda/panda.xml:7",
+      "at": "python/mj_franka/models/panda/panda.xml:47",
+      "armature": 0.4625,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -2.8973,
+       2.8973
+      ],
+      "forcerange": [
+       -87.0,
+       87.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:77",
+      "lower": -2.8973,
+      "upper": 2.8973,
+      "velocity": 2.175,
+      "effort": 87.0,
+      "limits_at": "robots/fer/joint_limits.yaml:17",
+      "position_based_velocity_limits": null,
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 120.0
+      },
+      "dynamics_at": "robots/fer/dynamics.yaml:27",
+      "motor_inertia_times_gear_ratio_squared": 0.462474144
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link2",
+       "pos": [
+        0.0,
+        -0.316,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link2",
+       "xyz": [
+        0.0,
+        -0.316,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         -1.0
+        ],
+        [
+         0.0,
+         1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fer/kinematics.yaml:21"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint4": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -3.0718,
+       -0.0698
+      ],
+      "range_at": "python/mj_franka/models/panda/panda.xml:52",
+      "at": "python/mj_franka/models/panda/panda.xml:52",
+      "armature": 0.4625,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -3.0718,
+       -0.0698
+      ],
+      "forcerange": [
+       -87.0,
+       87.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:92",
+      "lower": -3.0718,
+      "upper": -0.0698,
+      "velocity": 2.175,
+      "effort": 87.0,
+      "limits_at": "robots/fer/joint_limits.yaml:24",
+      "position_based_velocity_limits": null,
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 120.0
+      },
+      "dynamics_at": "robots/fer/dynamics.yaml:38",
+      "motor_inertia_times_gear_ratio_squared": 0.462474144
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link3",
+       "pos": [
+        0.0825,
+        0.0,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link3",
+       "xyz": [
+        0.0825,
+        0.0,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         -1.0
+        ],
+        [
+         0.0,
+         1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fer/kinematics.yaml:30"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint5": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -2.8973,
+       2.8973
+      ],
+      "range_at": "python/mj_franka/models/panda/panda.xml:7",
+      "at": "python/mj_franka/models/panda/panda.xml:56",
+      "armature": 0.2055,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -2.8973,
+       2.8973
+      ],
+      "forcerange": [
+       -12.0,
+       12.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:108",
+      "lower": -2.8973,
+      "upper": 2.8973,
+      "velocity": 2.61,
+      "effort": 12.0,
+      "limits_at": "robots/fer/joint_limits.yaml:31",
+      "position_based_velocity_limits": null,
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 80.0
+      },
+      "dynamics_at": "robots/fer/dynamics.yaml:49",
+      "motor_inertia_times_gear_ratio_squared": 0.205544064
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link4",
+       "pos": [
+        -0.0825,
+        0.384,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        -0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link4",
+       "xyz": [
+        -0.0825,
+        0.384,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         1.0
+        ],
+        [
+         0.0,
+         -1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fer/kinematics.yaml:39"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint6": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -0.0175,
+       3.7525
+      ],
+      "range_at": "python/mj_franka/models/panda/panda.xml:62",
+      "at": "python/mj_franka/models/panda/panda.xml:62",
+      "armature": 0.2055,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -0.0175,
+       3.7525
+      ],
+      "forcerange": [
+       -12.0,
+       12.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:123",
+      "lower": -0.0175,
+      "upper": 3.7525,
+      "velocity": 2.61,
+      "effort": 12.0,
+      "limits_at": "robots/fer/joint_limits.yaml:38",
+      "position_based_velocity_limits": null,
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 80.0
+      },
+      "dynamics_at": "robots/fer/dynamics.yaml:60",
+      "motor_inertia_times_gear_ratio_squared": 0.205544064
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link5",
+       "pos": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link5",
+       "xyz": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         -1.0
+        ],
+        [
+         0.0,
+         1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fer/kinematics.yaml:48"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint7": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -2.8973,
+       2.8973
+      ],
+      "range_at": "python/mj_franka/models/panda/panda.xml:7",
+      "at": "python/mj_franka/models/panda/panda.xml:66",
+      "armature": 0.2055,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -2.8973,
+       2.8973
+      ],
+      "forcerange": [
+       -12.0,
+       12.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:139",
+      "lower": -2.8973,
+      "upper": 2.8973,
+      "velocity": 2.61,
+      "effort": 12.0,
+      "limits_at": "robots/fer/joint_limits.yaml:45",
+      "position_based_velocity_limits": null,
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 80.0
+      },
+      "dynamics_at": "robots/fer/dynamics.yaml:71",
+      "motor_inertia_times_gear_ratio_squared": 0.205544064
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link6",
+       "pos": [
+        0.088,
+        0.0,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link6",
+       "xyz": [
+        0.088,
+        0.0,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         -1.0
+        ],
+        [
+         0.0,
+         1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fer/kinematics.yaml:57"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    }
+   },
+   "fingers": {
+    "finger_joint1": {
+     "packaged": {
+      "type": 2,
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "range": [
+       0.0,
+       0.04
+      ],
+      "armature": 0.1,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -60.0,
+       60.0
+      ],
+      "coupling": "equality joint (finger_joint1 = finger_joint2)"
+     },
+     "upstream": {
+      "type": "prismatic",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "rpy": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "effort": 100.0,
+      "lower": 0.0,
+      "upper": 0.04,
+      "velocity": 0.2,
+      "damping": 0.3,
+      "mimic": false,
+      "at": "end_effectors/common/franka_hand.xacro:116"
+     },
+     "frame": {
+      "packaged": {
+       "parent": "hand",
+       "pos": [
+        0.0,
+        0.0,
+        0.0584
+       ],
+       "quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "hand",
+       "xyz": [
+        0.0,
+        0.0,
+        0.0584
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "at": "end_effectors/common/franka_hand.xacro:116"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 0.0
+     }
+    },
+    "finger_joint2": {
+     "packaged": {
+      "type": 2,
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "range": [
+       0.0,
+       0.04
+      ],
+      "armature": 0.1,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -60.0,
+       60.0
+      ],
+      "coupling": "equality joint (finger_joint1 = finger_joint2)"
+     },
+     "upstream": {
+      "type": "prismatic",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "rpy": [
+       0.0,
+       0.0,
+       3.14159265359
+      ],
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "effort": 100.0,
+      "lower": 0.0,
+      "upper": 0.04,
+      "velocity": 0.2,
+      "damping": 0.3,
+      "mimic": true,
+      "at": "end_effectors/common/franka_hand.xacro:124"
+     },
+     "frame": {
+      "packaged": {
+       "parent": "hand",
+       "pos": [
+        0.0,
+        0.0,
+        0.0584
+       ],
+       "quat": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      "upstream": {
+       "parent": "hand",
+       "xyz": [
+        0.0,
+        0.0,
+        0.0584
+       ],
+       "R": [
+        [
+         -1.0,
+         -1.22464679915e-16,
+         0.0
+        ],
+        [
+         1.22464679915e-16,
+         -1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "at": "end_effectors/common/franka_hand.xacro:124"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 7.01670929853e-15
+     }
+    }
+   },
+   "hand_assembly": {
+    "opening_0": {
+     "mass": {
+      "previous": 0.76,
+      "upstream": 0.7126,
+      "abs": 0.0474,
+      "rel": 0.066516980073
+     },
+     "com": {
+      "previous": [
+       -0.00960526315789,
+       -3.35414109376e-10,
+       0.0311210526316
+      ],
+      "upstream": [
+       -3.45291046871e-05,
+       0.0109398488914,
+       0.025597085181
+      ],
+      "diff_mm": 15.5497095734
+     },
+     "inertia": {
+      "previous": [
+       0.00102799166316,
+       0.00253087324211,
+       0.00170438157895,
+       -5.24803659539e-11,
+       -8.18368421053e-06,
+       -2.85773169655e-13
+      ],
+      "upstream": [
+       0.00208827772786,
+       0.000507175595835,
+       0.00176472228315,
+       2.3939890126e-08,
+       -1.19855194157e-07,
+       1.79736956635e-05
+      ],
+      "max_abs": 0.00202369764627,
+      "rel_frobenius": 0.821913214127,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00102789266274,
+       0.00170448057937,
+       0.00253087324211
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.000506918755834,
+       0.00176497907856,
+       0.00208827777245
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "opening_0.04": {
+     "mass": {
+      "previous": 0.76,
+      "upstream": 0.7126,
+      "abs": 0.0474,
+      "rel": 0.066516980073
+     },
+     "com": {
+      "previous": [
+       -0.00960526315789,
+       -3.35414110223e-10,
+       0.0311210526316
+      ],
+      "upstream": [
+       -3.45291046871e-05,
+       0.0109398488914,
+       0.025597085181
+      ],
+      "diff_mm": 15.5497095734
+     },
+     "inertia": {
+      "previous": [
+       0.00107599166316,
+       0.00253087324211,
+       0.00175238157895,
+       -5.08042142155e-11,
+       -8.18368421053e-06,
+       -2.85773154815e-13
+      ],
+      "upstream": [
+       0.00225256468786,
+       0.000507175595835,
+       0.00192900924315,
+       2.3939890126e-08,
+       -1.19855194157e-07,
+       1.79736956635e-05
+      ],
+      "max_abs": 0.00202369764627,
+      "rel_frobenius": 0.780269450843,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00107589266274,
+       0.00175248057937,
+       0.00253087324211
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.000506948422525,
+       0.00192923637189,
+       0.00225256473243
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    }
+   },
+   "variants": {
+    "panda_flange": {
+     "bodies": 9,
+     "identical_to_panda": true,
+     "visual_geoms": 0,
+     "visual_geom_mass_max": 0.0,
+     "visual_geom_density_max": 0.0
+    },
+    "panda_visual": {
+     "bodies": 12,
+     "identical_to_panda": true,
+     "visual_geoms": 58,
+     "visual_geom_mass_max": 0.0,
+     "visual_geom_density_max": 0.0
+    },
+    "panda_flange_visual": {
+     "bodies": 9,
+     "identical_to_panda": true,
+     "visual_geoms": 49,
+     "visual_geom_mass_max": 0.0,
+     "visual_geom_density_max": 0.0
+    }
+   },
+   "moving_links_mass": {
+    "previous": 16.062132,
+    "upstream": 13.78593
+   }
+  },
+  "fr3": {
+   "franka_robot_type": "fr3",
+   "packaged": {
+    "": "python/mj_franka/models/fr3/fr3.xml",
+    "_flange": "python/mj_franka/models/fr3/fr3_flange.xml",
+    "_visual": "python/mj_franka/models/fr3/fr3_visual.xml",
+    "_flange_visual": "python/mj_franka/models/fr3/fr3_flange_visual.xml"
+   },
+   "bodies": {
+    "link0": {
+     "packaged_body": "link0",
+     "upstream_at": "robots/fr3/inertials.yaml:5",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:42",
+     "mass": {
+      "previous": 0.0,
+      "upstream": 2.3966,
+      "abs": -2.3966,
+      "rel": -1.0
+     },
+     "com": {
+      "previous": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "upstream": [
+       -0.0172,
+       0.0004,
+       0.0745
+      ],
+      "diff_mm": 76.4607742571
+     },
+     "inertia": {
+      "previous": [
+       0.0,
+       0.0,
+       0.0,
+       0.0,
+       0.0,
+       0.0
+      ],
+      "upstream": [
+       0.009,
+       0.0115,
+       0.0085,
+       0.0,
+       0.002,
+       0.0
+      ],
+      "max_abs": 0.0115,
+      "rel_frobenius": 1.0,
+      "previous_physical": null,
+      "previous_principal": null,
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00673443556293,
+       0.0107655644371,
+       0.0115
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link1": {
+     "packaged_body": "link1",
+     "upstream_at": "robots/fr3/inertials.yaml:17",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:44",
+     "mass": {
+      "previous": 2.92747,
+      "upstream": 2.9274653454,
+      "abs": 4.6546000001e-06,
+      "rel": 1.589976123e-06
+     },
+     "com": {
+      "previous": [
+       4.128e-07,
+       -0.0181251,
+       -0.0386036
+      ],
+      "upstream": [
+       4.128e-07,
+       -0.0181251324,
+       -0.038603597
+      ],
+      "diff_mm": 3.25385924699e-05
+     },
+     "inertia": {
+      "previous": [
+       0.0239272947453,
+       0.02248214585,
+       0.00635009940463,
+       1.33173297881e-05,
+       -0.00011405132217,
+       -0.00199502918571
+      ],
+      "upstream": [
+       0.0239273164851,
+       0.0224821613276,
+       0.00635009825853,
+       1.33179034557e-05,
+       -0.000114047749186,
+       -0.00199503206282
+      ],
+      "max_abs": 2.17397807117e-08,
+      "rel_frobenius": 8.19417628302e-07,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00610634,
+       0.0227246,
+       0.0239286
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00610633845246,
+       0.0227246159217,
+       0.0239286216971
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link2": {
+     "packaged_body": "link2",
+     "upstream_at": "robots/fr3/inertials.yaml:29",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:48",
+     "mass": {
+      "previous": 2.93554,
+      "upstream": 2.9355370338,
+      "abs": 2.96619999984e-06,
+      "rel": 1.01044543662e-06
+     },
+     "com": {
+      "previous": [
+       0.00318289,
+       -0.0743222,
+       0.00881461
+      ],
+      "upstream": [
+       0.0031828864,
+       -0.0743221644,
+       0.0088146084
+      ],
+      "diff_mm": 3.58173142371e-05
+     },
+     "inertia": {
+      "previous": [
+       0.0419388898895,
+       0.0251451892703,
+       0.0617021208402,
+       0.000202601033103,
+       0.00407778018574,
+       -0.00422523179453
+      ],
+      "upstream": [
+       0.0419389462576,
+       0.0251451488501,
+       0.0617021447289,
+       0.000202573315211,
+       0.00407778422718,
+       -0.00422521580066
+      ],
+      "max_abs": 5.63681300178e-08,
+      "rel_frobenius": 1.09120127256e-06,
+      "previous_physical": true,
+      "previous_principal": [
+       0.0246371,
+       0.0411924,
+       0.0629567
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.0246370664685,
+       0.0411924498384,
+       0.0629567235298
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link3": {
+     "packaged_body": "link3",
+     "upstream_at": "robots/fr3/inertials.yaml:41",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:52",
+     "mass": {
+      "previous": 2.2449,
+      "upstream": 2.2449013699,
+      "abs": -1.3699000001e-06,
+      "rel": -6.10227254734e-07
+     },
+     "com": {
+      "previous": [
+       0.0407016,
+       -0.00482006,
+       -0.0289731
+      ],
+      "upstream": [
+       0.0407015686,
+       -0.0048200565,
+       -0.0289730823
+      ],
+      "diff_mm": 3.62146379077e-05
+     },
+     "inertia": {
+      "previous": [
+       0.0241014420569,
+       0.0197405475763,
+       0.0190445103669,
+       0.00240468426451,
+       -0.00285626889183,
+       -0.00210421367452
+      ],
+      "upstream": [
+       0.0241014254724,
+       0.0197405326671,
+       0.0190444944822,
+       0.00240469455904,
+       -0.00285626927011,
+       -0.00210421268389
+      ],
+      "max_abs": 1.65844642394e-08,
+      "rel_frobenius": 8.38775187628e-07,
+      "previous_physical": true,
+      "previous_principal": [
+       0.0171587,
+       0.0189869,
+       0.0267409
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.0171586868821,
+       0.0189868752126,
+       0.026740890527
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link4": {
+     "packaged_body": "link4",
+     "upstream_at": "robots/fr3/inertials.yaml:53",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:56",
+     "mass": {
+      "previous": 2.6156,
+      "upstream": 2.6155955791,
+      "abs": 4.4209000003e-06,
+      "rel": 1.69020778121e-06
+     },
+     "com": {
+      "previous": [
+       -0.0459101,
+       0.0630493,
+       -0.00851879
+      ],
+      "upstream": [
+       -0.0459100965,
+       0.063049296,
+       -0.0085187868
+      ],
+      "diff_mm": 6.20403087171e-06
+     },
+     "inertia": {
+      "previous": [
+       0.0345300185786,
+       0.0288816569416,
+       0.0412547244798,
+       0.013225509072,
+       0.0101514292026,
+       -0.000976306869393
+      ],
+      "upstream": [
+       0.0345299832191,
+       0.028881621933,
+       0.0412547117115,
+       0.0132255226598,
+       0.0101514299848,
+       -0.00097628338707
+      ],
+      "max_abs": 3.53594917513e-08,
+      "rel_frobenius": 9.79490247916e-07,
+      "previous_physical": true,
+      "previous_principal": [
+       0.0160047,
+       0.0372717,
+       0.05139
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.0160046635126,
+       0.0372716609104,
+       0.0513899924407
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link5": {
+     "packaged_body": "link5",
+     "upstream_at": "robots/fr3/inertials.yaml:65",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:60",
+     "mass": {
+      "previous": 2.32712,
+      "upstream": 2.3271207594,
+      "abs": -7.59400000216e-07,
+      "rel": -3.26325996255e-07
+     },
+     "com": {
+      "previous": [
+       -0.00160396,
+       0.0292536,
+       -0.0972966
+      ],
+      "upstream": [
+       -0.0016039605,
+       0.0292536262,
+       -0.097296599
+      ],
+      "diff_mm": 2.62238441653e-05
+     },
+     "inertia": {
+      "previous": [
+       0.051610314508,
+       0.0478773348856,
+       0.0164236506064,
+       -0.00571518241644,
+       -0.00356731637718,
+       0.010673987029
+      ],
+      "upstream": [
+       0.0516102784637,
+       0.0478772971337,
+       0.0164236255794,
+       -0.00571517338778,
+       -0.00356731676259,
+       0.0106739851085
+      ],
+      "max_abs": 3.77519227338e-08,
+      "rel_frobenius": 7.96967061397e-07,
+      "previous_physical": true,
+      "previous_principal": [
+       0.0130634,
+       0.0449144,
+       0.0579335
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.0130633746879,
+       0.0449143716402,
+       0.0579334548486
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link6": {
+     "packaged_body": "link6",
+     "upstream_at": "robots/fr3/inertials.yaml:77",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:72",
+     "mass": {
+      "previous": 1.81704,
+      "upstream": 1.8170376524,
+      "abs": 2.34759999995e-06,
+      "rel": 1.2919930398e-06
+     },
+     "com": {
+      "previous": [
+       0.0597131,
+       -0.0410295,
+       -0.0101693
+      ],
+      "upstream": [
+       0.0597131221,
+       -0.0410294666,
+       -0.0101692726
+      ],
+      "diff_mm": 4.85255603886e-05
+     },
+     "inertia": {
+      "previous": [
+       0.00541232187161,
+       0.0140583464106,
+       0.0160808217178,
+       0.00619344833556,
+       0.00142192452304,
+       -0.0013140722304
+      ],
+      "upstream": [
+       0.00541233359438,
+       0.0140583295455,
+       0.0160808179242,
+       0.00619345636029,
+       0.00142192893061,
+       -0.00131407537411
+      ],
+      "max_abs": 1.68650834739e-08,
+      "rel_frobenius": 1.04624993384e-06,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00193529,
+       0.0161123,
+       0.0175039
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.00193528744646,
+       0.0161122984158,
+       0.0175038952018
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "link7": {
+     "packaged_body": "link7",
+     "upstream_at": "robots/fr3/inertials.yaml:89",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:76",
+     "mass": {
+      "previous": 0.627143,
+      "upstream": 0.6271432862,
+      "abs": -2.86200000033e-07,
+      "rel": -4.56355040914e-07
+     },
+     "com": {
+      "previous": [
+       0.00452258,
+       0.00862619,
+       -0.0161633
+      ],
+      "upstream": [
+       0.0045225817,
+       0.0086261921,
+       -0.0161633251
+      ],
+      "diff_mm": 2.52449997448e-05
+     },
+     "inertia": {
+      "previous": [
+       0.000210924394472,
+       0.000177185736,
+       5.99320015277e-05,
+       -2.43330288599e-05,
+       4.56447739417e-05,
+       8.74408483178e-05
+      ],
+      "upstream": [
+       0.000210923891501,
+       0.000177185680024,
+       5.99319059966e-05,
+       -2.43329911446e-05,
+       4.56448039378e-05,
+       8.74407022323e-05
+      ],
+      "max_abs": 5.02971184965e-10,
+      "rel_frobenius": 1.76690823968e-06,
+      "previous_physical": true,
+      "previous_principal": [
+       5.64132e-07,
+       0.000223642,
+       0.000223836
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       5.64131877221e-07,
+       0.000223641529907,
+       0.000223835815737
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "hand": {
+     "packaged_body": "hand",
+     "upstream_at": "end_effectors/franka_hand/inertials.yaml:5",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:80",
+     "mass": {
+      "previous": 0.73,
+      "upstream": 0.6544,
+      "abs": 0.0756,
+      "rel": 0.115525672372
+     },
+     "com": {
+      "previous": [
+       -0.01,
+       -3.49198252283e-10,
+       0.03
+      ],
+      "upstream": [
+       -3.76e-05,
+       0.0119128,
+       0.020726
+      ],
+      "diff_mm": 18.0878772088
+     },
+     "inertia": {
+      "previous": [
+       0.001,
+       0.0025,
+       0.0017,
+       -5.23797417107e-11,
+       -2.7791488249e-19,
+       -3.17617053123e-19
+      ],
+      "upstream": [
+       0.00186,
+       0.0003,
+       0.00174,
+       0.0,
+       0.0,
+       -2e-05
+      ],
+      "max_abs": 0.0022,
+      "rel_frobenius": 0.921187383985,
+      "previous_physical": true,
+      "previous_principal": [
+       0.001,
+       0.0017,
+       0.0025
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.000299722275785,
+       0.00174027772421,
+       0.00186
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "leftfinger": {
+     "packaged_body": "left_finger",
+     "upstream_at": "end_effectors/franka_hand/inertials.yaml:18",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:84",
+     "mass": {
+      "previous": 0.015,
+      "upstream": 0.0291,
+      "abs": -0.0141,
+      "rel": -0.484536082474
+     },
+     "com": {
+      "previous": [
+       -1.38777878078e-16,
+       3.46944695195e-17,
+       0.0
+      ],
+      "upstream": [
+       0.0,
+       0.015285,
+       0.0219675
+      ],
+      "diff_mm": 26.7619558562
+     },
+     "inertia": {
+      "previous": [
+       2.375e-06,
+       2.375e-06,
+       7.5e-07,
+       -9.93326991947e-30,
+       6.45159596914e-22,
+       -6.45159596914e-22
+      ],
+      "upstream": [
+       8.49e-06,
+       8.53e-06,
+       1.77e-06,
+       0.0,
+       0.0,
+       -1.06e-06
+      ],
+      "max_abs": 6.155e-06,
+      "rel_frobenius": 0.723183774965,
+      "previous_physical": true,
+      "previous_principal": [
+       7.5e-07,
+       2.375e-06,
+       2.375e-06
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       1.60768437318e-06,
+       8.49e-06,
+       8.69231562682e-06
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "rightfinger": {
+     "packaged_body": "right_finger",
+     "upstream_at": "end_effectors/franka_hand/inertials.yaml:18",
+     "packaged_at": "python/mj_franka/models/fr3/fr3.xml:92",
+     "mass": {
+      "previous": 0.015,
+      "upstream": 0.0291,
+      "abs": -0.0141,
+      "rel": -0.484536082474
+     },
+     "com": {
+      "previous": [
+       1.38777878078e-16,
+       -4.16333634234e-17,
+       0.0
+      ],
+      "upstream": [
+       0.0,
+       0.015285,
+       0.0219675
+      ],
+      "diff_mm": 26.7619558562
+     },
+     "inertia": {
+      "previous": [
+       2.375e-06,
+       2.375e-06,
+       7.5e-07,
+       1.1896094474e-29,
+       -6.45159596914e-22,
+       6.45159596914e-22
+      ],
+      "upstream": [
+       8.49e-06,
+       8.53e-06,
+       1.77e-06,
+       0.0,
+       0.0,
+       -1.06e-06
+      ],
+      "max_abs": 6.155e-06,
+      "rel_frobenius": 0.723183774965,
+      "previous_physical": true,
+      "previous_principal": [
+       7.5e-07,
+       2.375e-06,
+       2.375e-06
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       1.60768437318e-06,
+       8.49e-06,
+       8.69231562682e-06
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    }
+   },
+   "frames": {
+    "link0": {
+     "packaged": {
+      "parent": "world",
+      "pos": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "world",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        1.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "base_joint (identity)"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 0.0
+    },
+    "link1": {
+     "packaged": {
+      "parent": "link0",
+      "pos": [
+       0.0,
+       0.0,
+       0.333
+      ],
+      "quat": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link0",
+      "xyz": [
+       0.0,
+       0.0,
+       0.333
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        1.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "robots/fr3/kinematics.yaml:3"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 0.0
+    },
+    "link2": {
+     "packaged": {
+      "parent": "link1",
+      "pos": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       -0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link1",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        1.0
+       ],
+       [
+        0.0,
+        -1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fr3/kinematics.yaml:12"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link3": {
+     "packaged": {
+      "parent": "link2",
+      "pos": [
+       0.0,
+       -0.316,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link2",
+      "xyz": [
+       0.0,
+       -0.316,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        -1.0
+       ],
+       [
+        0.0,
+        1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fr3/kinematics.yaml:21"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link4": {
+     "packaged": {
+      "parent": "link3",
+      "pos": [
+       0.0825,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link3",
+      "xyz": [
+       0.0825,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        -1.0
+       ],
+       [
+        0.0,
+        1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fr3/kinematics.yaml:30"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link5": {
+     "packaged": {
+      "parent": "link4",
+      "pos": [
+       -0.0825,
+       0.384,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       -0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link4",
+      "xyz": [
+       -0.0825,
+       0.384,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        1.0
+       ],
+       [
+        0.0,
+        -1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fr3/kinematics.yaml:39"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link6": {
+     "packaged": {
+      "parent": "link5",
+      "pos": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link5",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        -1.0
+       ],
+       [
+        0.0,
+        1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fr3/kinematics.yaml:48"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "link7": {
+     "packaged": {
+      "parent": "link6",
+      "pos": [
+       0.088,
+       0.0,
+       0.0
+      ],
+      "quat": [
+       0.707106781187,
+       0.707106781187,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "link6",
+      "xyz": [
+       0.088,
+       0.0,
+       0.0
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        -3.82856869893e-16,
+        -1.0
+       ],
+       [
+        0.0,
+        1.0,
+        -3.82856869893e-16
+       ]
+      ],
+      "at": "robots/fr3/kinematics.yaml:57"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.19360828024e-14
+    },
+    "hand": {
+     "packaged": {
+      "parent": "link7",
+      "pos": [
+       0.0,
+       0.0,
+       0.107
+      ],
+      "quat": [
+       0.923879539193,
+       0.0,
+       0.0,
+       -0.382683416234
+      ]
+     },
+     "upstream": {
+      "parent": "link7",
+      "xyz": [
+       0.0,
+       0.0,
+       0.107
+      ],
+      "R": [
+       [
+        0.707106781187,
+        0.707106781187,
+        0.0
+       ],
+       [
+        -0.707106781187,
+        0.707106781187,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "robots/fr3/fr3.urdf.xacro:29"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 2.00075874835e-06
+    },
+    "leftfinger": {
+     "packaged": {
+      "parent": "hand",
+      "pos": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "quat": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "parent": "hand",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "R": [
+       [
+        1.0,
+        0.0,
+        0.0
+       ],
+       [
+        0.0,
+        1.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "end_effectors/common/franka_hand.xacro:116"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 0.0
+    },
+    "rightfinger": {
+     "packaged": {
+      "parent": "hand",
+      "pos": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "quat": [
+       0.0,
+       0.0,
+       0.0,
+       1.0
+      ]
+     },
+     "upstream": {
+      "parent": "hand",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "R": [
+       [
+        -1.0,
+        -1.22464679915e-16,
+        0.0
+       ],
+       [
+        1.22464679915e-16,
+        -1.0,
+        0.0
+       ],
+       [
+        0.0,
+        0.0,
+        1.0
+       ]
+      ],
+      "at": "end_effectors/common/franka_hand.xacro:124"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 7.01670929853e-15
+    }
+   },
+   "sites": {
+    "flange": {
+     "packaged": {
+      "body": "link7",
+      "pos": [
+       0.0,
+       0.0,
+       0.107
+      ],
+      "quat": [
+       1.0,
+       0.0,
+       0.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "frame": "link8 in link7",
+      "at": "robots/fr3/kinematics.yaml:67"
+     },
+     "diff_mm": 0.0,
+     "diff_deg": 0.0
+    },
+    "grasp": {
+     "packaged": {
+      "body": "hand",
+      "pos": [
+       0.0,
+       0.0,
+       0.107
+      ],
+      "quat": [
+       0.0,
+       0.0,
+       1.0,
+       0.0
+      ]
+     },
+     "upstream": {
+      "frame": "hand_tcp in hand",
+      "at": "robots/common/franka_robot.xacro:32"
+     },
+     "diff_mm": 3.6,
+     "diff_deg": 180.0
+    }
+   },
+   "joints": {
+    "joint1": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -2.9007,
+       2.9007
+      ],
+      "range_at": "python/mj_franka/models/fr3/fr3.xml:46",
+      "at": "python/mj_franka/models/fr3/fr3.xml:46",
+      "armature": 0.195,
+      "damping": 0.21,
+      "frictionloss": 1.137,
+      "ctrlrange": [
+       -2.9007,
+       2.9007
+      ],
+      "forcerange": [
+       -87.0,
+       87.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:47",
+      "lower": -2.9007,
+      "upper": 2.9007,
+      "velocity": 2.62,
+      "effort": 87.0,
+      "limits_at": "robots/fr3/joint_limits.yaml:3",
+      "position_based_velocity_limits": {
+       "velocity_offset": 0.652,
+       "deceleration_limit": 6.0
+      },
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 4.206399e-05,
+       "gear_ratio": 120.0
+      },
+      "dynamics_at": "robots/fr3/dynamics.yaml:5",
+      "motor_inertia_times_gear_ratio_squared": 0.605721456
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link0",
+       "pos": [
+        0.0,
+        0.0,
+        0.333
+       ],
+       "quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link0",
+       "xyz": [
+        0.0,
+        0.0,
+        0.333
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "at": "robots/fr3/kinematics.yaml:3"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 0.0
+     }
+    },
+    "joint2": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -1.8361,
+       1.8361
+      ],
+      "range_at": "python/mj_franka/models/fr3/fr3.xml:50",
+      "at": "python/mj_franka/models/fr3/fr3.xml:50",
+      "armature": 0.195,
+      "damping": 0.21,
+      "frictionloss": 1.137,
+      "ctrlrange": [
+       -1.8361,
+       1.8361
+      ],
+      "forcerange": [
+       -87.0,
+       87.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:62",
+      "lower": -1.8361,
+      "upper": 1.8361,
+      "velocity": 2.62,
+      "effort": 87.0,
+      "limits_at": "robots/fr3/joint_limits.yaml:13",
+      "position_based_velocity_limits": {
+       "velocity_offset": 0.25,
+       "deceleration_limit": 2.585
+      },
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 4.206399e-05,
+       "gear_ratio": 120.0
+      },
+      "dynamics_at": "robots/fr3/dynamics.yaml:16",
+      "motor_inertia_times_gear_ratio_squared": 0.605721456
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link1",
+       "pos": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        -0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link1",
+       "xyz": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         1.0
+        ],
+        [
+         0.0,
+         -1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fr3/kinematics.yaml:12"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint3": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -2.9007,
+       2.9007
+      ],
+      "range_at": "python/mj_franka/models/fr3/fr3.xml:54",
+      "at": "python/mj_franka/models/fr3/fr3.xml:54",
+      "armature": 0.195,
+      "damping": 0.21,
+      "frictionloss": 1.137,
+      "ctrlrange": [
+       -2.9007,
+       2.9007
+      ],
+      "forcerange": [
+       -87.0,
+       87.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:77",
+      "lower": -2.9007,
+      "upper": 2.9007,
+      "velocity": 2.62,
+      "effort": 87.0,
+      "limits_at": "robots/fr3/joint_limits.yaml:24",
+      "position_based_velocity_limits": {
+       "velocity_offset": 0.2005,
+       "deceleration_limit": 3.5
+      },
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 120.0
+      },
+      "dynamics_at": "robots/fr3/dynamics.yaml:27",
+      "motor_inertia_times_gear_ratio_squared": 0.462474144
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link2",
+       "pos": [
+        0.0,
+        -0.316,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link2",
+       "xyz": [
+        0.0,
+        -0.316,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         -1.0
+        ],
+        [
+         0.0,
+         1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fr3/kinematics.yaml:21"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint4": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -3.077,
+       -0.1169
+      ],
+      "range_at": "python/mj_franka/models/fr3/fr3.xml:58",
+      "at": "python/mj_franka/models/fr3/fr3.xml:58",
+      "armature": 0.195,
+      "damping": 0.21,
+      "frictionloss": 1.137,
+      "ctrlrange": [
+       -3.077,
+       -0.1169
+      ],
+      "forcerange": [
+       -87.0,
+       87.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:92",
+      "lower": -3.077,
+      "upper": -0.1169,
+      "velocity": 2.62,
+      "effort": 87.0,
+      "limits_at": "robots/fr3/joint_limits.yaml:35",
+      "position_based_velocity_limits": {
+       "velocity_offset": 0.3542,
+       "deceleration_limit": 4.0
+      },
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 120.0
+      },
+      "dynamics_at": "robots/fr3/dynamics.yaml:38",
+      "motor_inertia_times_gear_ratio_squared": 0.462474144
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link3",
+       "pos": [
+        0.0825,
+        0.0,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link3",
+       "xyz": [
+        0.0825,
+        0.0,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         -1.0
+        ],
+        [
+         0.0,
+         1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fr3/kinematics.yaml:30"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint5": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -2.8763,
+       2.8763
+      ],
+      "range_at": "python/mj_franka/models/fr3/fr3.xml:62",
+      "at": "python/mj_franka/models/fr3/fr3.xml:62",
+      "armature": 0.074,
+      "damping": 0.21,
+      "frictionloss": 0.763,
+      "ctrlrange": [
+       -2.8763,
+       2.8763
+      ],
+      "forcerange": [
+       -12.0,
+       12.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:108",
+      "lower": -2.8763,
+      "upper": 2.8763,
+      "velocity": 5.26,
+      "effort": 12.0,
+      "limits_at": "robots/fr3/joint_limits.yaml:45",
+      "position_based_velocity_limits": {
+       "velocity_offset": 0.5738,
+       "deceleration_limit": 17.0
+      },
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 80.0
+      },
+      "dynamics_at": "robots/fr3/dynamics.yaml:49",
+      "motor_inertia_times_gear_ratio_squared": 0.205544064
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link4",
+       "pos": [
+        -0.0825,
+        0.384,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        -0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link4",
+       "xyz": [
+        -0.0825,
+        0.384,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         1.0
+        ],
+        [
+         0.0,
+         -1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fr3/kinematics.yaml:39"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint6": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       0.4398,
+       4.6216
+      ],
+      "range_at": "python/mj_franka/models/fr3/fr3.xml:74",
+      "at": "python/mj_franka/models/fr3/fr3.xml:74",
+      "armature": 0.074,
+      "damping": 0.21,
+      "frictionloss": 0.44,
+      "ctrlrange": [
+       0.4398,
+       4.6216
+      ],
+      "forcerange": [
+       -12.0,
+       12.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:123",
+      "lower": 0.4398,
+      "upper": 4.6216,
+      "velocity": 4.18,
+      "effort": 12.0,
+      "limits_at": "robots/fr3/joint_limits.yaml:55",
+      "position_based_velocity_limits": {
+       "velocity_offset": 0.4885,
+       "deceleration_limit": 5.5
+      },
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 80.0
+      },
+      "dynamics_at": "robots/fr3/dynamics.yaml:60",
+      "motor_inertia_times_gear_ratio_squared": 0.205544064
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link5",
+       "pos": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link5",
+       "xyz": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         -1.0
+        ],
+        [
+         0.0,
+         1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fr3/kinematics.yaml:48"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    },
+    "joint7": {
+     "packaged": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "anchor": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "range": [
+       -3.0508,
+       3.0508
+      ],
+      "range_at": "python/mj_franka/models/fr3/fr3.xml:78",
+      "at": "python/mj_franka/models/fr3/fr3.xml:78",
+      "armature": 0.074,
+      "damping": 0.21,
+      "frictionloss": 0.248,
+      "ctrlrange": [
+       -3.0508,
+       3.0508
+      ],
+      "forcerange": [
+       -12.0,
+       12.0
+      ],
+      "forcelimited": true
+     },
+     "upstream": {
+      "axis": [
+       0.0,
+       0.0,
+       1.0
+      ],
+      "axis_at": "robots/common/franka_arm.xacro:139",
+      "lower": -3.0508,
+      "upper": 3.0508,
+      "velocity": 5.26,
+      "effort": 12.0,
+      "limits_at": "robots/fr3/joint_limits.yaml:65",
+      "position_based_velocity_limits": {
+       "velocity_offset": 0.4592,
+       "deceleration_limit": 17.0
+      },
+      "dynamics": {
+       "D": 1.0,
+       "K": 7000.0,
+       "damping": 0.003,
+       "friction": 0.2,
+       "mu_coulomb": 0.0,
+       "mu_viscous": 16.0,
+       "motor_inertia": 3.211626e-05,
+       "gear_ratio": 80.0
+      },
+      "dynamics_at": "robots/fr3/dynamics.yaml:71",
+      "motor_inertia_times_gear_ratio_squared": 0.205544064
+     },
+     "frame": {
+      "packaged": {
+       "parent": "link6",
+       "pos": [
+        0.088,
+        0.0,
+        0.0
+       ],
+       "quat": [
+        0.707106781187,
+        0.707106781187,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "link6",
+       "xyz": [
+        0.088,
+        0.0,
+        0.0
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         -3.82856869893e-16,
+         -1.0
+        ],
+        [
+         0.0,
+         1.0,
+         -3.82856869893e-16
+        ]
+       ],
+       "at": "robots/fr3/kinematics.yaml:57"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 2.19360828024e-14
+     }
+    }
+   },
+   "fingers": {
+    "finger_joint1": {
+     "packaged": {
+      "type": 2,
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "range": [
+       0.0,
+       0.04
+      ],
+      "armature": 0.1,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -60.0,
+       60.0
+      ],
+      "coupling": "equality joint (finger_joint1 = finger_joint2)"
+     },
+     "upstream": {
+      "type": "prismatic",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "rpy": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "effort": 100.0,
+      "lower": 0.0,
+      "upper": 0.04,
+      "velocity": 0.2,
+      "damping": 0.3,
+      "mimic": false,
+      "at": "end_effectors/common/franka_hand.xacro:116"
+     },
+     "frame": {
+      "packaged": {
+       "parent": "hand",
+       "pos": [
+        0.0,
+        0.0,
+        0.0584
+       ],
+       "quat": [
+        1.0,
+        0.0,
+        0.0,
+        0.0
+       ]
+      },
+      "upstream": {
+       "parent": "hand",
+       "xyz": [
+        0.0,
+        0.0,
+        0.0584
+       ],
+       "R": [
+        [
+         1.0,
+         0.0,
+         0.0
+        ],
+        [
+         0.0,
+         1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "at": "end_effectors/common/franka_hand.xacro:116"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 0.0
+     }
+    },
+    "finger_joint2": {
+     "packaged": {
+      "type": 2,
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "range": [
+       0.0,
+       0.04
+      ],
+      "armature": 0.1,
+      "damping": 0.0,
+      "frictionloss": 0.0,
+      "ctrlrange": [
+       -60.0,
+       60.0
+      ],
+      "coupling": "equality joint (finger_joint1 = finger_joint2)"
+     },
+     "upstream": {
+      "type": "prismatic",
+      "xyz": [
+       0.0,
+       0.0,
+       0.0584
+      ],
+      "rpy": [
+       0.0,
+       0.0,
+       3.14159265359
+      ],
+      "axis": [
+       0.0,
+       1.0,
+       0.0
+      ],
+      "effort": 100.0,
+      "lower": 0.0,
+      "upper": 0.04,
+      "velocity": 0.2,
+      "damping": 0.3,
+      "mimic": true,
+      "at": "end_effectors/common/franka_hand.xacro:124"
+     },
+     "frame": {
+      "packaged": {
+       "parent": "hand",
+       "pos": [
+        0.0,
+        0.0,
+        0.0584
+       ],
+       "quat": [
+        0.0,
+        0.0,
+        0.0,
+        1.0
+       ]
+      },
+      "upstream": {
+       "parent": "hand",
+       "xyz": [
+        0.0,
+        0.0,
+        0.0584
+       ],
+       "R": [
+        [
+         -1.0,
+         -1.22464679915e-16,
+         0.0
+        ],
+        [
+         1.22464679915e-16,
+         -1.0,
+         0.0
+        ],
+        [
+         0.0,
+         0.0,
+         1.0
+        ]
+       ],
+       "at": "end_effectors/common/franka_hand.xacro:124"
+      },
+      "diff_mm": 0.0,
+      "diff_deg": 7.01670929853e-15
+     }
+    }
+   },
+   "hand_assembly": {
+    "opening_0": {
+     "mass": {
+      "previous": 0.76,
+      "upstream": 0.7126,
+      "abs": 0.0474,
+      "rel": 0.066516980073
+     },
+     "com": {
+      "previous": [
+       -0.00960526315789,
+       -3.35414109376e-10,
+       0.0311210526316
+      ],
+      "upstream": [
+       -3.45291046871e-05,
+       0.0109398488914,
+       0.025597085181
+      ],
+      "diff_mm": 15.5497095734
+     },
+     "inertia": {
+      "previous": [
+       0.00102799166316,
+       0.00253087324211,
+       0.00170438157895,
+       -5.24803659539e-11,
+       -8.18368421053e-06,
+       -2.85773169655e-13
+      ],
+      "upstream": [
+       0.00208827772786,
+       0.000507175595835,
+       0.00176472228315,
+       2.3939890126e-08,
+       -1.19855194157e-07,
+       1.79736956635e-05
+      ],
+      "max_abs": 0.00202369764627,
+      "rel_frobenius": 0.821913214127,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00102789266274,
+       0.00170448057937,
+       0.00253087324211
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.000506918755834,
+       0.00176497907856,
+       0.00208827777245
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    },
+    "opening_0.04": {
+     "mass": {
+      "previous": 0.76,
+      "upstream": 0.7126,
+      "abs": 0.0474,
+      "rel": 0.066516980073
+     },
+     "com": {
+      "previous": [
+       -0.00960526315789,
+       -3.35414110223e-10,
+       0.0311210526316
+      ],
+      "upstream": [
+       -3.45291046871e-05,
+       0.0109398488914,
+       0.025597085181
+      ],
+      "diff_mm": 15.5497095734
+     },
+     "inertia": {
+      "previous": [
+       0.00107599166316,
+       0.00253087324211,
+       0.00175238157895,
+       -5.08042142155e-11,
+       -8.18368421053e-06,
+       -2.85773154815e-13
+      ],
+      "upstream": [
+       0.00225256468786,
+       0.000507175595835,
+       0.00192900924315,
+       2.3939890126e-08,
+       -1.19855194157e-07,
+       1.79736956635e-05
+      ],
+      "max_abs": 0.00202369764627,
+      "rel_frobenius": 0.780269450843,
+      "previous_physical": true,
+      "previous_principal": [
+       0.00107589266274,
+       0.00175248057937,
+       0.00253087324211
+      ],
+      "upstream_physical": true,
+      "upstream_principal": [
+       0.000506948422525,
+       0.00192923637189,
+       0.00225256473243
+      ],
+      "upstream_mujoco_compiles": true,
+      "upstream_balanceinertia_principal": null
+     }
+    }
+   },
+   "variants": {
+    "fr3_flange": {
+     "bodies": 10,
+     "identical_to_fr3": true,
+     "visual_geoms": 0,
+     "visual_geom_mass_max": 0.0,
+     "visual_geom_density_max": 0.0
+    },
+    "fr3_visual": {
+     "bodies": 13,
+     "identical_to_fr3": true,
+     "visual_geoms": 37,
+     "visual_geom_mass_max": 0.0,
+     "visual_geom_density_max": 0.0
+    },
+    "fr3_flange_visual": {
+     "bodies": 10,
+     "identical_to_fr3": true,
+     "visual_geoms": 28,
+     "visual_geom_mass_max": 0.0,
+     "visual_geom_density_max": 0.0
+    }
+   },
+   "moving_links_mass": {
+    "previous": 15.494813,
+    "upstream": 15.4948010262
+   }
+  }
+ },
+ "libfranka_fr3": {
+  "source": "libfranka 0.21.3 test/fr3.urdf",
+  "header": "This document was autogenerated by xacro from /workspaces/src/franka_description/robots/fr3/fr3.urdf.xacro",
+  "inertials": {
+   "count": 80,
+   "exactly_equal": 80,
+   "max_abs_diff": 0.0,
+   "links": {
+    "link0": {
+     "mass": {
+      "urdf": 2.3966,
+      "yaml": 2.3966,
+      "equal": true
+     },
+     "com_x": {
+      "urdf": -0.0172,
+      "yaml": -0.0172,
+      "equal": true
+     },
+     "com_y": {
+      "urdf": 0.0004,
+      "yaml": 0.0004,
+      "equal": true
+     },
+     "com_z": {
+      "urdf": 0.0745,
+      "yaml": 0.0745,
+      "equal": true
+     },
+     "ixx": {
+      "urdf": 0.009,
+      "yaml": 0.009,
+      "equal": true
+     },
+     "ixy": {
+      "urdf": 0.0,
+      "yaml": 0.0,
+      "equal": true
+     },
+     "ixz": {
+      "urdf": 0.002,
+      "yaml": 0.002,
+      "equal": true
+     },
+     "iyy": {
+      "urdf": 0.0115,
+      "yaml": 0.0115,
+      "equal": true
+     },
+     "iyz": {
+      "urdf": 0.0,
+      "yaml": 0.0,
+      "equal": true
+     },
+     "izz": {
+      "urdf": 0.0085,
+      "yaml": 0.0085,
+      "equal": true
+     }
+    },
+    "link1": {
+     "mass": {
+      "urdf": 2.9274653454,
+      "yaml": 2.9274653454,
+      "equal": true
+     },
+     "com_x": {
+      "urdf": 4.128e-07,
+      "yaml": 4.128e-07,
+      "equal": true
+     },
+     "com_y": {
+      "urdf": -0.0181251324,
+      "yaml": -0.0181251324,
+      "equal": true
+     },
+     "com_z": {
+      "urdf": -0.038603597,
+      "yaml": -0.038603597,
+      "equal": true
+     },
+     "ixx": {
+      "urdf": 0.0239273164851,
+      "yaml": 0.0239273164851,
+      "equal": true
+     },
+     "ixy": {
+      "urdf": 1.33179034557e-05,
+      "yaml": 1.33179034557e-05,
+      "equal": true
+     },
+     "ixz": {
+      "urdf": -0.000114047749186,
+      "yaml": -0.000114047749186,
+      "equal": true
+     },
+     "iyy": {
+      "urdf": 0.0224821613276,
+      "yaml": 0.0224821613276,
+      "equal": true
+     },
+     "iyz": {
+      "urdf": -0.00199503206282,
+      "yaml": -0.00199503206282,
+      "equal": true
+     },
+     "izz": {
+      "urdf": 0.00635009825853,
+      "yaml": 0.00635009825853,
+      "equal": true
+     }
+    },
+    "link2": {
+     "mass": {
+      "urdf": 2.9355370338,
+      "yaml": 2.9355370338,
+      "equal": true
+     },
+     "com_x": {
+      "urdf": 0.0031828864,
+      "yaml": 0.0031828864,
+      "equal": true
+     },
+     "com_y": {
+      "urdf": -0.0743221644,
+      "yaml": -0.0743221644,
+      "equal": true
+     },
+     "com_z": {
+      "urdf": 0.0088146084,
+      "yaml": 0.0088146084,
+      "equal": true
+     },
+     "ixx": {
+      "urdf": 0.0419389462576,
+      "yaml": 0.0419389462576,
+      "equal": true
+     },
+     "ixy": {
+      "urdf": 0.000202573315211,
+      "yaml": 0.000202573315211,
+      "equal": true
+     },
+     "ixz": {
+      "urdf": 0.00407778422718,
+      "yaml": 0.00407778422718,
+      "equal": true
+     },
+     "iyy": {
+      "urdf": 0.0251451488501,
+      "yaml": 0.0251451488501,
+      "equal": true
+     },
+     "iyz": {
+      "urdf": -0.00422521580066,
+      "yaml": -0.00422521580066,
+      "equal": true
+     },
+     "izz": {
+      "urdf": 0.0617021447289,
+      "yaml": 0.0617021447289,
+      "equal": true
+     }
+    },
+    "link3": {
+     "mass": {
+      "urdf": 2.2449013699,
+      "yaml": 2.2449013699,
+      "equal": true
+     },
+     "com_x": {
+      "urdf": 0.0407015686,
+      "yaml": 0.0407015686,
+      "equal": true
+     },
+     "com_y": {
+      "urdf": -0.0048200565,
+      "yaml": -0.0048200565,
+      "equal": true
+     },
+     "com_z": {
+      "urdf": -0.0289730823,
+      "yaml": -0.0289730823,
+      "equal": true
+     },
+     "ixx": {
+      "urdf": 0.0241014254724,
+      "yaml": 0.0241014254724,
+      "equal": true
+     },
+     "ixy": {
+      "urdf": 0.00240469455904,
+      "yaml": 0.00240469455904,
+      "equal": true
+     },
+     "ixz": {
+      "urdf": -0.00285626927011,
+      "yaml": -0.00285626927011,
+      "equal": true
+     },
+     "iyy": {
+      "urdf": 0.0197405326671,
+      "yaml": 0.0197405326671,
+      "equal": true
+     },
+     "iyz": {
+      "urdf": -0.00210421268389,
+      "yaml": -0.00210421268389,
+      "equal": true
+     },
+     "izz": {
+      "urdf": 0.0190444944822,
+      "yaml": 0.0190444944822,
+      "equal": true
+     }
+    },
+    "link4": {
+     "mass": {
+      "urdf": 2.6155955791,
+      "yaml": 2.6155955791,
+      "equal": true
+     },
+     "com_x": {
+      "urdf": -0.0459100965,
+      "yaml": -0.0459100965,
+      "equal": true
+     },
+     "com_y": {
+      "urdf": 0.063049296,
+      "yaml": 0.063049296,
+      "equal": true
+     },
+     "com_z": {
+      "urdf": -0.0085187868,
+      "yaml": -0.0085187868,
+      "equal": true
+     },
+     "ixx": {
+      "urdf": 0.0345299832191,
+      "yaml": 0.0345299832191,
+      "equal": true
+     },
+     "ixy": {
+      "urdf": 0.0132255226598,
+      "yaml": 0.0132255226598,
+      "equal": true
+     },
+     "ixz": {
+      "urdf": 0.0101514299848,
+      "yaml": 0.0101514299848,
+      "equal": true
+     },
+     "iyy": {
+      "urdf": 0.028881621933,
+      "yaml": 0.028881621933,
+      "equal": true
+     },
+     "iyz": {
+      "urdf": -0.00097628338707,
+      "yaml": -0.00097628338707,
+      "equal": true
+     },
+     "izz": {
+      "urdf": 0.0412547117115,
+      "yaml": 0.0412547117115,
+      "equal": true
+     }
+    },
+    "link5": {
+     "mass": {
+      "urdf": 2.3271207594,
+      "yaml": 2.3271207594,
+      "equal": true
+     },
+     "com_x": {
+      "urdf": -0.0016039605,
+      "yaml": -0.0016039605,
+      "equal": true
+     },
+     "com_y": {
+      "urdf": 0.0292536262,
+      "yaml": 0.0292536262,
+      "equal": true
+     },
+     "com_z": {
+      "urdf": -0.097296599,
+      "yaml": -0.097296599,
+      "equal": true
+     },
+     "ixx": {
+      "urdf": 0.0516102784637,
+      "yaml": 0.0516102784637,
+      "equal": true
+     },
+     "ixy": {
+      "urdf": -0.00571517338778,
+      "yaml": -0.00571517338778,
+      "equal": true
+     },
+     "ixz": {
+      "urdf": -0.00356731676259,
+      "yaml": -0.00356731676259,
+      "equal": true
+     },
+     "iyy": {
+      "urdf": 0.0478772971337,
+      "yaml": 0.0478772971337,
+      "equal": true
+     },
+     "iyz": {
+      "urdf": 0.0106739851085,
+      "yaml": 0.0106739851085,
+      "equal": true
+     },
+     "izz": {
+      "urdf": 0.0164236255794,
+      "yaml": 0.0164236255794,
+      "equal": true
+     }
+    },
+    "link6": {
+     "mass": {
+      "urdf": 1.8170376524,
+      "yaml": 1.8170376524,
+      "equal": true
+     },
+     "com_x": {
+      "urdf": 0.0597131221,
+      "yaml": 0.0597131221,
+      "equal": true
+     },
+     "com_y": {
+      "urdf": -0.0410294666,
+      "yaml": -0.0410294666,
+      "equal": true
+     },
+     "com_z": {
+      "urdf": -0.0101692726,
+      "yaml": -0.0101692726,
+      "equal": true
+     },
+     "ixx": {
+      "urdf": 0.00541233359438,
+      "yaml": 0.00541233359438,
+      "equal": true
+     },
+     "ixy": {
+      "urdf": 0.00619345636029,
+      "yaml": 0.00619345636029,
+      "equal": true
+     },
+     "ixz": {
+      "urdf": 0.00142192893061,
+      "yaml": 0.00142192893061,
+      "equal": true
+     },
+     "iyy": {
+      "urdf": 0.0140583295455,
+      "yaml": 0.0140583295455,
+      "equal": true
+     },
+     "iyz": {
+      "urdf": -0.00131407537411,
+      "yaml": -0.00131407537411,
+      "equal": true
+     },
+     "izz": {
+      "urdf": 0.0160808179242,
+      "yaml": 0.0160808179242,
+      "equal": true
+     }
+    },
+    "link7": {
+     "mass": {
+      "urdf": 0.6271432862,
+      "yaml": 0.6271432862,
+      "equal": true
+     },
+     "com_x": {
+      "urdf": 0.0045225817,
+      "yaml": 0.0045225817,
+      "equal": true
+     },
+     "com_y": {
+      "urdf": 0.0086261921,
+      "yaml": 0.0086261921,
+      "equal": true
+     },
+     "com_z": {
+      "urdf": -0.0161633251,
+      "yaml": -0.0161633251,
+      "equal": true
+     },
+     "ixx": {
+      "urdf": 0.000210923891501,
+      "yaml": 0.000210923891501,
+      "equal": true
+     },
+     "ixy": {
+      "urdf": -2.43329911446e-05,
+      "yaml": -2.43329911446e-05,
+      "equal": true
+     },
+     "ixz": {
+      "urdf": 4.56448039378e-05,
+      "yaml": 4.56448039378e-05,
+      "equal": true
+     },
+     "iyy": {
+      "urdf": 0.000177185680024,
+      "yaml": 0.000177185680024,
+      "equal": true
+     },
+     "iyz": {
+      "urdf": 8.74407022323e-05,
+      "yaml": 8.74407022323e-05,
+      "equal": true
+     },
+     "izz": {
+      "urdf": 5.99319059966e-05,
+      "yaml": 5.99319059966e-05,
+      "equal": true
+     }
+    }
+   }
+  },
+  "joints": {
+   "joint1": {
+    "type": "revolute",
+    "origin_equal": true,
+    "diff_mm_deg": [
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "joint2": {
+    "type": "revolute",
+    "origin_equal": true,
+    "diff_mm_deg": [
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "joint3": {
+    "type": "revolute",
+    "origin_equal": true,
+    "diff_mm_deg": [
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "joint4": {
+    "type": "revolute",
+    "origin_equal": true,
+    "diff_mm_deg": [
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "joint5": {
+    "type": "revolute",
+    "origin_equal": true,
+    "diff_mm_deg": [
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "joint6": {
+    "type": "revolute",
+    "origin_equal": true,
+    "diff_mm_deg": [
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "joint7": {
+    "type": "revolute",
+    "origin_equal": true,
+    "diff_mm_deg": [
+     0.0,
+     0.0
+    ],
+    "axis": [
+     0.0,
+     0.0,
+     1.0
+    ]
+   },
+   "joint8": {
+    "type": "fixed",
+    "origin_equal": true,
+    "diff_mm_deg": [
+     0.0,
+     0.0
+    ],
+    "axis": null
+   }
+  },
+  "limits": {
+   "joint1": {
+    "urdf": {
+     "lower": -2.7501,
+     "upper": 2.7501,
+     "velocity": 2.62,
+     "effort": 87.0,
+     "at": "libfranka 0.21.3 test/fr3.urdf:89",
+     "soft_lower": -2.9007,
+     "soft_upper": 2.9007,
+     "pbvl": {
+      "velocity_offset": 0.3,
+      "deceleration_limit": 6.0
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16"
+     }
+    },
+    "franka_description": {
+     "lower": -2.9007,
+     "upper": 2.9007,
+     "velocity": 2.62,
+     "effort": 87.0,
+     "at": "robots/fr3/joint_limits.yaml:3",
+     "pbvl": {
+      "velocity_offset": 0.652,
+      "deceleration_limit": 6.0
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16",
+      "motor_inertia": "0.00004206399",
+      "gear_ratio": "120.0"
+     }
+    }
+   },
+   "joint2": {
+    "urdf": {
+     "lower": -1.7918,
+     "upper": 1.7918,
+     "velocity": 2.62,
+     "effort": 87.0,
+     "at": "libfranka 0.21.3 test/fr3.urdf:131",
+     "soft_lower": -1.8361,
+     "soft_upper": 1.8361,
+     "pbvl": {
+      "velocity_offset": 0.2,
+      "deceleration_limit": 2.585
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16"
+     }
+    },
+    "franka_description": {
+     "lower": -1.8361,
+     "upper": 1.8361,
+     "velocity": 2.62,
+     "effort": 87.0,
+     "at": "robots/fr3/joint_limits.yaml:13",
+     "pbvl": {
+      "velocity_offset": 0.25,
+      "deceleration_limit": 2.585
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16",
+      "motor_inertia": "0.00004206399",
+      "gear_ratio": "120.0"
+     }
+    }
+   },
+   "joint3": {
+    "urdf": {
+     "lower": -2.9065,
+     "upper": 2.9065,
+     "velocity": 2.62,
+     "effort": 87.0,
+     "at": "libfranka 0.21.3 test/fr3.urdf:173",
+     "soft_lower": -2.9007,
+     "soft_upper": 2.9007,
+     "pbvl": {
+      "velocity_offset": 0.2,
+      "deceleration_limit": 3.5
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16"
+     }
+    },
+    "franka_description": {
+     "lower": -2.9007,
+     "upper": 2.9007,
+     "velocity": 2.62,
+     "effort": 87.0,
+     "at": "robots/fr3/joint_limits.yaml:24",
+     "pbvl": {
+      "velocity_offset": 0.2005,
+      "deceleration_limit": 3.5
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16",
+      "motor_inertia": "0.00003211626",
+      "gear_ratio": "120.0"
+     }
+    }
+   },
+   "joint4": {
+    "urdf": {
+     "lower": -3.0481,
+     "upper": -0.1458,
+     "velocity": 2.62,
+     "effort": 87.0,
+     "at": "libfranka 0.21.3 test/fr3.urdf:215",
+     "soft_lower": -3.077,
+     "soft_upper": -0.1169,
+     "pbvl": {
+      "velocity_offset": 0.3,
+      "deceleration_limit": 4.0
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16"
+     }
+    },
+    "franka_description": {
+     "lower": -3.077,
+     "upper": -0.1169,
+     "velocity": 2.62,
+     "effort": 87.0,
+     "at": "robots/fr3/joint_limits.yaml:35",
+     "pbvl": {
+      "velocity_offset": 0.3542,
+      "deceleration_limit": 4.0
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16",
+      "motor_inertia": "0.00003211626",
+      "gear_ratio": "120.0"
+     }
+    }
+   },
+   "joint5": {
+    "urdf": {
+     "lower": -2.8101,
+     "upper": 2.8101,
+     "velocity": 5.26,
+     "effort": 12.0,
+     "at": "libfranka 0.21.3 test/fr3.urdf:257",
+     "soft_lower": -2.8763,
+     "soft_upper": 2.8763,
+     "pbvl": {
+      "velocity_offset": 0.35,
+      "deceleration_limit": 17.0
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16"
+     }
+    },
+    "franka_description": {
+     "lower": -2.8763,
+     "upper": 2.8763,
+     "velocity": 5.26,
+     "effort": 12.0,
+     "at": "robots/fr3/joint_limits.yaml:45",
+     "pbvl": {
+      "velocity_offset": 0.5738,
+      "deceleration_limit": 17.0
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16",
+      "motor_inertia": "0.00003211626",
+      "gear_ratio": "80.0"
+     }
+    }
+   },
+   "joint6": {
+    "urdf": {
+     "lower": 0.54092,
+     "upper": 4.5205,
+     "velocity": 4.18,
+     "effort": 12.0,
+     "at": "libfranka 0.21.3 test/fr3.urdf:285",
+     "soft_lower": 0.4398,
+     "soft_upper": 4.6216,
+     "pbvl": {
+      "velocity_offset": 0.35,
+      "deceleration_limit": 5.5
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16"
+     }
+    },
+    "franka_description": {
+     "lower": 0.4398,
+     "upper": 4.6216,
+     "velocity": 4.18,
+     "effort": 12.0,
+     "at": "robots/fr3/joint_limits.yaml:55",
+     "pbvl": {
+      "velocity_offset": 0.4885,
+      "deceleration_limit": 5.5
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16",
+      "motor_inertia": "0.00003211626",
+      "gear_ratio": "80.0"
+     }
+    }
+   },
+   "joint7": {
+    "urdf": {
+     "lower": -3.0196,
+     "upper": 3.0196,
+     "velocity": 5.26,
+     "effort": 12.0,
+     "at": "libfranka 0.21.3 test/fr3.urdf:313",
+     "soft_lower": -3.0508,
+     "soft_upper": 3.0508,
+     "pbvl": {
+      "velocity_offset": 0.35,
+      "deceleration_limit": 17.0
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16"
+     }
+    },
+    "franka_description": {
+     "lower": -3.0508,
+     "upper": 3.0508,
+     "velocity": 5.26,
+     "effort": 12.0,
+     "at": "robots/fr3/joint_limits.yaml:65",
+     "pbvl": {
+      "velocity_offset": 0.4592,
+      "deceleration_limit": 17.0
+     },
+     "dynamics": {
+      "D": "1",
+      "K": "7000",
+      "damping": "0.003",
+      "friction": "0.2",
+      "mu_coulomb": "0",
+      "mu_viscous": "16",
+      "motor_inertia": "0.00003211626",
+      "gear_ratio": "80.0"
+     }
+    }
+   }
+  }
+ }
+}

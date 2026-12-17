@@ -10,6 +10,12 @@ docs/fr3.md). Sources, each fetched at a pinned commit and checked against its d
     way, at the flange (link7 + 0.107 m, -45 degrees about z).
 The edits, so that the profile runs through the same API as the Panda:
   - names as the Panda's: fr3_jointN -> jointN, fr3_linkN -> linkN (the collision geoms too);
+  - the inertials of the moving links link1..7 from franka_description (the version
+    tools/make_panda_model.py pins, 2.9.0), robots/fr3/inertials.yaml, the numbers as written:
+    origin xyz as pos, mass, and the inertia tensor about the COM as fullinertia (#115; libfranka
+    computes the FR3's dynamics from the same file). link0 is left as Menagerie writes it, with
+    no <inertial>: it is welded to the world, so its mass moves nothing. The hand's inertials
+    and every other number still come from Menagerie;
   - the arm's joint armature, damping and frictionloss as Menagerie writes them (identified in
     torque control, Menagerie's changelog 2025-04-25), not the Panda's;
   - the arm's position servos actuator1..7 with libfranka's joint impedance K and D (the
@@ -80,6 +86,8 @@ JOINTS = [f"joint{i}" for i in range(1, 8)]
 # Franka's FR3 joint torque limits (frankarobotics/docs control-parameters-joint-fr3.csv), the
 # same as the Panda's.
 ARM_EFFORT = (87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0)
+# The arm's link inertials (links 1-7), in franka_description as tools/make_panda_model.py pins it.
+INERTIALS = "robots/fr3/inertials.yaml"
 
 NOTICE = f"""\
 This directory is derived from MuJoCo Menagerie
@@ -93,7 +101,8 @@ Modified by mj_franka (tools/make_fr3_model.py): in fr3.xml and fr3_flange.xml t
 geometry and the meshes and materials only it uses are removed (the *_visual.xml variants keep
 them, the hand's materials renamed hand_<name>); the *_flange*.xml variants leave out the hand,
 replace the attachment site by a site "flange" and have no floor; the arm's elements are renamed (fr3_jointN to jointN,
-fr3_linkN to linkN); the Franka Hand, its collision geometry and finger equality are attached at
+fr3_linkN to linkN); the inertials of link1-link7 are replaced by those of franka_description's
+robots/fr3/inertials.yaml (below); the Franka Hand, its collision geometry and finger equality are attached at
 the flange; the actuators and keyframes are replaced by joint position servos (actuator1-7),
 finger force motors (finger1, finger2) and a keyframe "home"; finger armature and damping,
 gravity compensation, contact filtering and contact parameters are set; a site "grasp", a floor,
@@ -107,8 +116,61 @@ copies.
 The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
 {panda.FRANKA_DESCRIPTION} (https://github.com/frankarobotics/franka_description, Apache License
 2.0) disables: robots/common/franka_arm.srdf.xacro and
-end_effectors/franka_hand/franka_hand.srdf.xacro.
+end_effectors/franka_hand/franka_hand.srdf.xacro. The inertials of link1-link7 (position of
+the center of mass, mass and inertia tensor) are copied as written from that release's
+robots/fr3/inertials.yaml.
 """
+
+
+def fr3_inertials():
+    """franka_description's robots/fr3/inertials.yaml as {linkN: (pos, mass, fullinertia)} for the
+    moving links 1-7, each number the yaml's own text. A reader for exactly that file's shape (no
+    YAML dependency); anything else fails."""
+    text = panda.franka_file(INERTIALS).decode()
+    tree, stack = {}, [(-1, None)]
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        m = re.fullmatch(r"( *)([a-z0-9_]+):(?: (.+?))? *", line)
+        if not m:
+            raise SystemExit(f"{INERTIALS}:{n}: unexpected line {line!r}")
+        depth, key, value = len(m.group(1)), m.group(2), m.group(3)
+        while stack[-1][0] >= depth:
+            stack.pop()
+        node = tree
+        for _, k in stack[1:]:
+            node = node[k]
+        if key in node:
+            raise SystemExit(f"{INERTIALS}:{n}: {key} repeated")
+        node[key] = {} if value is None else value
+        if value is None:
+            stack.append((depth, key))
+
+    def number(s, where):
+        try:
+            float(s)
+        except ValueError:
+            raise SystemExit(f"{INERTIALS}: {where} = {s!r} is not a number") from None
+        return s
+
+    out = {}
+    for i in range(1, 8):
+        name = f"link{i}"
+        link = tree.get(name)
+        if (not isinstance(link, dict) or sorted(link) != ["inertia", "mass", "origin"]
+                or sorted(link["origin"]) != ["rpy", "xyz"]
+                or sorted(link["inertia"]) != ["xx", "xy", "xz", "yy", "yz", "zz"]):
+            raise SystemExit(f"{INERTIALS}: {name} is not origin/mass/inertia as expected")
+        if link["origin"]["rpy"].split() != ["0", "0", "0"]:  # the tensor is in the link frame
+            raise SystemExit(f"{INERTIALS}: {name} origin rpy {link['origin']['rpy']!r}")
+        xyz = link["origin"]["xyz"].split()
+        if len(xyz) != 3:
+            raise SystemExit(f"{INERTIALS}: {name} origin xyz {link['origin']['xyz']!r}")
+        pos = " ".join(number(v, f"{name}.origin.xyz") for v in xyz)
+        full = " ".join(number(link["inertia"][k], f"{name}.inertia.{k}")
+                        for k in ("xx", "yy", "zz", "xy", "xz", "yz"))
+        out[name] = (pos, number(link["mass"], f"{name}.mass"), full)
+    return out
 
 
 def fr3_files(xml):
@@ -188,6 +250,13 @@ def build(src, hand_src, hand=True, visual=False):
                 element.set(attr, rename(element.get(attr)))
     spec = mujoco.MjSpec.from_string(ET.tostring(root, encoding="unicode"))
     ranges = {name: list(spec.joint(name).range) for name in JOINTS}
+
+    # The moving links' inertials as Franka states them (#115): its yaml's numbers, as written.
+    bodies = {b.get("name"): b for b in root.iter("body")}
+    for name, (pos, mass, full) in fr3_inertials().items():
+        inertial = bodies[name].find("inertial")
+        inertial.attrib.clear()
+        inertial.attrib.update(pos=pos, mass=mass, fullinertia=full)
 
     # The Franka Hand from the Panda source: its default classes, meshes, bodies and equality.
     pdefaults = next(d for d in proot.iter("default") if d.get("class") == "panda")
