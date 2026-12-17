@@ -17,8 +17,8 @@ The edits, so that the profile runs through the same API as the Panda:
     no <inertial>: it is welded to the world, so its mass moves nothing. Franka's link0 values
     (2.3966 kg) were not adopted in #119: they change no physics, but MuJoCo computes spatial
     quantities about the root body's subtree center of mass, which they move, so every rollout
-    would differ by round-off (1e-17 rad). inertiafromgeom="false": no geom adds to any body's
-    inertia, so link0 stays at 0 kg whatever its collision geometry. The hand's inertials and
+    would differ by round-off (1e-17 rad). Its geoms, like every robot geom here, have mass 0
+    and density 0, so link0 stays at 0 kg whatever its collision geometry. The hand's inertials and
     every other number still come from Menagerie;
   - the arm's joint armature, damping and frictionloss as Menagerie writes them (identified in
     torque control, Menagerie's changelog 2025-04-25), not the Panda's;
@@ -320,7 +320,7 @@ def build(src, hand_src, hand=True, visual=False):
     ops.visual_geometry(root, visual)
     for tag in ("actuator", "keyframe"):
         root.remove(root.find(tag))
-    ops.compiler(root)  # the welded base and link0 have no <inertial>, so no mass
+    ops.compiler(root)  # the welded base and link0 have no <inertial>; their geoms are massless
 
     # Passive dynamics: the arm's as Menagerie writes them; the hand as the packaged Panda's.
     ops.joint_dynamics(root, {name: {"armature": repr(panda.FINGER_ARMATURE), "damping": "0",

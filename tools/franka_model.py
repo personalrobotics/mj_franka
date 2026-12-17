@@ -47,11 +47,12 @@ def visual_geometry(root, visual):
 
 
 def compiler(root):
-    """autolimits, and every body's inertia from its <inertial> alone (inertiafromgeom="false",
-    #119): no geom adds to it, so a collision or visual edit cannot change a mass property. A
-    body without an <inertial> has none."""
+    """autolimits. inertiafromgeom stays MuJoCo's default, "auto": a body with an <inertial>
+    takes its mass properties from it alone, so a collision or visual edit cannot change them
+    (#119). Every robot body with mass has one. A body without one, such as a tool mounted
+    downstream with only geoms, takes its mass from them, as MuJoCo documents ("false" would
+    leave such a tool massless)."""
     root.find("compiler").set("autolimits", "true")
-    root.find("compiler").set("inertiafromgeom", "false")
 
 
 def finger_boxes(root, boxes):
