@@ -1846,6 +1846,12 @@ NB_MODULE(_core, m) {
       throw std::runtime_error("dladdr found no library for mj_step");
     return std::string(info.dli_fname);
   });
+  m.def(
+      "model_id",
+      [](nb::object model) { return mj_franka::model_id(address_of<const mjModel>(model, "MjModel")); },
+      "model"_a,
+      "The compiled model's identity, as a checkpoint records it (Checkpoint.model_id): FNV-1a 64 "
+      "over its mj_saveModel bytes. Computed on each call (tens of ms with meshes).");
   nb::module_ hw = m.def_submodule("hardware");
   bind_hardware(hw);
   bind_motion(m);

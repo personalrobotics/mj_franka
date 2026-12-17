@@ -63,6 +63,7 @@ from ._core import (
     SphereMpc,
     SphereTask,
     compliance_gains,
+    model_id,
 )
 from . import models
 from .cpp import get_cmake_dir, get_include, get_library
@@ -117,6 +118,7 @@ __all__ = [
     "SphereMpc",
     "SphereTask",
     "compliance_gains",
+    "model_id",
     "get_cmake_dir",
     "get_include",
     "get_library",
