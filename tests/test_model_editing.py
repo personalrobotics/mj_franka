@@ -21,6 +21,29 @@ declared before the first run:
   cpp        with --cpp DIR (examples/downstream/spec_edit's outputs, spec-edit-<robot>.bin and
              .txt, for the hand, headless model with frictionloss 0.25): the same edit through
              models.spec gives the same model_id and the same qpos at every tick, bitwise
+  edits      (stage 2, added before its first run) one edit of each kind, through models.spec, on
+             the compiled model against the unedited one, with "changed" the MjModel arrays that
+             differ (bitwise):
+             visual     a visual mesh scaled by 1.05 (visual variant): changed only geom_*,
+                        mesh_* and bvh_* arrays, and only in the visual geoms' and meshes' rows;
+                        stat.meaninertia and meanmass unchanged; the press bitwise the same
+                        (qpos, qvel, ctrl, contacts); model_id differs
+             collision  the finger box the unedited press touches 1.1 times larger, and on the
+                        FR3 link5's first piece scaled by 1.05: changed only geom_*, mesh_* and bvh_*
+                        arrays, geom_size among them; no body_*, dof_*, jnt_* or actuator_*
+                        array changed (every body's mass, COM and inertia, link0 included), nor
+                        stat.meaninertia and meanmass; the finger box changes the press
+             dynamics   link3's mass times 1.05: changed body_mass, and only arrays of its
+                        inertial (body_mass, body_ipos, body_iquat, body_inertia,
+                        body_sameframe) or MuJoCo derives from it at compile time
+                        (body_subtreemass, body_invweight0, dof_invweight0, dof_M0,
+                        dof_length, actuator_acc0); no geom_*, mesh_*, jnt_*, exclude_* or
+                        other actuator_* array changed; joint2's frictionloss 0.3: changed
+                        dof_frictionloss alone
+Amended after the edits' run 1 (macOS arm64), the failure kept in the record: the collision edit
+was the left finger's first box, which the press never touches (only the right finger's
+fingertip box does, on both arms), so it could not change the press; its arrays were as
+declared. The edited box is now the one the unedited press touches, found from its contacts.
 The report holds every recorded value; two runs on one host write it byte for byte. Exits 1 on
 any failure.
 """
@@ -34,10 +57,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+import mj_franka
 import mujoco
 import numpy as np
-
-import mj_franka
 from mj_franka import models
 
 VARIANTS = [(hand, visual) for hand in (True, False) for visual in (False, True)]
@@ -109,6 +131,124 @@ def with_box(spec, site):
     return spec.compile()
 
 
+INERTIAL = {"body_mass", "body_ipos", "body_iquat", "body_inertia", "body_sameframe"}
+DERIVED = {"body_subtreemass", "body_invweight0", "dof_invweight0", "dof_M0", "dof_length",
+           "actuator_acc0"}
+GEOMETRY = ("geom_", "mesh_", "bvh_")
+
+
+def changed(a, b):
+    """The MjModel arrays that differ between a and b, bitwise."""
+    names = [n for n in dir(a) if not n.startswith("_") and isinstance(getattr(a, n), np.ndarray)]
+    return sorted(n for n in names if getattr(a, n).shape != getattr(b, n).shape
+                  or not np.array_equal(getattr(a, n), getattr(b, n), equal_nan=True))
+
+
+def same_stat(a, b):
+    return a.stat.meaninertia == b.stat.meaninertia and a.stat.meanmass == b.stat.meanmass
+
+
+def edits(robot, report):
+    """Stage 2's independence checks: one edit of each kind against the unedited model."""
+    config = models.config(robot)
+    out = report.setdefault("edits", {})
+
+    def press(spec):
+        m = with_box(spec, "grasp")
+        return digest(ramp(m, config, box=m.body("box").id)[0])
+
+    # Visual: a visual mesh scaled (visual variant).
+    base = models.load(robot, visual=True)
+    spec = models.spec(robot, visual=True)
+    geom = [g for g in spec.geoms if g.classname.name == "visual"][3]
+    spec.mesh(geom.meshname).scale = spec.mesh(geom.meshname).scale * 1.05
+    m = spec.compile()
+    c = changed(base, m)
+    visual_geoms = np.flatnonzero((base.geom_contype == 0) & (base.geom_conaffinity == 0))
+    other = np.setdiff1d(np.arange(base.ngeom), visual_geoms)
+    rows_ok = all(np.array_equal(getattr(base, n)[other], getattr(m, n)[other])
+                  for n in c if n.startswith("geom_"))
+    collision_meshes = set(base.geom_dataid[other][base.geom_type[other] == mujoco.mjtGeom.mjGEOM_MESH])
+    mesh_ok = m.mesh(geom.meshname).id not in collision_meshes
+    same_press = press(models.spec(robot, visual=True)) == press(_scaled(robot, geom.meshname))
+    check(c and all(n.startswith(GEOMETRY) for n in c) and rows_ok and mesh_ok
+          and same_stat(base, m) and same_press
+          and mj_franka.model_id(m) != mj_franka.model_id(base),
+          f"edits {robot} visual: mesh {geom.meshname} x1.05 changed {c}, visual rows only; "
+          f"the press the same; model_id differs")
+    out[f"{robot}_visual"] = c
+
+    # Collision: the finger box the unedited press touches, larger; on the FR3, a link5 piece
+    # scaled.
+    base = models.load(robot)
+    body, k = touched_geom(robot)
+    cases = [(f"{body} box {k} x1.1", lambda s: setattr(s.body(body).geoms[k], "size",
+                                                       s.body(body).geoms[k].size * 1.1))]
+    if robot == "fr3":
+        cases.append(("link5 piece 0 x1.05", lambda s: setattr(s.mesh("link5_coll_0"), "scale",
+                                                               s.mesh("link5_coll_0").scale * 1.05)))
+    for what, edit in cases:
+        spec = models.spec(robot)
+        edit(spec)
+        m = spec.compile()
+        c = changed(base, m)
+        ok = ("geom_size" in c and all(n.startswith(GEOMETRY) for n in c) and same_stat(base, m))
+        if what.endswith("x1.1"):
+            pressed = models.spec(robot)
+            edit(pressed)
+            ok = ok and press(pressed) != press(models.spec(robot))
+        check(ok, f"edits {robot} collision: {what} changed {c}; no body, dof, joint or actuator "
+                  f"array" + ("; the press changed" if what.endswith("x1.1") else ""))
+        out[f"{robot}_collision_{what}"] = c
+
+    # Dynamics: link3's mass; joint2's frictionloss.
+    spec = models.spec(robot)
+    spec.body("link3").mass = spec.body("link3").mass * 1.05
+    m = spec.compile()
+    c = changed(base, m)
+    check("body_mass" in c and set(c) <= INERTIAL | DERIVED,
+          f"edits {robot} dynamics: link3 mass x1.05 changed {c}: its inertial and what MuJoCo "
+          f"derives from it")
+    out[f"{robot}_dynamics_link3_mass"] = c
+    spec = models.spec(robot)
+    spec.joint("joint2").frictionloss = 0.3
+    c = changed(base, spec.compile())
+    check(c == ["dof_frictionloss"], f"edits {robot} dynamics: joint2 frictionloss changed {c}")
+    out[f"{robot}_dynamics_joint2_frictionloss"] = c
+
+
+def touched_geom(robot):
+    """(body, index among its geoms) of the robot geom the unedited press first touches the box
+    with."""
+    m = with_box(models.spec(robot), "grasp")
+    panda = mj_franka.Panda(m, models.config(robot))
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
+    mujoco.mj_forward(m, d)
+    q = d.qpos[:7].copy()
+    controller = mj_franka.Controller(panda)
+    controller.reset(q)
+    box = m.body("box").id
+    for k in range(200):
+        if k < 100:
+            q[1] += 0.001
+        result = controller.tick(d, q)
+        for c in d.contact[:d.ncon]:
+            for g, other in ((c.geom1, c.geom2), (c.geom2, c.geom1)):
+                if m.geom_bodyid[other] == box:
+                    b = m.geom_bodyid[g]
+                    return m.body(b).name, int(g - m.body_geomadr[b])
+        if result.reflex:
+            break
+    raise AssertionError(f"{robot}: the press never touches the box")
+
+
+def _scaled(robot, mesh):
+    spec = models.spec(robot, visual=True)
+    spec.mesh(mesh).scale = spec.mesh(mesh).scale * 1.05
+    return spec
+
+
 def package_digests():
     root = Path(models.__file__).parent
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -158,6 +298,9 @@ def main():
                   and mjb(models.load(robot, hand, visual)) == mjb(loaded),
                   f"isolation {n}: another spec and a later load() are unchanged")
             v["edited"] = {"model_id": f"{mj_franka.model_id(e):016x}", "free": digest(erows)}
+
+    for robot in models.ROBOTS:
+        edits(robot, report)
 
     cwd = os.getcwd()
     with tempfile.TemporaryDirectory() as elsewhere:
