@@ -100,10 +100,10 @@ the same report byte for byte.
 | Check | Panda | FR3 (macOS arm64) |
 |---|---|---|
 | Quickstart | exit 0 | exit 0 |
-| Contact before the split | 20 of 20 ticks, split at 1.39 s | 20 of 20 ticks, split at 1.59 s |
+| Contact before the split | 20 of 20 ticks, split at 1.24 s | 20 of 20 ticks, split at 1.43 s |
 | 25 siblings, 0.002 to 0.050 rad | 15 held, 10 stopped on the reflex; 1 and 4 workers give the same children | 14 held, 11 stopped on the reflex; the same children with 1 and 4 workers |
 | Replay of the deepest press that held | 0.030 rad: equal to its batch child bitwise, both ways | 0.028 rad: equal bitwise, both ways |
-| Replay of the first reflex stop | 0.032 rad: tick 43, step 10, as the batch | 0.030 rad: tick 45, step 6, as the batch |
+| Replay of the first reflex stop | 0.032 rad: tick 44, step 10, as the batch | 0.030 rad: tick 47, step 5, as the batch |
 | Refused | the FR3 model with the Panda profile; a Panda checkpoint into an FR3 controller | |
 
 The reflex's load leaves out the FR3's joint friction, as it leaves out joint limits: friction acts
