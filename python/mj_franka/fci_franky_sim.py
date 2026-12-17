@@ -1,4 +1,5 @@
-"""mj_franka behind franky-sim: an FR3 over robot protocol v10 (issue #58).
+"""mj_franka behind franky-sim: an FR3 over robot protocol v10 (issue #58), a Panda over v5
+(issue #24).
 
 franky-sim (github.com/TimSchneider42/franky-sim) speaks libfranka's network protocol. This
 module maps its backend contract onto mj_franka.fci.Arm, the server-neutral core, and runs its
@@ -8,7 +9,14 @@ docs/design/fci_server.md says why.
 Optional. mj_franka does not depend on franky-sim, and importing mj_franka never imports this
 module. The pinned server and clients are in tests/requirements-fci-franky-sim.txt.
 
-    python -m mj_franka.fci_franky_sim --host 127.0.0.1
+    python -m mj_franka.fci_franky_sim --host 127.0.0.1 [--robot panda]
+
+The robot (#24). The FR3 speaks protocol v10 (libfranka >= 0.18), the Panda v5 (libfranka 0.9.x,
+robot system 4.2); a client speaking another version is refused at connect. The Panda's clients
+download libfranka's model library, compiled here from urdf(): the plant's own arm, so their
+kinematics and rigid-body dynamics are the simulated Panda's (armature is not in it). v5 states
+are float64; v10's float32. Under v5 a torque Move is an external controller with a joint
+velocity generator, ended by motion_generation_finished: the controller decides, as for v10.
 
 Who does what:
 - **franky-sim:** the protocol, the Move and StopMove responses, the desired-state echo
@@ -62,9 +70,13 @@ acceleration thresholds, and the gripper.
 
 import argparse
 import logging
+import os
+import subprocess
 import threading
 import time
+from pathlib import Path
 
+import mujoco
 import numpy as np
 
 try:
@@ -78,18 +90,33 @@ try:
         MoveStatus,
         RobotCommand,
         RobotMode,
+        LoadModelLibraryCommand,
+        LoadModelLibraryStatus,
         SetCollisionBehaviorCommand,
         SetLoadCommand,
         UDPCommand,
+    )
+    from franky_sim.model_library import (
+        ARCHITECTURE_NAMES,
+        Architecture,
+        ModelLibraryError,
+        System,
+        build_model_library,
+        find_compiler,
+        source_hash,
     )
 except ImportError as e:  # pragma: no cover - depends on the optional server
     raise ImportError(
         "mj_franka.fci_franky_sim needs franky-sim, which mj_franka does not install: "
         "pip install -r tests/requirements-fci-franky-sim.txt (docs/fci.md)") from e
 
-from mj_franka import fci
+from mj_franka import fci, models
 
-PROTOCOL = 10
+# The robot server version each robot speaks, as the robot does: the FR3's libfranka >= 0.18,
+# the Panda's (robot system 4.2) libfranka 0.9.x. A client speaking another is refused at
+# connect.
+PROTOCOLS = {"fr3": 10, "panda": 5}
+PROTOCOL = PROTOCOLS["fr3"]
 JOINT_REFLEX, CARTESIAN_REFLEX = 6, 7  # libfranka's Error::kJointReflex, kCartesianReflex
 N_ERRORS = 41
 # The motion generator errors the Arm can name (#79), as indices of libfranka's Error enum
@@ -110,6 +137,83 @@ GENERATOR_ERRORS = {
     "cartesian_motion_generator_joint_velocity_discontinuity": 29,
 }
 logger = logging.getLogger(__name__)
+
+
+def _rpy(quat):
+    """URDF's roll, pitch, yaw (R = Rz(yaw) Ry(pitch) Rx(roll)) of a MuJoCo quaternion."""
+    r = np.empty(9)
+    mujoco.mju_quat2Mat(r, np.asarray(quat, dtype=float))
+    r = r.reshape(3, 3)
+    return (np.arctan2(r[2, 1], r[2, 2]), np.arctan2(-r[2, 0], np.hypot(r[2, 1], r[2, 2])),
+            np.arctan2(r[1, 0], r[0, 0]))
+
+
+def urdf(model, robot):
+    """The arm of an mj_franka model as a URDF, as franky-sim's model library reads one: link0
+    to link7 with their compiled inertials (the tensor in the link frame, about the centre of
+    mass), joint1 to joint7 about z with the robot's limits, and link8, the flange, 0.107 m
+    along link7's z (libfranka's frames). Bodies beyond link7, the hand, are not in it: libfranka
+    takes them from the published end effector (m_ee, F_x_Cee, I_ee). Every number at full
+    precision, so the client's kinematics and rigid-body dynamics are the plant's; armature, the
+    rotors' inertia, has no URDF form and is not in it."""
+    config = models.config(robot)
+    links = [model.body(f"link{i}").id for i in range(8)]
+    if np.any(model.body_pos[links[0]]) or np.any(model.body_quat[links[0]] != [1, 0, 0, 0]):
+        raise ValueError("link0 must be at the world origin: libfranka's base frame")
+    f = lambda v: " ".join(repr(float(x)) for x in v)  # noqa: E731
+    out = [f'<robot name="{robot}">']
+    for i, b in enumerate(links):
+        r = np.empty(9)
+        mujoco.mju_quat2Mat(r, model.body_iquat[b])
+        r = r.reshape(3, 3)
+        inertia = r @ np.diag(model.body_inertia[b]) @ r.T
+        out += [f'  <link name="link{i}">', "    <inertial>",
+                f'      <origin xyz="{f(model.body_ipos[b])}" rpy="0.0 0.0 0.0"/>',
+                f'      <mass value="{f([model.body_mass[b]])}"/>',
+                '      <inertia ' + " ".join(
+                    f'{n}="{f([inertia[j, k]])}"' for n, j, k in
+                    (("ixx", 0, 0), ("ixy", 0, 1), ("ixz", 0, 2), ("iyy", 1, 1), ("iyz", 1, 2),
+                     ("izz", 2, 2))) + "/>",
+                "    </inertial>", "  </link>"]
+    out.append('  <link name="link8"/>')
+    for i in range(1, 8):
+        j = model.joint(f"joint{i}").id
+        b = links[i]
+        if (model.jnt_bodyid[j] != b or model.body_parentid[b] != links[i - 1]
+                or np.any(model.jnt_pos[j]) or np.any(model.jnt_axis[j] != [0, 0, 1])):
+            raise ValueError(f"joint{i} must turn link{i} about its z axis, from link{i - 1}")
+        lo, hi = model.jnt_range[j]
+        out += [f'  <joint name="joint{i}" type="revolute">',
+                f'    <parent link="link{i - 1}"/>', f'    <child link="link{i}"/>',
+                f'    <origin xyz="{f(model.body_pos[b])}" rpy="{f(_rpy(model.body_quat[b]))}"/>',
+                '    <axis xyz="0.0 0.0 1.0"/>',
+                f'    <limit lower="{f([lo])}" upper="{f([hi])}" '
+                f'effort="{f([config.max_torque[i - 1]])}" '
+                f'velocity="{f([config.max_velocity[i - 1]])}"/>',
+                "  </joint>"]
+    out += ['  <joint name="joint8" type="fixed">', '    <parent link="link7"/>',
+            '    <child link="link8"/>', f'    <origin xyz="{f(fci._FLANGE)}" rpy="0.0 0.0 0.0"/>',
+            "  </joint>", "</robot>", ""]
+    return "\n".join(out)
+
+
+def model_library(description, architecture, system):
+    """libfranka < 0.18's model library for a client platform, compiled by franky-sim's
+    model_library from the URDF description, and cached in $XDG_CACHE_HOME/mj_franka (default
+    ~/.cache) under franky-sim's hash of its source and the description. Raises
+    ModelLibraryError when it cannot be served."""
+    try:
+        architecture, system = Architecture(architecture), System(system)
+    except ValueError:
+        raise ModelLibraryError(f"unknown client platform ({architecture}, {system})") from None
+    if system != System.kLinux:
+        raise ModelLibraryError("the model library is served to Linux clients only")
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    path = (cache / "mj_franka" / "model_library" /
+            f"libfcimodels-{ARCHITECTURE_NAMES[architecture]}-{source_hash(description)}.so")
+    if not path.exists():
+        build_model_library(path, compiler=find_compiler(architecture), urdf=description)
+    return path.read_bytes()
 
 
 class _Robot(BaseRobot):
@@ -281,6 +385,24 @@ class _SetLoad(SetLoadCommand):
         self.reply(server, 0)
 
 
+class _LoadModelLibrary(LoadModelLibraryCommand):
+    """franky-sim serves a library built from its FR3 description to every client; here it is
+    built from the served robot's (urdf). libfranka < 0.18 takes its kinematics and dynamics
+    from it alone: protocol 5 has no GetRobotModel."""
+
+    def handle(self, server):
+        if server.description is None:
+            super().handle(server)
+            return
+        try:
+            library = model_library(server.description, self.architecture, self.system)
+        except (ModelLibraryError, OSError, subprocess.CalledProcessError) as e:
+            logger.error("cannot serve the model library: %s", e)
+            self.reply(server, LoadModelLibraryStatus.kError)
+            return
+        self.reply(server, LoadModelLibraryStatus.kSuccess, library)
+
+
 class _AutomaticErrorRecovery(AutomaticErrorRecoveryCommand):
     """franky-sim always succeeds without effect; here the Arm recovers."""
 
@@ -297,7 +419,8 @@ class _RobotServer(FrankaRobotServer):
     admitting the modes the Arm serves, and publishing the Arm's reflex as libfranka's
     errors."""
 
-    def __init__(self, robot, host):
+    def __init__(self, robot, host, protocol=PROTOCOL, description=None):
+        self.description = description  # the served URDF; None: franky-sim's FR3
         self.sent = 0  # states sent on this connection; the last one's message_id is sent - 1
         self.answered = -1  # message_id answered by this motion's latest command
         self.move_start = 0  # message_id of the first state the running Move can have sent
@@ -306,12 +429,13 @@ class _RobotServer(FrankaRobotServer):
         self.last_motion_errors = (False,) * N_ERRORS
         self.modes = None  # the running Move's controller and generator modes
         self.on_finish = None  # called with a motion's finishing command, before it ends it
-        super().__init__(robot, [host], robot_server_version=PROTOCOL)
-        # Private in franky-sim 3b2423f: the handlers it has no hook for (design, F2).
+        super().__init__(robot, [host], robot_server_version=protocol)
+        # Private in franky-sim 3b2423f: the handlers it has no hook for (design, F2, F4).
         commands = self._FrankaServer__command_class_map
         commands[RobotCommand.kSetCollisionBehavior] = _SetCollisionBehavior
         commands[RobotCommand.kAutomaticErrorRecovery] = _AutomaticErrorRecovery
         commands[RobotCommand.kSetLoad] = _SetLoad
+        commands[RobotCommand.kLoadModelLibrary] = _LoadModelLibrary
 
     def reflex_errors(self):
         """libfranka's error bits for the Arm's reflex, by the channels that tripped it, or for
@@ -389,7 +513,11 @@ class _RobotServer(FrankaRobotServer):
 
 
 class Server:
-    """An FR3 simulated by mj_franka, served by franky-sim at host:1337, robot protocol v10.
+    """A robot simulated by mj_franka, served by franky-sim at host:1337: the FR3 over robot
+    protocol v10 (libfranka >= 0.18), or the Panda over v5 (libfranka 0.9.x). A client speaking
+    another version is refused at connect. The Panda's clients download libfranka's model
+    library; it is compiled from urdf(the plant), so they get the Panda's kinematics and
+    rigid-body dynamics, never the FR3's. The FR3's clients get franky-sim's FR3 description.
 
     arm is the mj_franka.fci.Arm (its log is the consumed-command log replay() takes), on model
     (default: the packaged FR3, such as one with a table added) from keyframe. serve() runs the
@@ -401,10 +529,11 @@ class Server:
 
     def __init__(self, robot="fr3", host="127.0.0.1", record=True, timeout=0.5,
                  on_publish=None, model=None, keyframe="home", reflex_settle=500):
-        if robot != "fr3":
-            raise ValueError("franky-sim serves the FR3's model to every client; the Panda "
-                             "waits for a robot-description parameter (docs/design/fci_server.md)")
+        if robot not in PROTOCOLS:
+            raise ValueError(f"robot must be one of {sorted(PROTOCOLS)}, not {robot!r}")
         self.arm = fci.Arm(robot, model=model, keyframe=keyframe, record=record)
+        # The Panda's description, from the plant (before any setLoad: the client adds the load).
+        description = None if robot == "fr3" else urdf(self.arm.model, robot)
         self.timeout = timeout
         self.reflex_settle = reflex_settle  # steps of the reflex hold after a reflex
         self._realtime = False
@@ -414,7 +543,7 @@ class Server:
         self._robot = _Robot(self.arm)
         self._sim = _Simulator(self._robot)
         self._sim.init()
-        self._server = _RobotServer(self._robot, host)
+        self._server = _RobotServer(self._robot, host, PROTOCOLS[robot], description)
         self._server.on_finish = self._finish
         self._stepped = False  # whether the running motion has stepped yet
         self._server.init()
@@ -552,8 +681,11 @@ class Server:
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="python -m mj_franka.fci_franky_sim",
-        description="Serve an mj_franka FR3 to libfranka clients (protocol v10) through "
-                    "franky-sim, in lockstep.")
+        description="Serve an mj_franka FR3 (libfranka >= 0.18, protocol v10) or Panda "
+                    "(libfranka 0.9.x, protocol v5) to libfranka clients through franky-sim, "
+                    "in lockstep.")
+    parser.add_argument("--robot", choices=sorted(PROTOCOLS), default="fr3",
+                        help="the robot to serve (default: fr3)")
     parser.add_argument("--host", default="127.0.0.1",
                         help="address to bind the command port 1337 (default: loopback)")
     parser.add_argument("--no-realtime", action="store_true",
@@ -562,8 +694,9 @@ def main(argv=None):
                         help="keep the consumed-command log in memory (about 0.5 kB a step)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
-    server = Server("fr3", args.host, record=args.record)
-    logger.info("FR3 served at %s:1337, robot protocol v10", server.host)
+    server = Server(args.robot, args.host, record=args.record)
+    logger.info("%s served at %s:1337, robot protocol v%d", args.robot, server.host,
+                PROTOCOLS[args.robot])
     try:
         server.serve(realtime=not args.no_realtime)
     except KeyboardInterrupt:
