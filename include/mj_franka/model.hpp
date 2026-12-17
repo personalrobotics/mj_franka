@@ -13,6 +13,10 @@
 
 namespace mj_franka {
 
+// A compiled model's identity, as PandaModel::model_id and checkpoints record it: FNV-1a 64 over
+// its mj_saveModel bytes, names, visual geometry and options included. Tens of ms with meshes.
+std::uint64_t model_id(const mjModel *model);
+
 class PandaModel {
  public:
   // The model must outlive this object. Throws std::invalid_argument if a named element is

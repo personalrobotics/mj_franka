@@ -57,6 +57,8 @@ std::uint64_t hash_config(const PandaConfig &c) {
 }
 }  // namespace
 
+std::uint64_t model_id(const mjModel *model) { return hash_model(model); }
+
 PandaModel::PandaModel(const mjModel *model, PandaConfig config) : m_(model), c_(std::move(config)) {
   if (!m_) throw std::invalid_argument("no model");
   if (c_.robot != "panda" && c_.robot != "fr3")
