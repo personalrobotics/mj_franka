@@ -16,7 +16,12 @@ The edits, so that the profile runs through the same API as the Panda:
     Panda's), the joint ranges as ctrlrange and the FR3's torque limits (87, 12 N m) as forcerange;
   - the hand as the packaged Panda's: its bodies, collision geometry and finger equality from the
     Panda source, finger force motors finger1, finger2, armature 0.1, no damping or friction, and
-    the grasp site 107 mm along the hand;
+    the grasp site 107 mm along the hand; each finger collides as Franka's four boxes
+    (franka_hand.xacro), as on the Panda;
+  - the arm's collision geometry Franka's FR3 collision meshes (franka_description, pinned in
+    tools/make_panda_model.py), which MuJoCo collides as their convex hulls, but link5 as nine
+    convex pieces pinned in tools/fr3_link5_collision (#114; docs/design/collision_geometry.md:
+    the single hull of Menagerie's link5, the Panda's mesh, reached 71 mm past Franka's FR3 mesh);
   - gravity compensation on every body, robot geoms colliding with the scene and with each other
     (contype 2, conaffinity 3, and franka_description's SRDF pairs excluded, as the packaged
     Panda's) with the Panda's contact parameters, a floor, the Panda's options (implicitfast,
@@ -92,8 +97,12 @@ fr3_linkN to linkN); the Franka Hand, its collision geometry and finger equality
 the flange; the actuators and keyframes are replaced by joint position servos (actuator1-7),
 finger force motors (finger1, finger2) and a keyframe "home"; finger armature and damping,
 gravity compensation, contact filtering and contact parameters are set; a site "grasp", a floor,
-simulation options and a text "mj_franka.robot" are added. The remaining mesh files are
-unmodified copies.
+simulation options and a text "mj_franka.robot" are added. The arm's collision meshes
+link0-link4, link6 and link7 are unmodified copies of franka_description {panda.FRANKA_DESCRIPTION}'s
+meshes/robots/fr3/collision (https://github.com/frankarobotics/franka_description, Apache License
+2.0); link5_collision_0-8 are convex pieces of its link5 (tools/fr3_link5_collision); the
+fingers' collision boxes are its franka_hand.xacro's. The remaining mesh files are unmodified
+copies.
 
 The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
 {panda.FRANKA_DESCRIPTION} (https://github.com/frankarobotics/franka_description, Apache License

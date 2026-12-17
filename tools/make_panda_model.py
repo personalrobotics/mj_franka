@@ -8,7 +8,9 @@ its digest. The edits are mj_assembly's (franka.py, panda_spec(), and scene.py, 
 the controller's reference arm:
   - the arm's position servos actuator1..7 with libfranka's joint impedance K and D, Isaac Lab
     NIST's armature, no joint damping, and the Panda's torque limits as forcerange
-  - the fingers' force motors finger1, finger2, armature 0.1, no damping
+  - the fingers' force motors finger1, finger2, armature 0.1, no damping; each finger collides
+    as Franka's four boxes (franka_description's franka_hand.xacro, #114), not Menagerie's finger
+    mesh and pads
   - gravity compensation on every body (the robot compensates its own weight)
   - robot geoms with the scene's contact parameters
   - the grasp site, 107 mm along the hand
@@ -120,8 +122,9 @@ variants keep them); the *_flange*.xml variants leave out the hand and its finge
 "flange"; the actuators, tendons and keyframes are
 replaced by joint position servos (actuator1-7), finger force motors (finger1, finger2) and a
 keyframe "home"; joint armature and damping, gravity compensation, contact filtering and contact
-parameters are set; a site "grasp", a floor and simulation options are added. The remaining mesh
-files are unmodified copies.
+parameters are set; the fingers' collision geometry is replaced by the boxes of
+franka_description's end_effectors/common/franka_hand.xacro; a site "grasp", a floor and
+simulation options are added. The remaining mesh files are unmodified copies.
 
 The contact exclusions are the link pairs that the SRDF of Franka Robotics' franka_description
 {FRANKA_DESCRIPTION} (https://github.com/frankarobotics/franka_description, Apache License 2.0)
