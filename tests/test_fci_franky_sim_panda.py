@@ -18,7 +18,8 @@ Declared before the first run (posted on #24):
                             and the end effector, at 20 seeded joint states in the Panda's
                             range, against MuJoCo: within 1e-12. Its end effector pose at the
                             state read against the published O_T_EE: within 1e-12.
-  E2 identity, dynamics     its mass matrix against MuJoCo's arm block less the armature, and
+  E2 identity, dynamics     its mass matrix against the 7 x 7 arm block of MuJoCo's mj_fullM
+                            (finger joints at rest, so locked) less diag(dof_armature), and
                             its Coriolis and gravity torques against MuJoCo's bias terms, with
                             the totals libfranka computed: within 1e-10.
   E3 negative control       the same client against stock franky-sim pinned to v5 (it serves

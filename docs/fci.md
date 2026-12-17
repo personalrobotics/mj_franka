@@ -390,8 +390,16 @@ libfranka 0.9.x). The FR3 is unchanged.
   compiled by franky-sim's `model_library` with the host's C compiler on first use, and cached in
   `$XDG_CACHE_HOME/mj_franka/model_library`.
 - **Not in the client's model:** the rotors' inertia (armature), which a URDF cannot express. The
-  client's mass matrix is the plant's less the armature. The hand reaches it as the published end
-  effector (`m_ee`, `F_x_Cee`, `I_ee`), as on a robot.
+  hand reaches it as the published end effector (`m_ee`, `F_x_Cee`, `I_ee`), as on a robot.
+- **Which mass matrix.** The client's `mass` is the rigid-body mass matrix of links 1 to 7 and the
+  end effector it is given. The check compares it with the 7 × 7 arm block of MuJoCo's joint-space
+  inertia (`mj_fullM`) of the packaged plant, the fingers at the keyframe's opening and at rest
+  (that block is the inertia with the finger joints locked), minus `diag(dof_armature[:7])`. The
+  plant integrates the full matrix, armature included: the Panda's armature, 0.6057, 0.6057,
+  0.4625, 0.4625, 0.2055, 0.2055 and 0.2055 kg m², is on the diagonal of the plant's matrix and not
+  of the client's. Gravity is the arm entries of MuJoCo's `qfrc_bias` at zero velocity, Coriolis
+  its change at the state's velocity (the fingers at rest). How far the client's matrix may differ
+  from the plant's, and what libfranka's `mass` should mean for a simulated robot, is #25's.
 - **States** are float64 under v5, so the client reads the Arm's values exactly.
 - **Torque control** under v5 is an external controller with a joint velocity generator, ended by
   `motion_generation_finished`: the controller decides, as under v10.
@@ -415,7 +423,7 @@ and the amendments after run 1, are in the files. Results on siddh (run
 | Check | Result |
 |---|---|
 | The client's poses and zero Jacobians (joints 1 to 7, flange, end effector) at 20 seeded states, against MuJoCo on the plant (≤ 1e-12) | 1.8e-15 and 3.0e-15; its end effector at the state read against the published `O_T_EE`, 4.2e-18 |
-| Its mass matrix, Coriolis and gravity torques with its own totals, against MuJoCo less the armature (≤ 1e-10) | 6.2e-15, 1.1e-14, 4.3e-14 N m |
+| Its mass matrix, Coriolis and gravity torques with its own totals, against the plant's rigid-body terms ([which mass matrix](#the-panda-24)) (≤ 1e-10) | 6.2e-15, 1.1e-14, 4.3e-14 N m |
 | Negative control: the same client against stock franky-sim at v5 (the FR3's model) | caught at 1.3e10 × tolerance: gravity off by 1.27 N m, mass by 0.11 (the kinematics agree: the arms share their geometry) |
 | pylibfranka 0.21.3 against the Panda; franky 0.9.2 against the FR3 | each refused at connect ("Incompatible library version"); no Move, no step |
 | franky `linear.py`, `asynchronous.py`, `velocity_control.py`, its Cartesian client and `waypoints.py`, unchanged, paced as on the FR3 | every motion completes, no error |
