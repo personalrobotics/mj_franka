@@ -71,6 +71,13 @@ jobs:
             xml="$(python -I -c "from mj_franka import models; print(models.path('$robot'))")"
             "$RUNNER_TEMP/build-downstream/spec_edit" "$xml" "$robot" 0.25 \
               "$RUNNER_TEMP/spec-edit-$robot.bin" | tee "$RUNNER_TEMP/spec-edit-$robot.txt"
+            # The same frictionloss as a calibration, exported as .mjb and loaded with mj_loadModel.
+            python -I -c "from mj_franka import models
+          models.export('$RUNNER_TEMP/calibrated-$robot.mjb', '$robot', calibration={
+              'schema_version': 1, 'robot': '$robot', 'base_model': models.baseline_id('$robot'),
+              'joints': {'joint2': {'frictionloss': 0.25}}})"
+            "$RUNNER_TEMP/build-downstream/spec_edit" "$RUNNER_TEMP/calibrated-$robot.mjb" "$robot" 0.25 \
+              "$RUNNER_TEMP/spec-edit-$robot-mjb.bin" | tee "$RUNNER_TEMP/spec-edit-$robot-mjb.txt"
           done
 
       - name: Build C++ against the installed wheel alone, and run it beside Python (#61)
@@ -186,7 +193,8 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_models.py" "$RUNNER_TEMP/models/models.json" \
             | tee "$RUNNER_TEMP/models/models.txt"
           # docs/api.md#models: models.spec() for every variant, isolation, and the C++ mjSpec
-          # edit above (#119).
+          # edit above; calibration, with YAML through the extra (#119).
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$(ls "$RUNNER_TEMP"/wheel/*.whl)[calibration]"
           python -I "$GITHUB_WORKSPACE/tests/test_model_editing.py" \
             "$RUNNER_TEMP/models/model-editing.json" --cpp "$RUNNER_TEMP" \
             | tee "$RUNNER_TEMP/models/model-editing.txt"

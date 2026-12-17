@@ -5,7 +5,10 @@
 // identity. tests/test_model_editing.py does the same through mj_franka.models.spec() and
 // requires both to agree bitwise.
 //
-//   spec_edit <model.xml> <panda|fr3> <frictionloss> <out>
+// Given a .mjb instead (mj_franka.models.export, e.g. of a calibrated model), loads it with
+// mj_loadModel and edits nothing: its joint2 frictionloss must already be <frictionloss>.
+//
+//   spec_edit <model.xml|model.mjb> <panda|fr3> <frictionloss> <out>
 #include <mj_franka/controller.hpp>
 
 #include <cinttypes>
@@ -16,7 +19,7 @@
 
 int main(int argc, char **argv) {
   if (argc != 5) {
-    std::fprintf(stderr, "usage: spec_edit <model.xml> <panda|fr3> <frictionloss> <out>\n");
+    std::fprintf(stderr, "usage: spec_edit <model.xml|model.mjb> <panda|fr3> <frictionloss> <out>\n");
     return 2;
   }
   const std::string robot = argv[2];
@@ -24,22 +27,39 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "robot must be panda or fr3, not %s\n", robot.c_str());
     return 2;
   }
+  const double frictionloss = std::strtod(argv[3], nullptr);
+  const std::string file = argv[1];
   char err[1000] = "";
-  mjSpec *spec = mj_parseXML(argv[1], nullptr, err, sizeof(err));
-  if (!spec) {
-    std::fprintf(stderr, "cannot parse %s: %s\n", argv[1], err);
-    return 1;
-  }
-  mjsElement *el = mjs_findElement(spec, mjOBJ_JOINT, "joint2");
-  if (!el) {
-    std::fprintf(stderr, "no joint named joint2\n");
-    return 1;
-  }
-  mjs_asJoint(el)->frictionloss = std::strtod(argv[3], nullptr);
-  mjModel *m = mj_compile(spec, nullptr);
-  if (!m) {
-    std::fprintf(stderr, "cannot compile: %s\n", mjs_getError(spec));
-    return 1;
+  mjSpec *spec = nullptr;
+  mjModel *m = nullptr;
+  if (file.size() > 4 && file.compare(file.size() - 4, 4, ".mjb") == 0) {
+    m = mj_loadModel(argv[1], nullptr);
+    if (!m) {
+      std::fprintf(stderr, "cannot load %s\n", argv[1]);
+      return 1;
+    }
+    const int joint = mj_name2id(m, mjOBJ_JOINT, "joint2");
+    if (joint < 0 || m->dof_frictionloss[m->jnt_dofadr[joint]] != frictionloss) {
+      std::fprintf(stderr, "%s: joint2's frictionloss is not %.17g\n", argv[1], frictionloss);
+      return 1;
+    }
+  } else {
+    spec = mj_parseXML(argv[1], nullptr, err, sizeof(err));
+    if (!spec) {
+      std::fprintf(stderr, "cannot parse %s: %s\n", argv[1], err);
+      return 1;
+    }
+    mjsElement *el = mjs_findElement(spec, mjOBJ_JOINT, "joint2");
+    if (!el) {
+      std::fprintf(stderr, "no joint named joint2\n");
+      return 1;
+    }
+    mjs_asJoint(el)->frictionloss = frictionloss;
+    m = mj_compile(spec, nullptr);
+    if (!m) {
+      std::fprintf(stderr, "cannot compile: %s\n", mjs_getError(spec));
+      return 1;
+    }
   }
   mjData *d = mj_makeData(m);
   mj_resetDataKeyframe(m, d, mj_name2id(m, mjOBJ_KEY, "home"));
@@ -66,6 +86,6 @@ int main(int argc, char **argv) {
               static_cast<long long>(m->nq), argv[4]);
   mj_deleteData(d);
   mj_deleteModel(m);
-  mj_deleteSpec(spec);
+  if (spec) mj_deleteSpec(spec);
   return 0;
 }

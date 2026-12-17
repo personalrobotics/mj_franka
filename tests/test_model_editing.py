@@ -40,10 +40,53 @@ declared before the first run:
                         dof_length, actuator_acc0); no geom_*, mesh_*, jnt_*, exclude_* or
                         other actuator_* array changed; joint2's frictionloss 0.3: changed
                         dof_frictionloss alone
+  calibration (stage 3, declared before its first run) models.load/spec(..., calibration=...),
+             on each robot; C is joint2's damping 0.5, frictionloss 0.25 and armature 0.7, link3's
+             mass x1.05, com moved 5 mm in y and inertia x1.1, and the hand's inertia replaced
+             by a non-diagonal tensor:
+             observables  damping alone: at home with a fixed qvel, qfrc_damper of joint 2 is
+                          exactly -0.5 qvel (replaced, not added to the FR3's 0.21) and every
+                          other dof's equals the packaged model's; frictionloss alone: the free
+                          motion differs from the packaged one, and every tick joint 2's dof
+                          friction row has |efc_force| <= 0.25; link3's mass alone: at home at
+                          rest, the change in qfrc_bias is J_com^T dm (-g) and in the mass matrix
+                          dm J_com^T J_com (J_com link3's center-of-mass Jacobian), within 1e-10
+             tensor       the compiled body_inertia and body_iquat of link3 and the hand
+                          reproduce C's tensors within 1e-15 (absolute)
+             equivalence  C as a mapping, a .json file, a .yaml file (PyYAML) and through
+                          export()'s .mjb compile to the same bytes and model_id as the same
+                          values set directly on a spec, on the 4 hand variants and, without
+                          the hand's entry, on the 4 bare ones too; an empty calibration (no
+                          joints, no links) compiles to the packaged bytes
+             report       calibration_report is the same twice, as sorted JSON; its model_id is
+                          the calibrated model's, its changes name every field of C, each with
+                          the packaged compiled value before (within 1e-15), and the mapping, JSON and YAML give the same
+                          calibration_sha256; the files' source sha256 is the file's
+             refusals     each raises CalibrationError whose message names the field: another
+                          robot, another base_model, schema_version 2, a missing base_model, an
+                          unknown top-level key, joint, link or field, a key repeated in JSON
+                          and in YAML, YAML's 1e-06 (a string in YAML 1.1), a bool, a null,
+                          NaN, infinity, a com of 2 numbers, a negative damping, a mass of 0, a
+                          tensor not positive definite, one breaking the triangle inequality, a
+                          hand link on hand=False
+             export       export() over an existing file with a refused calibration leaves the
+                          file's bytes and no other file in its directory
+             checkpoint   on C's model with the press box (reflex off, amended): a checkpoint at the first tick in
+                          contact, restored, runs continuation A, then B (joint 2 pressing 0.05
+                          rad further), then A again: A twice bitwise the same, B different;
+                          the packaged model's checkpoint is refused (ValueError)
+             cpp          with --cpp DIR, spec_edit on export()'s .mjb of joint2 frictionloss 0.25
+                          (spec-edit-<robot>-mjb.bin and .txt) has the same model_id and qpos as
+                          the MjSpec edit and models.load(calibration=...), bitwise
 Amended after the edits' run 1 (macOS arm64), the failure kept in the record: the collision edit
 was the left finger's first box, which the press never touches (only the right finger's
 fingertip box does, on both arms), so it could not change the press; its arrays were as
 declared. The edited box is now the one the unedited press touches, found from its contacts.
+Amended after the calibration checks' run 1 (macOS arm64), the failure kept in the record: the
+press trips the collision reflex on its first tick in contact (tick 69 or 71), so the checkpoint
+held a stopped arm and the continuation raised; the checkpoint check now runs with the reflex off
+(config.reflex = False, as tests/test_self_collision.py's continuations), so the arm stays in
+contact through A, B and A. Nothing else changed.
 The report holds every recorded value; two runs on one host write it byte for byte. Exits 1 on
 any failure.
 """
@@ -249,6 +292,331 @@ def _scaled(robot, mesh):
     return spec
 
 
+def cal(robot, hand=True):
+    """C, the calibration the stage 3 checks apply (see the docstring)."""
+    s = models.spec(robot)
+    link3 = s.body("link3")
+    c = {"schema_version": 1, "robot": robot, "base_model": models.baseline_id(robot),
+         "joints": {"joint2": {"damping": 0.5, "frictionloss": FRICTION, "armature": 0.7}},
+         "links": {"link3": {"mass": float(link3.mass) * 1.05,
+                             "com": [float(link3.ipos[0]), float(link3.ipos[1]) + 0.005,
+                                     float(link3.ipos[2])],
+                             "inertia": [float(v) * 1.1 for v in link3.fullinertia]}}}
+    if hand:
+        c["links"]["hand"] = {"inertia": [0.0025, 0.0020, 0.0018, 0.0001, -0.00005, 0.00002]}
+    return c
+
+
+def direct(robot, hand, visual, c):
+    """C's values set directly on a spec with MuJoCo's API."""
+    s = models.spec(robot, hand, visual)
+    j = s.joint("joint2")
+    v = c["joints"]["joint2"]
+    j.damping = [v["damping"], *list(j.damping)[1:]]
+    j.frictionloss, j.armature = v["frictionloss"], v["armature"]
+    for name, fields in c["links"].items():
+        b = s.body(name)
+        if "mass" in fields:
+            b.mass = fields["mass"]
+        if "com" in fields:
+            b.ipos = fields["com"]
+        if "inertia" in fields:
+            b.fullinertia, b.inertia, b.iquat = fields["inertia"], [0, 0, 0], [1, 0, 0, 0]
+    return s
+
+
+def tensor(m, body):
+    b = m.body(body).id
+    r = np.zeros(9)
+    mujoco.mju_quat2Mat(r, m.body_iquat[b])
+    r = r.reshape(3, 3)
+    return r @ np.diag(m.body_inertia[b]) @ r.T
+
+
+def refused(robot, c, field, hand=True, text=None, suffix=".json"):
+    """(ok, message): c (or the file text) is refused with a message naming field."""
+    try:
+        if text is not None:
+            with tempfile.TemporaryDirectory() as tmp:
+                f = Path(tmp) / f"c{suffix}"
+                f.write_text(text)
+                models.load(robot, hand, calibration=f)
+        else:
+            models.load(robot, hand, calibration=c)
+    except models.CalibrationError as e:
+        return field in str(e), str(e)
+    return False, "accepted"
+
+
+def calibration(robot, report, cpp):
+    import yaml
+
+    out = report.setdefault("calibration", {})[robot] = {}
+    config = models.config(robot)
+    base = models.load(robot)
+    bid = models.baseline_id(robot)
+    head = {"schema_version": 1, "robot": robot, "base_model": bid}
+    dof = base.joint("joint2").dofadr[0]
+
+    # Observables.
+    m = models.load(robot, calibration={**head, "joints": {"joint2": {"damping": 0.5}}})
+    v = np.linspace(0.1, 0.7, base.nv)
+    damper = []
+    for model in (base, m):
+        d = mujoco.MjData(model)
+        mujoco.mj_resetDataKeyframe(model, d, model.key("home").id)
+        d.qvel[:] = v
+        mujoco.mj_forward(model, d)
+        damper.append(d.qfrc_damper.copy())
+    others = np.arange(base.nv) != dof
+    check(damper[1][dof] == -0.5 * v[dof]
+          and np.array_equal(damper[1][others], damper[0][others]),
+          f"calibration {robot} observables: damping 0.5 gives qfrc_damper {damper[1][dof]!r} = "
+          f"-0.5 qvel (packaged {float(base.dof_damping[dof])}: {damper[0][dof]!r}); others the same")
+
+    m = models.load(robot, calibration={**head, "joints": {"joint2": {"frictionloss": FRICTION}}})
+    panda = mj_franka.Panda(m, config)
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
+    mujoco.mj_forward(m, d)
+    q = d.qpos[:7].copy()
+    controller = mj_franka.Controller(panda)
+    controller.reset(q)
+    rows, peak, bounded = [], 0.0, True
+    for k in range(200):
+        if k < 100:
+            q[1] += 0.001
+        controller.tick(d, q)
+        rows.append((d.qpos.tobytes(), d.qvel.tobytes(), d.ctrl.tobytes(), []))
+        row = [i for i in range(d.nefc) if d.efc_type[i] == mujoco.mjtConstraint.mjCNSTR_FRICTION_DOF
+               and d.efc_id[i] == dof]
+        bounded &= len(row) == 1 and abs(d.efc_force[row[0]]) <= FRICTION
+        peak = max([peak] + [abs(float(d.efc_force[i])) for i in row])
+    free = digest(ramp(base, config)[0])
+    check(bounded and digest(rows) != free,
+          f"calibration {robot} observables: frictionloss {FRICTION}: joint 2's friction row "
+          f"bounded every tick (peak |force| {peak:.6g} N m), the free motion changed")
+    out["friction_peak"] = peak
+
+    dm = float(base.body_mass[base.body("link3").id]) * 0.05
+    m = models.load(robot, calibration={**head, "links": {"link3": {
+        "mass": float(base.body_mass[base.body("link3").id]) + dm}}})
+    bias, mass = [], []
+    for model in (base, m):
+        d = mujoco.MjData(model)
+        mujoco.mj_resetDataKeyframe(model, d, model.key("home").id)
+        mujoco.mj_forward(model, d)
+        bias.append(d.qfrc_bias.copy())
+        M = np.zeros((model.nv, model.nv))
+        mujoco.mj_fullM(model, d, M)
+        mass.append(M)
+    jac = np.zeros((3, m.nv))
+    mujoco.mj_jacBodyCom(m, d, jac, None, m.body("link3").id)
+    e_bias = float(np.abs(bias[1] - bias[0] - jac.T @ (dm * -m.opt.gravity)).max())
+    e_mass = float(np.abs(mass[1] - mass[0] - dm * jac.T @ jac).max())
+    check(e_bias <= 1e-10 and e_mass <= 1e-10,
+          f"calibration {robot} observables: link3 mass +{dm:.4g} kg: qfrc_bias and the mass "
+          f"matrix change by J^T dm (-g) and dm J^T J (errors {e_bias:.2g}, {e_mass:.2g})")
+    out["mass_errors"] = [e_bias, e_mass]
+
+    # Tensor and equivalence.
+    c = cal(robot)
+    m = models.load(robot, calibration=c)
+    err = 0.0
+    for body in ("link3", "hand"):
+        xx, yy, zz, xy, xz, yz = c["links"][body]["inertia"]
+        err = max(err, float(np.abs(tensor(m, body) - np.array(
+            [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]])).max()))
+    check(err <= 1e-15, f"calibration {robot} tensor: link3's and the hand's compiled inertia "
+                        f"reproduce the calibration's (error {err:.2g})")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        files = {}
+        for hand in (True, False):
+            ch = cal(robot, hand)
+            js, ym = tmp / f"c{hand}.json", tmp / f"c{hand}.yaml"
+            js.write_text(json.dumps(ch, indent=1))
+            ym.write_text(yaml.safe_dump(ch))
+            files[hand] = (js, ym)
+            for visual in (False, True):
+                n = name(robot, hand, visual)
+                want = direct(robot, hand, visual, ch).compile()
+                mjbf = models.export(tmp / f"{n}.mjb", robot, hand, visual, calibration=ch)
+                got = [models.load(robot, hand, visual, calibration=ch),
+                       models.spec(robot, hand, visual, calibration=js).compile(),
+                       models.load(robot, hand, visual, calibration=ym),
+                       mujoco.MjModel.from_binary_path(str(mjbf))]
+                check(all(mjb(g) == mjb(want) and mj_franka.model_id(g) == mj_franka.model_id(want)
+                          for g in got),
+                      f"calibration {n} equivalence: mapping, JSON, YAML and .mjb equal the "
+                      f"direct spec edit, model_id {mj_franka.model_id(want):016x}")
+                out[f"{n}_model_id"] = f"{mj_franka.model_id(want):016x}"
+        empty = models.load(robot, calibration=head)
+        check(mjb(empty) == mjb(base), f"calibration {robot} equivalence: an empty calibration "
+                                       f"compiles to the packaged bytes")
+
+        # Report.
+        js, ym = files[True]
+        r1 = json.dumps(models.calibration_report(robot, calibration=c), sort_keys=True)
+        r2 = json.dumps(models.calibration_report(robot, calibration=c), sort_keys=True)
+        rep = json.loads(r1)
+        rj = models.calibration_report(robot, calibration=js)
+        ry = models.calibration_report(robot, calibration=ym)
+        fields = sorted(f"{x['target']}.{x['field']}" for x in rep["changes"])
+        want_fields = sorted([f"joints.joint2.{f}" for f in c["joints"]["joint2"]]
+                             + [f"links.{b}.{f}" for b in c["links"] for f in c["links"][b]])
+        def packaged(target, field):
+            kind, n = target.split(".")
+            if kind == "joints":
+                return float(getattr(base, f"dof_{field}")[base.joint(n).dofadr[0]])
+            b = base.body(n).id
+            if field == "mass":
+                return float(base.body_mass[b])
+            if field == "com":
+                return base.body_ipos[b]
+            t = tensor(base, n)
+            return np.array([t[0, 0], t[1, 1], t[2, 2], t[0, 1], t[0, 2], t[1, 2]])
+
+        before_ok = all(np.abs(np.asarray(x["before"]) - packaged(x["target"], x["field"])).max()
+                        <= 1e-15 for x in rep["changes"])
+        check(r1 == r2 and rep["model_id"] == f"{mj_franka.model_id(m):016x}"
+              and fields == want_fields and before_ok
+              and rep["baseline_id"] == bid and rep["source"] is None
+              and rj["calibration_sha256"] == ry["calibration_sha256"] == rep["calibration_sha256"]
+              and rj["source"]["sha256"] == hashlib.sha256(js.read_bytes()).hexdigest()
+              and ry["source"]["sha256"] == hashlib.sha256(ym.read_bytes()).hexdigest(),
+              f"calibration {robot} report: deterministic, model_id {rep['model_id']}, changes "
+              f"{fields}, one calibration_sha256 for mapping, JSON and YAML")
+        out["report"] = {k: rep[k] for k in ("baseline_id", "calibration_sha256", "changes",
+                                             "model_id", "packaged_sha256")}
+
+        # Export keeps the old file on a refused calibration.
+        target = tmp / "keep" / "model.mjb"
+        target.parent.mkdir()
+        models.export(target, robot)
+        old = target.read_bytes()
+        try:
+            models.export(target, robot, calibration={**head, "robot": "other"})
+            raised = False
+        except models.CalibrationError:
+            raised = True
+        check(raised and target.read_bytes() == old
+              and [p.name for p in target.parent.iterdir()] == ["model.mjb"],
+              f"calibration {robot} export: a refused calibration leaves the file as it was")
+
+    # Refusals.
+    other = "fr3" if robot == "panda" else "panda"
+    j2 = lambda **f: {**head, "joints": {"joint2": f}}
+    l3 = lambda **f: {**head, "links": {"link3": f}}
+    dup_json = (f'{{"schema_version": 1, "robot": "{robot}", "base_model": "{bid}", "joints": '
+                '{"joint2": {"damping": 0.1, "damping": 0.2}}}')
+    dup_yaml = (f"schema_version: 1\nrobot: {robot}\nbase_model: {bid}\njoints:\n"
+                f"  joint2: {{damping: 0.1}}\n  joint2: {{damping: 0.2}}\n")
+    yaml_str = (f"schema_version: 1\nrobot: {robot}\nbase_model: {bid}\njoints:\n"
+                f"  joint2: {{damping: 1e-06}}\n")
+    cases = [
+        ("another robot", {**head, "robot": other}, "robot", {}),
+        ("another base_model", {**head, "base_model": f"{robot}-0"}, "base_model", {}),
+        ("schema_version 2", {**head, "schema_version": 2}, "schema_version", {}),
+        ("missing base_model", {"schema_version": 1, "robot": robot}, "base_model", {}),
+        ("unknown top-level key", {**head, "payload": 1}, "payload", {}),
+        ("unknown joint", {**head, "joints": {"joint8": {"damping": 1.0}}}, "joints.joint8", {}),
+        ("unknown link", {**head, "links": {"link0": {"mass": 1.0}}}, "links.link0", {}),
+        ("unknown field", j2(stiffness=1.0), "joints.joint2.stiffness", {}),
+        ("repeated key, JSON", None, "damping", {"text": dup_json}),
+        ("repeated key, YAML", None, "joint2", {"text": dup_yaml, "suffix": ".yaml"}),
+        ("YAML 1e-06", None, "joints.joint2.damping", {"text": yaml_str, "suffix": ".yaml"}),
+        ("a bool", j2(damping=True), "joints.joint2.damping", {}),
+        ("a null", j2(frictionloss=None), "joints.joint2.frictionloss", {}),
+        ("NaN", j2(armature=float("nan")), "joints.joint2.armature", {}),
+        ("infinity", l3(mass=float("inf")), "links.link3.mass", {}),
+        ("a com of 2", l3(com=[0.0, 0.0]), "links.link3.com", {}),
+        ("negative damping", j2(damping=-0.1), "joints.joint2.damping", {}),
+        ("mass 0", l3(mass=0.0), "links.link3.mass", {}),
+        ("not positive definite", l3(inertia=[0.01, 0.01, 0.01, 0.02, 0.0, 0.0]),
+         "links.link3.inertia", {}),
+        ("triangle inequality", l3(inertia=[0.01, 0.01, 0.03, 0.0, 0.0, 0.0]),
+         "links.link3.inertia", {}),
+        ("hand link on hand=False", {**head, "links": {"hand": {"mass": 1.0}}}, "links.hand",
+         {"hand": False}),
+    ]
+    reasons = {}
+    for what, c_, field, kw in cases:
+        ok, why = refused(robot, c_, field, **kw)
+        check(ok, f"calibration {robot} refusal, {what}: {why}")
+        reasons[what] = why
+    out["refusals"] = reasons
+
+    # Checkpoint: A, B, A on the calibrated model in contact; the packaged model's refused.
+    pressing = models.config(robot)
+    pressing.reflex = False
+
+    def start(spec):
+        model = with_box(spec, "grasp")
+        panda = mj_franka.Panda(model, pressing)
+        d = mujoco.MjData(model)
+        mujoco.mj_resetDataKeyframe(model, d, model.key("home").id)
+        mujoco.mj_forward(model, d)
+        q = d.qpos[:7].copy()
+        controller = mj_franka.Controller(panda)
+        controller.reset(q)
+        return model, panda, d, controller, q
+
+    model, panda, d, controller, q = start(models.spec(robot, calibration=c))
+    box = model.body("box").id
+    cp = None
+    for k in range(100):
+        q[1] += 0.001
+        controller.tick(d, q)
+        if any(box in (model.geom_bodyid[x.geom1], model.geom_bodyid[x.geom2])
+               for x in d.contact[:d.ncon]):
+            cp, split = mj_franka.Checkpoint.capture(panda, d, controller), k + 1
+            break
+
+    def run(extra):
+        d2, c2 = mujoco.MjData(model), mj_franka.Controller(panda)
+        cp.restore(panda, d2, c2)
+        target = q.copy()
+        h = hashlib.sha256()
+        for k in range(60):
+            if k < 50:
+                target[1] += 0.001 + extra / 50
+            c2.tick(d2, target)
+            h.update(d2.qpos.tobytes() + d2.qvel.tobytes() + d2.ctrl.tobytes()
+                     + c2.save().tobytes())
+        return h.hexdigest()
+
+    if cp is None:
+        check(False, f"calibration {robot} checkpoint: the press never touched the box")
+        return
+    a1, b, a2 = run(0.0), run(0.05), run(0.0)
+    _, p_panda, p_d, p_controller, _ = start(models.spec(robot))
+    try:
+        mj_franka.Checkpoint.capture(p_panda, p_d, p_controller).restore(
+            panda, mujoco.MjData(model), mj_franka.Controller(panda))
+        why = "accepted"
+    except ValueError as e:
+        why = str(e)
+    check(a1 == a2 and b != a1 and why != "accepted",
+          f"calibration {robot} checkpoint: in contact from tick {split}, A/B/A restores give "
+          f"A twice the same ({a1 == a2}), B different ({b != a1}); the packaged model's "
+          f"checkpoint refused ({why})")
+    out["checkpoint"] = {"split_tick": split, "a": a1, "b": b}
+
+    if cpp:
+        cdir = Path(cpp)
+        text = (cdir / f"spec-edit-{robot}-mjb.txt").read_text()
+        cpp_id = re.search(r"model_id ([0-9a-f]{16})", text).group(1)
+        cpp_q = (cdir / f"spec-edit-{robot}-mjb.bin").read_bytes()
+        xml_q = (cdir / f"spec-edit-{robot}.bin").read_bytes()
+        m = models.load(robot, calibration={**head, "joints": {"joint2": {"frictionloss": FRICTION}}})
+        py_q = b"".join(r[0] for r in ramp(m, config)[0])
+        check(cpp_id == f"{mj_franka.model_id(m):016x}" and cpp_q == py_q == xml_q,
+              f"calibration {robot} cpp: spec_edit on the exported .mjb, model_id {cpp_id}, "
+              f"equals models.load(calibration=...) and the C++ mjSpec edit, bitwise")
+        out["cpp"] = {"model_id": cpp_id, "qpos_sha256": hashlib.sha256(cpp_q).hexdigest()}
+
+
 def package_digests():
     root = Path(models.__file__).parent
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -301,6 +669,8 @@ def main():
 
     for robot in models.ROBOTS:
         edits(robot, report)
+    for robot in models.ROBOTS:
+        calibration(robot, report, args.cpp)
 
     cwd = os.getcwd()
     with tempfile.TemporaryDirectory() as elsewhere:
