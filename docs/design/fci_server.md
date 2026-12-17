@@ -199,7 +199,7 @@ handles this.
 | franky-control 2.1.0, the PyPI wheel (libfranka 0.21.3) | 10 | **Target.** Linux x86-64 only. libfranka-sim's docs say "not officially verified". |
 | franka_ros2, on libfranka ≥ 0.18 | 10 | libfranka-sim verified the torque path; we will run nothing, so no claim. |
 | libfranka ≤ 0.17 | ≤ 9 | **Blocked**: a different wire format. |
-| Panda (FER), libfranka 0.9.2 | 5 | **Blocked on libfranka-sim.** v5 needs a float64 RobotState and a server-side model library. franky-sim serves v5, but as an FR3 (section 8). |
+| Panda (FER), libfranka 0.9.2 | 5 | **Blocked on libfranka-sim.** v5 needs a float64 RobotState and a server-side model library. franky-sim serves v5, but as an FR3 (section 8). **Served as a Panda by #24** (docs/fci.md, "The Panda"). |
 
 **Unchanged clients need a realtime kernel.** libfranka's `Robot(address)` defaults to
 `RealtimeConfig::kEnforce`. Its constructor then throws unless `/sys/kernel/realtime` reads 1
@@ -483,7 +483,10 @@ bypassed.
 - The cost is a missing error model, which the adapter needs anyway for the reflex.
 - libfranka-sim follows as a second shim once U1 is released. Its server-side checks and recovery
   then add value.
-- The Panda follows on franky-sim after F3.
+- The Panda follows on franky-sim after F3. (#24 served it before F3: the shim replaces the
+  model-library handler in franky-sim's private command map and builds the library from the
+  Panda plant's URDF. v5 has no `GetRobotModel`, so that library alone decides the identity. F3
+  remains the upstream hook that would remove the private access.)
 
 ### 9. Recommendation
 
