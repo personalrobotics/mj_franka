@@ -50,7 +50,11 @@ declared before the first run:
                           motion differs from the packaged one, and every tick joint 2's dof
                           friction row has |efc_force| <= 0.25; link3's mass alone: at home at
                           rest, the change in qfrc_bias is J_com^T dm (-g) and in the mass matrix
-                          dm J_com^T J_com (J_com link3's center-of-mass Jacobian), within 1e-10
+                          dm J_com^T J_com (J_com link3's center-of-mass Jacobian), within 1e-10;
+                          (#112, declared before its first run) the finger drive: both finger
+                          joints' damping 500 and armature 2.0 compile to those dof values, and
+                          an empty hand driven by the controller (grasp_force 60, 30 N per finger)
+                          closes at 30/500 m/s mid-travel, within 1%
              tensor       the compiled body_inertia and body_iquat of link3 and the hand
                           reproduce C's tensors within 1e-15 (absolute)
              equivalence  C as a mapping, a .json file, a .yaml file (PyYAML) and through
@@ -68,7 +72,8 @@ declared before the first run:
                           and in YAML, YAML's 1e-06 (a string in YAML 1.1), a bool, a null,
                           NaN, infinity, a com of 2 numbers, a negative damping, a mass of 0, a
                           tensor not positive definite, one breaking the triangle inequality, a
-                          hand link on hand=False
+                          hand link on hand=False; (#112) a finger joint on hand=False, a finger
+                          field on one finger only, and different values on the two
              export       export() over an existing file with a refused calibration leaves the
                           file's bytes and no other file in its directory
              checkpoint   on C's model with the press box (reflex off, amended): a checkpoint at the first tick in
@@ -427,6 +432,27 @@ def calibration(robot, report, cpp):
           f"matrix change by J^T dm (-g) and dm J^T J (errors {e_bias:.2g}, {e_mass:.2g})")
     out["mass_errors"] = [e_bias, e_mass]
 
+    fingers = ("finger_joint1", "finger_joint2")
+    m = models.load(robot, calibration={**head, "joints": {
+        n: {"damping": 500.0, "armature": 2.0} for n in fingers}})
+    dofs = [m.joint(n).dofadr[0] for n in fingers]
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
+    controller = mj_franka.Controller(mj_franka.Panda(m, config))
+    q = d.qpos[:7].copy()
+    controller.reset(q)
+    speeds = []
+    while d.qpos[m.joint("finger_joint1").qposadr[0]] > 0.005:
+        controller.tick(d, q)
+        if 0.01 < d.qpos[m.joint("finger_joint1").qposadr[0]] < 0.03:
+            speeds.append(-float(d.qvel[dofs[0]]))
+    speed = float(np.median(speeds))
+    check(all(m.dof_damping[i] == 500.0 and m.dof_armature[i] == 2.0 for i in dofs)
+          and abs(speed - 30.0 / 500.0) <= 0.01 * 30.0 / 500.0,
+          f"calibration {robot} observables: finger damping 500 and armature 2.0 compiled; an "
+          f"empty hand closes at {speed * 1e3:.4f} mm/s (30 N / 500 N s/m = 60 mm/s)")
+    out["finger_speed"] = speed
+
     # Tensor and equivalence.
     c = cal(robot)
     m = models.load(robot, calibration=c)
@@ -547,6 +573,13 @@ def calibration(robot, report, cpp):
          "links.link3.inertia", {}),
         ("hand link on hand=False", {**head, "links": {"hand": {"mass": 1.0}}}, "links.hand",
          {"hand": False}),
+        ("finger joint on hand=False", {**head, "joints": {"finger_joint1": {"damping": 1.0}}},
+         "joints.finger_joint1", {"hand": False}),
+        ("one finger only", {**head, "joints": {"finger_joint1": {"armature": 2.0}}},
+         "joints.finger_joint1/2.armature", {}),
+        ("two finger values", {**head, "joints": {"finger_joint1": {"damping": 500.0},
+                                                  "finger_joint2": {"damping": 600.0}}},
+         "joints.finger_joint1/2.damping", {}),
     ]
     reasons = {}
     for what, c_, field, kw in cases:

@@ -98,7 +98,7 @@ int main(int argc, char **argv) {
     long long done = 0;
     for (int k = 0; done < steps[a]; ++k) {
       for (int j = 0; j < 7; ++j) d->ctrl[full.actuators[j]] = q[7 * k + j];
-      d->ctrl[full.fingers[0]] = d->ctrl[full.fingers[1]] = -full_cfg.grasp_force;
+      d->ctrl[full.fingers[0]] = d->ctrl[full.fingers[1]] = -full_cfg.grasp_force / 2;
       for (int s = 0; s < full_cfg.substeps && done < steps[a]; ++s, ++done) {
         mj_step1(m, d);
         for (int j = 0; j < 7; ++j)

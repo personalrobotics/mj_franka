@@ -35,7 +35,7 @@ integration.
 | Timestamp | a target applies from the tick's start time, the world time when the tick begins, for the whole tick. Targets do not interpolate within a tick. (`interpolate`, off here, instead ramps each physics step s toward the target: q_prev + (s+1)/5 (q − q_prev), equal to the target at the tick's last step.) |
 | Initial target | the parent node's `command_q`, the last target held. At the start that is the reset's IK solution. |
 | Terminal hold | after the last commanded target, the controller keeps holding it. An assembly edge pads its tail with the final target, and the goal hold repeats it for `hold_ticks` (100). |
-| Grasp | the two finger motors get −60 N each, every tick (`grasp_force`). This is hand actuation, not part of the joint-target command. |
+| Grasp | the two finger motors get −60 N each, every tick (`grasp_force` 120 N, the total). This is hand actuation, not part of the joint-target command. |
 
 ## Control law, per physics step
 

@@ -12,7 +12,8 @@ setCollisionBehavior sets contact at 5 and the reflex at 20. Then:
 4. 200 periods with the client still sending torques;
 5. recover();
 6. hold 300 periods;
-7. track joint 1 back over 1000 periods.
+7. lift: track joint 2 back 0.02 rad over 300 periods (amended in #112, below);
+8. track joint 1 back over 1000 periods.
 
 Declared before the first run:
   no server    importing mj_franka.fci imports no franka_sim, franky_sim or franky module
@@ -42,6 +43,13 @@ reflex move nothing (|dq| <= 1e-3 rad/s for the last 100 of those periods)". The
 was the held position. The motion is the hold settling after the press: the Panda model has no
 joint damping or friction, and it falls below 6e-5 rad/s after 500 periods. The check measured
 settling, not whether commands were ignored, so it became "ignored" above.
+
+Amended in #112: step 7 is new. The press leaves the hand resting on the table, and step 8 swept
+it sideways from there: the fingertips started 0.09 to 0.17 mm above the table on the earlier hand
+model, whose fingers sat 10 mm past their closed limit. With the fingers at their limit (#112) a
+fingertip starts 1 to 5 nm above it, grazes it during the sweep (by 40 nm on the Panda), and the
+Panda's sweep ended on a second reflex. The check is of recovery and tracking in free space, so
+the hand now lifts clear first; the declared checks are unchanged.
 
 Writes the report and exits 1 on any failure.
 """
@@ -167,6 +175,10 @@ def session(robot, report, sent=5.0):
         s = step()
     check(not np.any(s["joint_collision"]) and not np.any(s["cartesian_collision"])
           and not s["_reflex"], f"{robot} recover: flags cleared, holding")
+    q_d, dq_d = sweep(s["q"].copy(), np.array([0, -0.02, 0, 0, 0, 0, 0]), 300)
+    for k in range(300):
+        arm.track(q_d[k], dq_d[k])
+        s = step()
     q1 = s["q"].copy()
     q_d, dq_d = sweep(q1, -amplitude, 1000)
     for k in range(1000):

@@ -323,9 +323,10 @@ def build(src, hand_src, hand=True, visual=False):
     ops.compiler(root)  # the welded base and link0 have no <inertial>; their geoms are massless
 
     # Passive dynamics: the arm's as Menagerie writes them; the hand as the packaged Panda's.
-    ops.joint_dynamics(root, {name: {"armature": repr(panda.FINGER_ARMATURE), "damping": "0",
-                                     "frictionloss": "0"}
+    ops.joint_dynamics(root, {name: {**panda.finger_dynamics(), "frictionloss": "0"}
                               for name in (("finger_joint1", "finger_joint2") if hand else ())})
+    if hand:
+        ops.finger_coupling(root, panda.CONTACT_SOLREF, panda.CONTACT_SOLIMP)
     ops.gravcomp(root)
     ops.collision_defaults(collision, panda.CONTACT_FRICTION, panda.CONTACT_SOLREF,
                            panda.CONTACT_SOLIMP)
@@ -336,7 +337,7 @@ def build(src, hand_src, hand=True, visual=False):
     # The scene, servos and keyframe as the packaged Panda's.
     ops.scene(root, hand, panda.CONTACT_FRICTION, panda.CONTACT_SOLREF, panda.CONTACT_SOLIMP)
     ops.servos(root, JOINTS, ranges, panda.ARM_KP, panda.ARM_KD, ARM_EFFORT, hand,
-               panda.GRASP_FORCE)
+               panda.FINGER_FORCE)
     ops.home_keyframe(root, panda.HOME, hand)
     custom = ET.SubElement(root, "custom")
     ET.SubElement(custom, "text", name="mj_franka.robot", data="fr3")

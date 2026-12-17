@@ -7,7 +7,7 @@ and call these in a fixed order, so the files they write do not change. By conce
                       and materials no geom uses
   collision           finger_boxes, collision_defaults, excludes
   inertials           compiler: every body's inertia from its <inertial> alone
-  passive dynamics    joint_dynamics
+  passive dynamics    joint_dynamics, finger_coupling
   attachments         gravcomp, grasp_site, flange_site, home_keyframe
   actuators           servos
   scene               scene
@@ -106,6 +106,13 @@ def joint_dynamics(root, values):
             joints[name].set(attribute, text)
 
 
+def finger_coupling(root, solref, solimp):
+    """The hand's finger equality (finger_joint1 = finger_joint2) with these constraint
+    parameters."""
+    joint = root.find("equality").find("joint")
+    joint.set("solimp", numbers(solimp)), joint.set("solref", numbers(solref))
+
+
 def gravcomp(root):
     """Gravity compensation on every body."""
     for body in root.iter("body"):
@@ -138,9 +145,10 @@ def scene(root, hand, friction, solref, solimp):
             solref=numbers(solref), solimp=numbers(solimp)))
 
 
-def servos(root, joints, ranges, kp, kd, effort, hand, grasp_force):
+def servos(root, joints, ranges, kp, kd, effort, hand, finger_force):
     """A new <actuator>: a joint position servo per arm joint (gain kp, damping kd, its joint's
-    range as ctrlrange, effort as forcerange), and with the hand a force motor per finger."""
+    range as ctrlrange, effort as forcerange), and with the hand a force motor per finger, its
+    command bounded by finger_force (N)."""
     actuator = ET.SubElement(root, "actuator")
     for i, name in enumerate(joints):
         ET.SubElement(
@@ -149,7 +157,7 @@ def servos(root, joints, ranges, kp, kd, effort, hand, grasp_force):
             ctrlrange=numbers(ranges[name]), forcerange=numbers((-effort[i], effort[i])))
     for i, name in enumerate(("finger_joint1", "finger_joint2") if hand else ()):
         ET.SubElement(actuator, "general", name=f"finger{i + 1}", joint=name, gaintype="fixed",
-                      biastype="none", gainprm="1", ctrlrange=numbers((-grasp_force, grasp_force)))
+                      biastype="none", gainprm="1", ctrlrange=numbers((-finger_force, finger_force)))
 
 
 def home_keyframe(root, home, hand):

@@ -1,26 +1,26 @@
 {
  "cpp_fr3": {
-  "model_id": "cca6adf1fdd515d4",
-  "qpos_sha256": "f409c2c7fe8f9111aef72d439730899d2d94408892edf93f4f16d97c5e51490a"
+  "model_id": "ac2a43ec1dd79ef7",
+  "qpos_sha256": "9f3404b19c04f37fec95c6dc4e74c10ea2b6c41ac55460ac6408ee1e731eec2d"
  },
  "cpp_panda": {
-  "model_id": "76ac01ff4dfe362c",
-  "qpos_sha256": "eefff203906951c668759e54920e290677188c27a995b8b34ee7246c59ed4989"
+  "model_id": "d2fde014a5728cb1",
+  "qpos_sha256": "cd7b54548c11f368edaf5f7a12e3dfcc8d5df4a43c8e4c32851c1b01f6838efc"
  },
  "mj_franka": "0.3.0",
  "mujoco": "3.14.0",
  "variants": {
   "fr3": {
    "edited": {
-    "free": "5b738bae89d606895f76df096c67d8beebbbf506137a13da58ab32e20f0585ed",
-    "model_id": "cca6adf1fdd515d4"
+    "free": "d0ef98faac3159c9002f289074b8e0d44d51a76d3f07f698fdf83e8eaf76079a",
+    "model_id": "ac2a43ec1dd79ef7"
    },
-   "free": "e39e81ed6183608cd4e264555537372582f95c3f3682bbea1bd9532a808ca17a",
+   "free": "8ff9c1da2dc3c2d524f6e7a0d640ce385fbf7485076757a3b5dfb109744bbd8b",
    "free_ticks": 200,
-   "mjb_sha256": "b571671debedd97040894a089e533f47dd0fed9dcf6ef36878cbf2245a62da05",
-   "model_id": "49343b198a46ab16",
-   "press": "076f5dea9cb9f52d0b1838eef4119f30a993328f7c9ed449aea4bd3044f82b65",
-   "press_ticks": 71,
+   "mjb_sha256": "35747285a22e9576ef158f4a7c4138c49ec37b41b9747808b26cf0416d093ccc",
+   "model_id": "a983e4c36a94abed",
+   "press": "9bdc8f039021486b8b731a9e061e33855430afc8b0a866709157f82c76d8be5c",
+   "press_ticks": 69,
    "press_touched": 2
   },
   "fr3_flange": {
@@ -51,28 +51,28 @@
   },
   "fr3_visual": {
    "edited": {
-    "free": "5b738bae89d606895f76df096c67d8beebbbf506137a13da58ab32e20f0585ed",
-    "model_id": "2b28e0f2842206b9"
+    "free": "d0ef98faac3159c9002f289074b8e0d44d51a76d3f07f698fdf83e8eaf76079a",
+    "model_id": "8ae513f9950b9046"
    },
-   "free": "e39e81ed6183608cd4e264555537372582f95c3f3682bbea1bd9532a808ca17a",
+   "free": "8ff9c1da2dc3c2d524f6e7a0d640ce385fbf7485076757a3b5dfb109744bbd8b",
    "free_ticks": 200,
-   "mjb_sha256": "0429aae1cf189906ab0a6e5f023a7248ad195fde50a71a9bb423058d8bdc2436",
-   "model_id": "da49c3169c85c183",
-   "press": "076f5dea9cb9f52d0b1838eef4119f30a993328f7c9ed449aea4bd3044f82b65",
-   "press_ticks": 71,
+   "mjb_sha256": "a1dfe080df0a97fbfe7999b64f413c50bbb617d14dcc9a74781e3deee39c16e3",
+   "model_id": "a6f9cc24df9dedbc",
+   "press": "9bdc8f039021486b8b731a9e061e33855430afc8b0a866709157f82c76d8be5c",
+   "press_ticks": 69,
    "press_touched": 2
   },
   "panda": {
    "edited": {
-    "free": "0ab4aaf3bf1347aa16ceea8da5bbd30c88a951563386325d8dd863fae989f1ee",
-    "model_id": "76ac01ff4dfe362c"
+    "free": "f94edf968f27f37ab8a2c2484b87eae8bb87417df2a2c6288f5fda861707a014",
+    "model_id": "d2fde014a5728cb1"
    },
-   "free": "8d24bc09e8ca2806dc59738064f21c82392154bd15663b36536a50196d9facf2",
+   "free": "084f787df9bde7467f1e57bf50733f2ab280ccbf58638207144de134868bbaf6",
    "free_ticks": 200,
-   "mjb_sha256": "846ad89593418ef06b53d9fee66d3f52f9192f7d17347bce6ef134ace68fd3f8",
-   "model_id": "7657e21fb643a5f5",
-   "press": "e3481b72500b05564832e4f801e4eabbefd279c36e262200a86b2fd1b9a03462",
-   "press_ticks": 69,
+   "mjb_sha256": "f4318b406e0dc2b8dc87ac1243be727846349eda6ed75aa353f06d372f4bc44c",
+   "model_id": "84edf5aebe512d9c",
+   "press": "3f00b71d5d8aea0221780c7e26d6f490eb10feac6ea793b67773a9c14d4fdba0",
+   "press_ticks": 67,
    "press_touched": 2
   },
   "panda_flange": {
@@ -103,15 +103,15 @@
   },
   "panda_visual": {
    "edited": {
-    "free": "0ab4aaf3bf1347aa16ceea8da5bbd30c88a951563386325d8dd863fae989f1ee",
-    "model_id": "508f8d9308036ed8"
+    "free": "f94edf968f27f37ab8a2c2484b87eae8bb87417df2a2c6288f5fda861707a014",
+    "model_id": "00ccb5992394aaf1"
    },
-   "free": "8d24bc09e8ca2806dc59738064f21c82392154bd15663b36536a50196d9facf2",
+   "free": "084f787df9bde7467f1e57bf50733f2ab280ccbf58638207144de134868bbaf6",
    "free_ticks": 200,
-   "mjb_sha256": "0bfe3d199ffcc54703f1651fa8f8fac72072fa70836cff56c8593b365df8d22b",
-   "model_id": "7a059daeb02ced7d",
-   "press": "e3481b72500b05564832e4f801e4eabbefd279c36e262200a86b2fd1b9a03462",
-   "press_ticks": 69,
+   "mjb_sha256": "53dc3e8cb784beee3201ef8117595e1031480bdd7390de80fe36054df21693c8",
+   "model_id": "7822a7e0638ebbb4",
+   "press": "3f00b71d5d8aea0221780c7e26d6f490eb10feac6ea793b67773a9c14d4fdba0",
+   "press_ticks": 67,
    "press_touched": 2
   }
  }

@@ -26,8 +26,8 @@ void Controller::begin_tick(mjData *d, const double *q) {
   std::copy(q, q + 7, q_);
   if (!c_.interpolate) write_ctrl(d, q_);
   if (p_.fingers[0] >= 0) {
-    d->ctrl[p_.fingers[0]] = -c_.grasp_force;
-    d->ctrl[p_.fingers[1]] = -c_.grasp_force;
+    d->ctrl[p_.fingers[0]] = -c_.grasp_force / 2;  // the total, split over the two fingers
+    d->ctrl[p_.fingers[1]] = -c_.grasp_force / 2;
   }
   r_.peak_torque.fill(0.0), r_.peak_torque_rate.fill(0.0);
   r_.reflex_use = 0.0;

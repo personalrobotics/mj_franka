@@ -42,7 +42,12 @@ out-of-tree program.
     zero gain;
   - `interpolate`: ramp each tick's target linearly from the previous one, reaching it at the
     tick's last physics step, instead of stepping to it at the tick's start (off by default);
-  - switches for the feedforward, the reflex and the limits, with their thresholds.
+  - switches for the feedforward, the reflex and the limits, with their thresholds;
+  - `grasp_force`: the total grasp force (N, default 60), Franka's grasping force, summed over
+    both fingers. Each finger motor gets −`grasp_force`/2 every tick. A value below 0, or one
+    whose half falls outside a finger motor's `ctrlrange`, is refused when the model is built;
+    the packaged models allow up to 70 N, Franka's continuous maximum. Before 0.4 each finger got
+    the full value, twice the force.
 
   `PandaConfig::assembly_m1()` is the frozen reference's controller. `PandaConfig::panda()` and
   `PandaConfig::fr3()` are the robots as they run (Python `mj_franka.models.config("panda")` and
@@ -145,7 +150,9 @@ parameters, which replace the packaged ones. It is a mapping, a `.json` file, or
 - `schema_version` (1), `robot`, and `base_model`, which is `models.baseline_id(robot)` when the
   parameters were measured.
 - `joints`: `joint1` to `joint7`, each with `damping` (N m s/rad), `frictionloss` (N m) and
-  `armature` (kg m²).
+  `armature` (kg m²); and, with the hand, `finger_joint1` and `finger_joint2` with the same
+  fields in N s/m, N and kg. The fingers share one drive, so a finger field must be given for
+  both, with the same value.
 - `links`: `link1` to `link7`, `hand`, `left_finger` and `right_finger`, each with `mass` (kg),
   `com` (m, in the link's frame) and `inertia` (`[xx, yy, zz, xy, xz, yz]`, kg m², about the
   center of mass, in the link's frame).
@@ -356,6 +363,40 @@ link5–link7, the hand or the fingers. No contact between Franka's meshes is mi
 the cost and the departure from the study's original acceptance criteria are in
 [design/collision_geometry.md](design/collision_geometry.md); the models changed, so checkpoints
 from earlier models are refused (`PandaModel::model_id`).
+
+**The Franka Hand (#112).** Each finger is a slide joint from 0 to 40 mm, driven by a force
+motor and coupled to the other by a joint equality. The parameters, and where they come from:
+
+| Parameter | Value | Source |
+|---|---|---|
+| Grasp force | `grasp_force` is the total; each finger motor gets half, at most 35 N (`ctrlrange`) | Franka Hand manual R50010 v1.2: continuous grasping force 30–70 N; Franka's own Gazebo hand and Menagerie also split it |
+| Speed | the motor's force minus 700 N s/m × the finger's speed, as finger-joint damping: an unloaded finger closes at force/700, 50 mm/s at 70 N | the same manual: 50 mm/s per finger |
+| Reflected inertia | finger armature 1.5 kg | **a modeling assumption**, not published by Franka (below) |
+| End stops and coupling | joint limits and the finger equality as stiff as the hand's contacts (solref 0.004 1, solimp 0.99 0.999 0.0005 0.5 2) | the hand's contact parameters |
+| Fingers | the travel and the bodies are Menagerie's; mass 0.015 kg each | Menagerie (Franka gives 0.0291 kg: #115) |
+
+The finger armature is chosen for numerical stability, not measured. The drive damping is
+stable only when timestep × damping / (finger mass + armature) is about 1 or less: above that,
+a finger chatters against a contact. At 1.5 kg that ratio is 0.46 at the 1 ms step. Physical
+identification of the armature and the damping is deferred to hardware validation (#7). Both can
+be replaced with a calibration (above, `joints.finger_joint1` and `finger_joint2`), and the
+stability condition then still applies.
+
+With these parameters, on both robots and at 30, 60 and 70 N:
+- an empty hand settles within 0.004 mm of its limits in about 30 ms;
+- a rigid object 10, 40 or 70 mm wide gets exactly half the force on each pad, sinks in by at
+  most 0.015 mm, and moves 0.013 mm while held under gravity for 5 s;
+- an object touched by one finger gets the full force, the fingers staying within 0.008 mm of
+  each other;
+- the fingers open at the predicted speed, and the table workload of
+  `tests/test_self_collision.py` no longer pushes them past their limits.
+
+Before 0.4 the limits were MuJoCo's soft defaults and each finger got the full force with no
+speed limit. The fingers then settled 10.4 mm past their limits at 60 N, reached 4.2 m/s, and
+were pushed 6 mm past them by a table. The protocol, the candidate designs that failed and the
+measurements are in [#112](https://github.com/personalrobotics/mj_franka/issues/112), and
+`bench/hand_candidates.py` reproduces them. The hand models changed, so checkpoints made on
+earlier hand models are refused; the bare-arm models are unchanged, byte for byte.
 
 **Visual geometry.** The `visual=True` variants keep Menagerie's meshes and materials in geom
 group 2 (drawn by default; the collision geometry is group 3, hidden), with contype and

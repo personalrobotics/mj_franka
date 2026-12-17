@@ -136,11 +136,34 @@ def main():
             a, b = getattr(packaged, kind)(name), getattr(model, kind)(name)
             differ.extend(f"{kind} {name} {f}" for f in fields if raw(a, f) != raw(b, f))
 
-    joints = [f"joint{j}" for j in range(1, 8)] + ["finger_joint1", "finger_joint2"]
+    joints = [f"joint{j}" for j in range(1, 8)]
     same("joint", joints, ["type", "range", "armature", "damping", "frictionloss", "pos", "axis"])
-    same("actuator", [f"actuator{j}" for j in range(1, 8)] + ["finger1", "finger2"],
+    same("actuator", [f"actuator{j}" for j in range(1, 8)],
          ["trntype", "gaintype", "biastype", "gainprm", "biasprm", "forcerange", "ctrlrange",
           "gear"])
+    # The finger drive departs on purpose (#112; docs/api.md, "The Franka Hand"): armature 1.5 kg,
+    # damping 700 N s/m, each motor bounded to 35 N, and the limits and the finger equality as
+    # stiff as the hand's contacts.
+    fingers_j = ["finger_joint1", "finger_joint2"]
+    same("joint", fingers_j, ["type", "range", "frictionloss", "pos", "axis"])
+    same("actuator", ["finger1", "finger2"],
+         ["trntype", "gaintype", "biastype", "gainprm", "biasprm", "forcerange", "gear"])
+    hand_geom = next(g for g in range(packaged.ngeom) if packaged.geom_contype[g]
+                     and packaged.geom_bodyid[g] == packaged.body("hand").id)
+    eq = 0  # the model's one equality, finger_joint1 = finger_joint2
+    for n in fingers_j:
+        j = packaged.joint(n)
+        if not (j.armature[0] == 1.5 and j.damping[0] == 700.0
+                and raw(j, "solref") == raw(packaged.geom(hand_geom), "solref")
+                and raw(j, "solimp") == raw(packaged.geom(hand_geom), "solimp")):
+            differ.append(f"joint {n} is not #112's finger drive")
+    for n in ("finger1", "finger2"):
+        if packaged.actuator(n).ctrlrange.tolist() != [-35.0, 35.0]:
+            differ.append(f"actuator {n} ctrlrange is not +-35 N")
+    if not (packaged.neq == 1 and packaged.eq_solref[eq].tobytes()
+            == packaged.geom_solref[hand_geom].tobytes()
+            and packaged.eq_solimp[eq].tobytes() == packaged.geom_solimp[hand_geom].tobytes()):
+        differ.append("the finger equality is not as stiff as the hand's contacts")
     bodies = [packaged.body(i).name for i in range(1, packaged.nbody)]
     same("body", bodies, ["mass", "inertia", "ipos", "iquat", "pos", "quat"])
     same("site", ["grasp"], ["pos", "quat"])
@@ -189,6 +212,18 @@ def main():
                   and packaged.geom_conaffinity[g] != 3)
     if differ:
         sys.exit(f"FAIL models: the packaged Panda differs from the reference arm: {differ}")
+    # grasp_force is the total (#112): up to 70 N on the packaged hand; beyond its ctrlrange, or
+    # negative, or not finite, it is refused rather than clamped by MuJoCo.
+    for force, accepted in ((70.0, True), (70.5, False), (-1.0, False), (float("nan"), False)):
+        cfg = mj_franka.models.config("panda")
+        cfg.grasp_force = force
+        try:
+            mj_franka.Panda(packaged, cfg)
+            ok = accepted
+        except ValueError:
+            ok = not accepted
+        if not ok:
+            sys.exit(f"FAIL models: grasp_force {force} N {'refused' if accepted else 'accepted'}")
     profile = mj_franka.models.config("panda")
     if (packaged.opt.timestep != 0.001 or profile.substeps != 10 or not profile.interpolate
             or profile.tick != 0.01):

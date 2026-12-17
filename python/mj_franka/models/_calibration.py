@@ -7,13 +7,15 @@ mj_franka[calibration]), of this shape (schema 1):
     schema_version: 1
     robot: panda                      # the profile it was measured on
     base_model: <models.baseline_id("panda")>
-    joints:                           # joint1..joint7
+    joints:                           # joint1..joint7, finger_joint1, finger_joint2
       joint2: {damping: 0.42, frictionloss: 0.18, armature: 0.6}
     links:                            # link1..link7, hand, left_finger, right_finger
       link3: {mass: 3.2, com: [x, y, z], inertia: [xx, yy, zz, xy, xz, yz]}
 
-Units are SI: damping N m s/rad, frictionloss N m, armature kg m^2, mass kg, com m in the link's
-frame, inertia kg m^2 about the center of mass in the link's frame. Every field replaces the
+Units are SI: damping N m s/rad, frictionloss N m, armature kg m^2 (the finger joints slide:
+N s/m, N, kg), mass kg, com m in the link's frame, inertia kg m^2 about the center of mass in the
+link's frame. The fingers share one drive: a finger joint's field must be given for both finger
+joints, with the same value. Every field replaces the
 packaged value; none adds to it. A link's omitted fields keep the packaged values: the tensor is
 about the center of mass, so a com alone leaves it as it is. Values must be real numbers (not
 strings, booleans or nulls), finite; damping, frictionloss and armature >= 0; mass > 0; the
@@ -22,8 +24,8 @@ inequalities. Anything else is refused with the field and the reason; nothing is
 
 base_model binds a calibration to the packaged parameters it was measured against: a hash of
 every calibratable parameter as the packaged model states it, the same for each variant of a
-robot. A calibration that names no hand link applies to every variant; one that does, only to the
-variants with the hand.
+robot. A calibration that names no hand link or finger joint applies to every variant; one that
+does, only to the variants with the hand.
 """
 
 import hashlib
@@ -34,10 +36,12 @@ from pathlib import Path
 import numpy as np
 
 SCHEMA_VERSION = 1
-JOINTS = tuple(f"joint{i}" for i in range(1, 8))
+FINGER_JOINTS = ("finger_joint1", "finger_joint2")
+JOINTS = tuple(f"joint{i}" for i in range(1, 8)) + FINGER_JOINTS
 LINKS = tuple(f"link{i}" for i in range(1, 8)) + ("hand", "left_finger", "right_finger")
 HAND_LINKS = ("hand", "left_finger", "right_finger")
 JOINT_FIELDS = {"damping": "N m s/rad", "frictionloss": "N m", "armature": "kg m^2"}
+FINGER_UNITS = {"damping": "N s/m", "frictionloss": "N", "armature": "kg"}  # slide joints
 LINK_FIELDS = {"mass": "kg", "com": "m", "inertia": "kg m^2"}
 TOP = ("schema_version", "robot", "base_model", "joints", "links")
 TRIANGLE_TOLERANCE = 1e-12  # relative to the largest principal moment
@@ -115,7 +119,8 @@ def _raw(spec):
         return [None if math.isnan(v) else float(v) for v in np.atleast_1d(a)]
     joints = {n: {"damping": floats(spec.joint(n).damping),
                   "frictionloss": float(spec.joint(n).frictionloss),
-                  "armature": float(spec.joint(n).armature)} for n in JOINTS}
+                  "armature": float(spec.joint(n).armature)}
+              for n in JOINTS if spec.joint(n) is not None}
     links = {}
     for n in LINKS:
         b = spec.body(n)
@@ -216,7 +221,7 @@ def validate(data, robot, hand, spec, expected_base):
             if name not in targets:
                 refuse(where, f"unknown target (expected one of {', '.join(targets)})")
                 continue
-            if section == "links" and name in HAND_LINKS and not hand:
+            if name in HAND_LINKS + FINGER_JOINTS and not hand:
                 refuse(where, "the model has no hand (hand=False)")
                 continue
             if not isinstance(values, dict) or not values:
@@ -253,6 +258,15 @@ def validate(data, robot, hand, spec, expected_base):
                     refuse(f"{where}.inertia", f"principal moments {moments.tolist()} break "
                                                f"the triangle inequality")
             out[section][name] = parsed
+    joints = data.get("joints", {})
+    given = [joints.get(n) for n in FINGER_JOINTS] if hand and isinstance(joints, dict) else []
+    if any(isinstance(g, dict) for g in given):
+        g1, g2 = (g if isinstance(g, dict) else {} for g in given)
+        for field in sorted(set(g1) | set(g2)):
+            if field in JOINT_FIELDS and (field not in g1 or field not in g2
+                                          or g1[field] != g2[field]):
+                refuse(f"joints.finger_joint1/2.{field}", "the fingers share one drive: give "
+                                                         "both finger joints the same value")
     if errors:
         raise CalibrationError("calibration refused: " + "; ".join(errors))
     return out
@@ -274,7 +288,8 @@ def apply(spec, calibration):
                 before = float(getattr(joint, field))
                 setattr(joint, field, value)
             changes.append({"target": f"joints.{name}", "field": field, "before": before,
-                            "after": value, "units": JOINT_FIELDS[field]})
+                            "after": value, "units": (FINGER_UNITS if name in FINGER_JOINTS
+                                                      else JOINT_FIELDS)[field]})
     for name, fields in calibration["links"].items():
         body = spec.body(name)
         if "mass" in fields:
