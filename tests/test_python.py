@@ -7,7 +7,10 @@ Through mj_franka's Python API on mujoco's own MjModel and MjData:
               actuators, bodies, collision geoms and grasp site bitwise; its profile runs 10
               interpolated 1 ms steps per tick. Amended for #110: the collision geoms' conaffinity
               is 3 (self-collision), the reference's 1, and is checked as 3; every other field
-              still equals the reference's
+              still equals the reference's. Amended for #114: each finger collides as Franka's
+              four boxes (franka_description 2.9.0 franka_hand.xacro), checked against those
+              boxes, with the other collision geoms' contact fields; every other body's
+              collision geoms still equal the reference's
   pool        every corpus edge in one Pool.rollout call (4 workers, per-item parents) returns
               each child's world and controller state bitwise, and the reference's ticks; the
               reflex-terminated edges stop on the reflex
@@ -154,8 +157,32 @@ def main():
         return [tuple(raw(m.geom(g), f) for f in fields)
                 for g in range(m.ngeom) if m.geom_bodyid[g] == b and m.geom_contype[g]]
 
+    fingers = ("left_finger", "right_finger")
     differ.extend(f"body {n} collision geoms" for n in bodies
-                  if collision(packaged, n) != collision(model, n))
+                  if n not in fingers and collision(packaged, n) != collision(model, n))
+    # The fingers depart on purpose (#114): Franka's four boxes per finger, (pos, quat, half
+    # sizes) in the finger's frame from franka_hand.xacro (the diagonal box turned pi/6 about x),
+    # with the contact fields of the hand's collision geom.
+    c, s15 = np.cos(np.pi / 12), np.sin(np.pi / 12)
+    boxes = [((0, 0.0185, 0.011), (1, 0, 0, 0), (0.011, 0.0075, 0.01)),
+             ((0, 0.0068, 0.0022), (1, 0, 0, 0), (0.011, 0.0044, 0.0019)),
+             ((0, 0.0159, 0.02835), (c, s15, 0, 0), (0.00875, 0.0035, 0.01175)),
+             ((0, 0.00758, 0.04525), (1, 0, 0, 0), (0.00875, 0.0076, 0.00925))]
+    hand = [g for g in range(packaged.ngeom)
+            if packaged.geom_bodyid[g] == packaged.body("hand").id and packaged.geom_contype[g]]
+    for n in fingers:
+        geoms = [g for g in range(packaged.ngeom)
+                 if packaged.geom_bodyid[g] == packaged.body(n).id and packaged.geom_contype[g]]
+        fit = len(geoms) == len(boxes) and all(
+            packaged.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX
+            and np.allclose(packaged.geom_pos[g], pos, rtol=0, atol=1e-12)
+            and np.allclose(packaged.geom_quat[g], quat, rtol=0, atol=1e-12)
+            and np.allclose(packaged.geom_size[g], size, rtol=0, atol=1e-12)
+            and all(raw(packaged.geom(g), f) == raw(packaged.geom(hand[0]), f)
+                    for f in ("contype", "conaffinity", "friction", "solref", "solimp"))
+            for g, (pos, quat, size) in zip(geoms, boxes))
+        if not fit:
+            differ.append(f"body {n} collision geoms are not Franka's finger boxes")
     differ.extend(f"body {n} conaffinity" for n in bodies
                   for g in range(packaged.ngeom)
                   if packaged.geom_bodyid[g] == packaged.body(n).id and packaged.geom_contype[g]
@@ -167,7 +194,8 @@ def main():
             or profile.tick != 0.01):
         sys.exit("FAIL models: the panda profile is not 10 interpolated 1 ms steps per 10 ms tick")
     print(f"models: the packaged Panda's {len(joints)} joints, 9 actuators, {len(bodies)} bodies, "
-          f"collision geoms and grasp site equal the reference arm bitwise; its profile is 10 "
+          f"collision geoms (the fingers' Franka's boxes) and grasp site equal the reference "
+          f"arm bitwise; its profile is 10 "
           f"interpolated 1 ms steps per tick")
 
     # ---- the affine mapping on unlimited joints and controls ----
