@@ -26,9 +26,11 @@ Who does what:
 
 Lockstep. Physics advances only during a motion: one 1 ms step for the motion's first command,
 then one for each command that answers the latest stepped state. So a run does not depend on
-wall-clock time. While idle, and in a motion until its first command, the paused state is
-republished every millisecond: libfranka waits for a state in the new mode before it sends a
-command. The pacing (realtime) changes only when steps happen, never what they compute.
+wall-clock time, for a client whose commands depend only on the states it reads. While idle,
+and in a motion until its first step, the paused state is republished every millisecond:
+libfranka waits for a state in the new mode before it sends a command. A client may answer
+several paused states, as many as the wall clock allows; commands handled together before the
+first step take one step, under the last of them (#117). The pacing (realtime) changes only when steps happen, never what they compute.
 
 Contact and errors. setCollisionBehavior's nominal thresholds reach the Arm: contact flags
 above the lower ones, the reflex above the upper ones. A reflex aborts the Move with
