@@ -353,7 +353,7 @@ extra with a `mj-franka-fci` command. There is no `--no-deps` install at any sta
 **Unsupported:**
 - protocol ≤ 9 clients, including the Panda's;
 - the internal Cartesian impedance controller;
-- gripper physics, `setK` and guiding mode;
+- gripper physics, and guiding mode (since #80 accepted without effect; `setK` is served);
 - macOS servers (franka-sim declares Linux) and franky on macOS (no wheels);
 - checkpointing a connected client's state.
 
