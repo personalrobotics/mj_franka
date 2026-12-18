@@ -30,6 +30,9 @@ state the server publishes.
 | `torque(tau)` | the client's published torque, without gravity (`TorqueControl`, libfranka's filter and limiter off: the client applied them) |
 | `set_collision_behavior(lower_torque, upper_torque, lower_force, upper_force)` | contact flags above lower; the reflex above upper |
 | `set_ee(NE_T_EE)` | libfranka's setEE, column-major 4 × 4 |
+| `set_k(EE_T_K)` | libfranka's setK, column-major 4 × 4: the stiffness frame K, at which the external wrench is published. The contact and reflex thresholds stay at the reflex site (a model; the robot checks them at K) |
+| `set_joint_impedance(K_theta)` | libfranka's setJointImpedance, as a model ([Settings](#settings-80)): each joint's servo stiffness scaled by `K_theta / DEFAULT_K_THETA`, its damping by the square root. From the next step, a fresh control; each segment records its gains |
+| `hold_desired()` | hold as the robot does after a Move (#81): a motion generator's last `q_d`, or after torque control where the arm is |
 | `finish()` | a motion generator's finish, after its finishing command was stepped: refused, as a command is, if the robot could not stop from it ([below](#motion-generator-checks)). Returns the error, or `None` |
 | `recover()` | clears the collision flags and any refusal, re-arms the reflex, holds where the arm is, and publishes |
 | `step(tag)` | one 1 ms period under the command in force; `tag` (such as the `message_id` answered) is logged |
@@ -128,7 +131,7 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 | `joint_contact`, `cartesian_contact` | 1.0 where the load's magnitude exceeds the lower threshold, this period | |
 | `joint_collision`, `cartesian_collision` | 1.0 where it exceeded the upper threshold at the reflex; kept until `recover()` | |
 | `O_T_EE` | the robot model's kinematics (`CartesianMotion.forward`) at q, with F_T_EE | m; base frame |
-| `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default) with the hand, the identity without it (the bare flange, or a tool whose TCP the client sets with `set_ee`; before #25 the hand-less arm published the Hand's), `set_ee`, their product, identity | |
+| `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default) with the hand, the identity without it (the bare flange, or a tool whose TCP the client sets with `set_ee`; before #25 the hand-less arm published the Hand's), `set_ee`, their product, `set_k`'s (the identity until set) | |
 | `m_ee`, `F_x_Cee`, `I_ee` | the end effector: every body beyond link7 (the hand and fingers, a mounted tool, or none), at the start state. A constant, as a configured end effector is: it does not follow the fingers | kg; m in the flange frame; kg m² about the centre of mass, flange frame |
 | `m_load`, `F_x_Cload`, `I_load` | `set_load`'s payload, as given; zero until one is set ([Loads](#loads)) | kg; m in the flange frame; kg m² about the centre of mass, flange frame's axes, column-major |
 | `_time`, `_period`, `_segment`, `_reflex`, `_reason` | not wire fields; a shim must not send them | |
@@ -136,7 +139,7 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 | `elbow`, `elbow_d` | q3 and the sign of q4 − q_elbow-flip (−0.467 rad), of the measured and the desired joints | rad |
 | `_published`, `_desired` | not wire fields: the torque the period's control published, without gravity, and in a joint segment the desired state it tracked (`q_d`, `dq_d`, `ddq_d`). A shim may echo them as `tau_J_d`, `q_d`, `dq_d` and `ddq_d` | N m; rad, rad/s, rad/s² |
 
-K is the stiffness frame, which equals EE here because EE_T_K is the identity.
+K is the stiffness frame, `set_k`'s EE_T_K: EE itself until a client sets it.
 
 **Not provided.** The server owns `q_d`, `dq_d`, `ddq_d` and `tau_J_d`. The Arm does not
 compute `dtau_J`, `theta`, `dtheta`, `O_ddP_O`, or the accelerometers. A shim leaves those to
@@ -301,7 +304,8 @@ not:
   succeeds. If not, or if the finishing command itself was refused, the Move is aborted with
   `kReflexAborted`, and libfranka raises "Motion finished commanded, but the robot is still
   moving!" with the error the state carries.
-- **After the motion,** physics pauses (lockstep). The arm stays as the last period left it,
+- **After the motion,** physics pauses (lockstep), unless the server holds the arm between
+  Moves ([below](#holding-between-moves-81)). The arm stays as the last period left it,
   still moving or not, until the next Move. A real robot's internal controller keeps holding
   and converging. For example, franky's `waypoints.py` joint motion ends with its `q_d` within
   2e-7 rad of the last waypoint, but the arm lags it by up to 4.8e-3 rad (joint 7) and moves at
@@ -313,6 +317,74 @@ not:
   So a chain of Moves inherits each Move's frozen lag. Between franky Cartesian Moves the
   start moved 1.0 to 1.2 mm and 5.1 to 5.3 mrad from the last desired pose, and `linear.py`'s
   forward-and-back ends 3.3 mm from where it began (#81).
+
+#### Holding between Moves (#81)
+
+`Server(idle="hold")`, or `--idle-hold` on the command line, keeps physics running while no Move
+runs: one step per millisecond of wall-clock time, each stepped state published (so `time`
+advances once per step). The arm holds as the robot's internal controller does:
+- after a motion generator's Move, its last `q_d`, with `dq_d` = 0 (the stop its finish implies),
+  continuing the same joint impedance control;
+- after torque control, the joints where the arm is;
+- after a reflex, the reflex hold, until `automaticErrorRecovery`;
+- after a recovery, where the arm is.
+
+A Move still pauses physics from its start until its first command, then runs in lockstep, and
+it starts from the state the hold left. Every period is logged, so `replay` is bitwise. How many
+idle periods pass depends on the wall clock, so a run with the hold depends on it too: two runs
+of the same client can differ. The default, `idle="pause"`, keeps the paused lockstep and its
+reproducibility, and every report from before #81 is unchanged byte for byte. The hold needs
+`serve(realtime=True)`; `--idle-hold` with `--no-realtime` is refused.
+
+#### Settings (#80)
+
+| Client call | Served as | Refused (the last setting stays) |
+|---|---|---|
+| `setJointImpedance(K_theta)` | **Applied, as a model.** The packaged servo is taken to be the robot under libfranka's `setDefaultBehavior` K_theta (`fci.DEFAULT_K_THETA`: 3000 3000 3000 2500 2500 2000 2000 N m/rad). A client's K_theta scales each joint's stiffness K by K_theta / default and its damping D by the square root, keeping the damping ratio. The default leaves the servo as packaged. The robot's own rule, and the stiffness it holds before any call, are not documented | during a Move (`kCommandNotPossibleRejected`); not 7 finite positive numbers (`kInvalidArgumentRejected`) |
+| `setK(EE_T_K)` | **Applied:** `EE_T_K` published, `O_F_ext_hat_K` and `K_F_ext_hat_K` at K. The contact and reflex thresholds stay at the reflex site, as under `setEE` | during a Move; not 16 finite numbers |
+| `setCartesianImpedance(K_x)` | **Accepted, no effect:** the internal Cartesian impedance controller is not served (a Move asking for it is refused) | during a Move; not 6 finite positive numbers |
+| `setGuidingMode` | **Accepted, no effect:** no one guides the simulated arm by hand | never |
+| `setFilters` (protocol v5) | **Accepted by franky-sim, no effect:** the client filters | never |
+| `setCollisionBehavior`'s acceleration thresholds | **Accepted, no effect:** the nominal thresholds apply in every phase | as the nominal ones |
+
+`Server.settings` lists the settings accepted, in order. libfranka's setters take no control
+lock, so a client can send one during a Move; the robot's refusal reaches it as a
+`CommandException`.
+
+[tests/test_fci_impedance.py](../tests/test_fci_impedance.py) checks them on both robots with a
+franky client, on the packaged arm with a joint spring on joints 1 to 4 (100 N m/rad, a passive
+torque the gravity compensation does not cancel). Its results on siddh (run `20261218T043034Z-i80-run4`; two runs of each robot give the same report
+byte for byte):
+
+| Check | FR3 (v10, float32) | Panda (v5) |
+|---|---|---|
+| libfranka's default K_theta, then a hold | the trace equals the hold's without it, bitwise | the same |
+| Where joints 1 to 4 settle against the spring, K_theta ×1, ×4 and ×0.25: e = 0.1 K_S / (K′ + K_S) | 0.0143, 0.0040 and 0.040 rad, within the joint friction band f / (K′ + K_S) (worst 7.4e-4 rad) | to 1.8e-12, 4.5e-13 and 3.8e-10 rad |
+| A native `JointImpedance` on a servo scaled by hand from the rule, with the logged commands | bitwise | bitwise |
+| NaN, zero and negative K_theta, zero K_x, and K_theta sent during a Move | each a `CommandException` at the client; the trace unchanged, bitwise | the same |
+| `setK` (5 cm along x, 90° about z), the hand resting on a table | `EE_T_K` echoed (7.5e-10); the wrench at K equals the EE wrench moved to K to 2.2e-7 (3.7 N) | exact; 5.6e-17 |
+| `setCartesianImpedance`, `setGuidingMode` | succeed, recorded; the trace unchanged, bitwise | the same |
+
+On the FR3, a gain's settled position is told apart from the default's when their friction bands do
+not overlap; the bound was ten bands before run 1 (the test records the amendment).
+
+[tests/test_fci_idle_hold.py](../tests/test_fci_idle_hold.py) checks the hold between Moves on
+both robots. Its results on siddh (run
+`20261218T043034Z-i80-run4`, every case passing on both robots):
+- **Hold.** In every gap (about 1 s), every period holds the last Move's `q_d` with `dq_d` = 0, or
+  after torque control the joints the arm was left at, bitwise; `replay` is bitwise; the next Move
+  starts from the gap's last state.
+- **Convergence.** Joint 7's lag after a JointMotion shrinks over the gap: 1.2e-3 to 4.5e-5 rad
+  (Panda), 4.6e-3 to 2.7e-3 rad (FR3, whose joints have friction).
+- **Loads, contact, a disturbance.** A `setLoad` payload is carried through the gap; the hand
+  pressed onto a table keeps its contact flags, with no collision, through the gap; a
+  `setJointImpedance` change in the gap moves the arm to the new gains' equilibrium (7.2e-5 rad on
+  the Panda; within 2.7e-3 rad on the FR3, inside its friction band).
+- **Time.** Between published states the Arm's period advances by 1 at each idle step and by 0
+  only before a Move's first command or after a setting.
+- **Wall clock.** A 1 s pause gave 942 to 953 idle periods while connected.
+- **The default.** With `idle="pause"`, every franky-sim report and libfranka's examples are
+  byte-identical to those of main before #80 and #81 (f895be5).
 
 **Contact, the reflex and recovery.**
 - `setCollisionBehavior`'s nominal thresholds reach the Arm: contact flags above the lower ones,
@@ -371,11 +443,10 @@ The rest follows design section 8:
 **Not yet:**
 - **Errors other than the reflex and the motion generator checks.** Torque discontinuity,
   self-collision, power and joint limits measured on the arm, and the like set no bits.
-- **Settings.** The impedance setters (franky-sim drops them; the profile's gains are used),
-  and setCollisionBehavior's acceleration thresholds (only the nominal ones are used): #80.
-- **Between Moves,** physics pauses (#81, above).
-- **The rest:** the gripper, the internal Cartesian impedance controller, and `setK` (EE_T_K
-  stays the identity: #80).
+- **Settings without effect:** `setCartesianImpedance`, `setGuidingMode`, `setFilters` and
+  setCollisionBehavior's acceleration thresholds ([Settings](#settings-80)).
+- **The rest:** the gripper, the internal Cartesian impedance controller, and contact and reflex
+  thresholds at K.
 
 ### The Panda (#24)
 
@@ -453,7 +524,7 @@ differences on the wire:
 | Field | FR3, v10 | Panda, v5 | A controller can use it as |
 |---|---|---|---|
 | `q`, `dq`, `tau_J`, `tau_ext_hat_filtered`, `O_F_ext_hat_K`, `K_F_ext_hat_K`, contact and collision flags | the Arm's, rounded to float32 | the Arm's, exactly | the simulated measurement; the external estimates are the reflex's (unfiltered, libfranka's sign) |
-| `O_T_EE`, `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | rounded to float32: `O_T_EE` within 3.1e-8 m and 6.9e-8 rad of MuJoCo's link7 pose composed with the flange and `F_T_EE` | exactly; 9e-16 m, 2e-15 rad | the end effector pose; `F_T_NE` the Hand's with the Hand, the identity on the bare flange; `EE_T_K` always the identity (franky-sim ignores `setK`) |
+| `O_T_EE`, `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | rounded to float32: `O_T_EE` within 3.1e-8 m and 6.9e-8 rad of MuJoCo's link7 pose composed with the flange and `F_T_EE` | exactly; 9e-16 m, 2e-15 rad | the end effector pose; `F_T_NE` the Hand's with the Hand, the identity on the bare flange; `EE_T_K` the identity (`setK` was not called; #80 serves it) |
 | `m_ee`, `F_x_Cee`, `I_ee` | float32 | exact | the end effector as configured: the Hand, nothing, or the mounted tool, never a payload |
 | `m_load`, `F_x_Cload`, `I_load` | float32 | exact | `setLoad`'s payload, zero until set |
 | `m_total`, `F_x_Ctotal`, `I_total` | not sent: the client combines end effector and load | the same | as libfranka computes them |
@@ -604,7 +675,7 @@ libfranka's 100 Hz filter):
 | Example | Result |
 |---|---|
 | `generate_cartesian_pose_motion` | exits 0, "Finished motion"; 12,010 steps, 0 lost; segments joint position (to its start) and Cartesian pose, native `Motion` and `CartesianMotion` bitwise, both FINISHED; `replay` bitwise |
-| `generate_cartesian_velocity_motion` (its `setJointImpedance` is dropped, #80) | exits 0, "Finished motion"; 10,009 steps, 0 lost; the same checks pass |
+| `generate_cartesian_velocity_motion` (its `setJointImpedance` is libfranka's default, which leaves the servo as packaged, #80) | exits 0, "Finished motion"; 10,009 steps, 0 lost; the same checks pass |
 
 ## Performance (E7)
 

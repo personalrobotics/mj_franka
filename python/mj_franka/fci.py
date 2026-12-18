@@ -28,6 +28,12 @@ a server run can be compared with native mj_franka bitwise (#25).
 A payload (set_load, libfranka's setLoad) is part of the simulated plant: its mass and inertia
 are added to link7's, which gravity compensation covers, as the robot covers a configured load
 (#94). Each segment records the load it ran under, and replay() rebuilds it.
+
+The internal joint impedance controller's stiffness follows libfranka's setJointImpedance
+(set_joint_impedance, #80), as a model: the packaged servo is the robot under libfranka's
+default K_theta (DEFAULT_K_THETA), and a client's K_theta scales each joint's stiffness by
+K_theta / DEFAULT_K_THETA, with the damping keeping its ratio (scaled by the square root). The
+robot's own damping rule is not documented. Each segment records the gains it ran under.
 """
 
 import copy
@@ -51,6 +57,9 @@ _STATE = mujoco.mjtState.mjSTATE_INTEGRATION
 _FLANGE = np.array([0.0, 0.0, 0.107])
 # Refusal tolerances for a load's inertia, relative to its largest entry or moment.
 _SYMMETRY, _PHYSICAL = 1e-9, 1e-12
+# libfranka's setDefaultBehavior joint impedance (N m/rad, examples/examples_common.cpp, 0.21.3
+# and 0.9.2): the packaged servo models the robot under it (#80).
+DEFAULT_K_THETA = (3000.0, 3000.0, 3000.0, 2500.0, 2500.0, 2000.0, 2000.0)
 
 
 def _world(model, data):
@@ -157,6 +166,43 @@ def _loaded(base, payload):
     return model
 
 
+def _impedance(K_theta):
+    """setJointImpedance's K_theta (7, N m/rad), checked: finite and positive. Returns None for
+    libfranka's default (the packaged servo), else the array. Raises ValueError."""
+    try:
+        k = np.asarray(K_theta, dtype=float)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"setJointImpedance: not numbers ({e})") from None
+    if k.shape != (7,):
+        raise ValueError(f"setJointImpedance: K_theta must have shape (7,), not {k.shape}")
+    if not np.all(np.isfinite(k)) or not np.all(k > 0):
+        raise ValueError(f"setJointImpedance: K_theta must be finite and positive ({k.tolist()})")
+    return None if np.array_equal(k, DEFAULT_K_THETA) else k.copy()
+
+
+def _gained(model, config, gains):
+    """model with the arm's servo scaled to gains (K_theta, or None: model itself): stiffness
+    K * gains / DEFAULT_K_THETA and damping D * sqrt(gains / DEFAULT_K_THETA), per joint. A
+    copy; model is not changed."""
+    if gains is None:
+        return model
+    model = copy.deepcopy(model)
+    ratio = np.asarray(gains, dtype=float) / np.array(DEFAULT_K_THETA)
+    for j, name in enumerate(config.actuators):
+        a = model.actuator(name).id
+        k = model.actuator_gainprm[a, 0] * ratio[j]
+        d = model.actuator_biasprm[a, 2] * np.sqrt(ratio[j])  # biasprm holds -D
+        model.actuator_gainprm[a, 0] = k
+        model.actuator_biasprm[a, 1] = -k
+        model.actuator_biasprm[a, 2] = d
+    return model
+
+
+def _plant(base, payload, gains, robot, hand, reflex_site):
+    """The simulated plant: base with the payload carried and the servo at gains."""
+    return _gained(_loaded(base, payload), _config(robot, hand, reflex_site), gains)
+
+
 def _public(payload):
     """The load as published: the arguments as given, or none."""
     if payload is None:
@@ -191,8 +237,10 @@ class Arm:
         self.check_commands = bool(check_commands)
         self._hand_model, self._reflex_site = bool(hand), reflex_site
         self.model = model if model is not None else mj_franka.models.load(robot, hand)
-        self._base = self.model  # the model without a payload; never changed
+        self._base = self.model  # the model without a payload or gains; never changed
         self._payload = None
+        self._gains = None  # setJointImpedance's K_theta; None: the default (#80)
+        self._ee_t_k = np.eye(4)  # setK's EE_T_K (#80)
         self.data = mujoco.MjData(self.model)
         mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key(keyframe).id)
         mujoco.mj_forward(self.model, self.data)
@@ -229,6 +277,21 @@ class Arm:
         """Hold joints q (default: where the arm is now) with the internal joint impedance."""
         with self._lock:
             q = self.data.qpos[:7].copy() if q is None else np.array(q, dtype=float)
+            self._command = (JOINT, q, np.zeros(7))
+
+    def hold_desired(self):
+        """Hold as the robot's internal controller does after a Move (#81): a motion
+        generator's last desired joints (the stop its finish implies), within the same joint
+        segment, or after torque control the joints where the arm is. Not during a reflex hold,
+        which recover() ends."""
+        with self._lock:
+            if self._in_reflex:
+                return
+            segment = self._segment
+            if segment is not None and segment["kind"] == JOINT and self._desired is not None:
+                q = self._desired[0].copy()
+            else:
+                q = self.data.qpos[:7].copy()
             self._command = (JOINT, q, np.zeros(7))
 
     def track(self, q_d, dq_d):
@@ -320,17 +383,50 @@ class Arm:
         published = _public(payload)  # as given, also when a zero mass clears the load
         if payload["m_load"] == 0:
             payload = None  # libfranka: a zero mass has no inertia
-        model = _loaded(self._base, payload)
+        model = _plant(self._base, payload, self._gains, self.robot, self._hand_model,
+                       self._reflex_site)
         with self._lock:
-            world = _world(self.model, self.data)
-            data = mujoco.MjData(model)
-            mujoco.mj_setState(model, data, world, _STATE)
-            mujoco.mj_forward(model, data)
-            self.model, self.data = model, data
+            self._swap(model)
             self._payload, self._published_load = payload, published
-            self._kinematics()
-            self._restart = True
             self._publish()
+
+    def set_joint_impedance(self, K_theta):
+        """libfranka's setJointImpedance: the internal joint impedance controller's stiffness
+        K_theta (7, N m/rad), as a model (#80): each joint's servo stiffness is the packaged
+        one scaled by K_theta / DEFAULT_K_THETA, and its damping by the square root, so the
+        damping ratio is kept. libfranka's default leaves the packaged servo. From the next
+        step, which starts a fresh control, as set_load does; the state carries over. A
+        K_theta that is not 7 finite positive numbers raises ValueError, and the last stays."""
+        gains = _impedance(K_theta)
+        model = _plant(self._base, self._payload, gains, self.robot, self._hand_model,
+                       self._reflex_site)
+        with self._lock:
+            self._swap(model)
+            self._gains = gains
+            self._publish()
+
+    def set_k(self, ee_t_k):
+        """libfranka's setK: EE_T_K, a column-major 4 x 4, the stiffness frame K in the end
+        effector frame. The external wrench is published at K. The contact and reflex thresholds
+        stay at the reflex site (a model: the robot checks them at K). A transform that is not
+        16 finite numbers raises ValueError, and the last stays."""
+        m = np.asarray(ee_t_k, dtype=float)
+        if m.shape not in ((16,), (4, 4)) or not np.all(np.isfinite(m)):
+            raise ValueError("setK: EE_T_K must be 16 finite numbers")
+        with self._lock:
+            self._ee_t_k = _matrix(m.reshape(-1, order="F") if m.shape == (4, 4) else m)
+            self._publish()
+
+    def _swap(self, model):
+        """Run on model from the next step, which starts a fresh control; the state carries
+        over. Called with the lock held."""
+        world = _world(self.model, self.data)
+        data = mujoco.MjData(model)
+        mujoco.mj_setState(model, data, world, _STATE)
+        mujoco.mj_forward(model, data)
+        self.model, self.data = model, data
+        self._kinematics()
+        self._restart = True
 
     def recover(self):
         """Error recovery: clear the collision flags, re-arm the reflex, hold where the arm is."""
@@ -525,6 +621,7 @@ class Arm:
         self._rest_cartesian(self.data.qpos[:7])
         segment["ne_t_ee"] = self._ne_t_ee.copy()
         segment["payload"] = self._payload
+        segment["gains"] = None if self._gains is None else self._gains.copy()
         segment["O_T_EE_c"] = self._cartesian_desired["O_T_EE_c"].copy()
         self.log["segments"].append(segment)
         self._segment = segment
@@ -615,12 +712,14 @@ class Arm:
         # The reflex's load is what the environment exerts on the arm. libfranka 0.21.3's
         # RobotState defines the external estimates with the opposite sign: "forces applied by
         # the robot to the environment are positive". Its wrench is at the reflex site, in the
-        # base frame; move it to K (= EE: EE_T_K is the identity), in the base frame and in K.
+        # base frame; move it to K (setK's EE_T_K, #80), in the base frame and in K.
         site = d.site_xpos[m.site(
             _config(self.robot, self._hand_model, self._reflex_site).reflex_site).id]
+        # (Unset, K is EE itself, without a product that could flip a zero's sign.)
+        o_t_k = o_t_ee if np.array_equal(self._ee_t_k, np.eye(4)) else o_t_ee @ self._ee_t_k
         force = -load[7:10]
-        moment = -load[10:13] + np.cross(site - o_t_ee[:3, 3], force)
-        rot = o_t_ee[:3, :3]
+        moment = -load[10:13] + np.cross(site - o_t_k[:3, 3], force)
+        rot = o_t_k[:3, :3]
         lower = np.abs(load) > self._lower
         c = self._cartesian_desired
         q_d = q if self._last_desired is None else self._last_desired[0]
@@ -634,7 +733,7 @@ class Arm:
             "joint_collision": self._collision[:7].copy(),
             "cartesian_collision": self._collision[7:].copy(),
             "O_T_EE": _cols(o_t_ee), "F_T_NE": _cols(f_t_ne), "NE_T_EE": _cols(self._ne_t_ee),
-            "F_T_EE": _cols(f_t_ee), "EE_T_K": _cols(np.eye(4)),
+            "F_T_EE": _cols(f_t_ee), "EE_T_K": _cols(self._ee_t_k),
             "m_ee": self._hand["m_ee"], "F_x_Cee": self._hand["F_x_Cee"].copy(),
             "I_ee": self._hand["I_ee"].copy(),
             # setLoad's payload, as configured (#94): kg, m in the flange frame, column-major
@@ -674,7 +773,7 @@ def replay(log, model):
     """Repeat a logged session natively, segment by segment, with the primitives alone.
 
     Each segment starts from its logged world state, on model with the segment's payload
-    (Arm.set_load), with a fresh JointImpedance or TorqueControl on the same profile, and steps
+    (Arm.set_load) and gains (Arm.set_joint_impedance), with a fresh JointImpedance or TorqueControl on the same profile, and steps
     its logged commands. Returns
     (equal, first_difference): equal is True when every step's q, dq, applied torque and load
     equal the log's bitwise; otherwise first_difference names the segment, step and field.
@@ -682,7 +781,8 @@ def replay(log, model):
     base = model
     for s, segment in enumerate(log["segments"]):
         rows = _arrays(segment["rows"])
-        model = _loaded(base, segment.get("payload"))
+        model = _plant(base, segment.get("payload"), segment.get("gains"), log["robot"],
+                       log.get("hand", True), log.get("reflex_site"))
         data = mujoco.MjData(model)
         mujoco.mj_setState(model, data, segment["start"], _STATE)
         panda = _panda(model, log["robot"], segment["upper"], segment["armed"],
