@@ -33,6 +33,7 @@
 #include "mj_franka/torque_session.hpp"
 #include "../src/cartesian_desired.hpp"  // the FCI shim's Cartesian desired state; internal
 #include "../src/generator_checks.hpp"   // the FCI shim's motion generator checks; internal
+#include "../src/v5_velocity.hpp"        // the FCI shim's Panda torque control check; internal
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -663,6 +664,17 @@ void bind_cartesian(nb::module_ &m) {
         return std::string(e);
       },
       "panda"_a, "q_d"_a, "dq_d"_a, "ddq_d"_a, "ddq_d_last"_a);
+  // Private, for the FCI shim (#97): the first joint whose joint velocity command no libfranka
+  // 0.9.2 torque control could send from a state with these dq_d and ddq_d, or -1
+  // (src/v5_velocity.hpp).
+  m.def(
+      "_torque_only_velocity_outside",
+      [arr](In dq_c, In dq_d, In ddq_d) {
+        std::array<double, 7> c, d, dd;
+        arr(dq_c, "dq_c", c), arr(dq_d, "dq_d", d), arr(ddq_d, "ddq_d", dd);
+        return fci_v5::torque_only_velocity_outside(c, d, dd);
+      },
+      "dq_c"_a, "dq_d"_a, "ddq_d"_a);
   m.def(
       "_cartesian_generator_error",
       [arr](const Panda &p, In O_dP_EE_c, In O_ddP_EE_c, In O_ddP_EE_c_last, double delbow_c,

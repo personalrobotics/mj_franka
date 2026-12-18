@@ -6,6 +6,8 @@
 #   build-ml/motion_libfranka_fr3   # the FR3 against libfranka 0.21.3
 #   build-ml/combined_libfranka      # a motion with an external torque against libfranka 0.9.2's
 #   build-ml/combined_libfranka_fr3  # own control loop, and 0.21.3's (docs/motion.md, issue #97)
+#   build-ml/v5_velocity             # the FCI shim's Panda torque control check against
+#                                    # libfranka 0.9.2's filter and limiter (docs/fci.md, #97)
 # Each compiles only libfranka's src/rate_limiting.cpp and src/lowpass_filter.cpp (0.21.3 also
 # src/joint_velocity_limits.cpp, with tinyxml2 to read the FR3's limits), from the release
 # tarballs pinned below. The FR3's position-based velocity limits come from franka_description's
@@ -108,3 +110,12 @@ foreach(t combined_libfranka combined_libfranka_fr3)
   target_compile_options(${t} PRIVATE -ffp-contract=off -fno-fast-math)
   mjf_link_mujoco(${t})
 endforeach()
+
+# The FCI shim's Panda torque control check (src/v5_velocity.hpp, internal: from the source tree)
+# against libfranka 0.9.2's own filter and limiter (#97).
+add_executable(v5_velocity v5_velocity.cpp ${libfranka_SOURCE_DIR}/src/rate_limiting.cpp
+  ${libfranka_SOURCE_DIR}/src/lowpass_filter.cpp)
+target_include_directories(v5_velocity PRIVATE ${libfranka_SOURCE_DIR}/include)
+target_link_libraries(v5_velocity PRIVATE mj_franka::mj_franka Eigen3::Eigen)
+target_compile_options(v5_velocity PRIVATE -ffp-contract=off -fno-fast-math)
+mjf_link_mujoco(v5_velocity)
