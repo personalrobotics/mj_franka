@@ -13,7 +13,7 @@ not yet identified. See [What has been checked](#what-has-been-checked).
 | Piece | Built | Needs libfranka | What it is |
 |---|---|---|---|
 | `Session` ([hardware.hpp](../include/mj_franka/hardware.hpp)), `mj_franka.hardware` | always, and in the wheel | no | turns 10 ms targets into 1 ms torque commands; traces every period |
-| `FrankaRobot` ([franka_io.hpp](../include/mj_franka/franka_io.hpp)), library `mj_franka_hardware` | only with `-DMJF_LIBFRANKA=ON` | yes, 0.9 or later | runs a session as libfranka's torque callback |
+| `FrankaRobot` ([franka_io.hpp](../include/mj_franka/franka_io.hpp)), library `mj_franka_hardware` | only with `-DMJF_LIBFRANKA=ON` | yes, exactly 0.9.2 (the Panda) or 0.21.3 (the FR3) ([below](#the-fr3-libfranka-0213)) | runs a session as libfranka's torque callback |
 | `FrankyRun` ([franky_io.py](../python/mj_franka/franky_io.py)), `mj_franka.franky_io` | in the wheel | through franky, only when run | runs a session in franky's torque-motion callback ([below](#the-franky-frontend)) |
 | `MotionSession` ([motion_session.hpp](../include/mj_franka/motion_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms joint positions or velocities to libfranka's motion generators ([below](#joint-motion-generators-on-a-robot)) |
 | `CartesianSession` ([cartesian_session.hpp](../include/mj_franka/cartesian_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms poses or twists to libfranka's Cartesian motion generators ([below](#cartesian-motion-generators-on-a-robot)) |
@@ -616,6 +616,40 @@ natively and through a session in C++. Built with `-DMJF_LIBFRANKA=ON`, it is al
 - how the arm responds to the applied torque, and the payload;
 - how long the end at rest takes;
 - how errors arrive.
+
+## The FR3 (libfranka 0.21.3)
+
+`mj_franka_hardware` builds against exactly two libfranka releases (#95). Configuring
+`-DMJF_LIBFRANKA=ON` against any other fails, naming the version found
+(`tests/fr3_hardware/version_gate.py` checks 0.9.2 and 0.21.3 accepted, 0.17.0, 0.9.1 and 0.21.2
+refused).
+
+| Robot | libfranka | Robot server (protocol) | Robot system |
+|---|---|---|---|
+| Panda (FER) | 0.9.2 | 5 | not recorded here (#7) |
+| FR3 | 0.21.3 | 10 | 5.9.0 or later |
+
+**The FR3's pin.**
+
+| Item | Value |
+|---|---|
+| libfranka | 0.21.3, tag commit `85912fe02258d8cb811d3eff1f11e52ce89e3217`; source tarball sha256 `6c89ecae9809afb5d4fe932a54bc24c8c9ce673c4c85186bd8d56e7ce1ebf4c0` (the pin `tests/motion_libfranka` already uses) |
+| libfranka-common (`research_interface`) | `2e090a65e51c94a98f9fc82b6ec3d1aa54d0f85f`; the source tarball leaves `common/` empty |
+| Binary | the release's `libfranka_0.21.3_noble_amd64.deb`, sha256 `3d7669eba43a8fe628dd6e85c28ea9da799f78850c873770a874c06774558d72`. It depends on `libpoco-dev`, `libfmt-dev` and `libeigen3-dev`; `libfranka.so.0.21.3` needs Ubuntu 24.04's Poco (soname 80) and fmt 9, and links Pinocchio statically. Its CMake package needs `fmt`. |
+| Protocol | robot server 10 (`research_interface::robot::kVersion`), gripper server 3. A server of another version answers `kIncompatibleLibraryVersion`, and libfranka throws `IncompatibleVersionException`. |
+| Robot identity | at connect, libfranka fetches the robot's URDF (`Robot::getRobotModel()`); libfranka's `test/fr3.urdf` and franky-sim's served URDF name the robot `fr3`. |
+| Offline model | `franka::Model(urdf)` (libfranka marks it internal) builds the dynamics model with no robot. Used only in tests. |
+| Torque shaping | the low-pass filter (when the cutoff is below 1000 Hz), then `limitRate` against `tau_J_d`, as in 0.9.2 |
+
+**Assumed, not observed.** The protocol (server 10) and the system version (5.9.0 or later) come
+from libfranka 0.21.3's `docs/compatibility_matrix.rst`. No FR3 has been connected: the served
+URDF name, the system version and `serverVersion()` on the lab's robot are pending (#18).
+
+| Observed on a robot | Value |
+|---|---|
+| `serverVersion()` | pending (#18) |
+| Robot system version | pending (#18) |
+| Served URDF `<robot name>` | pending (#18) |
 
 ## What has been checked
 
