@@ -64,8 +64,16 @@ Loads (#94): setLoad's payload is carried by the simulated plant from the next p
 Move (kCommandNotPossibleRejected), and an invalid one (kInvalidArgumentRejected); a refused
 load leaves the last one in force. franky-sim alone accepts every setLoad.
 
-Not yet: the Cartesian impedance controller (refused), the impedance setters (#80), the
-acceleration thresholds, and the gripper.
+Settings (#80): setJointImpedance reaches the Arm's internal joint impedance controller
+(Arm.set_joint_impedance: libfranka's default K_theta is the packaged servo, others scale it),
+and setK the published stiffness frame (EE_T_K, the external wrench at K). Both are refused during
+a Move (kCommandNotPossibleRejected) and when invalid (kInvalidArgumentRejected), leaving the last
+in force. setCartesianImpedance (checked the same way) and setGuidingMode are accepted and
+recorded with no effect: the internal Cartesian impedance controller is not
+served, and no one guides the arm by hand. setCollisionBehavior's acceleration thresholds and
+setFilters (protocol v5) are acknowledged by franky-sim, without effect.
+
+Not yet: the Cartesian impedance controller (refused) and the gripper.
 """
 
 import argparse
@@ -92,7 +100,11 @@ try:
         RobotMode,
         LoadModelLibraryCommand,
         LoadModelLibraryStatus,
+        SetCartesianImpedanceCommand,
         SetCollisionBehaviorCommand,
+        SetEEToKCommand,
+        SetGuidingModeCommand,
+        SetJointImpedanceCommand,
         SetLoadCommand,
         UDPCommand,
     )
@@ -366,6 +378,70 @@ class _SetCollisionBehavior(SetCollisionBehaviorCommand):
         self.reply(server, 0)
 
 
+class _SetJointImpedance(SetJointImpedanceCommand):
+    """franky-sim acknowledges and drops it; here the Arm's servo takes it (#80)."""
+
+    def handle(self, server):
+        if server.current_motion_id:
+            logger.warning("setJointImpedance rejected: a Move is running")
+            self.reply(server, 1)  # kCommandNotPossibleRejected
+            return
+        try:
+            server.robot.arm.set_joint_impedance(self.K_theta)
+        except ValueError as e:
+            logger.warning("setJointImpedance rejected: %s", e)
+            self.reply(server, 2)  # kInvalidArgumentRejected
+            return
+        server.settings.append(("setJointImpedance", tuple(self.K_theta)))
+        self.reply(server, 0)
+
+
+class _SetEEToK(SetEEToKCommand):
+    """franky-sim stores it without effect on the state it publishes; here the Arm publishes the
+    stiffness frame and the external wrench at it (#80)."""
+
+    def handle(self, server):
+        if server.current_motion_id:
+            logger.warning("setK rejected: a Move is running")
+            self.reply(server, 1)  # kCommandNotPossibleRejected
+            return
+        try:
+            server.robot.arm.set_k(self.EE_T_K)
+        except ValueError as e:
+            logger.warning("setK rejected: %s", e)
+            self.reply(server, 2)  # kInvalidArgumentRejected
+            return
+        server.settings.append(("setK", tuple(self.EE_T_K)))
+        server.send_state()  # the new frame before the reply, as after setLoad
+        self.reply(server, 0)
+
+
+class _SetCartesianImpedance(SetCartesianImpedanceCommand):
+    """Accepted and recorded, without effect: the internal Cartesian impedance controller is
+    not served (#96). Checked as setJointImpedance is (#80)."""
+
+    def handle(self, server):
+        k = np.asarray(self.K_x, dtype=float)
+        if server.current_motion_id:
+            logger.warning("setCartesianImpedance rejected: a Move is running")
+            self.reply(server, 1)
+            return
+        if k.shape != (6,) or not np.all(np.isfinite(k)) or not np.all(k > 0):
+            logger.warning("setCartesianImpedance rejected: K_x %s", k.tolist())
+            self.reply(server, 2)
+            return
+        server.settings.append(("setCartesianImpedance", tuple(self.K_x)))
+        self.reply(server, 0)
+
+
+class _SetGuidingMode(SetGuidingModeCommand):
+    """Accepted and recorded, without effect: no one guides the simulated arm by hand (#80)."""
+
+    def handle(self, server):
+        server.settings.append(("setGuidingMode", tuple(self.guiding_mode), self.nullspace))
+        self.reply(server, 0)
+
+
 class _SetLoad(SetLoadCommand):
     """franky-sim accepts every load, also during a Move; here the Arm carries it, and refuses
     an invalid one. libfranka raises CommandException on either refusal."""
@@ -429,6 +505,7 @@ class _RobotServer(FrankaRobotServer):
         self.last_motion_errors = (False,) * N_ERRORS
         self.modes = None  # the running Move's controller and generator modes
         self.on_finish = None  # called with a motion's finishing command, before it ends it
+        self.settings = []  # the settings accepted (#80), in order
         super().__init__(robot, [host], robot_server_version=protocol)
         # Private in franky-sim 3b2423f: the handlers it has no hook for (design, F2, F4).
         commands = self._FrankaServer__command_class_map
@@ -436,6 +513,10 @@ class _RobotServer(FrankaRobotServer):
         commands[RobotCommand.kAutomaticErrorRecovery] = _AutomaticErrorRecovery
         commands[RobotCommand.kSetLoad] = _SetLoad
         commands[RobotCommand.kLoadModelLibrary] = _LoadModelLibrary
+        commands[RobotCommand.kSetJointImpedance] = _SetJointImpedance
+        commands[RobotCommand.kSetCartesianImpedance] = _SetCartesianImpedance
+        commands[RobotCommand.kSetEEToK] = _SetEEToK
+        commands[RobotCommand.kSetGuidingMode] = _SetGuidingMode
 
     def reflex_errors(self):
         """libfranka's error bits for the Arm's reflex, by the channels that tripped it, or for
@@ -522,7 +603,8 @@ class Server:
     arm is the mj_franka.fci.Arm (its log is the consumed-command log replay() takes), on model
     (default: the packaged FR3, such as one with a table added) from keyframe. serve() runs the
     lockstep loop until stop is set; counts holds steps, unstepped states, commands handled,
-    stale commands dropped (from an earlier Move), lost cycles and reflex aborts. on_publish(message_id, state), if given, is called for each state
+    stale commands dropped (from an earlier Move), lost cycles and reflex aborts; settings lists
+    the settings accepted (#80). on_publish(message_id, state), if given, is called for each state
     sent with the Arm's state it serialized. After a reflex the arm steps reflex_settle more
     periods under the reflex hold before any command is read. hand and reflex_site are the
     Arm's: hand=False serves the hand-less arm, the bare flange or a tool mounted on it in
@@ -559,6 +641,11 @@ class Server:
     @property
     def host(self):
         return self._server.hostname
+
+    @property
+    def settings(self):
+        """The settings accepted (#80), in order: (name, values...)."""
+        return list(self._server.settings)
 
     def _send(self):
         self._server.send_state()
