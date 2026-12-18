@@ -36,8 +36,9 @@
 // Each period the observation carries franka::Model's zeroJacobian(Frame::kEndEffector) and
 // coriolis at the reported state; the session adds Coriolis and the robot adds gravity.
 //
-// Untested on a robot: the supported robot, firmware and libfranka pair is not yet identified.
-// It is written against libfranka 0.9.2's API and records the versions it actually runs with.
+// Builds against exactly libfranka 0.9.2 (the Panda) or 0.21.3 (the FR3); a FrankaRobot serves
+// the robot its build's libfranka is for (docs/hardware.md, "The FR3 (libfranka 0.21.3)").
+// Untested on a robot: no Panda or FR3 has been connected.
 #pragma once
 
 #include <array>
@@ -58,14 +59,19 @@ namespace mj_franka {
 
 struct FrankaInfo {
   std::string host;
+  std::string robot;              // "panda" or "fr3", as constructed
   std::string libfranka_version;  // the libfranka this library was built against
   int server_version = 0;         // robot.serverVersion() at connect
 };
 
 class FrankaRobot {
  public:
-  // Connects; enforce_realtime requires a real-time kernel (libfranka's kEnforce).
-  explicit FrankaRobot(const std::string &host, bool enforce_realtime = true);
+  // Connects to the robot at host, which must be `robot`: "panda" or "fr3". Throws
+  // std::invalid_argument before connecting for another robot name, or when this build's
+  // libfranka is not the robot's (0.9.2 for the Panda, 0.21.3 for the FR3); otherwise libfranka's
+  // own exceptions (franka::NetworkException, franka::IncompatibleVersionException, ...).
+  // enforce_realtime requires a real-time kernel (libfranka's kEnforce).
+  FrankaRobot(const std::string &host, const std::string &robot, bool enforce_realtime = true);
   ~FrankaRobot();
   FrankaRobot(const FrankaRobot &) = delete;
   FrankaRobot &operator=(const FrankaRobot &) = delete;

@@ -1,10 +1,13 @@
-// The libfranka backend (franka_io.hpp). Written against libfranka 0.9.2.
+// The libfranka backend (franka_io.hpp). Built against libfranka 0.9.2 (the Panda) or 0.21.3
+// (the FR3), never another (CMakeLists.txt).
 #include "mj_franka/franka_io.hpp"
 
 #include <franka/exception.h>
 #include <franka/lowpass_filter.h>
 #include <franka/model.h>
 #include <franka/robot.h>
+
+#include <stdexcept>
 
 #include "franka_adapters.hpp"
 
@@ -16,29 +19,31 @@ namespace mj_franka {
 
 namespace {
 
-Observation observe(const franka::RobotState &s, const franka::Duration &period,
-                    const franka::Model &model) {
-  Observation o;
-  o.time = s.time.toSec();
-  o.period_steps = static_cast<int>(period.toMSec());
-  o.q = s.q, o.dq = s.dq;
-  o.coriolis = model.coriolis(s);
-  o.tau_J = s.tau_J, o.tau_J_d = s.tau_J_d, o.tau_ext = s.tau_ext_hat_filtered;
-  o.wrench_ext = s.O_F_ext_hat_K;
-  o.robot_mode = static_cast<int>(s.robot_mode);
-  for (double c : s.joint_collision) o.joint_collision |= c != 0.0;
-  for (double c : s.cartesian_collision) o.cartesian_collision |= c != 0.0;
-  o.success_rate = s.control_command_success_rate;
-  return o;
+// The libfranka release each robot's backend is qualified against (docs/hardware.md, "The FR3
+// (libfranka 0.21.3)"); CMakeLists.txt builds against no other.
+const char *libfranka_for(const std::string &robot) {
+  if (robot == "panda") return "0.9.2";
+  if (robot == "fr3") return "0.21.3";
+  return nullptr;
 }
 
 }  // namespace
 
-FrankaRobot::FrankaRobot(const std::string &host, bool enforce_realtime) {
+FrankaRobot::FrankaRobot(const std::string &host, const std::string &robot,
+                         bool enforce_realtime) {
+  // Before connecting: nothing is sent to a robot this build cannot serve.
+  const char *needs = libfranka_for(robot);
+  if (!needs)
+    throw std::invalid_argument("FrankaRobot: unknown robot \"" + robot +
+                                "\" (expected \"panda\" or \"fr3\")");
+  if (std::string(needs) != MJF_LIBFRANKA_VERSION)
+    throw std::invalid_argument("FrankaRobot: this build uses libfranka " MJF_LIBFRANKA_VERSION
+                                "; the " + robot + " needs libfranka " + needs);
   robot_ = std::make_unique<franka::Robot>(
       host, enforce_realtime ? franka::RealtimeConfig::kEnforce : franka::RealtimeConfig::kIgnore);
   model_ = std::make_unique<franka::Model>(robot_->loadModel());
   info_.host = host;
+  info_.robot = robot;
   info_.libfranka_version = MJF_LIBFRANKA_VERSION;
   info_.server_version = robot_->serverVersion();
 }
@@ -63,9 +68,8 @@ class LibfrankaOps final : public RobotOps {
     const franka::Model &model = model_;
     robot_.control(
         [&session, &model](const franka::RobotState &s, franka::Duration period) -> franka::Torques {
-          const Command cmd = session.step(observe(s, period, model));
-          franka::Torques out(cmd.tau);
-          return cmd.finished ? franka::MotionFinished(out) : out;
+          return franka_adapters::torques(
+              session.step(franka_adapters::observe(s, period, model)));
         },
         true, franka::kMaxCutoffFrequency);
   }
@@ -82,21 +86,6 @@ class LibfrankaOps final : public RobotOps {
 }  // namespace
 
 namespace {
-
-MotionObservation observe_motion(const franka::RobotState &s, const franka::Duration &period) {
-  MotionObservation o;
-  o.time = s.time.toSec();
-  o.period_steps = static_cast<int>(period.toMSec());
-  o.q = s.q, o.dq = s.dq;
-  o.q_d = s.q_d, o.dq_d = s.dq_d, o.ddq_d = s.ddq_d;
-  o.tau_J = s.tau_J, o.tau_ext = s.tau_ext_hat_filtered;
-  o.wrench_ext = s.O_F_ext_hat_K;
-  o.robot_mode = static_cast<int>(s.robot_mode);
-  for (double c : s.joint_collision) o.joint_collision |= c != 0.0;
-  for (double c : s.cartesian_collision) o.cartesian_collision |= c != 0.0;
-  o.success_rate = s.control_command_success_rate;
-  return o;
-}
 
 // libfranka's side of run_motion_session.
 class LibfrankaMotionOps final : public MotionOps {
@@ -115,18 +104,16 @@ class LibfrankaMotionOps final : public MotionOps {
     if (m.type == MotionType::kJointPosition) {
       robot_.control(
           [&session](const franka::RobotState &s, franka::Duration period) -> franka::JointPositions {
-            const MotionCommand cmd = session.step(observe_motion(s, period));
-            franka::JointPositions out(cmd.values);
-            return cmd.finished ? franka::MotionFinished(out) : out;
+            return franka_adapters::joint_positions(
+                session.step(franka_adapters::observe_motion(s, period)));
           },
           franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
     } else {
       robot_.control(
           [&session](const franka::RobotState &s,
                      franka::Duration period) -> franka::JointVelocities {
-            const MotionCommand cmd = session.step(observe_motion(s, period));
-            franka::JointVelocities out(cmd.values);
-            return cmd.finished ? franka::MotionFinished(out) : out;
+            return franka_adapters::joint_velocities(
+                session.step(franka_adapters::observe_motion(s, period)));
           },
           franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
     }

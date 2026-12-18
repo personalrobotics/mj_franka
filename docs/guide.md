@@ -488,7 +488,7 @@ On a robot, the session is submitted to the libfranka backend, `FrankaRobot`. It
 mj_franka::Session session;                // HardwareConfig{}: the packaged Panda's servo
 session.submit(targets.data(), ticks);     // ticks x 7, one per 10 ms
 session.finish(hold_ticks);
-mj_franka::FrankaRobot robot(host);        // libfranka: connects
+mj_franka::FrankaRobot robot(host, "panda");  // libfranka 0.9.2: connects
 mj_franka::SessionStatus status = robot.run(session);  // refused unless the arm is at the start
 ```
 

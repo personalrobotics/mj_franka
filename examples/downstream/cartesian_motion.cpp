@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
     const mjf::PandaModel panda(m, mjf::PandaConfig::panda());
     const mjf::CartesianSessionConfig c =
         config_of(pose ? mjf::CartesianType::kPose : mjf::CartesianType::kVelocity);
-    mjf::FrankaRobot robot(argv[2]);
+    mjf::FrankaRobot robot(argv[2], "panda");
     mjf::CartesianSession s(c);
     // The pose of the measured joints under the session's end effector, by the robot model's
     // kinematics; the session checks it against the robot's own at start.

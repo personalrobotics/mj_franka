@@ -288,7 +288,7 @@ config.motion.type = mj_franka::MotionType::kJointVelocity;
 mj_franka::MotionSession session(config);
 session.submit(commands.data(), n);                  // n x 7, one per 1 ms period
 session.finish();                                    // after the queue, end at rest
-mj_franka::FrankaRobot robot(host);
+mj_franka::FrankaRobot robot(host, "panda");
 mj_franka::SessionStatus status = robot.run(session);
 ```
 
@@ -371,7 +371,7 @@ config.motion.NE_T_EE = tool;                        // set on the robot with se
 mj_franka::CartesianSession session(config);
 session.submit(poses.data(), nullptr, n);            // n x 16 column-major (or n x 6 twists)
 session.finish();
-mj_franka::FrankaRobot robot(host);
+mj_franka::FrankaRobot robot(host, "panda");
 mj_franka::SessionStatus status = robot.run(session);
 ```
 
@@ -497,7 +497,7 @@ config.NE_T_EE = tool;                               // set on the robot with se
 mj_franka::TorqueSession session(law, config);
 session.submit(targets.data(), 16, n);               // n targets O_T_EE_d, 16 column-major each
 session.finish();
-mj_franka::FrankaRobot robot(host);
+mj_franka::FrankaRobot robot(host, "panda");
 mj_franka::SessionStatus status = robot.run(session);
 ```
 
@@ -623,6 +623,11 @@ natively and through a session in C++. Built with `-DMJF_LIBFRANKA=ON`, it is al
 `-DMJF_LIBFRANKA=ON` against any other fails, naming the version found
 (`tests/fr3_hardware/version_gate.py` checks 0.9.2 and 0.21.3 accepted, 0.17.0, 0.9.1 and 0.21.2
 refused).
+
+`FrankaRobot(host, robot, enforce_realtime)` names the robot, `"panda"` or `"fr3"`. Before
+connecting, it throws `std::invalid_argument` for another name, or when the build's libfranka is
+not that robot's. The session types are the same for both robots. The robot's server version and
+served URDF name are not yet checked at connect.
 
 | Robot | libfranka | Robot server (protocol) | Robot system |
 |---|---|---|---|
