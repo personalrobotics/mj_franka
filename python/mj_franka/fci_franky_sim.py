@@ -271,11 +271,10 @@ class _Robot(BaseRobot):
         # is zero. Holding while idle (#81), the Arm keeps its own target (Arm.hold_desired,
         # Arm.recover), which a step's echo publishes. In a motion, a step replaces tau_J_d
         # with the Arm's (_Simulator._step).
+        self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
         if self.server is not None and self.server.current_motion_id:
-            self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
             self.arm.position(target_q)
         elif not self.idle_hold:
-            self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
             self.arm.hold(target_q)
 
     def _joint_velocity_control(self, target_dq):
