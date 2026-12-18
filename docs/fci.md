@@ -128,7 +128,7 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 | `joint_contact`, `cartesian_contact` | 1.0 where the load's magnitude exceeds the lower threshold, this period | |
 | `joint_collision`, `cartesian_collision` | 1.0 where it exceeded the upper threshold at the reflex; kept until `recover()` | |
 | `O_T_EE` | the robot model's kinematics (`CartesianMotion.forward`) at q, with F_T_EE | m; base frame |
-| `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default), `set_ee`, their product, identity | |
+| `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default) with the hand, the identity without it (the bare flange, or a tool whose TCP the client sets with `set_ee`; before #25 the hand-less arm published the Hand's), `set_ee`, their product, identity | |
 | `m_ee`, `F_x_Cee`, `I_ee` | the end effector: every body beyond link7 (the hand and fingers, a mounted tool, or none), at the start state. A constant, as a configured end effector is: it does not follow the fingers | kg; m in the flange frame; kg m² about the centre of mass, flange frame |
 | `m_load`, `F_x_Cload`, `I_load` | `set_load`'s payload, as given; zero until one is set ([Loads](#loads)) | kg; m in the flange frame; kg m² about the centre of mass, flange frame's axes, column-major |
 | `_time`, `_period`, `_segment`, `_reflex`, `_reason` | not wire fields; a shim must not send them | |
@@ -399,7 +399,8 @@ libfranka 0.9.x). The FR3 is unchanged.
   0.4625, 0.4625, 0.2055, 0.2055 and 0.2055 kg m², is on the diagonal of the plant's matrix and not
   of the client's. Gravity is the arm entries of MuJoCo's `qfrc_bias` at zero velocity, Coriolis
   its change at the state's velocity (the fingers at rest). How far the client's matrix may differ
-  from the plant's, and what libfranka's `mass` should mean for a simulated robot, is #25's.
+  from the plant's, and what libfranka's `mass` should mean for a simulated robot: see
+  [Feedback at the client](#feedback-at-the-client-25).
 - **States** are float64 under v5, so the client reads the Arm's values exactly.
 - **Torque control** under v5 is an external controller with a joint velocity generator, ended by
   `motion_generation_finished`: the controller decides, as under v10.
@@ -409,8 +410,9 @@ libfranka 0.9.x). The FR3 is unchanged.
   ([build script](../tests/build_fci_libfranka092_client.sh)). pylibfranka does not exist for
   0.9.x. Both use `RealtimeConfig::kIgnore` (no realtime kernel on the test hosts).
 - **franky's own limits.** franky 2.1.0's libfranka 0.9.2 build plans with the FR3's limits
-  (joint velocity 2.62 rad/s, translation 3.0 m/s), not the Panda's. A plan within them can be
-  refused by the Panda, which checks its own (#79).
+  (joint velocity 2.62 rad/s, translation 3.0 m/s), not the Panda's, and its FR3 build with the
+  Panda's: the two sets are swapped (#127). A plan within them can be refused by the arm, which
+  checks its own (#79).
 
 [tests/test_fci_franky_sim_panda.py](../tests/test_fci_franky_sim_panda.py) checks identity,
 pairing and the modes;
@@ -433,6 +435,83 @@ and the amendments after run 1, are in the files. Results on siddh (run
 | franky's force reaction, with the table and without | fires at −21.0 N, then the lift completes; without the table only the timeout fires |
 | The 14 motion generator boundary cases of the FR3's limits test, with the Panda's limits | each beyond case refused with exactly its error bit (raised by libfranka 0.9.2 as "motion aborted by reflex" or, at a finish, "still moving"), recovered, and the next Move completes; each inside case completes with no error |
 | Every case | 0 lost; `replay` bitwise |
+
+### Feedback at the client (#25)
+
+What a libfranka client reads, field by field, on each served arm: the FR3 at robot protocol
+v10 (pylibfranka 0.21.3) and the Panda at v5 (libfranka 0.9.2). The protocol, declared before
+the first run, is on #25; [tests/test_fci_feedback.py](../tests/test_fci_feedback.py) runs it
+and holds the checks, tolerances, amendments and results.
+
+**Per field.** Every field the client reads equals, by message ID, the field the server sent,
+exactly; every field the server takes from the Arm equals the Arm's value, cast to the wire's
+type (float32 under v10, float64 under v5), exactly. That holds through motion, contact, the
+reflex, recovery and the next motion, with an offset and rotated `set_ee`, for the Hand, the
+bare flange and a mounted tool. So the per-field meaning is [the Arm's](#the-state), with these
+differences on the wire:
+
+| Field | FR3, v10 | Panda, v5 | A controller can use it as |
+|---|---|---|---|
+| `q`, `dq`, `tau_J`, `tau_ext_hat_filtered`, `O_F_ext_hat_K`, `K_F_ext_hat_K`, contact and collision flags | the Arm's, rounded to float32 | the Arm's, exactly | the simulated measurement; the external estimates are the reflex's (unfiltered, libfranka's sign) |
+| `O_T_EE`, `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | rounded to float32: `O_T_EE` within 3.1e-8 m and 6.9e-8 rad of MuJoCo's link7 pose composed with the flange and `F_T_EE` | exactly; 9e-16 m, 2e-15 rad | the end effector pose; `F_T_NE` the Hand's with the Hand, the identity on the bare flange; `EE_T_K` always the identity (franky-sim ignores `setK`) |
+| `m_ee`, `F_x_Cee`, `I_ee` | float32 | exact | the end effector as configured: the Hand, nothing, or the mounted tool, never a payload |
+| `m_load`, `F_x_Cload`, `I_load` | float32 | exact | `setLoad`'s payload, zero until set |
+| `m_total`, `F_x_Ctotal`, `I_total` | not sent: the client combines end effector and load | the same | as libfranka computes them |
+| `q_d`, `dq_d`, `ddq_d` | the Arm's desired joint state, float32, while it has one (joint motions); otherwise franky-sim's trackers | exact | a joint motion's desired state; distinct from `q` (by up to 4.5e-3 rad in the checked motion) |
+| `tau_J_d` | the command of the last step | the same | the commanded torque, without gravity |
+| `O_T_EE_d`, `O_T_EE_c`, `O_dP_EE_*`, `O_ddP_EE_c`, `elbow*` | the Arm's Cartesian desired state; `_d` equals `_c` | exact | a Cartesian motion's desired state |
+| `dtau_J` | franky-sim's finite difference of `tau_J` | the same | not checked against a model |
+| `theta`, `dtheta` | always 0 | always 0 | **unsupported**: no motor-side state |
+| `O_ddP_O` | (0, 0, −9.81) as float32 | exact | gravity, as libfranka hard-codes it |
+| `control_command_success_rate` | always 1 | always 1 | **unsupported**: lockstep loses no command |
+| `robot_mode`, `current_errors`, `last_motion_errors` | the Arm's: Move, Reflex with the tripped channel's bit, Idle after recovery | the same | the reflex and recovery |
+| `time` | the message ID in ms | the same | not wall-clock time: a paused server's states also advance it |
+| accelerometers | zero | not in v5 | **unsupported** |
+
+**Model feedback.** The client's `Model` is libfranka's rigid-body model of links 1 to 7 plus the
+end effector and payload it is given. Against references at the state read after the press and at
+20 seeded joint states:
+- **Panda:** equal to the plant's rigid body (the arm block of `mj_fullM` less the armature) to
+  6e-15 (mass), 1e-14 (Coriolis), 6e-14 N m (gravity) and 4e-15 (Jacobian), with the Hand, the
+  bare flange and the pusher. The client's model is the plant's own (#24).
+- **FR3:** equal to libfranka's model recomputed on the URDF it was served (franky-sim's), to
+  2.4e-14. That URDF is not the plant's: the client's gravity differs from the plant's by up to
+  2.2e-6 N m and its mass matrix by 7e-9. Model queries on the FR3 carry that model difference, separate from the wire's float32.
+
+**The rotor inertia, and the contract.** The plant integrates its full joint-space inertia,
+armature included; the client's mass matrix does not include the armature. That is the contract:
+the client's `Model` is rigid-body, as libfranka's is, and a controller that needs the
+plant's response adds `diag(dof_armature)` itself. Whether Franka's own model includes reflected
+rotor inertia is unverified until hardware (#7, #18). The difference is large at the wrist. Over
+the 21 states:
+
+| | Panda | FR3 |
+|---|---|---|
+| armature (kg m²) | 0.6057 ×2, 0.4625 ×2, 0.2055 ×3 | 0.195 ×4, 0.074 ×3 |
+| armature over the plant's diagonal, median per joint | .34 .21 .37 .33 .82 .79 .97 | .13 .08 .18 .16 .62 .58 .97 |
+| ‖M_client⁻¹ M_plant − I‖₂, median (max) | 33 (44) | 39 (41) |
+
+The last row is the relative error, in the worst direction, of the joint accelerations a
+controller predicts for a torque with the client's matrix (with the Hand; on the bare flange,
+where link 7's own inertia is smaller still, 45 (57) on the Panda and 669 (732) on the FR3).
+
+**Reflex and recovery** (thresholds 5 / 20 N m and N, a slow press onto the table): the client
+reads contact flags first, then mode Reflex with `cartesian_reflex` in `current_errors` and
+`last_motion_errors` and the collision flags set, one error bit sent for the one name read;
+after `automaticErrorRecovery`, Idle with no error; then a lift completes in mode Move. Every
+field matches the server's, by message ID, throughout.
+
+Results on siddh, run `20261218T011631Z-i25-fb` (both arms, every case; two runs of each arm give
+the same report byte for byte). The amendments before it, all to the scenario or an oracle,
+none to a threshold, are in the test.
+
+**Negative controls**, each a deliberate defect the comparison must place at its first sample:
+- a stale state, flagged at its message;
+- a wrong `F_T_EE`, flagged at `F_T_EE` at its message;
+- the Hand's parameters kept with the pusher mounted, flagged at `m_ee` (the model check fails too);
+- the pusher sent as a payload, flagged at `m_ee`. The model check passes, because the client's
+  totals are the same; only the fields show it;
+- on the Panda, armature folded into the served model library: the model check fails by 1.4 in mass.
 
 ### What the shim was checked against
 
