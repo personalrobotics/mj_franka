@@ -16,7 +16,8 @@ generator):
                defaults) and examples/joint_motion.py's position case with the same law, from
                examples/combined_motion.py: each finishes with no fault or reflex; its trace
                equals the C++ example's (examples/downstream/combined_motion.cpp) bitwise.
-               Declared: the circle's max |q_d - q| below 0.05 rad. Amended (below): reported.
+               Declared: the circle's max |q_d - q| below 0.05 rad. Amended (below): each case's
+               max |q_d - q| equals its regression reference within 1e-10 rad.
   C4 transitions
      a  start from rest: the first published torque is rate-limited from tau_J_d = 0, and the law
         sees q_d = the measured joints (its task torque is exactly its 5 N m feedforward)
@@ -54,6 +55,13 @@ Amendments, each disclosed on #97 with the result that prompted it:
     damps toward zero velocity (-D dq), so a joint lags q_d by about D dq_d / K while it moves:
     joint 7 (K 50, D 15) by 0.3 rad per rad/s. The circle's max |q_d - q| is now reported, not
     gated; nothing else in C3 changed.
+  - After review, completing the one above: each C3 case's max |q_d - q| is gated against the
+    value the runs measured, as a regression reference (TRACKING below, full precision from
+    macOS arm64 and Linux x86-64, which gave the same values bitwise, as did every repeat on
+    either). Tolerance 1e-10 rad: the largest difference between the two platforms' q or q_d
+    anywhere in these four traces is 1.3e-15 rad, so a platform's rounding moves the maximum
+    by a few 1e-15 at most; 1e-10 leaves a margin of more than 1e4 over that, and is far below
+    any change in the law, the gains or the generator (the declared bound was off by 0.09 rad).
 
 Writes the report (SHA-256 of each trace, the key numbers) and exits 1 on any failure.
 """
@@ -138,6 +146,11 @@ def touching(model, data):
 
 # ---- C3 ----
 
+# Each case's max |q_d - q| (rad) as measured, the regression reference (see the amendments).
+TRACKING = {("panda", "circle"): 0.14225795448469758, ("panda", "position"): 0.08216368336282531,
+            ("fr3", "circle"): 0.1418274844574512, ("fr3", "position"): 0.08719130424272892}
+TRACKING_TOL = 1e-10
+
 def c3(robot, cpp, report):
     for case, width in (("circle", 16), ("position", 7)):
         m, t = ex.run(robot, case)
@@ -151,13 +164,16 @@ def c3(robot, cpp, report):
         name = f"{robot} C3 {case}"
         check(m.status == S.FINISHED and not (t["status"] == int(S.FAULT)).any(),
               f"{name}: {n} periods, finished, no fault or reflex ({m.status.name})")
-        print(f"     {name}: max |q_d - q| {track:.4f} rad (reported, not gated: amended)")
+        tracking = abs(track - TRACKING[robot, case]) <= TRACKING_TOL
+        check(tracking, f"{name}: max |q_d - q| {track!r} rad, the reference "
+                        f"{TRACKING[robot, case]!r} within {TRACKING_TOL} rad")
         path = Path(cpp) / f"combined-{robot}-{case}.bin"
         theirs = np.fromfile(path) if path.exists() else np.zeros(0)
         same = theirs.size == rows.size and np.array_equal(theirs.reshape(rows.shape), rows)
         check(same, f"{name}: the C++ example's trace ({path.name}) equals Python's bitwise")
         report[f"{robot}/C3/{case}"] = {"periods": n, "status": m.status.name,
                                         "max_tracking_rad": round(track, 6),
+                                        "tracking_as_reference": tracking,
                                         "sha256": digest(rows), "cpp_equal": bool(same),
                                         "law_skipped_last": bool(flags[-1]
                                                                  & mj_franka.MOTION_LAW_SKIPPED)}
