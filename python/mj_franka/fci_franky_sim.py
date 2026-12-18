@@ -57,7 +57,9 @@ recovers. Moves are refused until automaticErrorRecovery, which clears the error
 the reflex.
 
 Modes. Torque control, and joint position, joint velocity, Cartesian pose and Cartesian velocity
-motion generators under the internal joint impedance controller. A motion generator with an
+motion generators under the internal joint impedance controller or (#96) the internal Cartesian
+impedance controller, a declared model (Arm.begin(cartesian_impedance=True)). A motion generator
+with an
 external torque (#97; libfranka's control(torque_callback, motion_callback)) is served with both
 streams applied (Arm.combined), except under v5 a joint velocity generator with an external
 torque: libfranka 0.9.2's torque control is that Move with zero velocities, and is served as
@@ -78,14 +80,15 @@ load leaves the last one in force. franky-sim alone accepts every setLoad.
 
 Settings (#80): setJointImpedance reaches the Arm's internal joint impedance controller
 (Arm.set_joint_impedance: libfranka's default K_theta is the packaged servo, others scale it),
-and setK the published stiffness frame (EE_T_K, the external wrench at K). Both are refused during
-a Move (kCommandNotPossibleRejected) and when invalid (kInvalidArgumentRejected), leaving the last
-in force. setCartesianImpedance (checked the same way) and setGuidingMode are accepted and
-recorded with no effect: the internal Cartesian impedance controller is not
-served, and no one guides the arm by hand. setCollisionBehavior's acceleration thresholds and
-setFilters (protocol v5) are acknowledged by franky-sim, without effect.
+and setK the published stiffness frame (EE_T_K, the external wrench at K) and the internal
+Cartesian impedance controller's stiffness frame; setCartesianImpedance that controller's
+stiffness (Arm.set_cartesian_impedance, #96). All three are refused during a Move
+(kCommandNotPossibleRejected) and when invalid (kInvalidArgumentRejected), leaving the last in
+force. setGuidingMode is accepted and recorded with no effect: no one guides the arm by hand.
+setCollisionBehavior's acceleration thresholds and setFilters (protocol v5) are acknowledged by
+franky-sim, without effect.
 
-Not yet: the Cartesian impedance controller (refused) and the gripper.
+Not yet: the gripper.
 """
 
 import argparse
@@ -315,11 +318,12 @@ class _Robot(BaseRobot):
         self.arm.velocity(target_dq)
 
     def echo(self):
-        """After a joint or combined segment's step: the desired state the Arm tracked and the
-        torque its internal controller published (or, combined, the client's torque), in place of franky-sim's estimates (its dq_d is a
-        smoothed difference)."""
+        """After a joint, combined or Cartesian impedance segment's step: the desired state the
+        Arm tracked and the torque its internal controller published (or, combined, the client's
+        torque), in place of franky-sim's estimates (its dq_d is a smoothed difference)."""
         s = self.arm.state()
-        if s["_desired"] is None or s["_segment"] not in (fci.JOINT, fci.COMBINED):
+        if s["_desired"] is None or s["_segment"] not in (fci.JOINT, fci.COMBINED,
+                                                           fci.CARTESIAN_IMPEDANCE):
             return
         t, sc = self._time(), self._tracked_state_components
         for name, value in zip(("q_d", "dq_d", "ddq_d"), s["_desired"]):
@@ -461,18 +465,19 @@ class _SetEEToK(SetEEToKCommand):
 
 
 class _SetCartesianImpedance(SetCartesianImpedanceCommand):
-    """Accepted and recorded, without effect: the internal Cartesian impedance controller is
-    not served (#96). Checked as setJointImpedance is (#80)."""
+    """franky-sim acknowledges and drops it; here the Arm's internal Cartesian impedance
+    controller takes it (#96). Checked as setJointImpedance is (#80)."""
 
     def handle(self, server):
-        k = np.asarray(self.K_x, dtype=float)
         if server.current_motion_id:
             logger.warning("setCartesianImpedance rejected: a Move is running")
-            self.reply(server, 1)
+            self.reply(server, 1)  # kCommandNotPossibleRejected
             return
-        if k.shape != (6,) or not np.all(np.isfinite(k)) or not np.all(k > 0):
-            logger.warning("setCartesianImpedance rejected: K_x %s", k.tolist())
-            self.reply(server, 2)
+        try:
+            server.robot.arm.set_cartesian_impedance(self.K_x)
+        except ValueError as e:
+            logger.warning("setCartesianImpedance rejected: %s", e)
+            self.reply(server, 2)  # kInvalidArgumentRejected
             return
         server.settings.append(("setCartesianImpedance", tuple(self.K_x)))
         self.reply(server, 0)
@@ -676,13 +681,14 @@ class _RobotServer(FrankaRobotServer):
 
     def start_motion(self, controller_mode, motion_generator_mode, motion_id):
         # Raising here makes franky-sim answer the Move with kAborted.
-        if controller_mode == MoveCommandControllerMode.kCartesianImpedance:
-            raise ValueError("the internal Cartesian impedance controller is not modeled")
         if self.robot.arm.state()["_reflex"]:
             raise ValueError("the arm stopped on a reflex: automaticErrorRecovery first")
         super().start_motion(controller_mode, motion_generator_mode, motion_id)
         self.modes = (controller_mode, motion_generator_mode)
-        self.robot.arm.begin()  # a fresh control, as a native start()
+        # A fresh control, as a native start(); a generator under the internal Cartesian
+        # impedance controller (#96) runs that controller's model.
+        self.robot.arm.begin(
+            cartesian_impedance=controller_mode == MoveCommandControllerMode.kCartesianImpedance)
         self.answered = -1  # a command from before this Move must not start it
         self.move_start = self.sent  # nor end it (_handle_udp_command)
         self.last_motion_errors = (False,) * N_ERRORS

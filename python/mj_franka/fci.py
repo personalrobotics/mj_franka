@@ -20,6 +20,12 @@ This module imports no server. It uses only Motion's and TorqueControl's own pri
   segment, with no internal controller: a native Motion or CartesianMotion with an external
   torque, its filters off. With check_commands, the torque's rate is checked as the native
   motion checks it (controller_torque_discontinuity).
+- **Cartesian impedance segments** (#96). A motion generator under the robot's internal Cartesian
+  impedance controller (begin(cartesian_impedance=True)): each period the generator's command
+  gives the desired state, as in a joint segment, and the controller's torque (a declared model,
+  docs/motion.md) is applied as in a torque segment: a native Motion or CartesianMotion under
+  that controller, its filters off. The stiffness is setCartesianImpedance's
+  (set_cartesian_impedance), in setK's frame (set_k).
 - **Reflex segments.** After a collision reflex, the arm holds where it stopped, with the reflex
   disarmed, until recover().
 
@@ -52,6 +58,9 @@ import mj_franka
 
 JOINT, TORQUE, REFLEX = "joint", "torque", "reflex"
 COMBINED = "combined"  # a motion generator with an external torque (#97)
+# A motion generator under the internal Cartesian impedance controller (#96).
+CARTESIAN_IMPEDANCE = "cartesian_impedance"
+_TORQUE_APPLIED = (TORQUE, COMBINED, CARTESIAN_IMPEDANCE)  # segments a TorqueControl applies
 POSITION, VELOCITY = "position", "velocity"  # joint motion generators; they run joint segments
 CARTESIAN_POSE, CARTESIAN_VELOCITY = "cartesian_pose", "cartesian_velocity"  # so do these
 _GENERATORS = (POSITION, VELOCITY, CARTESIAN_POSE, CARTESIAN_VELOCITY)
@@ -67,6 +76,9 @@ _SYMMETRY, _PHYSICAL = 1e-9, 1e-12
 # libfranka's setDefaultBehavior joint impedance (N m/rad, examples/examples_common.cpp, 0.21.3
 # and 0.9.2): the packaged servo models the robot under it (#80).
 DEFAULT_K_THETA = (3000.0, 3000.0, 3000.0, 2500.0, 2500.0, 2000.0, 2000.0)
+# libfranka's setDefaultBehavior Cartesian stiffness K_x (N/m, N m/rad; the same file): the
+# internal Cartesian impedance controller's until a client sets another (#96).
+DEFAULT_K_X = (3000.0, 3000.0, 3000.0, 300.0, 300.0, 300.0)
 
 
 def _world(model, data):
@@ -187,6 +199,20 @@ def _impedance(K_theta):
     return None if np.array_equal(k, DEFAULT_K_THETA) else k.copy()
 
 
+def _stiffness(K_x):
+    """setCartesianImpedance's K_x (6: N/m, N m/rad), checked: finite and positive. Raises
+    ValueError."""
+    try:
+        k = np.asarray(K_x, dtype=float)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"setCartesianImpedance: not numbers ({e})") from None
+    if k.shape != (6,):
+        raise ValueError(f"setCartesianImpedance: K_x must have shape (6,), not {k.shape}")
+    if not np.all(np.isfinite(k)) or not np.all(k > 0):
+        raise ValueError(f"setCartesianImpedance: K_x must be finite and positive ({k.tolist()})")
+    return k.copy()
+
+
 def _gained(model, config, gains):
     """model with the arm's servo scaled to gains (K_theta, or None: model itself): stiffness
     K * gains / DEFAULT_K_THETA and damping D * sqrt(gains / DEFAULT_K_THETA), per joint. A
@@ -248,6 +274,8 @@ class Arm:
         self._payload = None
         self._gains = None  # setJointImpedance's K_theta; None: the default (#80)
         self._ee_t_k = np.eye(4)  # setK's EE_T_K (#80)
+        self._k_x = np.array(DEFAULT_K_X)  # setCartesianImpedance's K_x (#96)
+        self._internal = False  # the Move runs the internal Cartesian impedance controller (#96)
         self.data = mujoco.MjData(self.model)
         mujoco.mj_resetDataKeyframe(self.model, self.data, self.model.key(keyframe).id)
         mujoco.mj_forward(self.model, self.data)
@@ -296,7 +324,8 @@ class Arm:
             if self._in_reflex:
                 return
             segment = self._segment
-            if segment is not None and segment["kind"] == JOINT and self._desired is not None:
+            if (segment is not None and segment["kind"] in (JOINT, CARTESIAN_IMPEDANCE)
+                    and self._desired is not None):
                 q = self._desired[0].copy()
             else:
                 q = self.data.qpos[:7].copy()
@@ -337,13 +366,16 @@ class Arm:
             self._command = (CARTESIAN_VELOCITY, np.array(o_dp_ee_c, dtype=float),
                              None if elbow is None else np.array(elbow, dtype=float))
 
-    def begin(self):
+    def begin(self, cartesian_impedance=False):
         """Start a fresh control at the next step, from the arm as it is, as a native control's
         start() does: a server calls it when a Move starts. A motion generator's desired state
         then starts at the arm's joints, at rest, and its Cartesian desired state at their
         pose and elbow. Both are published at once (_desired, O_T_EE_c and the rest): a
-        client's first command continues from them."""
+        client's first command continues from them. With cartesian_impedance, the Move's
+        motion generator runs under the internal Cartesian impedance controller (#96), not the
+        joint impedance controller."""
         with self._lock:
+            self._internal = bool(cartesian_impedance)
             self._restart = True
             q = self.data.qpos[:7].copy()
             self._rest_cartesian(q)
@@ -447,6 +479,16 @@ class Arm:
             self._ee_t_k = _matrix(m.reshape(-1, order="F") if m.shape == (4, 4) else m)
             self._publish()
 
+    def set_cartesian_impedance(self, K_x):
+        """libfranka's setCartesianImpedance: the internal Cartesian impedance controller's
+        stiffness K_x (6: N/m along x, y, z, then N m/rad about them), diagonal in the stiffness
+        frame K (set_k), with damping 2 sqrt(K_x) (#96, a model). In force from the next segment
+        under that controller: a server refuses it during a Move. A K_x that is not 6 finite
+        positive numbers raises ValueError, and the last stays."""
+        k = _stiffness(K_x)
+        with self._lock:
+            self._k_x = k
+
     def _swap(self, model):
         """Run on model from the next step, which starts a fresh control; the state carries
         over. Called with the lock held."""
@@ -483,7 +525,7 @@ class Arm:
             else:
                 generator = kind if kind in _GENERATORS else None
                 if generator:
-                    kind = JOINT
+                    kind = CARTESIAN_IMPEDANCE if self._internal else JOINT
             segment = self._segment
             if self._in_reflex:  # commands wait for recover()
                 kind, a, b, generator = REFLEX, segment["held"], np.zeros(7), None
@@ -493,7 +535,7 @@ class Arm:
             if refusal is not None and kind != REFLEX:
                 return self._refuse(refusal[0], segment, refusal[1], None, tag)
             desired = None
-            if kind in (JOINT, COMBINED):
+            if kind in (JOINT, COMBINED, CARTESIAN_IMPEDANCE):
                 # The desired state as a native Motion's step 2 derives it, from the last
                 # period's (a new segment's: the arm's joints, at rest).
                 q_last, dq_last = self._desired[0], self._desired[1]
@@ -543,21 +585,30 @@ class Arm:
                                             b_raw, tag)
                 self._desired = desired
                 segment.setdefault("generator", generator)
-                if kind == COMBINED and self._record:
+                if kind in (COMBINED, CARTESIAN_IMPEDANCE) and self._record:
                     # The generator's command as received, and the desired joints it gave: a
                     # native motion fed the logged commands and torques gives the same (#97).
                     segment.setdefault("generator_commands", []).append(
                         (raw, b_raw, np.array(desired[0]), np.array(desired[1])))
             control = segment["control"]
-            if kind in (TORQUE, COMBINED):
-                if kind == COMBINED:
+            if kind == CARTESIAN_IMPEDANCE:
+                # The controller's torque on the state the period begins with, toward the new
+                # desired state (its pose: O_T_EE_c, or FK(q_d)), plus Coriolis, as a native
+                # motion under it computes it (src/internal_impedance.hpp); no filter or limiter.
+                tau = np.asarray(mj_franka._core._internal_cartesian_impedance(
+                    segment["panda"], self.data.qpos[:7].copy(), self.data.qvel[:7].copy(),
+                    self._cartesian_desired["O_T_EE_c"], desired[0], desired[1],
+                    segment["cartesian_stiffness"], self._f_t_ne_cols, _cols(self._ne_t_ee),
+                    _cols(segment["ee_t_k"]))) + control.coriolis(self.data)
+            if kind in _TORQUE_APPLIED:
+                if kind != TORQUE:
                     a, b = tau, None
                 r = control.step(self.data, a)
                 applied, published = np.array(r.applied), np.array(r.published)
             else:
                 r = control.step(self.data, a, b)
                 applied = published = np.array(r.tau)
-            if kind not in (JOINT, COMBINED):
+            if kind not in (JOINT, COMBINED, CARTESIAN_IMPEDANCE):
                 self._rest_cartesian(self.data.qpos[:7])
             if self._record:
                 rows = segment["rows"]
@@ -657,7 +708,7 @@ class Arm:
         armed = kind != REFLEX
         panda = _panda(self.model, self.robot, self._upper, armed, self._hand_model,
                        self._reflex_site)
-        if kind in (TORQUE, COMBINED):
+        if kind in _TORQUE_APPLIED:
             control = mj_franka.TorqueControl(
                 panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
         else:
@@ -674,6 +725,9 @@ class Arm:
         segment["payload"] = self._payload
         segment["gains"] = None if self._gains is None else self._gains.copy()
         segment["O_T_EE_c"] = self._cartesian_desired["O_T_EE_c"].copy()
+        if kind == CARTESIAN_IMPEDANCE:  # the controller's settings, in force for the segment
+            segment["cartesian_stiffness"] = self._k_x.copy()
+            segment["ee_t_k"] = self._ee_t_k.copy()
         self.log["segments"].append(segment)
         self._segment = segment
         self._restart = False
@@ -810,8 +864,9 @@ class Arm:
             # The motion generator check that refused a command or a finish (#79), named as
             # libfranka names the error (or the model's reason, for an unreachable pose); None.
             "_error": self._error,
-            # The torque the period's control published, without gravity (N m), and in a joint
-            # segment the desired state it tracked (q_d, dq_d, ddq_d); None before any step.
+            # The torque the period's control published, without gravity (N m), and in a joint,
+            # combined or Cartesian impedance segment the desired state (q_d, dq_d, ddq_d);
+            # None before any step.
             "_published": self._published, "_desired": self._last_desired,
         }
 
@@ -838,7 +893,7 @@ def replay(log, model):
         mujoco.mj_setState(model, data, segment["start"], _STATE)
         panda = _panda(model, log["robot"], segment["upper"], segment["armed"],
                        log.get("hand", True), log.get("reflex_site"))
-        torque = segment["kind"] in (TORQUE, COMBINED)  # a combined segment logs its torque
+        torque = segment["kind"] in _TORQUE_APPLIED  # these segments log the torque applied
         if torque:
             control = mj_franka.TorqueControl(
                 panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
