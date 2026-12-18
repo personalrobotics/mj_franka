@@ -1,11 +1,12 @@
-"""The franky client for tests/test_fci_impedance.py (#80): the robot's settings, then a hold. It
-imports nothing from mj_franka.
+"""The franky client for tests/test_fci_impedance.py (#80) and tests/test_fci_idle_hold.py (#81):
+the robot's settings, holds, joint motions and pauses. It imports nothing from mj_franka.
 
     python tests/fci_impedance_franky_client.py <host> <out.json> <case.json>
 
 franky-control 2.1.0, with libfranka 0.21.3 (the FR3) or 0.9.2 (the Panda). The case is a list of
 operations, run in order; each records "ok" or the exception it raised:
   ["collision", t, f]           setCollisionBehavior: torque thresholds t, force thresholds f
+                                (lower and upper), or ["collision", t, f, lower_t, lower_f]
   ["impedance", K_theta]        setJointImpedance
   ["cartesian_impedance", K_x]  setCartesianImpedance
   ["guiding", mode, elbow]      setGuidingMode
@@ -14,7 +15,13 @@ operations, run in order; each records "ok" or the exception it raised:
                                 impedance controller holds the joints the Move started at
   ["hold_set", ms, K_theta]     the hold, started asynchronously, with setJointImpedance sent
                                 while it runs, then joined
-After each hold, the state read: q, q_d, dq, O_T_EE, EE_T_K, O_F_ext_hat_K, K_F_ext_hat_K.
+  ["joint", offsets]            a JointMotion to the joints read now plus offsets (rad)
+  ["torque_hold", ms]           a CartesianImpedanceMotion (franky's, torque control) at the
+                                pose read now, stopped after ms by a TorqueStopMotion
+  ["load", m, F_x_C, I]         setLoad
+  ["sleep", s]                  wait s seconds of wall-clock time, sending nothing
+After each hold or joint motion, the state read: q, q_d, dq, O_T_EE, EE_T_K, O_F_ext_hat_K,
+K_F_ext_hat_K.
 """
 
 import json
@@ -66,8 +73,12 @@ def main():
         kind, args = op[0], op[1:]
         entry = {"op": kind}
         if kind == "collision":
-            t, force = args
-            entry["result"] = attempt(lambda: robot.set_collision_behavior(t, force))
+            if len(args) == 2:
+                t, force = args
+                entry["result"] = attempt(lambda: robot.set_collision_behavior(t, force))
+            else:
+                t, force, lt, lf = args
+                entry["result"] = attempt(lambda: robot.set_collision_behavior(lt, t, lf, force))
         elif kind == "impedance":
             entry["result"] = attempt(lambda: robot.set_joint_impedance(args[0]))
         elif kind == "cartesian_impedance":
@@ -79,6 +90,25 @@ def main():
         elif kind == "hold":
             entry["start"] = read()
             entry["result"] = attempt(lambda: robot.move(hold(args[0])))
+            entry["end"] = read()
+        elif kind == "joint":
+            entry["start"] = read()
+            target = np.array(entry["start"]["q"]) + np.array(args[0])
+            entry["result"] = attempt(lambda: robot.move(f.JointMotion(target)))
+            entry["end"] = read()
+        elif kind == "torque_hold":
+            entry["start"] = read()
+            motion = f.CartesianImpedanceMotion(robot.current_pose.end_effector_pose,
+                                                target_type=f.ReferenceType.Absolute)
+            motion.add_reaction(f.TorqueReaction(f.Measure.REL_TIME > args[0] / 1000.0,
+                                                 f.TorqueStopMotion()))
+            entry["result"] = attempt(lambda: robot.move(motion))
+            entry["end"] = read()
+        elif kind == "load":
+            entry["result"] = attempt(lambda: robot.set_load(args[0], args[1], args[2]))
+        elif kind == "sleep":
+            time.sleep(args[0])
+            entry["result"] = "ok"
             entry["end"] = read()
         elif kind == "hold_set":
             entry["start"] = read()
