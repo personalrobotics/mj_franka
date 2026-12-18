@@ -4,9 +4,9 @@
 `mj_franka.fci` is the server-neutral core of the adapter in
 [design/fci_server.md](design/fci_server.md). It imports no FCI server.
 [`mj_franka.fci_franky_sim`](#franky-sim) serves it through franky-sim: the FR3 over robot
-protocol v10, in torque control and with joint position, joint velocity, Cartesian pose and
-Cartesian velocity motion generators, in lockstep with the client, with contact, the collision
-reflex, its error bits and recovery.
+protocol v10 and the Panda over v5 ([The Panda](#the-panda-24)), in torque control and with
+joint position, joint velocity, Cartesian pose and Cartesian velocity motion generators, in
+lockstep with the client, with contact, the collision reflex, its error bits and recovery.
 - It is optional and Linux x86-64 only.
 - It is checked only for the clients and modes [below](#what-the-shim-was-checked-against).
 - libfranka-sim is the alternative server (design, section 8).
@@ -236,6 +236,14 @@ pip install mj-franka -r tests/requirements-fci-franky-sim.txt   # resolved toge
 python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protocol v10, port 1337
 ```
 
+For a Panda, install into a venv of its own (franky's libfranka 0.9.2 build cannot share one
+with the FR3's clients):
+
+```sh
+pip install mj-franka -r tests/requirements-fci-franky-sim-panda.txt   # Linux x86-64
+python -m mj_franka.fci_franky_sim --robot panda --host 127.0.0.1   # Panda, protocol v5
+```
+
 - **Optional.** mj_franka does not depend on franky-sim, and `import mj_franka` never imports
   the shim. A published `mj-franka[fci]` extra waits for a franky-sim release that includes
   3b2423f. Until then, the requirements file pins the commit.
@@ -248,7 +256,9 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1               # FR3, protoco
 **What is served.**
 - The FR3, over robot protocol v10 (libfranka 0.18 to 0.21), in torque control. That includes a
   motion generator combined with external torque.
-- The Panda is refused: franky-sim serves the FR3's model to every client.
+- The Panda, over robot protocol v5 (libfranka 0.9.x), with the Panda's own model
+  ([The Panda](#the-panda-24)). A client speaking another version is refused at connect, as by a
+  robot.
 - Joint position and velocity motion generators, under the internal joint impedance
   controller. The Arm derives the desired state from the commands as a native `Motion` does,
   and each Move starts a fresh control, as a native `start()` does.
@@ -366,6 +376,63 @@ The rest follows design section 8:
 - **Between Moves,** physics pauses (#81, above).
 - **The rest:** the gripper, the internal Cartesian impedance controller, and `setK` (EE_T_K
   stays the identity: #80).
+
+### The Panda (#24)
+
+`--robot panda` serves `fci.Arm("panda")` at robot protocol v5, the Panda's (robot system 4.2,
+libfranka 0.9.x). The FR3 is unchanged.
+
+- **Identity.** libfranka 0.9.x has no `GetRobotModel`: it downloads a compiled model library
+  from the robot and takes its kinematics and dynamics from it alone. Stock franky-sim builds that
+  library from its FR3 description for every client. The shim builds it from
+  `fci_franky_sim.urdf(model, "panda")`: the plant's own link0 to link7 (compiled inertials, full
+  precision), the joint limits of `models.config("panda")`, and link8 the flange. The library is
+  compiled by franky-sim's `model_library` with the host's C compiler on first use, and cached in
+  `$XDG_CACHE_HOME/mj_franka/model_library`.
+- **Not in the client's model:** the rotors' inertia (armature), which a URDF cannot express. The
+  hand reaches it as the published end effector (`m_ee`, `F_x_Cee`, `I_ee`), as on a robot.
+- **Which mass matrix.** The client's `mass` is the rigid-body mass matrix of links 1 to 7 and the
+  end effector it is given. The check compares it with the 7 × 7 arm block of MuJoCo's joint-space
+  inertia (`mj_fullM`) of the packaged plant, the fingers at the keyframe's opening and at rest
+  (that block is the inertia with the finger joints locked), minus `diag(dof_armature[:7])`. The
+  plant integrates the full matrix, armature included: the Panda's armature, 0.6057, 0.6057,
+  0.4625, 0.4625, 0.2055, 0.2055 and 0.2055 kg m², is on the diagonal of the plant's matrix and not
+  of the client's. Gravity is the arm entries of MuJoCo's `qfrc_bias` at zero velocity, Coriolis
+  its change at the state's velocity (the fingers at rest). How far the client's matrix may differ
+  from the plant's, and what libfranka's `mass` should mean for a simulated robot, is #25's.
+- **States** are float64 under v5, so the client reads the Arm's values exactly.
+- **Torque control** under v5 is an external controller with a joint velocity generator, ended by
+  `motion_generation_finished`: the controller decides, as under v10.
+- **Clients checked:** franky-control 2.1.0+libfranka.0.9.2 (franky's index for robot server
+  version 5), and [a libfranka 0.9.2 C++ client](../tests/fci_libfranka092_client.cpp) built
+  against the tag's headers and linked to the libfranka that franky wheel ships
+  ([build script](../tests/build_fci_libfranka092_client.sh)). pylibfranka does not exist for
+  0.9.x. Both use `RealtimeConfig::kIgnore` (no realtime kernel on the test hosts).
+- **franky's own limits.** franky 2.1.0's libfranka 0.9.2 build plans with the FR3's limits
+  (joint velocity 2.62 rad/s, translation 3.0 m/s), not the Panda's. A plan within them can be
+  refused by the Panda, which checks its own (#79).
+
+[tests/test_fci_franky_sim_panda.py](../tests/test_fci_franky_sim_panda.py) checks identity,
+pairing and the modes;
+[test_fci_franky_sim_contact.py](../tests/test_fci_franky_sim_contact.py) and
+[test_fci_franky_sim_limits.py](../tests/test_fci_franky_sim_limits.py) run their FR3 cases on
+the Panda with `--robot panda`. All run in CI; their checks, declared on #24 before the first run,
+and the amendments after run 1, are in the files. Results on siddh (run
+`20261217T234512Z-i24-run`; two runs of the Panda test give the same report byte for byte):
+
+| Check | Result |
+|---|---|
+| The client's poses and zero Jacobians (joints 1 to 7, flange, end effector) at 20 seeded states, against MuJoCo on the plant (≤ 1e-12) | 1.8e-15 and 3.0e-15; its end effector at the state read against the published `O_T_EE`, 4.2e-18 |
+| Its mass matrix, Coriolis and gravity torques with its own totals, against the plant's rigid-body terms ([which mass matrix](#the-panda-24)) (≤ 1e-10) | 6.2e-15, 1.1e-14, 4.3e-14 N m |
+| Negative control: the same client against stock franky-sim at v5 (the FR3's model) | caught at 1.3e10 × tolerance: gravity off by 1.27 N m, mass by 0.11 (the kinematics agree: the arms share their geometry) |
+| pylibfranka 0.21.3 against the Panda; franky 0.9.2 against the FR3 | each refused at connect ("Incompatible library version"); no Move, no step |
+| franky `linear.py`, `asynchronous.py`, `velocity_control.py`, its Cartesian client and `waypoints.py`, unchanged, paced as on the FR3 | every motion completes, no error |
+| The C++ client's two torque Moves | complete; all 3004 states it read equal the published Arm state exactly (q, dq, `tau_J`, `O_T_EE`, `O_F_ext_hat_K`, `m_ee`) |
+| Contact, C++ client, thresholds 5 / 20: a slow press onto the table | contact flags first; the reflex after 6916 commands, "motion aborted by reflex! ["cartesian_reflex"]"; mode Reflex; a Move before recovery aborted; after recovery Idle; the lift, a reconnect and a small motion complete; twice, one trace |
+| The same press, upper thresholds 200 N m and 300 N | completes with contact flags and no reflex; `O_F_ext_hat_K` z −33.3 N at its end |
+| franky's force reaction, with the table and without | fires at −21.0 N, then the lift completes; without the table only the timeout fires |
+| The 14 motion generator boundary cases of the FR3's limits test, with the Panda's limits | each beyond case refused with exactly its error bit (raised by libfranka 0.9.2 as "motion aborted by reflex" or, at a finish, "still moving"), recovered, and the next Move completes; each inside case completes with no error |
+| Every case | 0 lost; `replay` bitwise |
 
 ### What the shim was checked against
 
