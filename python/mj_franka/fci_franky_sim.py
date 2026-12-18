@@ -56,9 +56,12 @@ reflex hold for a fixed settle time, so what follows does not depend on when the
 recovers. Moves are refused until automaticErrorRecovery, which clears the errors and re-arms
 the reflex.
 
-Modes. Torque control (with or without a motion generator), and joint position, joint velocity,
-Cartesian pose and Cartesian velocity motion generators under the internal joint impedance
-controller. Each Move starts a fresh
+Modes. Torque control, and joint position, joint velocity, Cartesian pose and Cartesian velocity
+motion generators under the internal joint impedance controller. A motion generator with an
+external torque (#97; libfranka's control(torque_callback, motion_callback)) is served with both
+streams applied (Arm.combined), except that under v5 a joint velocity generator with an external
+controller is torque control: libfranka 0.9.2's torque control is that Move, and the two cannot
+be told apart. Each Move starts a fresh
 control on the Arm, as a native start() does. A motion's finishing command is applied for one
 period before the Move succeeds: libfranka documents it as the last command executed, and a
 native Motion applies it once (franky-sim alone would end the Move without it).
@@ -155,6 +158,7 @@ GENERATOR_ERRORS = {
     "cartesian_motion_generator_joint_position_limits_violation": 27,
     "cartesian_motion_generator_joint_velocity_limits_violation": 28,
     "cartesian_motion_generator_joint_velocity_discontinuity": 29,
+    "controller_torque_discontinuity": 32,  # #97: a motion with an external torque
 }
 logger = logging.getLogger(__name__)
 
@@ -254,13 +258,28 @@ class _Robot(BaseRobot):
         s = self.arm.state()
         return InnerRobotState(tuple(s["q"]), tuple(s["dq"]), tuple(s["tau_J"]))
 
-    def torque_control(self, torques, has_new_command=True):
+    def torque_control(self, torques, has_new_command=True, command=None):
         # BaseRobot clips and adds pinocchio's gravity. Here the client's torque goes to the
         # Arm as it arrived: MuJoCo's gravcomp is the only gravity, and the actuators clamp.
+        # With a motion generator (#97), its command goes with it: franky-sim's own (TORQUE
+        # mode) ignores it. command is the client's message (default: the one in force).
         tau = np.array(torques, dtype=float)
         self._tracked_state_components["tau_J_d"].set(self._time(), tau,
                                                       call_observers=has_new_command)
-        self.arm.torque(tau)
+        generator = None if self.server is None else self.server.combined()
+        if generator is None:
+            self.arm.torque(tau)
+            return
+        if command is None:
+            command = self.server._FrankaRobotServer__current_control_command
+        if generator == fci.POSITION:
+            self.arm.combined(generator, command.q_c, None, tau)
+        elif generator == fci.VELOCITY:
+            self.arm.combined(generator, command.dq_c, None, tau)
+        else:
+            elbow = np.array(command.elbow_c) if command.valid_elbow else None
+            self.arm.combined(generator, command.O_T_EE_c if generator == fci.CARTESIAN_POSE
+                              else command.O_dP_EE_c, elbow, tau)
 
     def _torque_control(self, torques):
         raise AssertionError("torque_control is replaced; nothing calls this")
@@ -282,11 +301,11 @@ class _Robot(BaseRobot):
         self.arm.velocity(target_dq)
 
     def echo(self):
-        """After a joint segment's step: the desired state the Arm tracked and the torque its
-        internal controller published, in place of franky-sim's estimates (its dq_d is a
+        """After a joint or combined segment's step: the desired state the Arm tracked and the
+        torque its internal controller published (or, combined, the client's torque), in place of franky-sim's estimates (its dq_d is a
         smoothed difference)."""
         s = self.arm.state()
-        if s["_desired"] is None or s["_segment"] != fci.JOINT:
+        if s["_desired"] is None or s["_segment"] not in (fci.JOINT, fci.COMBINED):
             return
         t, sc = self._time(), self._tracked_state_components
         for name, value in zip(("q_d", "dq_d", "ddq_d"), s["_desired"]):
@@ -545,6 +564,25 @@ class _RobotServer(FrankaRobotServer):
     def recover(self):
         self.robot.arm.recover()
 
+    def combined(self):
+        """The running Move's motion generator, if it runs one with an external torque (#97):
+        fci.POSITION, VELOCITY, CARTESIAN_POSE or CARTESIAN_VELOCITY; else None. Under protocol
+        v5 a torque Move is an external controller with a joint velocity generator, whatever
+        the client meant (libfranka 0.9.2's torque control sends zero velocities): it is served
+        as torque control alone, so the Panda's joint velocity generator is not combined."""
+        if self.modes is None or self.modes[0] != MoveCommandControllerMode.kExternalController:
+            return None
+        generator = self.modes[1]
+        if generator == MoveCommandMotionGeneratorMode.kNone or (
+                self.protocol.version < 7
+                and generator == MoveCommandMotionGeneratorMode.kJointVelocity):
+            return None
+        return {MoveCommandMotionGeneratorMode.kJointPosition: fci.POSITION,
+                MoveCommandMotionGeneratorMode.kJointVelocity: fci.VELOCITY,
+                MoveCommandMotionGeneratorMode.kCartesianPosition: fci.CARTESIAN_POSE,
+                MoveCommandMotionGeneratorMode.kCartesianVelocity: fci.CARTESIAN_VELOCITY,
+                }[generator]
+
     @property
     def robot_state(self):
         state = super().robot_state.replace(reflex_reason=self.last_motion_errors)
@@ -721,7 +759,7 @@ class Server:
             return False
         controller, generator = rs.modes
         if controller == MoveCommandControllerMode.kExternalController:
-            robot.torque_control(command.tau_J_d)
+            robot.torque_control(command.tau_J_d, command=command)
         elif generator == MoveCommandMotionGeneratorMode.kJointPosition:
             robot.joint_position_control(command.q_c)
         elif generator == MoveCommandMotionGeneratorMode.kJointVelocity:
