@@ -384,7 +384,8 @@ mj_franka::SessionStatus status = robot.run(session);
 
 **Who owns what.**
 - **The end effector:** `F_T_NE` is set in Desk. The session refuses to start if the robot's
-  differs from `config.motion.F_T_NE` by more than 1e-9 in any element. `NE_T_EE` is the
+  differs from `config.motion.F_T_NE` by more than 1e-9 in any element (or from its float32
+  rounding: the FR3 sends its state as float32). `NE_T_EE` is the
   session's: `run_cartesian_session` sets it with `setEE` before control.
 - **Filtering and rate limiting:** libfranka's, from `limit_rate` and `cutoff_frequency`, as
   `CartesianMotion` models them bitwise.
@@ -553,7 +554,8 @@ sessions.
 **Starting.** A session refuses to start:
 - with no target queued;
 - with a non-finite observation;
-- when the robot's `F_T_NE` differs from `config.F_T_NE` by more than 1e-9 in any element;
+- when the robot's `F_T_NE` differs from `config.F_T_NE` by more than 1e-9 in any element (or
+  from its float32 rounding: the FR3 sends its state as float32);
 - when the law's `check_start` refuses. It sees the observation with `O_T_EE` taken under the
   session's `NE_T_EE`, since `setEE` comes after the start. `CartesianImpedanceLaw` refuses a
   first target more than `alignment_translation` (1 cm) or `alignment_rotation` (0.01 rad) from
