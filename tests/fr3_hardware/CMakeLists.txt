@@ -31,3 +31,13 @@ target_include_directories(fr3_model PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src
 target_link_libraries(fr3_model PRIVATE mj_franka::mj_franka Franka::Franka Eigen3::Eigen)
 target_compile_options(fr3_model PRIVATE -ffp-contract=off -fno-fast-math)
 mjf_link_mujoco(fr3_model)
+
+# The end-to-end client (P3): FrankaRobot against an FR3 served by mj_franka.fci_franky_sim,
+# driven by e2e.py:
+#   python tests/fr3_hardware/e2e.py build-fr3/fr3_e2e <report.json>
+add_executable(fr3_e2e e2e.cpp)
+target_include_directories(fr3_e2e PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src
+  ${CMAKE_CURRENT_LIST_DIR}/../franka_adapters)
+target_link_libraries(fr3_e2e PRIVATE mj_franka::mj_franka_hardware Eigen3::Eigen)
+target_compile_options(fr3_e2e PRIVATE -ffp-contract=off -fno-fast-math)
+mjf_link_mujoco(fr3_e2e)

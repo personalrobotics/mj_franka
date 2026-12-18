@@ -512,6 +512,20 @@ jobs:
           "$RUNNER_TEMP/build-fr3/fr3_model" tests/data/fr3_hw "$urdf" "$RUNNER_TEMP/fr3/fr3-model-2.json" > /dev/null
           cmp "$RUNNER_TEMP/fr3/fr3-model.json" "$RUNNER_TEMP/fr3/fr3-model-2.json"
 
+      - name: "FR3 end to end (P3): FrankaRobot against the served FR3, twice, byte-compared"
+        # fr3_e2e (C++, libfranka 0.21.3) against mj_franka.fci_franky_sim in lockstep, realtime
+        # off, from a venv of its own with the pinned server; the timing files are not compared.
+        run: |
+          uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/venv-server"
+          VIRTUAL_ENV="$RUNNER_TEMP/venv-server" uv pip install "$RUNNER_TEMP"/wheel/*.whl \
+            -r tests/requirements-fci-franky-sim.txt
+          VIRTUAL_ENV="$RUNNER_TEMP/venv-server" uv pip freeze | tee "$RUNNER_TEMP/fr3/requirements-server.txt"
+          "$RUNNER_TEMP/venv-server/bin/python" -I tests/fr3_hardware/e2e.py "$RUNNER_TEMP/build-fr3/fr3_e2e" \
+            "$RUNNER_TEMP/fr3/fr3-e2e.json" "$RUNNER_TEMP/fr3/fr3-e2e-timing.json" | tee "$RUNNER_TEMP/fr3/fr3-e2e.txt"
+          "$RUNNER_TEMP/venv-server/bin/python" -I tests/fr3_hardware/e2e.py "$RUNNER_TEMP/build-fr3/fr3_e2e" \
+            "$RUNNER_TEMP/fr3/fr3-e2e-2.json" "$RUNNER_TEMP/fr3/fr3-e2e-timing-2.json" > "$RUNNER_TEMP/fr3/fr3-e2e-2.txt"
+          cmp "$RUNNER_TEMP/fr3/fr3-e2e.json" "$RUNNER_TEMP/fr3/fr3-e2e-2.json"
+
       - name: Record the build
         if: always()
         run: |
