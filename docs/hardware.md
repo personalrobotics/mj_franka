@@ -13,7 +13,7 @@ not yet identified. See [What has been checked](#what-has-been-checked).
 | Piece | Built | Needs libfranka | What it is |
 |---|---|---|---|
 | `Session` ([hardware.hpp](../include/mj_franka/hardware.hpp)), `mj_franka.hardware` | always, and in the wheel | no | turns 10 ms targets into 1 ms torque commands; traces every period |
-| `FrankaRobot` ([franka_io.hpp](../include/mj_franka/franka_io.hpp)), library `mj_franka_hardware` | only with `-DMJF_LIBFRANKA=ON` | yes, 0.9 or later | runs a session as libfranka's torque callback |
+| `FrankaRobot` ([franka_io.hpp](../include/mj_franka/franka_io.hpp)), library `mj_franka_hardware` | only with `-DMJF_LIBFRANKA=ON` | yes, exactly 0.9.2 (the Panda) or 0.21.3 (the FR3) ([below](#the-fr3-libfranka-0213)) | runs a session as libfranka's torque callback |
 | `FrankyRun` ([franky_io.py](../python/mj_franka/franky_io.py)), `mj_franka.franky_io` | in the wheel | through franky, only when run | runs a session in franky's torque-motion callback ([below](#the-franky-frontend)) |
 | `MotionSession` ([motion_session.hpp](../include/mj_franka/motion_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms joint positions or velocities to libfranka's motion generators ([below](#joint-motion-generators-on-a-robot)) |
 | `CartesianSession` ([cartesian_session.hpp](../include/mj_franka/cartesian_session.hpp)), `mj_franka.hardware` | always, and in the wheel | no; `FrankaRobot` runs it | hands 1 ms poses or twists to libfranka's Cartesian motion generators ([below](#cartesian-motion-generators-on-a-robot)) |
@@ -288,7 +288,7 @@ config.motion.type = mj_franka::MotionType::kJointVelocity;
 mj_franka::MotionSession session(config);
 session.submit(commands.data(), n);                  // n x 7, one per 1 ms period
 session.finish();                                    // after the queue, end at rest
-mj_franka::FrankaRobot robot(host);
+mj_franka::FrankaRobot robot(host, "panda");
 mj_franka::SessionStatus status = robot.run(session);
 ```
 
@@ -371,7 +371,7 @@ config.motion.NE_T_EE = tool;                        // set on the robot with se
 mj_franka::CartesianSession session(config);
 session.submit(poses.data(), nullptr, n);            // n x 16 column-major (or n x 6 twists)
 session.finish();
-mj_franka::FrankaRobot robot(host);
+mj_franka::FrankaRobot robot(host, "panda");
 mj_franka::SessionStatus status = robot.run(session);
 ```
 
@@ -384,7 +384,8 @@ mj_franka::SessionStatus status = robot.run(session);
 
 **Who owns what.**
 - **The end effector:** `F_T_NE` is set in Desk. The session refuses to start if the robot's
-  differs from `config.motion.F_T_NE` by more than 1e-9 in any element. `NE_T_EE` is the
+  differs from `config.motion.F_T_NE` by more than 1e-9 in any element (or from its float32
+  rounding: the FR3 sends its state as float32). `NE_T_EE` is the
   session's: `run_cartesian_session` sets it with `setEE` before control.
 - **Filtering and rate limiting:** libfranka's, from `limit_rate` and `cutoff_frequency`, as
   `CartesianMotion` models them bitwise.
@@ -497,7 +498,7 @@ config.NE_T_EE = tool;                               // set on the robot with se
 mj_franka::TorqueSession session(law, config);
 session.submit(targets.data(), 16, n);               // n targets O_T_EE_d, 16 column-major each
 session.finish();
-mj_franka::FrankaRobot robot(host);
+mj_franka::FrankaRobot robot(host, "panda");
 mj_franka::SessionStatus status = robot.run(session);
 ```
 
@@ -553,7 +554,8 @@ sessions.
 **Starting.** A session refuses to start:
 - with no target queued;
 - with a non-finite observation;
-- when the robot's `F_T_NE` differs from `config.F_T_NE` by more than 1e-9 in any element;
+- when the robot's `F_T_NE` differs from `config.F_T_NE` by more than 1e-9 in any element (or
+  from its float32 rounding: the FR3 sends its state as float32);
 - when the law's `check_start` refuses. It sees the observation with `O_T_EE` taken under the
   session's `NE_T_EE`, since `setEE` comes after the start. `CartesianImpedanceLaw` refuses a
   first target more than `alignment_translation` (1 cm) or `alignment_rotation` (0.01 rad) from
@@ -617,6 +619,83 @@ natively and through a session in C++. Built with `-DMJF_LIBFRANKA=ON`, it is al
 - how long the end at rest takes;
 - how errors arrive.
 
+## The FR3 (libfranka 0.21.3)
+
+`mj_franka_hardware` builds against exactly two libfranka releases (#95). Configuring
+`-DMJF_LIBFRANKA=ON` against any other fails, naming the version found
+(`tests/fr3_hardware/version_gate.py` checks 0.9.2 and 0.21.3 accepted, 0.17.0, 0.9.1 and 0.21.2
+refused).
+
+`FrankaRobot(host, robot, enforce_realtime)` names the robot, `"panda"` or `"fr3"`. Before
+connecting, it throws `std::invalid_argument` for another name, or when the build's libfranka is
+not that robot's. After connecting, before any command or setting, it throws
+`std::runtime_error` if the robot's server version is not the robot's (5 for the Panda, 10 for the
+FR3) or, with libfranka 0.21.3, if the URDF the robot serves does not name it `fr3`
+(`FrankaInfo::served_robot`). The session types are the same for both robots. `recover()` runs
+libfranka's `automaticErrorRecovery`, so that a session can follow a reflex on the same
+connection. `callback_ns()` holds each control callback's duration from the last run.
+
+| Robot | libfranka | Robot server (protocol) | Robot system |
+|---|---|---|---|
+| Panda (FER) | 0.9.2 | 5 | not recorded here (#7) |
+| FR3 | 0.21.3 | 10 | 5.9.0 or later |
+
+**The FR3's pin.**
+
+| Item | Value |
+|---|---|
+| libfranka | 0.21.3, tag commit `85912fe02258d8cb811d3eff1f11e52ce89e3217`; source tarball sha256 `6c89ecae9809afb5d4fe932a54bc24c8c9ce673c4c85186bd8d56e7ce1ebf4c0` (the pin `tests/motion_libfranka` already uses) |
+| libfranka-common (`research_interface`) | `2e090a65e51c94a98f9fc82b6ec3d1aa54d0f85f`; the source tarball leaves `common/` empty |
+| Binary | the release's `libfranka_0.21.3_noble_amd64.deb`, sha256 `3d7669eba43a8fe628dd6e85c28ea9da799f78850c873770a874c06774558d72`. It depends on `libpoco-dev`, `libfmt-dev` and `libeigen3-dev`; `libfranka.so.0.21.3` needs Ubuntu 24.04's Poco (soname 80) and fmt 9, and links Pinocchio statically. Its CMake package needs `fmt`. |
+| Protocol | robot server 10 (`research_interface::robot::kVersion`), gripper server 3. A server of another version answers `kIncompatibleLibraryVersion`, and libfranka throws `IncompatibleVersionException`. |
+| Robot identity | at connect, libfranka fetches the robot's URDF (`Robot::getRobotModel()`); libfranka's `test/fr3.urdf` and franky-sim's served URDF name the robot `fr3`. |
+| Offline model | `franka::Model(urdf)` (libfranka marks it internal) builds the dynamics model with no robot. Used only in tests. |
+| Torque shaping | the low-pass filter (when the cutoff is below 1000 Hz), then `limitRate` against `tau_J_d`, as in 0.9.2 |
+
+**Assumed, not observed.** The protocol (server 10) and the system version (5.9.0 or later) come
+from libfranka 0.21.3's `docs/compatibility_matrix.rst`. No FR3 has been connected: the served
+URDF name, the system version and `serverVersion()` on the lab's robot are pending (#18).
+
+| Observed on a robot | Value |
+|---|---|
+| `serverVersion()` | pending (#18) |
+| Robot system version | pending (#18) |
+| Served URDF `<robot name>` | pending (#18) |
+
+**Offline qualification.** `tests/franka_adapters/fr3.cpp` runs every session type on the FR3
+model through libfranka 0.21.3's own types (`control_types`, `duration`, `errors`,
+`rate_limiting`, `lowpass_filter`) and compares each period with `run_simulated` or
+`run_recorded`. It also writes two fixtures (`tests/data/fr3_hw`, Linux x86-64 bytes, regenerated
+and checked by `tools/make_fr3_hw_fixtures.py`). `tests/fr3_hardware/model.cpp` replays them with
+libfranka's own `franka::Model` built from `test/fr3.urdf`.
+
+- The stand-in model's Coriolis moves the fingers; `franka::Model` treats the hand as rigid. Against
+  MuJoCo's rigid-hand Coriolis (fixture column `coriolis_rigid`), `franka::Model` agrees within
+  2.5e-14; against the stand-in's, it differs by up to 1.1e-4 N·m.
+- mj_franka's own code in the callback allocates nothing; this is gated, with the Model's calls
+  counted apart. libfranka 0.21.3's `franka::Model` itself allocates inside the callback:
+  `coriolis` once per call and `zeroJacobian` 130 times per call (Pinocchio, linked into
+  `libfranka.so`). This is a known property of that libfranka release, measured and reported by
+  `tests/fr3_hardware/model.cpp`, not gated: every torque session on the FR3 calls both each period.
+- On the FR3, a joint position motion stopped at period 300 of the test case faults with
+  `motion_finished_while_moving` in both paths; the test stops it at 700.
+
+**End to end against the served FR3.** `tests/fr3_hardware/e2e.py` runs `fr3_e2e` (C++,
+`FrankaRobot` with libfranka 0.21.3, no Python in the process) against `mj_franka.fci_franky_sim`
+in lockstep, realtime off. Cases: timed targets to the finish, a `stop()` from another thread, a
+press onto a table ending in the reflex, then `recover()` and a second session on the same
+connection, joint position and velocity, Cartesian pose and velocity, and Cartesian impedance.
+In each, every state the session read equals the served state rounded to float32; for the
+torque sessions, every command the server received is libfranka's rate limiting of the session's
+torque and nothing else, and the server shapes nothing; the timed sessions' traces replay through
+`run_recorded` bitwise; `fci.replay` repeats every served run bitwise. A Panda `FrankaRobot`, and
+an FR3 serving a URDF named `ur5`, are refused with no Move and no setting. Planted defects
+(gravity added in the server, a second filter in the server, a stale state) are each detected.
+This run found that a session's `F_T_NE` check refused every Cartesian and torque session on the
+FR3, whose float32 state carries the Hand's `F_T_NE` 1.2e-8 off; the check now also accepts the
+float32 rounding. Callback durations, success rates and period gaps are recorded per run but
+not gated: lockstep on a hosted runner says nothing about 1 kHz on a robot.
+
 ## What has been checked
 
 | Claim | Robot | Versions | Evidence |
@@ -636,6 +715,12 @@ natively and through a session in C++. Built with `-DMJF_LIBFRANKA=ON`, it is al
 | A `TorqueSession` of `CartesianImpedanceLaw`, run with `run_simulated`, requests the native `CartesianImpedance`'s torque bitwise (tolerance 1e-12 N·m) on #29's contact trace with its tool, the oblique compliance frame and the reflex, filter and limiter off and on; published and applied torque, `q`, `dq` bitwise; finish, stop, underrun, the rest limit, refusals, invalid input and trace drops | simulated | MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/test_torque_session.py`; `examples/downstream/torque_law.cpp` (`JointHoldLaw`) |
 | The torque backend's per-period code (`src/franka_adapters.hpp`) carries state, the model's Jacobian and Coriolis, and the torque through libfranka's own types bitwise, with no allocation; start refusals; `run_torque_session`'s order and errors | a fake robot and model, libfranka 0.9.2's types | libfranka 0.9.2 sources (control_types, duration, errors), macOS arm64 and Linux x86-64 | `tests/franka_adapters` |
 | The torque backend (`FrankaRobot::run(TorqueSession&)`) builds, and `torque_law_franka` links, loads and runs its offline path | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh run `20261211T061650Z-torque-law` |
+| `mj_franka_hardware` configures only against libfranka 0.9.2 or 0.21.3, and an installed build is found with `find_package(mj_franka COMPONENTS hardware)`; `FrankaRobot(host, "fr3")` refuses `"panda"` and unknown names before connecting, and the wheel needs no libfranka, Poco or fmt | none (never connected) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/version_gate.py`, `consumer.cpp`; CI job `fr3-libfranka` (run 50196228250) |
+| Every session type on the FR3 carries state and commands through libfranka 0.21.3's types bitwise against `run_simulated` or `run_recorded`, with the torque shaping as libfranka applies it; planted defects (Coriolis omitted, stale state, filter on, wrong `F_T_NE`, allocation) detected | simulated | libfranka 0.21.3 sources, MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/franka_adapters/fr3.cpp`; CI job `fr3-libfranka`; siddh run `20261218T012135Z-i95-fixtures` |
+| `franka::Model` (0.21.3, `test/fr3.urdf`) matches MuJoCo's FR3: Jacobian within 1.03e-15, rigid-hand Coriolis within 2.5e-14, task torque within 9.1e-15; a law that subtracts gravity computed with the earth vector is detected | none (offline model) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/model.cpp`; CI run 50200888624 |
+| mj_franka's code in the FR3 callback allocates nothing, `franka::Model`'s calls excluded; a planted allocation is detected | none (offline model) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/model.cpp`; CI run 50217144950 |
+| `FrankaRobot` with libfranka 0.21.3 runs every session type against a served FR3: states equal the served ones rounded to float32, libfranka's limiter is the only torque shaping, recorded and native replays are bitwise, reflex then `recover()` then a second session, a stop; a Panda profile and a wrong served robot are refused before any command; three planted defects detected | served (mj_franka.fci_franky_sim, lockstep, realtime off) | libfranka 0.21.3 `.deb`, franky-sim `3b2423f`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/e2e.py`; CI run 50238923360 |
+| `franka::Model` (0.21.3) allocates nothing in the callback | **refuted**: once per `coriolis` call, 130 times per `zeroJacobian` call (measured, not gated) | libfranka 0.21.3 `.deb` | `tests/fr3_hardware/model.cpp`; CI runs 50200888624, 50217144950 |
 | Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
 Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start

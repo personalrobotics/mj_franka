@@ -66,6 +66,19 @@ string(STRIP "${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${_mjf_bt}} -ffp-contract=off
 configure_file(cmake/build_config.hpp.in
   ${CMAKE_CURRENT_BINARY_DIR}/include/mj_franka/build_config.hpp @ONLY)
 
+# libfranka, for the hardware backend below; found here so the package config can name it.
+if(MJF_LIBFRANKA)
+  # Exactly the libfranka releases the backend is qualified against (docs/hardware.md, "The FR3
+  # (libfranka 0.21.3)"): 0.9.2 for the Panda (robot server 5), 0.21.3 for the FR3 (robot server
+  # 10). Franka's own version file accepts any 0.x release for a 0.x request, so check here.
+  find_package(Franka REQUIRED)
+  set(MJF_LIBFRANKA_SUPPORTED 0.9.2 0.21.3)
+  if(NOT Franka_VERSION IN_LIST MJF_LIBFRANKA_SUPPORTED)
+    message(FATAL_ERROR "mj_franka_hardware: libfranka ${Franka_VERSION} (Franka_DIR=${Franka_DIR}) "
+      "is not supported; it builds only against libfranka 0.9.2 (the Panda) or 0.21.3 (the FR3)")
+  endif()
+endif()
+
 # The C++ package: headers, the static library, the CMake config and the robot models. A standalone
 # `cmake --install` puts it under the prefix; a wheel (scikit-build) puts it in the package,
 # mj_franka/cpp/, beside the models the package already holds, and its config resolves MuJoCo
@@ -101,13 +114,20 @@ install(FILES ${CMAKE_CURRENT_BINARY_DIR}/mj_franka-config.cmake
 
 # The real robot (docs/hardware.md): a separate library, so mj_franka never needs libfranka.
 if(MJF_LIBFRANKA)
-  find_package(Franka 0.9 REQUIRED)
   add_library(mj_franka_hardware src/franka_io.cpp)
   add_library(mj_franka::mj_franka_hardware ALIAS mj_franka_hardware)
   target_link_libraries(mj_franka_hardware PUBLIC mj_franka Franka::Franka)
   target_compile_definitions(mj_franka_hardware PRIVATE MJF_LIBFRANKA_VERSION="${Franka_VERSION}")
+  if(Franka_VERSION VERSION_GREATER_EQUAL 0.18)  # Robot::getRobotModel(), the served URDF
+    target_compile_definitions(mj_franka_hardware PRIVATE MJF_LIBFRANKA_ROBOT_MODEL)
+  endif()
   target_compile_options(mj_franka_hardware PRIVATE -ffp-contract=off -fno-fast-math)
   message(STATUS "mj_franka_hardware: libfranka ${Franka_VERSION}")
+  # Installed as the package's optional component (find_package(mj_franka COMPONENTS hardware)),
+  # in an export set of its own, so that a consumer of mj_franka alone never needs libfranka.
+  install(TARGETS mj_franka_hardware EXPORT mj_franka_hardware-targets
+    ARCHIVE DESTINATION ${MJF_INSTALL_LIBDIR} LIBRARY DESTINATION ${MJF_INSTALL_LIBDIR})
+  install(EXPORT mj_franka_hardware-targets NAMESPACE mj_franka:: DESTINATION ${MJF_CMAKE_DIR})
   # The guide's timed-target example with --hardware (docs/guide.md); never run by the build.
   add_executable(timed_targets_franka examples/downstream/timed_targets.cpp)
   target_link_libraries(timed_targets_franka PRIVATE mj_franka_hardware)

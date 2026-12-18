@@ -14,4 +14,13 @@ set_and_check(mj_franka_PANDA_XML "@PACKAGE_MJF_MODELS_DIR@/panda/panda.xml")
 set_and_check(mj_franka_FR3_XML "@PACKAGE_MJF_MODELS_DIR@/fr3/fr3.xml")
 # Every packaged variant: <robot>/<robot>{,_flange}{,_visual}.xml (docs/api.md, "Models").
 set_and_check(mj_franka_MODELS_DIR "@PACKAGE_MJF_MODELS_DIR@")
+# The libfranka backend (docs/hardware.md), when the package was built with -DMJF_LIBFRANKA=ON:
+# find_package(mj_franka COMPONENTS hardware) gives mj_franka::mj_franka_hardware, and finds the
+# libfranka release it was built against, exactly.
+if("hardware" IN_LIST mj_franka_FIND_COMPONENTS
+    AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/mj_franka_hardware-targets.cmake")
+  find_dependency(Franka @Franka_VERSION@ EXACT)
+  include(${CMAKE_CURRENT_LIST_DIR}/mj_franka_hardware-targets.cmake)
+  set(mj_franka_hardware_FOUND TRUE)
+endif()
 check_required_components(mj_franka)

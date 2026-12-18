@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
 #ifdef MJF_WITH_FRANKA
     mjf::Session s;
     queue(s, seq);
-    mjf::FrankaRobot robot(argv[2]);
+    mjf::FrankaRobot robot(argv[2], "panda");
     const mjf::SessionStatus status = robot.run(s);
     std::vector<mjf::TraceRow> rows(s.config().trace_steps);
     const int n = s.drain(rows.data(), static_cast<int>(rows.size()));

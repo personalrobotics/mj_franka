@@ -70,8 +70,7 @@ SessionStatus TorqueSession::start(const TorqueObservation &o) {
       !finite(o.O_J_EE.data(), 42) || !finite(o.coriolis.data(), 7) ||
       !finite(o.NE_T_EE.data(), 16) || !finite(o.F_T_NE.data(), 16))
     return refuse("the robot's measured state is not finite");
-  double frame = 0.0;
-  for (int i = 0; i < 16; ++i) frame = std::max(frame, std::abs(o.F_T_NE[i] - c_.F_T_NE[i]));
+  const double frame = frame_difference(o.F_T_NE, c_.F_T_NE);
   if (!(frame <= kFrameTolerance))
     return refuse("the robot's F_T_NE (set in Desk) differs from the session's by " +
                   std::to_string(frame));

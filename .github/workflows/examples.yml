@@ -153,6 +153,10 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
           cmake --build "$RUNNER_TEMP/build-adapters" -j
           "$RUNNER_TEMP/build-adapters/franka_adapters" | tee -a "$RUNNER_TEMP/motion.txt"
+          # docs/hardware.md, "The FR3 (libfranka 0.21.3)" (#95): every session type's per-period
+          # code against libfranka 0.21.3's types on the FR3, with planted defects.
+          "$RUNNER_TEMP/build-adapters/franka_adapters_fr3" "$RUNNER_TEMP/franka-adapters-fr3.json" \
+            | tee -a "$RUNNER_TEMP/motion.txt"
           cat "$RUNNER_TEMP/cartesian-motion-cpp.txt" | tee -a "$RUNNER_TEMP/motion.txt"
 
       - name: Check an external Cartesian impedance controller against a surface (#29)
@@ -256,6 +260,7 @@ jobs:
             ${{ runner.temp }}/franky-report.json
             ${{ runner.temp }}/franky.txt
             ${{ runner.temp }}/motion-report.json
+            ${{ runner.temp }}/franka-adapters-fr3.json
             ${{ runner.temp }}/payload-report.json
             ${{ runner.temp }}/motion-session-report.json
             ${{ runner.temp }}/cartesian-report.json
@@ -447,4 +452,141 @@ jobs:
             ${{ runner.temp }}/fci-impedance-panda.txt
             ${{ runner.temp }}/fci-idle-hold-panda-report.json
             ${{ runner.temp }}/fci-idle-hold-panda.txt
+          if-no-files-found: warn
+
+  fr3-libfranka:
+    # docs/hardware.md, "The FR3 (libfranka 0.21.3)" (#95): mj_franka_hardware built against
+    # libfranka 0.21.3 from the release's pinned noble .deb, installed, and linked and run by an
+    # external consumer, with no robot and no server; libfranka versions other than 0.9.2 and
+    # 0.21.3 refused at configure; the base wheel built beside it needs none of libfranka.
+    runs-on: ubuntu-24.04  # the .deb is for Ubuntu 24.04 x86-64
+    timeout-minutes: 30
+    env:
+      LIBFRANKA_DEB: https://github.com/frankarobotics/libfranka/releases/download/0.21.3/libfranka_0.21.3_noble_amd64.deb
+      LIBFRANKA_DEB_SHA256: 3d7669eba43a8fe628dd6e85c28ea9da799f78850c873770a874c06774558d72
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.0"
+
+      - name: Install libfranka 0.21.3 from the pinned .deb
+        run: |
+          mkdir -p "$RUNNER_TEMP/fr3"
+          curl -fsSL -o "$RUNNER_TEMP/libfranka.deb" "$LIBFRANKA_DEB"
+          echo "$LIBFRANKA_DEB_SHA256  $RUNNER_TEMP/libfranka.deb" | sha256sum -c -
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libpoco-dev libfmt-dev libeigen3-dev
+          sudo dpkg -i "$RUNNER_TEMP/libfranka.deb"
+          dpkg-query -W -f='${Package} ${Version}\n' libfranka libpoco-dev libfmt-dev libeigen3-dev \
+            | tee "$RUNNER_TEMP/fr3/dpkg.txt"
+
+      - name: Build the base wheel beside libfranka, and check it needs none of it
+        run: |
+          uv build --wheel --python 3.12 --python-preference only-managed --out-dir "$RUNNER_TEMP/wheel" .
+          uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/venv"
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$RUNNER_TEMP"/wheel/*.whl
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip freeze | tee "$RUNNER_TEMP/fr3/requirements.txt"
+          # tests/inspect_dist.py runs on the release's manylinux wheels; this local build is tagged
+          # linux_x86_64, which it refuses, so the check here is the ELF NEEDED entries.
+          mkdir "$RUNNER_TEMP/wheel-x" && cd "$RUNNER_TEMP/wheel-x" && unzip -q "$RUNNER_TEMP"/wheel/*.whl
+          find . -name '*.so*' -type f | sort | while read -r f; do
+            echo "$f"; readelf -d "$f" | grep NEEDED || true
+          done | tee "$RUNNER_TEMP/fr3/wheel-needed.txt"
+          if grep NEEDED "$RUNNER_TEMP/fr3/wheel-needed.txt" | grep -Ei 'franka|poco|fmt'; then
+            echo "the wheel needs libfranka, Poco or fmt"; exit 1
+          fi
+
+      - name: Only libfranka 0.9.2 and 0.21.3 configure
+        run: |
+          python3 -I tests/fr3_hardware/version_gate.py "$RUNNER_TEMP/fr3/version-gate.json" \
+            --python "$RUNNER_TEMP/venv/bin/python" | tee "$RUNNER_TEMP/fr3/version-gate.txt"
+
+      - name: Build and install mj_franka_hardware against libfranka 0.21.3
+        run: |
+          cmake -S . -B "$RUNNER_TEMP/build" -DMJF_TESTS=OFF -DMJF_LIBFRANKA=ON \
+            -DMJF_PYTHON_EXECUTABLE="$RUNNER_TEMP/venv/bin/python" \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/prefix" | tee "$RUNNER_TEMP/fr3/configure.txt"
+          cmake --build "$RUNNER_TEMP/build" -j | tee "$RUNNER_TEMP/fr3/build.txt"
+          cmake --install "$RUNNER_TEMP/build" | tee "$RUNNER_TEMP/fr3/install.txt"
+
+      - name: An external consumer finds the hardware component, links libfranka 0.21.3 and runs
+        run: |
+          cmake -S tests/fr3_hardware -B "$RUNNER_TEMP/build-fr3" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" \
+            -DMJF_PYTHON_EXECUTABLE="$RUNNER_TEMP/venv/bin/python" | tee "$RUNNER_TEMP/fr3/consumer-configure.txt"
+          cmake --build "$RUNNER_TEMP/build-fr3" -j
+          "$RUNNER_TEMP/build-fr3/fr3_consumer" "$RUNNER_TEMP/fr3/fr3-consumer.json" \
+            | tee "$RUNNER_TEMP/fr3/fr3-consumer.txt"
+          ldd "$RUNNER_TEMP/build-fr3/fr3_consumer" | tee "$RUNNER_TEMP/fr3/consumer-ldd.txt"
+          test "$(grep -c 'libfranka' "$RUNNER_TEMP/fr3/consumer-ldd.txt")" = 1
+          grep -q 'libfranka\.so\.0\.21 ' "$RUNNER_TEMP/fr3/consumer-ldd.txt"
+
+      - name: "FR3 adapters (P2): libfranka 0.21.3's types, the fixtures, and libfranka's own Model"
+        # The per-period code of every session type against 0.21.3's types, twice, byte-compared;
+        # the committed fixtures regenerated byte for byte (tests/data/fr3_hw, Linux x86-64);
+        # the fixtures replayed with franka::Model built from the release's test/fr3.urdf.
+        run: |
+          cmake -S tests/franka_adapters -B "$RUNNER_TEMP/build-fa" -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" \
+            -DMJF_PYTHON_EXECUTABLE="$RUNNER_TEMP/venv/bin/python"
+          cmake --build "$RUNNER_TEMP/build-fa" -j --target franka_adapters_fr3
+          "$RUNNER_TEMP/build-fa/franka_adapters_fr3" "$RUNNER_TEMP/fr3/franka-adapters-fr3.json" \
+            | tee "$RUNNER_TEMP/fr3/franka-adapters-fr3.txt"
+          "$RUNNER_TEMP/build-fa/franka_adapters_fr3" "$RUNNER_TEMP/fr3/franka-adapters-fr3-2.json" > /dev/null
+          cmp "$RUNNER_TEMP/fr3/franka-adapters-fr3.json" "$RUNNER_TEMP/fr3/franka-adapters-fr3-2.json"
+          "$RUNNER_TEMP/venv/bin/python" -I tools/make_fr3_hw_fixtures.py \
+            --binary "$RUNNER_TEMP/build-fa/franka_adapters_fr3" --check | tee "$RUNNER_TEMP/fr3/fixtures-check.txt"
+          urdf="$RUNNER_TEMP/build-fr3/_deps/libfranka_src-src/test/fr3.urdf"
+          sha256sum "$urdf" | tee "$RUNNER_TEMP/fr3/fr3-urdf.sha256"
+          "$RUNNER_TEMP/build-fr3/fr3_model" tests/data/fr3_hw "$urdf" "$RUNNER_TEMP/fr3/fr3-model.json" \
+            | tee "$RUNNER_TEMP/fr3/fr3-model.txt"
+          "$RUNNER_TEMP/build-fr3/fr3_model" tests/data/fr3_hw "$urdf" "$RUNNER_TEMP/fr3/fr3-model-2.json" > /dev/null
+          cmp "$RUNNER_TEMP/fr3/fr3-model.json" "$RUNNER_TEMP/fr3/fr3-model-2.json"
+
+      - name: "FR3 end to end (P3): FrankaRobot against the served FR3, twice, byte-compared"
+        # fr3_e2e (C++, libfranka 0.21.3) against mj_franka.fci_franky_sim in lockstep, realtime
+        # off, from a venv of its own with the pinned server; the timing files are not compared.
+        run: |
+          uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/venv-server"
+          VIRTUAL_ENV="$RUNNER_TEMP/venv-server" uv pip install "$RUNNER_TEMP"/wheel/*.whl \
+            -r tests/requirements-fci-franky-sim.txt
+          VIRTUAL_ENV="$RUNNER_TEMP/venv-server" uv pip freeze | tee "$RUNNER_TEMP/fr3/requirements-server.txt"
+          "$RUNNER_TEMP/venv-server/bin/python" -I tests/fr3_hardware/e2e.py "$RUNNER_TEMP/build-fr3/fr3_e2e" \
+            "$RUNNER_TEMP/fr3/fr3-e2e.json" "$RUNNER_TEMP/fr3/fr3-e2e-timing.json" | tee "$RUNNER_TEMP/fr3/fr3-e2e.txt"
+          "$RUNNER_TEMP/venv-server/bin/python" -I tests/fr3_hardware/e2e.py "$RUNNER_TEMP/build-fr3/fr3_e2e" \
+            "$RUNNER_TEMP/fr3/fr3-e2e-2.json" "$RUNNER_TEMP/fr3/fr3-e2e-timing-2.json" > "$RUNNER_TEMP/fr3/fr3-e2e-2.txt"
+          cmp "$RUNNER_TEMP/fr3/fr3-e2e.json" "$RUNNER_TEMP/fr3/fr3-e2e-2.json"
+
+      - name: Record the build
+        if: always()
+        run: |
+          python3 -I - "$RUNNER_TEMP/fr3" <<'EOF'
+          import json, platform, subprocess, sys
+          from pathlib import Path
+          out = Path(sys.argv[1])
+          def run(*cmd):
+              return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+          dpkg = out / "dpkg.txt"
+          info = {
+              "commit": run("git", "rev-parse", "HEAD"),
+              "dirty": bool(run("git", "status", "--porcelain")),
+              "libfranka_deb": "libfranka_0.21.3_noble_amd64.deb",
+              "libfranka_deb_sha256": "3d7669eba43a8fe628dd6e85c28ea9da799f78850c873770a874c06774558d72",
+              "packages": dict(l.split(" ", 1) for l in dpkg.read_text().splitlines()) if dpkg.exists() else {},
+              "cmake": run("cmake", "--version").splitlines()[0],
+              "compiler": run("c++", "--version").splitlines()[0],
+              "os": run("lsb_release", "-ds"),
+              "machine": platform.machine(),
+          }
+          (out / "build-info.json").write_text(json.dumps(info, indent=1, sort_keys=True) + "\n")
+          print(json.dumps(info, indent=1, sort_keys=True))
+          EOF
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: fr3-libfranka
+          path: ${{ runner.temp }}/fr3/
           if-no-files-found: warn

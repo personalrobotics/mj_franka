@@ -24,8 +24,10 @@
 
 #include <mujoco/mujoco.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -59,6 +61,18 @@ struct CartesianSessionConfig {
 
 // The largest difference allowed between the robot's F_T_NE and the session's (any element).
 constexpr double kFrameTolerance = 1e-9;
+
+// The largest element difference between the robot's F_T_NE and the session's, each element
+// compared with the session's value and with that value rounded to float32, whichever is closer:
+// the FR3's protocol (robot server 10) sends the robot state as float32 (issue #95).
+inline double frame_difference(const std::array<double, 16> &robot,
+                               const std::array<double, 16> &session) {
+  double worst = 0.0;
+  for (int i = 0; i < 16; ++i)
+    worst = std::max(worst, std::min(std::abs(robot[i] - session[i]),
+                                     std::abs(robot[i] - static_cast<float>(session[i]))));
+  return worst;
+}
 
 // What the robot reports at one control period (from franka::RobotState).
 struct CartesianObservation {

@@ -75,7 +75,7 @@ std::vector<double> targets(const std::array<double, 7> &q0) {
 int main(int argc, char **argv) {
   if (argc == 3 && std::strcmp(argv[1], "--hardware") == 0) {
 #ifdef MJF_WITH_FRANKA
-    mjf::FrankaRobot robot(argv[2]);
+    mjf::FrankaRobot robot(argv[2], "panda");
     JointHoldLaw law;
     mjf::TorqueSession s(law, mjf::TorqueSessionConfig{});
     const std::vector<double> t = targets(robot.joints());

@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
       std::fprintf(stderr, "--case is position or velocity\n");
       return 2;
     }
-    mjf::FrankaRobot robot(argv[2]);
+    mjf::FrankaRobot robot(argv[2], "panda");
     mjf::MotionSession s(config_of(position ? mjf::MotionType::kJointPosition
                                             : mjf::MotionType::kJointVelocity));
     const std::vector<double> cmd = position ? position_commands(robot.joints())
