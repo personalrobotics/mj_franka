@@ -345,10 +345,10 @@ struct Recorder {
   }
 };
 
-// The swing: joints 1, 4 and 7 by 0.05 rad on a raised cosine over 400 ms from the first q_d,
+// The swing: joints 1 and 7 by 0.05 rad on a raised cosine over 400 ms from the first q_d,
 // then 100 ms at the goal; the time counts states since the arm first moved.
 std::string swing_motion(franka::Robot& robot, Recorder& rec, const std::string& phase) {
-  const Vec7 kSwing{0.05, 0.0, 0.0, -0.05, 0.0, 0.0, 0.05};
+  const Vec7 kSwing{0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05};  // joints 1 and 7: the hand stays level
   constexpr int kSwingMs = 400;
   try {
     bool started = false;

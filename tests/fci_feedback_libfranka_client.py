@@ -37,7 +37,7 @@ FIELDS = (
     ("O_dP_EE_c", 6), ("O_ddP_EE_c", 6), ("theta", 7), ("dtheta", 7),
     ("control_command_success_rate", 1),
 )
-SWING = [0.05, 0.0, 0.0, -0.05, 0.0, 0.0, 0.05]  # rad, the joint motion's amplitude
+SWING = [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05]  # rad: joints 1 and 7, which do not lower the hand
 SWING_MS = 400  # a raised cosine over 400 ms, then 100 ms at the goal; the time counts
 # states read since the arm first moved, as tests/fci_joint_libfranka_client.py's does
 PRESS = [0.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0]  # joint 2 forward: the hand goes down

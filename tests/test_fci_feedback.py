@@ -19,7 +19,7 @@ sets RobotState::time from it, in ms):
 
 The client: setCollisionBehavior with lower thresholds 5 (N m, N) and upper 200 N m and
 300 N, so contact is flagged without a reflex; setEE with an offset and rotated NE_T_EE
-(NE_T_EE below); a joint position motion (joints 1, 4 and 7 by 0.05 rad, raised cosine over
+(NE_T_EE below); a joint position motion (joints 1 and 7 by 0.05 rad, raised cosine over
 400 ms, then 100 ms at the goal), where the desired and measured joints differ; then a torque
 press onto the table (tests/fci_contact_libfranka_client.py's law at 0.01 rad/s, 7000 steps),
 through first contact.
@@ -146,6 +146,12 @@ arms; each arm's two reports byte-identical. F served no end effector and F_T_NE
 the pusher within 3e-16 of its constants. N3 and N4 were flagged at m_ee at the defect's
 message; N3's model check failed and N4's passed, as declared; N5's failed by 1.4 in mass.
 R was added after run 4.
+Run 5 (runs/20261218T010900Z-i25-fb): R failed on both arms, the same way twice. The joint
+motion then moved joints 1, 4 and 7; joint 4 lowers the hand about 2 cm, onto the table 2.3 cm
+below the fingertips, and under R's low thresholds that tripped a reflex in the motion itself
+(joint_reflex), before the press. In R transport, mapping, the frames, the end effector and the
+model passed. The motion now moves joints 1 and 7 only (a turn about the vertical and a wrist
+roll), which leave the hand's height; every case was rerun.
 
 The report holds no message ID or wall-clock value: how many paused states the client reads
 before a motion's first step depends on the wall clock. It holds, per case, the checks, the
