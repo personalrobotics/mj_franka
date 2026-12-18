@@ -568,8 +568,9 @@ class _RobotServer(FrankaRobotServer):
         """The running Move's motion generator, if it runs one with an external torque (#97):
         fci.POSITION, VELOCITY, CARTESIAN_POSE or CARTESIAN_VELOCITY; else None. Under protocol
         v5 a torque Move is an external controller with a joint velocity generator, whatever
-        the client meant (libfranka 0.9.2's torque control sends zero velocities): it is served
-        as torque control alone, so the Panda's joint velocity generator is not combined."""
+        the client meant (libfranka 0.9.2's torque control: zero velocities, filtered and
+        rate-limited against the published dq_d, so not zero on the wire): it is served as
+        torque control alone, so the Panda's joint velocity generator is not combined."""
         if self.modes is None or self.modes[0] != MoveCommandControllerMode.kExternalController:
             return None
         generator = self.modes[1]

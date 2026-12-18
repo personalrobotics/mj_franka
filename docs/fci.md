@@ -338,8 +338,16 @@ generator.
 | Panda (v5) | served | torque control alone | served | served |
 
 Under v5, libfranka 0.9.2's torque control is itself an external controller with a joint velocity
-generator, sending zero velocities. A combined joint velocity Move cannot be told apart from it,
-so it is served as torque control, as before: the generator's command is ignored. pylibfranka and
+generator. That generator returns zeros, but libfranka's `convertMotion` low-pass filters them
+against the published `dq_d` and rate-limits them against `dq_d` and `ddq_d`, with the client's own
+`cutoff_frequency` and `limit_rate`. So whenever `dq_d` is nonzero, torque control sends nonzero
+velocities too.
+
+A combined joint velocity Move therefore cannot be told apart from torque control by its
+commands. It is served as torque control, as before: the generator's command is ignored.
+
+**A refusal was tried and withdrawn (#97).** Refusing any nonzero velocity also aborted libfranka's
+and franky's own torque control. pylibfranka and
 franky offer no combined mode; libfranka's C++ API does.
 
 #### Holding between Moves (#81)
