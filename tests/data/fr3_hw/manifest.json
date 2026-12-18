@@ -58,27 +58,34 @@
   "tau_4",
   "tau_5",
   "tau_6",
-  "tau_7"
+  "tau_7",
+  "coriolis_rigid_1",
+  "coriolis_rigid_2",
+  "coriolis_rigid_3",
+  "coriolis_rigid_4",
+  "coriolis_rigid_5",
+  "coriolis_rigid_6",
+  "coriolis_rigid_7"
  ],
  "files": {
   "timed_free_finished.f64": {
-   "bytes": 378072,
-   "sha256": "592c749a685d4856067a619005c630fe30847b4641eff7cbb2d6aba8ccfde6a8"
+   "bytes": 422928,
+   "sha256": "c23ab46a19e54aeeda5c5346d8a36b8f1a288b9b3089c431cea0adbead666422"
   },
   "timed_free_finished.json": {
    "bytes": 777,
    "sha256": "a7237bb36889db61ff17ff7cf9dc2b3d3b32659e0e684764090a6bb4c4a7720f"
   },
   "torque_impedance_filter_off_finished.f64": {
-   "bytes": 400728,
-   "sha256": "50da0e01ea5beaae064d4d2729a46a1fcdd57f6ef69c2daa6a46d19cbaf13e0b"
+   "bytes": 448272,
+   "sha256": "c8f73d0ee734fa777fb838acaf51ec75b4809efd9a404c4a41c9d2bbb5ec24c0"
   },
   "torque_impedance_filter_off_finished.json": {
    "bytes": 1132,
    "sha256": "6202a2315efbbcfca376f0beb0eb31119b0ea2a53aec0bf3b7ad8d558225e387"
   }
  },
- "generated_at_commit": "5e3448913cc5f19d9c9634ace8b6eb788e30da83",
+ "generated_at_commit": "2a621af1e09a044f0ebcfa63c1738262ff671fd0",
  "generator": "python tools/make_fr3_hw_fixtures.py --binary <build>/franka_adapters_fr3",
  "model": {
   "baseline_id": "fr3-e6276ad9f8eeccb0221ceed8ebe320e14339889b4bc4efb8170b0ce975aec969",
