@@ -1,0 +1,90 @@
+{
+ "columns": [
+  "time",
+  "q_1",
+  "q_2",
+  "q_3",
+  "q_4",
+  "q_5",
+  "q_6",
+  "q_7",
+  "dq_1",
+  "dq_2",
+  "dq_3",
+  "dq_4",
+  "dq_5",
+  "dq_6",
+  "dq_7",
+  "tau_J_1",
+  "tau_J_2",
+  "tau_J_3",
+  "tau_J_4",
+  "tau_J_5",
+  "tau_J_6",
+  "tau_J_7",
+  "tau_J_d_1",
+  "tau_J_d_2",
+  "tau_J_d_3",
+  "tau_J_d_4",
+  "tau_J_d_5",
+  "tau_J_d_6",
+  "tau_J_d_7",
+  "O_T_EE_0",
+  "O_T_EE_1",
+  "O_T_EE_2",
+  "O_T_EE_3",
+  "O_T_EE_4",
+  "O_T_EE_5",
+  "O_T_EE_6",
+  "O_T_EE_7",
+  "O_T_EE_8",
+  "O_T_EE_9",
+  "O_T_EE_10",
+  "O_T_EE_11",
+  "O_T_EE_12",
+  "O_T_EE_13",
+  "O_T_EE_14",
+  "O_T_EE_15",
+  "coriolis_1",
+  "coriolis_2",
+  "coriolis_3",
+  "coriolis_4",
+  "coriolis_5",
+  "coriolis_6",
+  "coriolis_7",
+  "tau_1",
+  "tau_2",
+  "tau_3",
+  "tau_4",
+  "tau_5",
+  "tau_6",
+  "tau_7"
+ ],
+ "files": {
+  "timed_free_finished.f64": {
+   "bytes": 378072,
+   "sha256": "592c749a685d4856067a619005c630fe30847b4641eff7cbb2d6aba8ccfde6a8"
+  },
+  "timed_free_finished.json": {
+   "bytes": 777,
+   "sha256": "a7237bb36889db61ff17ff7cf9dc2b3d3b32659e0e684764090a6bb4c4a7720f"
+  },
+  "torque_impedance_filter_off_finished.f64": {
+   "bytes": 400728,
+   "sha256": "50da0e01ea5beaae064d4d2729a46a1fcdd57f6ef69c2daa6a46d19cbaf13e0b"
+  },
+  "torque_impedance_filter_off_finished.json": {
+   "bytes": 1132,
+   "sha256": "6202a2315efbbcfca376f0beb0eb31119b0ea2a53aec0bf3b7ad8d558225e387"
+  }
+ },
+ "generated_at_commit": "5e3448913cc5f19d9c9634ace8b6eb788e30da83",
+ "generator": "python tools/make_fr3_hw_fixtures.py --binary <build>/franka_adapters_fr3",
+ "model": {
+  "baseline_id": "fr3-e6276ad9f8eeccb0221ceed8ebe320e14339889b4bc4efb8170b0ce975aec969",
+  "robot": "fr3"
+ },
+ "mujoco": "3.14.0",
+ "platform": "Linux x86_64",
+ "schema_version": 1
+}
