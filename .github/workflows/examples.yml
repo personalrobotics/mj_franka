@@ -344,6 +344,13 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_fci_franky_sim_load.py" \
             "$RUNNER_TEMP/fci-load-report.json" | tee "$RUNNER_TEMP/fci-load.txt"
 
+      - name: "Feedback per message ID: client, bytes sent and the Arm; the client's model (#25)"
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_feedback.py" \
+            "$RUNNER_TEMP/fci-feedback-report.json" | tee "$RUNNER_TEMP/fci-feedback.txt"
+
       - name: "Panda (#24): the server and libfranka 0.9.2 clients in a venv of their own"
         run: |
           uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/venv-panda"
@@ -375,6 +382,14 @@ jobs:
             "$RUNNER_TEMP/fci-limits-panda-report.json" --robot panda "$RUNNER_TEMP/client092" \
             | tee "$RUNNER_TEMP/fci-limits-panda.txt"
 
+      - name: "Panda: feedback per message ID and the client's model (#25)"
+        run: |
+          source "$RUNNER_TEMP/venv-panda/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_feedback.py" \
+            "$RUNNER_TEMP/fci-feedback-panda-report.json" --robot panda "$RUNNER_TEMP/client092" \
+            | tee "$RUNNER_TEMP/fci-feedback-panda.txt"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -400,6 +415,10 @@ jobs:
             ${{ runner.temp }}/fci-contact-panda.txt
             ${{ runner.temp }}/fci-limits-panda-report.json
             ${{ runner.temp }}/fci-limits-panda.txt
+            ${{ runner.temp }}/fci-feedback-report.json
+            ${{ runner.temp }}/fci-feedback.txt
+            ${{ runner.temp }}/fci-feedback-panda-report.json
+            ${{ runner.temp }}/fci-feedback-panda.txt
           if-no-files-found: warn
 
   fr3-libfranka:

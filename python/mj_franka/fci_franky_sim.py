@@ -524,14 +524,18 @@ class Server:
     lockstep loop until stop is set; counts holds steps, unstepped states, commands handled,
     stale commands dropped (from an earlier Move), lost cycles and reflex aborts. on_publish(message_id, state), if given, is called for each state
     sent with the Arm's state it serialized. After a reflex the arm steps reflex_settle more
-    periods under the reflex hold before any command is read.
+    periods under the reflex hold before any command is read. hand and reflex_site are the
+    Arm's: hand=False serves the hand-less arm, the bare flange or a tool mounted on it in
+    model, published as the end effector (m_ee, F_x_Cee, I_ee), never as a payload.
     """
 
     def __init__(self, robot="fr3", host="127.0.0.1", record=True, timeout=0.5,
-                 on_publish=None, model=None, keyframe="home", reflex_settle=500):
+                 on_publish=None, model=None, keyframe="home", reflex_settle=500, hand=True,
+                 reflex_site=None):
         if robot not in PROTOCOLS:
             raise ValueError(f"robot must be one of {sorted(PROTOCOLS)}, not {robot!r}")
-        self.arm = fci.Arm(robot, model=model, keyframe=keyframe, record=record)
+        self.arm = fci.Arm(robot, model=model, keyframe=keyframe, record=record, hand=hand,
+                           reflex_site=reflex_site)
         # The Panda's description, from the plant (before any setLoad: the client adds the load).
         description = None if robot == "fr3" else urdf(self.arm.model, robot)
         self.timeout = timeout

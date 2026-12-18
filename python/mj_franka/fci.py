@@ -559,6 +559,11 @@ class Arm:
 
     def _cartesian_config(self):
         config = mj_franka.CartesianConfig(mj_franka.CartesianType.POSE)
+        if not self._hand_model:
+            # F_T_NE is the end effector configured on the robot: the Hand's (the config's
+            # default) with the hand, none without, so the nominal end effector is the flange
+            # (#25). A mounted tool's TCP is the client's to set, with setEE.
+            config.F_T_NE = np.eye(4)
         config.NE_T_EE = np.ascontiguousarray(self._ne_t_ee)
         return config
 
