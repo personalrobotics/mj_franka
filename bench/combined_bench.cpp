@@ -1,6 +1,7 @@
 // The native per-period cost of motions with an external torque (docs/motion.md, "With an
-// external torque"; issue #97) against the same motions on the internal controller and against
-// torque control alone:
+// external torque"; issue #97) and under the internal Cartesian impedance controller (#96)
+// against the same motions on the internal joint impedance controller and against torque control
+// alone:
 //
 //   combined_bench [<panda.xml>] [<reps>] [<warmup>]
 //
@@ -12,7 +13,9 @@
 //   - cartesian-pose: the pose of the hand moved 5 cm along y by sin^2 over 1.5 s, held 1 s,
 //     CartesianMotion;
 //   - cartesian-pose-external: the same, with JointImpedanceLaw and Coriolis;
-//   - torque: TorqueControl with zero torque (gravity compensated), libfranka's defaults.
+//   - torque: TorqueControl with zero torque (gravity compensated), libfranka's defaults;
+//   - joint-position-internal, cartesian-pose-internal: the joint and Cartesian motions under the
+//     internal Cartesian impedance controller's model, libfranka's default K_x.
 // The modes are interleaved per repetition. It prints one JSON object: per mode, the median and
 // the quartiles of ns per period. Timing results belong to the host that measured them.
 #include <algorithm>
@@ -33,7 +36,7 @@ using namespace mj_franka;
 
 namespace {
 
-constexpr int kMove = 1500, kHold = 1000, kPeriods = kMove + kHold, kModes = 5;
+constexpr int kMove = 1500, kHold = 1000, kPeriods = kMove + kHold, kModes = 7;
 
 double profile(int k) {
   const double s = std::sin(std::numbers::pi / 2 * std::min(k, kMove) / kMove);
@@ -82,9 +85,14 @@ int main(int argc, char **argv) {
   joint_x.external_torque = true;
   CartesianConfig pose, pose_x;
   pose_x.external_torque = true;
+  MotionConfig joint_i;
+  joint_i.controller = InternalController::kCartesianImpedance;
+  CartesianConfig pose_i;
+  pose_i.controller = InternalController::kCartesianImpedance;
 
   const char *names[kModes] = {"joint-position", "joint-position-external", "cartesian-pose",
-                               "cartesian-pose-external", "torque"};
+                               "cartesian-pose-external", "torque", "joint-position-internal",
+                               "cartesian-pose-internal"};
   std::vector<double> ns[kModes];
   using clock = std::chrono::steady_clock;
   for (int r = 0; r < warmup + reps; ++r) {
@@ -113,6 +121,16 @@ int main(int argc, char **argv) {
         t = clock::now();
         status = motion.run(d, pc.data(), kPeriods, nullptr, zeros.data(),
                             MotionFinish::kGenerator);
+      } else if (mode == 5) {
+        Motion motion(panda, joint_i);
+        motion.start(d);
+        t = clock::now();
+        status = motion.run(d, jc.data(), kPeriods, true);
+      } else if (mode == 6) {
+        CartesianMotion motion(panda, pose_i);
+        motion.start(d);
+        t = clock::now();
+        status = motion.run(d, pc.data(), kPeriods, nullptr, true);
       } else {
         TorqueControl control(panda);
         control.start(d);
