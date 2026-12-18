@@ -199,8 +199,9 @@ The robot’s internal tracking and collision reflexes are simulation models.
 | Tool pose, stiffness and damping | [`CartesianImpedance`](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md) | Same external impedance law via libfranka |
 | A desired joint state each millisecond | [`JointImpedance`](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#the-three-layers): the robot's internal joint impedance controller alone, with no filter or rate limiter | Simulation only. Used by the [FCI server](https://github.com/personalrobotics/mj_franka#serve-a-libfranka-client). |
 
-The robot’s internal Cartesian impedance mode and combined motion and external torque commands
-are [outside the supported set](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations).
+Motion generators under the robot’s internal Cartesian impedance controller, and with an external
+torque, are simulation models; on a robot they are
+[not offered](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations).
 
 ## Mount your own tool
 

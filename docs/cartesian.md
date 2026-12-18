@@ -21,7 +21,9 @@ elbow. A `CartesianMotion` takes the same command per period.
 **Three different things.** This page is the first:
 - **Cartesian pose tracking:** a Cartesian motion generator, the robot's inverse kinematics, and
   its joint impedance controller. That is `CartesianMotion`.
-- **Cartesian impedance:** the robot's Cartesian impedance controller. Not modeled; refused (#29).
+- **Cartesian impedance:** the robot's internal Cartesian impedance controller, under a
+  Cartesian (or joint) motion generator. A declared model (#96):
+  [motion.md](motion.md#under-the-internal-cartesian-impedance-controller).
 - **Client-side inverse kinematics:** your own IK, sending joint positions. That is a joint
   motion ([motion.md](motion.md)); the robot never sees a pose.
 
@@ -200,8 +202,7 @@ arm straightens. A twist of 1.85 m/s passes libfranka's limiter (cap 1.96 m/s) a
 
 - the robot's start-pose check (`cartesian_position_motion_generator_start_pose_invalid`): the
   motion starts from the measured pose;
-- torque-based checks;
-- the Cartesian impedance controller (#29).
+- torque-based checks.
 
 On a robot, a `CartesianSession` sends the same commands through libfranka
 ([hardware.md](hardware.md#cartesian-motion-generators-on-a-robot), #50). No Cartesian motion has
@@ -224,7 +225,7 @@ Every trajectory is a simulation reference. The tolerances were declared before 
 | Continuity | joint velocity and acceleration, Cartesian velocity and acceleration, every committed period | the Panda's limits |
 | Stop | both stops end stopped and at rest, within the limits | 1e-3 |
 | Unreachable, near-limit | the declared fault; the measured joints inside their range | the declared reason |
-| Refusals | Cartesian impedance, a 2 ms timestep, a non-homogeneous tool; NaN, a non-homogeneous pose, a bad or inconsistent elbow sign, finishing while moving | libfranka's message or error name |
+| Refusals | Cartesian impedance with an external torque, a 2 ms timestep, a non-homogeneous tool; NaN, a non-homogeneous pose, a bad or inconsistent elbow sign, finishing while moving | libfranka's message or error name |
 | Tracking | a finished motion ends near `O_T_EE_c` | 1e-3 m, 1e-2 rad |
 | Checkpoint | the velocity case captured at period 500; restored siblings A, B, A against the uninterrupted continuation | A: bitwise, every array; B differs |
 | Pinned simulation reference | `tests/data/cartesian_reference.json`, written on Linux x86-64: SHA-256 of the published commands, desired state, q_d, q, dq and measured `O_T_EE` of every case, every 10th period, and how it ended | Linux: bitwise. macOS: published and Cartesian desired state 1e-11, `q_d` 1e-10 rad, q 1e-9 rad, dq 1e-7 rad/s, `O_T_EE` 1e-9 |

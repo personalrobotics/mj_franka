@@ -1,8 +1,8 @@
 # External Cartesian impedance (#29)
 
 **Kind of evidence: client-computed external torque, simulation reference. Physical evidence:
-none (#7).** This is not the robot's internal Cartesian impedance controller, which
-`Motion` and `CartesianMotion` refuse.
+none (#7).** This is not the robot's internal Cartesian impedance controller, which `Motion`
+and `CartesianMotion` model separately ([motion.md](motion.md#under-the-internal-cartesian-impedance-controller), #96).
 
 The package ships an **external Cartesian impedance controller**: libfranka 0.9.2's
 `examples/cartesian_impedance_control.cpp`, computed natively each 1 ms period from the arm's own

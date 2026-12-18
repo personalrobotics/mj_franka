@@ -272,8 +272,8 @@ python -m mj_franka.fci_franky_sim --robot panda --host 127.0.0.1   # Panda, pro
   joint impedance controller. The Arm derives the desired state as a native `CartesianMotion`
   does. The shim hands it the command as received; franky-sim's own path converts the pose to a
   quaternion, which does not round-trip bitwise.
-- The internal Cartesian impedance controller is not modeled. A Move under it is refused, and
-  the client sees the Move aborted.
+- Joint and Cartesian motion generators under the internal Cartesian impedance controller, a
+  declared model ([below](#the-internal-cartesian-impedance-controller), #96).
 
 **Lockstep.**
 - Physics advances only while a motion runs: one 1 ms step for the motion's first command, then
@@ -370,6 +370,20 @@ zeros.
 
 pylibfranka and franky offer no combined mode; libfranka's C++ API does.
 
+#### The internal Cartesian impedance controller
+
+A Move under `kCartesianImpedance` (franky's `Robot(..., controller_mode=CartesianImpedance)`,
+pylibfranka's `start_*_control(ControllerMode.CartesianImpedance)`, libfranka's
+`control(motion_callback, kCartesianImpedance)`) runs its generator under the internal Cartesian
+impedance controller's model ([motion.md](motion.md#under-the-internal-cartesian-impedance-controller)).
+The shim calls `Arm.begin(cartesian_impedance=True)`; each Move is one `cartesian_impedance`
+segment of its generator. The desired state is a joint segment's; the controller's torque, with
+the `setCartesianImpedance` K_x and `setK` EE_T_K in force when the segment starts, is applied as
+in a torque segment. So a served run equals a native `Motion` or `CartesianMotion` under the
+controller, its filters off, fed the received commands. Neither franky nor pylibfranka calls
+`setCartesianImpedance` by itself; until a client does, K_x is libfranka's `setDefaultBehavior`
+(`fci.DEFAULT_K_X`).
+
 #### Holding between Moves (#81)
 
 `Server(idle="hold")`, or `--idle-hold` on the command line, keeps physics running while no Move
@@ -394,7 +408,7 @@ reproducibility, and every report from before #81 is unchanged byte for byte. Th
 |---|---|---|
 | `setJointImpedance(K_theta)` | **Applied, as a model.** The packaged servo is taken to be the robot under libfranka's `setDefaultBehavior` K_theta (`fci.DEFAULT_K_THETA`: 3000 3000 3000 2500 2500 2000 2000 N m/rad). A client's K_theta scales each joint's stiffness K by K_theta / default and its damping D by the square root, keeping the damping ratio. The default leaves the servo as packaged. The robot's own rule, and the stiffness it holds before any call, are not documented | during a Move (`kCommandNotPossibleRejected`); not 7 finite positive numbers (`kInvalidArgumentRejected`) |
 | `setK(EE_T_K)` | **Applied:** `EE_T_K` published, `O_F_ext_hat_K` and `K_F_ext_hat_K` at K. The contact and reflex thresholds stay at the reflex site, as under `setEE` | during a Move; not 16 finite numbers |
-| `setCartesianImpedance(K_x)` | **Accepted, no effect:** the internal Cartesian impedance controller is not served (a Move asking for it is refused) | during a Move; not 6 finite positive numbers |
+| `setCartesianImpedance(K_x)` | **Applied** (#96): the internal Cartesian impedance controller's stiffness, from the next Move under it ([above](#the-internal-cartesian-impedance-controller)); no effect under the joint impedance controller | during a Move; not 6 finite positive numbers |
 | `setGuidingMode` | **Accepted, no effect:** no one guides the simulated arm by hand | never |
 | `setFilters` (protocol v5) | **Accepted by franky-sim, no effect:** the client filters | never |
 | `setCollisionBehavior`'s acceleration thresholds | **Accepted, no effect:** the nominal thresholds apply in every phase | as the nominal ones |
@@ -495,10 +509,9 @@ The rest follows design section 8:
 **Not yet:**
 - **Errors other than the reflex and the motion generator checks.** Torque discontinuity,
   self-collision, power and joint limits measured on the arm, and the like set no bits.
-- **Settings without effect:** `setCartesianImpedance`, `setGuidingMode`, `setFilters` and
-  setCollisionBehavior's acceleration thresholds ([Settings](#settings-80)).
-- **The rest:** the gripper, the internal Cartesian impedance controller, and contact and reflex
-  thresholds at K.
+- **Settings without effect:** `setGuidingMode`, `setFilters` and setCollisionBehavior's
+  acceleration thresholds ([Settings](#settings-80)).
+- **The rest:** the gripper, and contact and reflex thresholds at K.
 
 ### The Panda (#24)
 
@@ -692,7 +705,7 @@ test runs in CI. Results on siddh:
 | two joint position motions (5 s each); again; again paced to 1 ms | each completes, robot Idle after; 0 lost; 5000 steps per motion (the finishing command included); native `Motion` bitwise (q, dq, applied torque, q_d, dq_d), none of its checks trips, and it finishes at rest; `replay` bitwise; one trace hash for the three |
 | a joint velocity motion (2 s) | the same checks pass; 2000 steps |
 | every state read after a joint step | `q_d`, `dq_d`, `ddq_d`, `tau_J_d` equal the Arm's desired state and torque, rounded to float32 |
-| a joint position Move and a Cartesian pose Move, both under the Cartesian impedance controller | both aborted (`Move command aborted!`), no step; the motion after them completes |
+| a joint position Move and a Cartesian pose Move, both under the Cartesian impedance controller (until #96, which serves them) | both aborted (`Move command aborted!`), no step; the motion after them completes |
 | termination, torque: 300 zero torques, then a finishing 0.5 N m on joint 7 | client sent 301; server received those 301 and one repeat of the finishing command (libfranka's), which came after the Move ended; the Arm applied the 301 once each, in order, the last 0.5 N m; joint 7 then moves at 2.8e-3 rad/s; `replay` bitwise |
 | termination, joint position: 300 holds, then a finishing command 1 mrad further on joint 7 | the same sequences; the client then reads the finishing q_c as `q_d`; the Arm refuses it (`joint_motion_generator_velocity_discontinuity`, as a native `Motion` does at that command): 300 commands applied, the robot in Reflex, and libfranka raises "Motion finished commanded, but the robot is still moving!" with that error (#79) |
 | negative controls: a position command tracked as a hold; velocity `q_d` from the measured q | both differ from native `Motion` (at the first and second step) |
