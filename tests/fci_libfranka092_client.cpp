@@ -8,6 +8,7 @@
 //   fci_libfranka092_client torque  <host> <out.json> <steps>
 //   fci_libfranka092_client contact <host> <out.json> <case.json>
 //   fci_libfranka092_client limits  <host> <out.json> <case.json>
+//   fci_libfranka092_client feedback <host> <out.json> <case.json>
 //
 // torque: two Moves of tests/fci_franky_sim_client.py's joint impedance law toward a goal moving
 // at RATE (one 0.1 rad down joint 2, then back), `steps` commands each; writes every state read
@@ -16,6 +17,7 @@
 // contact and limits: tests/fci_contact_libfranka_client.py and fci_limits_libfranka_client.py
 // (pylibfranka), the same cases, commands and report, with libfranka 0.9.2's callback API: the
 // command that answers each state is the one the pylibfranka client writes after reading it.
+// feedback: tests/fci_feedback_libfranka_client.py (#25), the same motions, fields and files.
 
 #include <franka/exception.h>
 #include <franka/robot.h>
@@ -301,17 +303,145 @@ int limits(const std::string& host, const std::string& out, const std::string& j
   return 0;
 }
 
+
+// fci_feedback_libfranka_client.py's FIELDS, in its order: every numeric RobotState field.
+#define FEEDBACK_FIELDS(X)                                                                       \
+  X(O_T_EE) X(O_T_EE_d) X(F_T_EE) X(F_T_NE) X(NE_T_EE) X(EE_T_K) X(m_ee) X(I_ee) X(F_x_Cee)     \
+  X(m_load) X(I_load) X(F_x_Cload) X(m_total) X(I_total) X(F_x_Ctotal) X(elbow) X(elbow_d)       \
+  X(elbow_c) X(delbow_c) X(ddelbow_c) X(tau_J) X(tau_J_d) X(dtau_J) X(q) X(q_d) X(dq) X(dq_d)    \
+  X(ddq_d) X(joint_contact) X(cartesian_contact) X(joint_collision) X(cartesian_collision)       \
+  X(tau_ext_hat_filtered) X(O_F_ext_hat_K) X(K_F_ext_hat_K) X(O_dP_EE_d) X(O_ddP_O) X(O_T_EE_c)  \
+  X(O_dP_EE_c) X(O_ddP_EE_c) X(theta) X(dtheta) X(control_command_success_rate)
+
+void put(std::vector<double>& row, double x) { row.push_back(x); }
+template <size_t N>
+void put(std::vector<double>& row, const std::array<double, N>& a) {
+  row.insert(row.end(), a.begin(), a.end());
+}
+size_t size_of(double) { return 1; }
+template <size_t N>
+size_t size_of(const std::array<double, N>&) { return N; }
+
+struct Recorder {
+  std::vector<double> rows;
+  std::vector<std::string> phases, events;
+  std::string last;
+  void operator()(const franka::RobotState& s, const std::string& phase) {
+    double ms = static_cast<double>(s.time.toMSec());
+    rows.push_back(ms);
+#define PUT(f) put(rows, s.f);
+    FEEDBACK_FIELDS(PUT)
+#undef PUT
+    phases.push_back(phase);
+    std::string event = quote(mode(s.robot_mode)) + ", \"current_errors\": " +
+                        errors(s.current_errors) + ", \"last_motion_errors\": " +
+                        errors(s.last_motion_errors);
+    if (event != last) {
+      events.push_back("{\"time_ms\": " + num(ms) + ", \"phase\": " + quote(phase) +
+                       ", \"mode\": " + event + "}");
+      last = event;
+    }
+  }
+};
+
+int feedback(const std::string& host, const std::string& out, const std::string& json) {
+  std::vector<double> t = numbers(json, "thresholds"), ne = numbers(json, "NE_T_EE");
+  int steps = static_cast<int>(numbers(json, "steps").at(0));
+  if (t.size() != 26 || ne.size() != 16) throw std::runtime_error("thresholds 26, NE_T_EE 16");
+  std::array<double, 7> lt, ut;
+  std::array<double, 6> lf, uf;
+  std::copy(t.begin(), t.begin() + 7, lt.begin());
+  std::copy(t.begin() + 7, t.begin() + 14, ut.begin());
+  std::copy(t.begin() + 14, t.begin() + 20, lf.begin());
+  std::copy(t.begin() + 20, t.begin() + 26, uf.begin());
+  std::array<double, 16> ne_t_ee;
+  std::copy(ne.begin(), ne.end(), ne_t_ee.begin());
+  franka::Robot robot(host, franka::RealtimeConfig::kIgnore);
+  robot.setCollisionBehavior(lt, ut, lf, uf);
+  robot.setEE(ne_t_ee);
+  Recorder rec;
+  rec(robot.readOnce(), "idle");
+  // The swing: joints 1, 4 and 7 by 0.05 rad on a raised cosine over 400 ms from the first q_d,
+  // then 100 ms at the goal; the time counts states since the arm first moved.
+  const Vec7 kSwing{0.05, 0.0, 0.0, -0.05, 0.0, 0.0, 0.05};
+  constexpr int kSwingMs = 400;
+  std::string swing = "completed";
+  try {
+    bool started = false;
+    int moved = 0;
+    Vec7 start{}, q0{};
+    robot.control(
+        [&](const franka::RobotState& s, franka::Duration) -> franka::JointPositions {
+          rec(s, "swing");
+          if (!started) start = s.q_d, q0 = s.q, started = true;
+          if (moved || s.q != q0) ++moved;
+          double tm = std::min(moved + 1, kSwingMs);
+          Vec7 goal;
+          for (int i = 0; i < 7; ++i)
+            goal[i] = start[i] + kSwing[i] * 0.5 * (1 - std::cos(M_PI * tm / kSwingMs));
+          franka::JointPositions c(goal);
+          return moved + 1 >= kSwingMs + 100 ? franka::MotionFinished(c) : c;
+        },
+        franka::ControllerMode::kJointImpedance, false, franka::kMaxCutoffFrequency);
+  } catch (const franka::Exception& e) {
+    swing = failure("Exception", e);
+  }
+  // The press: fci_contact_libfranka_client.py's law toward joint 2 + 0.12 at kRate.
+  std::string pressed = "completed";
+  try {
+    const Vec7 kPress{0.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0};
+    bool started = false;
+    int counted = 0;
+    Vec7 start{};
+    robot.control(
+        [&](const franka::RobotState& s, franka::Duration) -> franka::Torques {
+          rec(s, "press");
+          if (!started) start = s.q, started = true;
+          if (counted >= steps) return franka::MotionFinished(franka::Torques(Vec7{}));
+          if (counted || s.q != start) ++counted;
+          double f = std::min(1.0, (counted + 1) * 1e-3 * kRate / 0.12);
+          Vec7 goal;
+          for (int i = 0; i < 7; ++i) goal[i] = start[i] + kPress[i] * f;
+          return franka::Torques(law(s.q, s.dq, goal));
+        },
+        false, franka::kMaxCutoffFrequency);
+  } catch (const franka::Exception& e) {
+    pressed = failure("Exception", e);
+  }
+  rec(robot.readOnce(), "idle");
+  std::ofstream bin(out + ".bin", std::ios::binary);
+  bin.write(reinterpret_cast<const char*>(rec.rows.data()),
+            static_cast<std::streamsize>(rec.rows.size() * sizeof(double)));
+  franka::RobotState shape{};
+  std::ostringstream r;
+  r << "{\"fields\": [";
+  bool first = true;
+#define NAME(f) \
+  r << (first ? "" : ", ") << "[" << quote(#f) << ", " << size_of(shape.f) << "]", first = false;
+  FEEDBACK_FIELDS(NAME)
+#undef NAME
+  r << "],\n \"swing\": " << quote(swing) << ", \"press\": " << quote(pressed)
+    << ",\n \"events\": [";
+  for (size_t i = 0; i < rec.events.size(); ++i) r << (i ? ",\n  " : "") << rec.events[i];
+  r << "],\n \"phase\": [";
+  for (size_t i = 0; i < rec.phases.size(); ++i) r << (i ? ", " : "") << quote(rec.phases[i]);
+  r << "]}\n";
+  std::ofstream(out) << r.str();
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc != 5) {
-    std::cerr << "usage: fci_libfranka092_client torque|contact|limits <host> <out.json> <arg>\n";
+    std::cerr << "usage: fci_libfranka092_client torque|contact|limits|feedback <host> <out.json> <arg>\n";
     return 2;
   }
   std::string what = argv[1];
   if (what == "torque") return torque(argv[2], argv[3], std::atoi(argv[4]));
   if (what == "contact") return contact(argv[2], argv[3], argv[4]);
   if (what == "limits") return limits(argv[2], argv[3], argv[4]);
+  if (what == "feedback") return feedback(argv[2], argv[3], argv[4]);
   std::cerr << "unknown mode " << what << "\n";
   return 2;
 }
