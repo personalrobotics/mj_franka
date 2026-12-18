@@ -5,26 +5,37 @@
 //   fr3_model <fixture dir> <fr3.urdf> <report.json>
 //
 // Each fixture holds the robot state the FR3 reported each period of a native rollout, the
-// Coriolis the stand-in gave (MuJoCo's qfrc_bias - qfrc_gravcomp of the packaged FR3 with the
-// hand) and the torque the session sent; its JSON gives the end effector and the hand as the end
-// effector load (m_ee, F_x_Cee, I_ee; no payload: total = end effector). A fresh franka::Model is
-// built for each fixture's load.
+// Coriolis the stand-in gave (MuJoCo's qfrc_bias - qfrc_gravcomp of the packaged FR3, the fingers
+// as they moved), the torque the session sent, and MuJoCo's Coriolis with the hand rigid (fingers
+// at home, at rest); its JSON gives the end effector and that rigid hand as the end effector load
+// (m_ee, F_x_Cee, I_ee; no payload: total = end effector). A fresh franka::Model is built for
+// each fixture's load.
 //
 // Declared before the first run:
-//   coriolis   every period, |Model::coriolis(state) - the fixture's| <= 1e-10 N m.
+//   coriolis   every period, |Model::coriolis(state) - MuJoCo's with the hand rigid| <= 1e-10 N m;
+//              against the stand-in's (the fingers moving), reported only.
 //   jacobian   every period, |Model::zeroJacobian(kEndEffector, state) - the kinematics'| <= 1e-12
 //              (panda_kinematics::jacobian at the state's F_T_EE, the stand-in's).
 //   pose       reported only: |Model::pose(kEndEffector, state) - the fixture's O_T_EE|.
 //   session    the fixture's session (timed targets; Cartesian impedance, filter off) replayed on
 //              the fixture's states through franka_adapters with the real Model: the same number
-//              of periods, the last one finished, and every sent torque within 1e-9 N m of the
-//              fixture's (the Coriolis difference above, and the Jacobian's through the law).
+//              of periods, the last one finished, and every sent torque less the real Model's
+//              Coriolis within 1e-9 N m of the fixture's torque less the stand-in's Coriolis (the
+//              task torque: the law's or the servo's, through the real Model's Jacobian).
 //   allocation no allocation (operator new, malloc, calloc, realloc) in any period's observe ->
-//              step -> command, the Model's coriolis and zeroJacobian included.
+//              step -> command, the Model's coriolis and zeroJacobian included; the allocations
+//              of one coriolis and one zeroJacobian call are reported.
 //   gravity    the session's torque holds no gravity. Planted defect N-g: the replay with
-//              Model::gravity added to every sent torque must fail the session check.
+//              Model::gravity (earth's gravity, 9.81 m/s^2 down) added to every sent torque must
+//              fail the session check.
 //   cache      reported only: a Model first evaluated with no end effector load, then with the
 //              fixture's, against the fresh Model (franka::Model caches the end effector inertia).
+// Amended after the first CI run (run 50199481978, job fr3-libfranka): the Coriolis check and the
+// replay compared against the stand-in's Coriolis, with the fingers moving, and failed by 1.1e-4
+// and 2.0e-5 N m, which is MuJoCo's own difference between moving fingers and a rigid hand at
+// those states (the same maxima); the check now uses the rigid hand, as libfranka's model has it,
+// and the replay compares task torques. N-g used Model::gravity(state), whose gravity vector
+// (RobotState::O_ddP_O) a fixture leaves zero, so it added nothing; it now passes earth's gravity.
 // The report is byte-identical across runs on one host. Exits 1 if any check fails.
 #include <franka/model.h>
 
@@ -95,7 +106,7 @@ struct Row {
   double time;
   A7 q, dq, tau_J, tau_J_d;
   T16 O_T_EE;
-  A7 coriolis, tau;
+  A7 coriolis, tau, coriolis_rigid;
 };
 
 struct FixtureCase {
@@ -131,7 +142,8 @@ FixtureCase load(const std::string &dir, const std::string &base) {
     }
     std::copy(p, p + 16, row.O_T_EE.begin()), p += 16;
     std::copy(p, p + 7, row.coriolis.begin()), p += 7;
-    std::copy(p, p + 7, row.tau.begin());
+    std::copy(p, p + 7, row.tau.begin()), p += 7;
+    std::copy(p, p + 7, row.coriolis_rigid.begin());
     f.rows.push_back(row);
   }
   return f;
@@ -177,11 +189,14 @@ Replay replay(const FixtureCase &f, const franka::Model &model, bool gravity) {
         k == 0 ? 0 : static_cast<uint64_t>(std::llround((f.rows[k].time - f.rows[k - 1].time) * 1000)));
   };
   auto record = [&](size_t k, A7 tau, bool finished, const franka::RobotState &s) {
-    if (gravity) {
-      const A7 g = model.gravity(s);
-      for (int j = 0; j < 7; ++j) tau[j] += g[j];
+    const A7 g = model.gravity(s, {0.0, 0.0, -9.81});
+    const A7 c = model.coriolis(s);
+    A7 task, fixture_task;
+    for (int j = 0; j < 7; ++j) {
+      task[j] = tau[j] + (gravity ? g[j] : 0.0) - c[j];
+      fixture_task[j] = f.rows[k].tau[j] - f.rows[k].coriolis[j];
     }
-    const double e = maxdiff(tau, f.rows[k].tau);
+    const double e = maxdiff(task, fixture_task);
     out.tau_err = std::max(out.tau_err, e);
     if (!(e <= 1e-9) && out.first_over < 0) out.first_over = static_cast<long>(k);
     ++out.periods;
@@ -238,11 +253,23 @@ int main(int argc, char **argv) {
   for (size_t i = 0; i < 2; ++i) {
     const FixtureCase f = load(dir, bases[i]);
     const franka::Model model(urdf);  // fresh, for this fixture's load
-    double cor = 0, jac = 0, pose = 0;
+    double cor = 0, jac = 0, pose = 0, moving = 0;
+    // One call each, counted alone, at the first state.
+    const franka::RobotState s0 = state(f, f.rows.front());
+    count_alloc::take();
+    count_alloc::counting = true;
+    (void)model.coriolis(s0);
+    count_alloc::counting = false;
+    const long coriolis_allocations = count_alloc::take();
+    count_alloc::counting = true;
+    (void)model.zeroJacobian(franka::Frame::kEndEffector, s0);
+    count_alloc::counting = false;
+    const long jacobian_allocations = count_alloc::take();
     long cor_first = -1, jac_first = -1;
     for (size_t k = 0; k < f.rows.size(); ++k) {
       const franka::RobotState s = state(f, f.rows[k]);
-      const double c = maxdiff(model.coriolis(s), f.rows[k].coriolis);
+      const double c = maxdiff(model.coriolis(s), f.rows[k].coriolis_rigid);
+      moving = std::max(moving, maxdiff(model.coriolis(s), f.rows[k].coriolis));
       std::array<double, 42> J;
       Eigen::Map<Eigen::Matrix<double, 6, 7>>(J.data()) = pk::jacobian(s.q, pk::from_array(s.F_T_EE));
       const double j = maxdiff(model.zeroJacobian(franka::Frame::kEndEffector, s), J);
@@ -274,15 +301,19 @@ int main(int argc, char **argv) {
     const bool pass = failures.empty();
     all = all && pass;
     std::printf("%-4s %-38s %4zu periods: coriolis %.3g, jacobian %.3g, pose %.3g, torque %.3g, "
-                "%ld allocations; N-g %s (torque off by %.3g from period %ld); cache %.3g\n",
+                "%ld allocations (%ld per coriolis, %ld per zeroJacobian); N-g %s (torque off by "
+                "%.3g from period %ld); cache %.3g; coriolis vs moving fingers %.3g\n",
                 pass ? "ok" : "FAIL", f.name.c_str(), f.rows.size(), cor, jac, pose, rep.tau_err,
-                rep.allocations, ng_detected ? "detected" : "NOT DETECTED", ng.tau_err,
-                ng.first_over, cache);
+                rep.allocations, coriolis_allocations, jacobian_allocations,
+                ng_detected ? "detected" : "NOT DETECTED", ng.tau_err, ng.first_over, cache, moving);
     for (const std::string &e : failures) std::printf("       %s\n", e.c_str());
     json += "  {\"fixture\": \"" + f.name + "\", \"kind\": \"" + f.kind +
             "\", \"periods\": " + std::to_string(f.rows.size()) + ",\n   \"coriolis_max_error\": " +
-            num(cor) + ", \"jacobian_max_error\": " + num(jac) + ", \"pose_max_error\": " +
-            num(pose) + ",\n   \"replay\": {\"periods\": " + std::to_string(rep.periods) +
+            num(cor) + ", \"coriolis_vs_moving_fingers\": " + num(moving) +
+            ", \"jacobian_max_error\": " + num(jac) + ", \"pose_max_error\": " +
+            num(pose) + ",\n   \"allocations_per_call\": {\"coriolis\": " +
+            std::to_string(coriolis_allocations) + ", \"zeroJacobian\": " +
+            std::to_string(jacobian_allocations) + "},\n   \"replay\": {\"periods\": " + std::to_string(rep.periods) +
             ", \"finished\": " + (rep.finished_last ? "true" : "false") +
             ", \"torque_max_error\": " + num(rep.tau_err) +
             ", \"allocations\": " + std::to_string(rep.allocations) +
