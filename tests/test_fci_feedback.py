@@ -158,6 +158,9 @@ ended in the reflex, read as declared, and recovery passed; the declared next mo
 swing again, was refused by a second cartesian_reflex: after recovery the hand still rests on
 the table at the threshold, and turning in contact trips it. The next motion is now a lift,
 as tests/test_fci_franky_sim_contact.py's after its reflex.
+Run 7 (runs/20261218T011631Z-i25-fb): every check passed on both arms; each arm's two reports
+byte-identical. R: contact flagged, then Reflex (cartesian_reflex) with the collision flags
+and one error bit, Idle after recovery, and the lift completed.
 
 The report holds no message ID or wall-clock value: how many paused states the client reads
 before a motion's first step depends on the wall clock. It holds, per case, the checks, the
