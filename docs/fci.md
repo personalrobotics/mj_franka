@@ -335,20 +335,40 @@ generator.
 | Robot | Joint position | Joint velocity | Cartesian pose | Cartesian velocity |
 |---|---|---|---|---|
 | FR3 (v10) | served | served | served | served |
-| Panda (v5) | served | torque control alone | served | served |
+| Panda (v5) | served | **refused** at its first velocity torque control could not send | served | served |
 
 Under v5, libfranka 0.9.2's torque control is itself an external controller with a joint velocity
 generator. That generator returns zeros, but libfranka's `convertMotion` low-pass filters them
-against the published `dq_d` and rate-limits them against `dq_d` and `ddq_d`, with the client's own
-`cutoff_frequency` and `limit_rate`. So whenever `dq_d` is nonzero, torque control sends nonzero
-velocities too.
+against the published `dq_d` and rate-limits them against `dq_d` and `ddq_d`. It does so with the
+client's own `cutoff_frequency` and `limit_rate`, which the server does not receive. So torque
+control sends nonzero velocities whenever `dq_d` is nonzero.
 
-A combined joint velocity Move therefore cannot be told apart from torque control by its
-commands. It is served as torque control, as before: the generator's command is ignored.
+**What torque control can send.** Per joint, the filter's output lies between 0 and `dq_d`,
+rounding included, whatever the cutoff; with the filter off it is 0. libfranka's velocity limiter
+is monotone in its input, so it maps that interval into the interval between its images of the two
+ends. Every velocity a torque control can send therefore lies in the interval between 0 and
+`dq_d`, or in the limiter's image of it, computed from the state the command answers with 0.9.2's
+own limiter, ported bitwise (`src/v5_velocity.hpp`).
 
-**A refusal was tried and withdrawn (#97).** Refusing any nonzero velocity also aborted libfranka's
-and franky's own torque control. pylibfranka and
-franky offer no combined mode; libfranka's C++ API does.
+**Refused.** Any other velocity can only come from a joint velocity generator run with an
+external torque, which is not served. The shim refuses the first command that carries one, before
+applying it:
+- That period steps the reflex hold, as for a refused generator command.
+- The Move is aborted with `kInputErrorAborted`, so libfranka throws "Move command aborted: invalid
+  input provided!".
+- The server logs the reason (`fci_franky_sim.UNSERVED_V5_VELOCITY`), and the Arm reports it in
+  `state()["_error"]`.
+- `automaticErrorRecovery()` recovers, as after a reflex.
+
+A torque control cannot trigger it. `tests/motion_libfranka`'s `v5_velocity` checks that against
+libfranka 0.9.2's compiled filter and limiter.
+
+**What remains:** a combined joint velocity Move whose velocities stay in that set cannot be told
+apart from torque control, and is served as torque control, its velocities ignored. The set is
+narrow, so this covers only velocities that stay within libfranka's own filtered and limited
+zeros.
+
+pylibfranka and franky offer no combined mode; libfranka's C++ API does.
 
 #### Holding between Moves (#81)
 
