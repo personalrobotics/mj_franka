@@ -5,6 +5,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "external_torque.hpp"
 #include "franka_rate.hpp"
 #include "generator_checks.hpp"
 #include "joint_impedance.hpp"
@@ -38,8 +39,22 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 Motion::Motion(const PandaModel &panda, MotionConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
       controller_(one_) {
+  if (c_.external_torque)
+    throw std::invalid_argument("a motion with an external torque needs a torque law");
   servo_gains(panda, stiffness_, damping_);
 }
+
+Motion::Motion(const PandaModel &panda, MotionConfig config, TorqueLaw &law)
+    : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
+      controller_(one_) {
+  if (!c_.external_torque)
+    throw std::invalid_argument("a torque law needs MotionConfig.external_torque");
+  servo_gains(panda, stiffness_, damping_);
+  external_ = std::make_unique<ExternalTorque>(panda, law, c_.torque, c_.add_coriolis, c_.F_T_NE,
+                                               c_.NE_T_EE);
+}
+
+Motion::~Motion() = default;
 
 void Motion::start(mjData *d) {
   if (status_ == MotionStatus::kRunning) throw std::logic_error("a motion is already running");
@@ -47,6 +62,10 @@ void Motion::start(mjData *d) {
   dq_d_.fill(0.0);
   ddq_d_.fill(0.0);
   controller_.reset(q_d_.data());
+  if (external_) {
+    external_->start(d);
+    last_published_.fill(0.0);  // libfranka's value-initialized MotionGeneratorCommand
+  }
   status_ = MotionStatus::kRunning;
   reason_.clear();
   stopping_ = false;
@@ -64,30 +83,56 @@ void Motion::end(MotionStatus status, const char *reason) {
 
 const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished) {
   if (status_ != MotionStatus::kRunning) throw std::logic_error("no motion is running");
-  const bool position = c_.type == MotionType::kJointPosition;
-  const PandaConfig &pc = one_.config();
+  if (external_)
+    throw std::invalid_argument("a motion with an external torque steps with a target and finish");
   ++p_.period;
   p_.time = d->time;
   p_.flags = 0;
   p_.status = MotionStatus::kRunning;
 
+  std::array<double, 7> q_d, dq_d, ddq_d;
+  if (const char *error = generate(command, q_d, dq_d, ddq_d)) {
+    end(MotionStatus::kFault, error);
+    return p_;
+  }
+  q_d_ = q_d, dq_d_ = dq_d, ddq_d_ = ddq_d;
+  p_.q_d = q_d_, p_.dq_d = dq_d_, p_.ddq_d = ddq_d_;
+
+  // 4. The internal joint impedance controller (model) for one physics step: the shipped servo,
+  // driven at q_d + (D / K) dq_d, applies clamp(K (q_d - q) + D (dq_d - dq), forcerange), the
+  // whole impedance law inside its torque limit; the Coriolis feedforward is added as in torque
+  // mode. MuJoCo clamps ctrl to its ctrlrange, the joint range.
+  const bool reflex =
+      impedance_step(one_, controller_, stiffness_, damping_, d, q_d_, dq_d_, p_.q, p_.dq, p_.tau);
+  p_.time = d->time;
+  conclude(reflex, finished);
+  return p_;
+}
+
+const char *Motion::generate(const double *command, std::array<double, 7> &q_d,
+                             std::array<double, 7> &dq_d, std::array<double, 7> &ddq_d) {
+  const bool position = c_.type == MotionType::kJointPosition;
+  const PandaConfig &pc = one_.config();
+
   // 1. The published command: libfranka's ControlLoop::convertMotion of the caller's command, or
   // of stop()'s rest command (the desired position held, or zero velocity), which a
-  // MotionSession sends a robot in the same way.
+  // MotionSession sends a robot in the same way. A null command (an external torque's finish
+  // that skips the generator) re-sends the last published command, unconverted.
   std::array<double, 7> &out = p_.published;
-  if (stopping_) {
-    p_.flags |= kMotionStopping;
-    ++stop_periods_;
-    for (int j = 0; j < 7; ++j) p_.command[j] = position ? q_d_[j] : 0.0;
+  if (!command && !stopping_) {
+    p_.flags |= kMotionGeneratorSkipped;
+    p_.command = last_published_;
+    out = last_published_;
   } else {
-    for (int j = 0; j < 7; ++j) p_.command[j] = command[j];
-  }
-  {
+    if (stopping_) {
+      p_.flags |= kMotionStopping;
+      ++stop_periods_;
+      for (int j = 0; j < 7; ++j) p_.command[j] = position ? q_d_[j] : 0.0;
+    } else {
+      for (int j = 0; j < 7; ++j) p_.command[j] = command[j];
+    }
     for (int j = 0; j < 7; ++j) {
-      if (!std::isfinite(p_.command[j])) {
-        end(MotionStatus::kFault, "the command is infinite or NaN");
-        return p_;
-      }
+      if (!std::isfinite(p_.command[j])) return "the command is infinite or NaN";
     }
     // The reference the command is filtered and limited against: the desired state, except
     // that libfranka 0.21.3 (the FR3) takes a position motion's first command as its own
@@ -121,7 +166,6 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
 
   // 2. The robot's desired state (model): position commands are differentiated, velocity
   // commands integrated (explicit Euler), at the 1 ms period.
-  std::array<double, 7> q_d, dq_d, ddq_d;
   for (int j = 0; j < 7; ++j) {
     if (position) {
       q_d[j] = out[j];
@@ -135,21 +179,10 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
 
   // 3. The robot's continuity checks on the command (model), at the profile's nominal limits,
   // named as libfranka names the errors (generator_checks.hpp, shared with the FCI shim).
-  if (const char *error = generator_checks::joint_error(panda_, pc, q_d, dq_d, ddq_d, ddq_d_)) {
-    end(MotionStatus::kFault, error);
-    return p_;
-  }
-  q_d_ = q_d, dq_d_ = dq_d, ddq_d_ = ddq_d;
-  p_.q_d = q_d_, p_.dq_d = dq_d_, p_.ddq_d = ddq_d_;
+  return generator_checks::joint_error(panda_, pc, q_d, dq_d, ddq_d, ddq_d_);
+}
 
-  // 4. The internal joint impedance controller (model) for one physics step: the shipped servo,
-  // driven at q_d + (D / K) dq_d, applies clamp(K (q_d - q) + D (dq_d - dq), forcerange), the
-  // whole impedance law inside its torque limit; the Coriolis feedforward is added as in torque
-  // mode. MuJoCo clamps ctrl to its ctrlrange, the joint range.
-  const bool reflex =
-      impedance_step(one_, controller_, stiffness_, damping_, d, q_d_, dq_d_, p_.q, p_.dq, p_.tau);
-  p_.time = d->time;
-
+void Motion::conclude(bool reflex, bool finished) {
   // 5. How the period ends the motion.
   if (reflex) {
     end(MotionStatus::kReflex, "the collision reflex stopped the robot");
@@ -164,6 +197,67 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
     else
       end(MotionStatus::kFault, "motion_finished_while_moving");
   }
+}
+
+const MotionPeriod &Motion::step(mjData *d, const double *command, const double *target,
+                                 MotionFinish finish) {
+  if (status_ != MotionStatus::kRunning) throw std::logic_error("no motion is running");
+  if (!external_) throw std::invalid_argument("this motion has no external torque");
+  ExternalTorque &x = *external_;
+  ++p_.period;
+  p_.time = d->time;
+  p_.flags = 0;
+  p_.status = MotionStatus::kRunning;
+  // Both callbacks read the state the period begins with: d (current between periods), and the
+  // desired state after the last period.
+  const TorqueObservation o = x.observe(d, p_.period, q_d_, dq_d_, x.forward(q_d_));
+  std::array<double, 7> q_d{}, dq_d{}, ddq_d{}, published = x.tau_J_d();
+  // libfranka's order (franka_rate::Limits::control_first): 0.9.2 the generator, then the law,
+  // which a generator finish skips; 0.21.3 the law, then the generator, which a law finish skips.
+  // A skipped stream re-sends its last published command. A stop's rest command is always sent.
+  const bool law = !(finish == MotionFinish::kGenerator && !x.control_first());
+  const bool generator = stopping_ || !(finish == MotionFinish::kController && x.control_first());
+  auto run_law = [&]() -> bool {
+    if (!law) {
+      p_.flags |= kMotionLawSkipped;
+      published = x.tau_J_d();
+      p_.tau_task.fill(0.0), p_.tau_requested.fill(0.0);
+      p_.coriolis = o.coriolis;
+      return true;
+    }
+    return x.publish(o, target, stopping_, p_.tau_task, p_.tau_requested, published, p_.coriolis,
+                     p_.flags);
+  };
+  const char *error = nullptr;
+  if (x.control_first()) {
+    if (!run_law()) error = "Commanding value is infinite or NaN.";
+    else error = generate(generator ? (stopping_ ? q_d_.data() : command) : nullptr, q_d, dq_d,
+                          ddq_d);
+  } else {
+    error = generate(generator ? (stopping_ ? q_d_.data() : command) : nullptr, q_d, dq_d, ddq_d);
+    if (!error && !run_law()) error = "Commanding value is infinite or NaN.";
+  }
+  p_.tau_published = published;
+  // The robot's torque rate check (model, A4), after its generator checks.
+  if (!error) error = x.rate_error(published);
+  if (error) {
+    for (int j = 0; j < 7; ++j) {
+      p_.q[j] = d->qpos[panda_.qadr[j]];
+      p_.dq[j] = d->qvel[panda_.dadr[j]];
+    }
+    p_.tau.fill(0.0);
+    end(MotionStatus::kFault, error);
+    return p_;
+  }
+  last_published_ = p_.published;
+  q_d_ = q_d, dq_d_ = dq_d, ddq_d_ = ddq_d;
+  p_.q_d = q_d_, p_.dq_d = dq_d_, p_.ddq_d = ddq_d_;
+
+  // 4. No internal controller: the arm receives the published torque, with the model's gravity
+  // compensation, for one physics step, then the reflex (external_torque.hpp).
+  const bool reflex = x.apply(d, published, p_.tau, p_.q, p_.dq);
+  p_.time = d->time;
+  conclude(reflex, finish != MotionFinish::kNone);
   return p_;
 }
 
@@ -174,6 +268,55 @@ MotionStatus Motion::run(mjData *d, const double *commands, int n, bool finish,
     if (trace) trace->push_back(p_);
   }
   return status_;
+}
+
+MotionStatus Motion::run(mjData *d, const double *commands, const double *targets, int n,
+                         MotionFinish finish, std::vector<MotionPeriod> *trace) {
+  if (!external_) throw std::invalid_argument("this motion has no external torque");
+  const int width = external_->width();
+  for (int k = 0; k < n && status_ == MotionStatus::kRunning; ++k) {
+    step(d, commands + 7 * k, targets + width * k, k == n - 1 ? finish : MotionFinish::kNone);
+    if (trace) trace->push_back(p_);
+  }
+  return status_;
+}
+
+namespace {
+// The joint motion's part of its checkpoint: status, stopping, stop periods, period, the desired
+// state and the last published command.
+constexpr int kMotionExtra = 4 + 4 * 7;
+}  // namespace
+
+Checkpoint Motion::capture(const mjData *d) const {
+  if (!external_) throw std::invalid_argument("only a motion with an external torque checkpoints");
+  std::array<double, kMotionExtra> x{};
+  double *o = x.data();
+  *o++ = static_cast<double>(status_);
+  *o++ = stopping_ ? 1.0 : 0.0;
+  *o++ = static_cast<double>(stop_periods_);
+  *o++ = static_cast<double>(p_.period);
+  o = std::copy(q_d_.begin(), q_d_.end(), o);
+  o = std::copy(dq_d_.begin(), dq_d_.end(), o);
+  o = std::copy(ddq_d_.begin(), ddq_d_.end(), o);
+  std::copy(last_published_.begin(), last_published_.end(), o);
+  return external_->capture(one_, d, x.data(), kMotionExtra);
+}
+
+void Motion::restore(mjData *d, const Checkpoint &checkpoint) {
+  if (!external_) throw std::invalid_argument("only a motion with an external torque checkpoints");
+  const double *x = external_->restore(one_, d, checkpoint, kMotionExtra);
+  status_ = static_cast<MotionStatus>(static_cast<int>(*x++));
+  stopping_ = *x++ != 0.0;
+  stop_periods_ = static_cast<int>(*x++);
+  const std::int64_t period = static_cast<std::int64_t>(*x++);
+  std::copy(x, x + 7, q_d_.begin()), x += 7;
+  std::copy(x, x + 7, dq_d_.begin()), x += 7;
+  std::copy(x, x + 7, ddq_d_.begin()), x += 7;
+  std::copy(x, x + 7, last_published_.begin());
+  reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  p_ = MotionPeriod{};
+  p_.period = period;
+  p_.status = status_;
 }
 
 }  // namespace mj_franka

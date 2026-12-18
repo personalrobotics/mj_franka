@@ -56,7 +56,9 @@ out-of-tree program.
   sets them.
 - **`Motion(const PandaModel&, MotionConfig)`** (Python `Motion(panda, MotionConfig(type))`)
   runs libfranka-style joint-position and joint-velocity motions, one 1 ms period per command:
-  [motion.md](motion.md).
+  [motion.md](motion.md). With `MotionConfig.external_torque`, a `TorqueLaw` (constructed with
+  it) applies the torque instead of the internal controller, as libfranka's
+  `control(torque_callback, motion_callback)` does ([motion.md](motion.md#with-an-external-torque)).
 - **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
   `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).

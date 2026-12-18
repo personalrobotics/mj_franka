@@ -37,6 +37,11 @@ struct TorqueObservation {
   int robot_mode = 0;
   bool joint_collision = false, cartesian_collision = false;
   double success_rate = 1.0;  // control_command_success_rate
+  // The desired state the robot reports (franka::RobotState q_d, dq_d, O_T_EE_d): with a motion
+  // generator (Motion and CartesianMotion with an external torque, #97), the generator's desired
+  // state after the last period; libfranka's joint impedance example tracks q_d.
+  std::array<double, 7> q_d{}, dq_d{};
+  std::array<double, 16> O_T_EE_d{};
 };
 
 // A user's torque law. torque() runs inside the real-time loop, once per control period: it must
@@ -87,6 +92,31 @@ class CartesianImpedanceLaw final : public TorqueLaw {
 
  private:
   ImpedanceGains gains_;
+};
+
+// libfranka's joint impedance example law (examples/joint_impedance_control.cpp, 0.9.2 and 0.21.3):
+// tau = K (q_d - q) - D dq toward the desired joints the robot reports, which a motion generator
+// run with it supplies (Motion or CartesianMotion with an external torque, #97). The target is a
+// feedforward task torque (7, N m) added to it; libfranka's example sends none (zeros). The rest
+// target is zero. The session or motion adds Coriolis.
+class JointImpedanceLaw final : public TorqueLaw {
+ public:
+  // The example's gains: K (N m/rad) and D (N m s/rad).
+  static constexpr std::array<double, 7> kStiffness{600, 600, 600, 600, 250, 150, 50};
+  static constexpr std::array<double, 7> kDamping{50, 50, 50, 50, 30, 25, 15};
+  explicit JointImpedanceLaw(const std::array<double, 7> &stiffness = kStiffness,
+                             const std::array<double, 7> &damping = kDamping)
+      : stiffness_(stiffness), damping_(damping) {}
+
+  const std::array<double, 7> &stiffness() const { return stiffness_; }
+  const std::array<double, 7> &damping() const { return damping_; }
+
+  int target_width() const override { return 7; }
+  void torque(const TorqueObservation &o, const double *target, double *tau) noexcept override;
+  void rest_target(const TorqueObservation &o, const double *last, double *out) noexcept override;
+
+ private:
+  std::array<double, 7> stiffness_, damping_;
 };
 
 }  // namespace mj_franka

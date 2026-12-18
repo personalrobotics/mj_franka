@@ -34,13 +34,7 @@ enum class CartesianType : int {
   kVelocity = 1,  // the caller commands O_dP_EE (franka::CartesianVelocities)
 };
 
-// libfranka's default flange-to-nominal-end-effector transform for the Franka Hand: a rotation
-// of -pi/4 about z, then 0.1034 m along z (column-major).
-constexpr std::array<double, 16> kFrankaHandF_T_NE{
-    0.7071067811865476, -0.7071067811865476, 0, 0, 0.7071067811865476, 0.7071067811865476, 0, 0,
-    0, 0, 1, 0, 0, 0, 0.1034, 1};
-constexpr std::array<double, 16> kIdentityTransform{1, 0, 0, 0, 0, 1, 0, 0,
-                                                    0, 0, 1, 0, 0, 0, 0, 1};
+// kFrankaHandF_T_NE and kIdentityTransform: motion.hpp.
 
 struct CartesianConfig {
   CartesianType type = CartesianType::kPose;
@@ -61,7 +55,13 @@ struct CartesianConfig {
   // robot; NE_T_EE is libfranka's Robot::setEE.
   std::array<double, 16> F_T_NE = kFrankaHandF_T_NE;
   std::array<double, 16> NE_T_EE = kIdentityTransform;
+  // With an external torque, as MotionConfig's (motion.hpp); the law observes this end effector.
+  bool external_torque = false;
+  TorqueConfig torque{};
+  bool add_coriolis = true;
 };
+
+struct CartesianDesired;  // internal: a period's desired state (src/cartesian_desired.hpp)
 
 // One control period. Flags and status are Motion's (motion.hpp).
 struct CartesianPeriod {
@@ -87,6 +87,8 @@ struct CartesianPeriod {
   // the measured joints.
   std::array<double, 7> q{}, dq{}, tau{};
   std::array<double, 16> O_T_EE{};
+  // With an external torque, as MotionPeriod's (tau: the torque the arm received).
+  std::array<double, 7> tau_task{}, tau_requested{}, tau_published{}, coriolis{};
 };
 
 class CartesianMotion {
@@ -95,6 +97,9 @@ class CartesianMotion {
   // other than 1 ms, a non-direct target mapping, or an F_T_NE or NE_T_EE that is not a
   // homogeneous transform. The PandaModel's mjModel must outlive the motion.
   CartesianMotion(const PandaModel &panda, CartesianConfig config = {});
+  // With an external torque (config.external_torque set), as Motion's.
+  CartesianMotion(const PandaModel &panda, CartesianConfig config, TorqueLaw &law);
+  ~CartesianMotion();
   CartesianMotion(const CartesianMotion &) = delete;
   CartesianMotion &operator=(const CartesianMotion &) = delete;
 
@@ -108,6 +113,10 @@ class CartesianMotion {
   // makes it the last period. Throws std::logic_error unless running.
   const CartesianPeriod &step(mjData *d, const double *command, const double *elbow = nullptr,
                               bool finished = false);
+  // With an external torque, as Motion's: both streams in the robot's libfranka's order, the
+  // law's target its target_width() values, finish as MotionFinish says.
+  const CartesianPeriod &step(mjData *d, const double *command, const double *elbow,
+                              const double *target, MotionFinish finish);
   // Interrupt: from the next period, ramp the desired twist and the elbow's rate down to zero
   // (config().stop_deceleration), then hold, until at rest.
   void stop() { stopping_ = true; }
@@ -115,10 +124,15 @@ class CartesianMotion {
   // until the motion ends; with finish, the last command finishes it. Returns the status.
   MotionStatus run(mjData *d, const double *commands, int n, const double *elbows, bool finish,
                    std::vector<CartesianPeriod> *trace = nullptr);
+  // With an external torque: n commands, elbows (or null) and targets (n x target_width).
+  MotionStatus run(mjData *d, const double *commands, int n, const double *elbows,
+                   const double *targets, MotionFinish finish,
+                   std::vector<CartesianPeriod> *trace = nullptr);
 
   // The motion's whole state with d's (world, internal controller, and the desired state in
   // extra), and its restoration: continuing from a restored checkpoint is bitwise the same as
-  // continuing from the captured state.
+  // continuing from the captured state. With an external torque, also the torque stream's state
+  // (as Motion::capture), and restore leaves d current.
   Checkpoint capture(const mjData *d) const;
   void restore(mjData *d, const Checkpoint &checkpoint);
 
@@ -141,6 +155,12 @@ class CartesianMotion {
   void end(MotionStatus status, const char *reason);
   // A fault found before the period's physics step: the period records the arm as measured.
   const CartesianPeriod &fault(const mjData *d, const char *reason);
+  // Steps 1 to 5's command, desired state and checks for one command (null: re-send the last
+  // published one, unconverted): the new desired state in n, or the fault's reason.
+  const char *generate(const double *command, const double *elbow, CartesianDesired &n);
+  // Commit a period's desired state n (after its checks).
+  void commit(const CartesianDesired &n);
+  void conclude(bool reflex, bool finished);
 
   const PandaModel &panda_;
   CartesianConfig c_;
@@ -170,6 +190,12 @@ class CartesianMotion {
   double delbow_c_ = 0.0, ddelbow_c_ = 0.0;
   std::array<double, 7> q_d_{}, dq_d_{}, ddq_d_{};
   CartesianPeriod p_;
+  // With an external torque: the last published command and elbow (re-sent when a finish skips
+  // the generator), and the torque stream.
+  std::array<double, 16> last_published_{};
+  std::array<double, 2> last_elbow_published_{};
+  bool last_had_elbow_ = false;
+  std::unique_ptr<ExternalTorque> external_;
 };
 
 }  // namespace mj_franka

@@ -8,6 +8,7 @@
 
 #include "franka_rate.hpp"
 #include "joint_impedance.hpp"
+#include "v5_velocity.hpp"
 
 namespace mj_franka {
 
@@ -180,5 +181,26 @@ void TorqueControl::restore(mjData *d, const Checkpoint &checkpoint) {
   p_.period = static_cast<std::int64_t>(x[1]);
   p_.status = status_;
 }
+
+namespace fci_v5 {
+
+int torque_only_velocity_outside(const std::array<double, 7> &dq_c,
+                                 const std::array<double, 7> &dq_d,
+                                 const std::array<double, 7> &ddq_d) {
+  for (int j = 0; j < 7; ++j) {
+    const double lo = std::min(0.0, dq_d[j]), hi = std::max(0.0, dq_d[j]);
+    if (lo <= dq_c[j] && dq_c[j] <= hi) continue;  // limit_rate off
+    const auto f = [&](double v) {                 // limit_rate on: 0.9.2's limitRate
+      const double max = fr::kMaxJointVelocity[j];
+      return fr::limit_velocity(max, -max, fr::kMaxJointAcceleration[j], fr::kMaxJointJerk[j], v,
+                                dq_d[j], ddq_d[j]);
+    };
+    if (f(lo) <= dq_c[j] && dq_c[j] <= f(hi)) continue;
+    return j;
+  }
+  return -1;
+}
+
+}  // namespace fci_v5
 
 }  // namespace mj_franka

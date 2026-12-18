@@ -56,9 +56,13 @@ reflex hold for a fixed settle time, so what follows does not depend on when the
 recovers. Moves are refused until automaticErrorRecovery, which clears the errors and re-arms
 the reflex.
 
-Modes. Torque control (with or without a motion generator), and joint position, joint velocity,
-Cartesian pose and Cartesian velocity motion generators under the internal joint impedance
-controller. Each Move starts a fresh
+Modes. Torque control, and joint position, joint velocity, Cartesian pose and Cartesian velocity
+motion generators under the internal joint impedance controller. A motion generator with an
+external torque (#97; libfranka's control(torque_callback, motion_callback)) is served with both
+streams applied (Arm.combined), except under v5 a joint velocity generator with an external
+torque: libfranka 0.9.2's torque control is that Move with zero velocities, and is served as
+torque control; a nonzero velocity in it is refused before it is applied and the Move aborted
+(UNSERVED_V5_VELOCITY, docs/fci.md). Each Move starts a fresh
 control on the Arm, as a native start() does. A motion's finishing command is applied for one
 period before the Move succeeds: libfranka documents it as the last command executed, and a
 native Motion applies it once (franky-sim alone would end the Move without it).
@@ -130,7 +134,7 @@ except ImportError as e:  # pragma: no cover - depends on the optional server
         "mj_franka.fci_franky_sim needs franky-sim, which mj_franka does not install: "
         "pip install -r tests/requirements-fci-franky-sim.txt (docs/fci.md)") from e
 
-from mj_franka import fci, models
+from mj_franka import _core, fci, models
 
 # The robot server version each robot speaks, as the robot does: the FR3's libfranka >= 0.18,
 # the Panda's (robot system 4.2) libfranka 0.9.x. A client speaking another is refused at
@@ -155,7 +159,16 @@ GENERATOR_ERRORS = {
     "cartesian_motion_generator_joint_position_limits_violation": 27,
     "cartesian_motion_generator_joint_velocity_limits_violation": 28,
     "cartesian_motion_generator_joint_velocity_discontinuity": 29,
+    "controller_torque_discontinuity": 32,  # #97: a motion with an external torque
 }
+# Under robot protocol v5 (libfranka 0.9.2, the Panda), torque control alone is an external
+# controller with a joint velocity generator: zero velocities, which the client's libfranka
+# filters and rate-limits against the dq_d and ddq_d of the state it answers. A joint velocity no
+# such torque control can send (src/v5_velocity.hpp) is a joint velocity generator's, run with an
+# external torque, which is not served (docs/fci.md): it is refused before it is applied, and the
+# Move aborted with kInputErrorAborted.
+UNSERVED_V5_VELOCITY = ("a joint velocity motion generator with an external torque is not served "
+                        "under robot protocol v5")
 logger = logging.getLogger(__name__)
 
 
@@ -254,13 +267,33 @@ class _Robot(BaseRobot):
         s = self.arm.state()
         return InnerRobotState(tuple(s["q"]), tuple(s["dq"]), tuple(s["tau_J"]))
 
-    def torque_control(self, torques, has_new_command=True):
+    def torque_control(self, torques, has_new_command=True, command=None):
         # BaseRobot clips and adds pinocchio's gravity. Here the client's torque goes to the
         # Arm as it arrived: MuJoCo's gravcomp is the only gravity, and the actuators clamp.
+        # With a motion generator (#97), its command goes with it: franky-sim's own (TORQUE
+        # mode) ignores it. command is the client's message (default: the one in force).
         tau = np.array(torques, dtype=float)
+        if command is None and self.server is not None:
+            command = self.server._FrankaRobotServer__current_control_command
+        if self.server is not None and self.server.unserved(command):
+            logger.warning("%s: the Move is aborted", UNSERVED_V5_VELOCITY)
+            self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
+            self.arm.refuse(UNSERVED_V5_VELOCITY, command.dq_c)
+            return
         self._tracked_state_components["tau_J_d"].set(self._time(), tau,
                                                       call_observers=has_new_command)
-        self.arm.torque(tau)
+        generator = None if self.server is None else self.server.combined()
+        if generator is None:
+            self.arm.torque(tau)
+            return
+        if generator == fci.POSITION:
+            self.arm.combined(generator, command.q_c, None, tau)
+        elif generator == fci.VELOCITY:
+            self.arm.combined(generator, command.dq_c, None, tau)
+        else:
+            elbow = np.array(command.elbow_c) if command.valid_elbow else None
+            self.arm.combined(generator, command.O_T_EE_c if generator == fci.CARTESIAN_POSE
+                              else command.O_dP_EE_c, elbow, tau)
 
     def _torque_control(self, torques):
         raise AssertionError("torque_control is replaced; nothing calls this")
@@ -282,11 +315,11 @@ class _Robot(BaseRobot):
         self.arm.velocity(target_dq)
 
     def echo(self):
-        """After a joint segment's step: the desired state the Arm tracked and the torque its
-        internal controller published, in place of franky-sim's estimates (its dq_d is a
+        """After a joint or combined segment's step: the desired state the Arm tracked and the
+        torque its internal controller published (or, combined, the client's torque), in place of franky-sim's estimates (its dq_d is a
         smoothed difference)."""
         s = self.arm.state()
-        if s["_desired"] is None or s["_segment"] != fci.JOINT:
+        if s["_desired"] is None or s["_segment"] not in (fci.JOINT, fci.COMBINED):
             return
         t, sc = self._time(), self._tracked_state_components
         for name, value in zip(("q_d", "dq_d", "ddq_d"), s["_desired"]):
@@ -511,6 +544,7 @@ class _RobotServer(FrankaRobotServer):
     def __init__(self, robot, host, protocol=PROTOCOL, description=None):
         self.description = description  # the served URDF; None: franky-sim's FR3
         self.sent = 0  # states sent on this connection; the last one's message_id is sent - 1
+        self.desired_sent = {}  # v5: message_id -> the (dq_d, ddq_d) that state carried
         self.answered = -1  # message_id answered by this motion's latest command
         self.move_start = 0  # message_id of the first state the running Move can have sent
         self.commands = 0  # commands handled
@@ -545,6 +579,53 @@ class _RobotServer(FrankaRobotServer):
     def recover(self):
         self.robot.arm.recover()
 
+    def combined(self):
+        """The running Move's motion generator, if it runs one with an external torque (#97):
+        fci.POSITION, VELOCITY, CARTESIAN_POSE or CARTESIAN_VELOCITY; else None. Under protocol
+        v5 a torque Move is an external controller with a joint velocity generator, whatever
+        the client meant (libfranka 0.9.2's torque control: zero velocities, filtered and
+        rate-limited against the published dq_d, so not zero on the wire): it is served as
+        torque control alone, so the Panda's joint velocity generator is not combined (a
+        velocity no torque control could send is refused: unserved())."""
+        if self.modes is None or self.modes[0] != MoveCommandControllerMode.kExternalController:
+            return None
+        generator = self.modes[1]
+        if generator == MoveCommandMotionGeneratorMode.kNone or (
+                self.protocol.version < 7
+                and generator == MoveCommandMotionGeneratorMode.kJointVelocity):
+            return None
+        return {MoveCommandMotionGeneratorMode.kJointPosition: fci.POSITION,
+                MoveCommandMotionGeneratorMode.kJointVelocity: fci.VELOCITY,
+                MoveCommandMotionGeneratorMode.kCartesianPosition: fci.CARTESIAN_POSE,
+                MoveCommandMotionGeneratorMode.kCartesianVelocity: fci.CARTESIAN_VELOCITY,
+                }[generator]
+
+    def unserved(self, command):
+        """Whether command, in the running Move, is a joint velocity generator's with an
+        external torque under protocol v5 (UNSERVED_V5_VELOCITY): a dq_c, in an external
+        controller Move with a joint velocity generator, that no libfranka 0.9.2 torque control
+        could send in answer to the state it answers (its message_id), whatever the client's
+        cutoff_frequency and limit_rate."""
+        if (command is None or self.modes is None or self.protocol.version >= 7
+                or self.modes != (MoveCommandControllerMode.kExternalController,
+                                  MoveCommandMotionGeneratorMode.kJointVelocity)):
+            return False
+        desired = self.desired_sent.get(command.message_id)
+        if desired is None:  # not a state this connection sent lately: nothing to check against
+            return False
+        a = lambda x: np.asarray(x, dtype=float)  # noqa: E731
+        return _core._torque_only_velocity_outside(a(command.dq_c), a(desired[0]),
+                                                   a(desired[1])) >= 0
+
+    def _get_state_bytes(self):
+        # franky-sim's, keeping (v5) the dq_d and ddq_d each state carries, by message_id, for
+        # unserved(): float64 under v5, so they are the values the client's libfranka reads.
+        state = self.robot_state
+        if self.protocol.version < 7:
+            self.desired_sent[self.sent] = (state.dq_d, state.ddq_d)
+            self.desired_sent.pop(self.sent - 64, None)
+        return state.pack_state(self.protocol)
+
     @property
     def robot_state(self):
         state = super().robot_state.replace(reflex_reason=self.last_motion_errors)
@@ -554,6 +635,7 @@ class _RobotServer(FrankaRobotServer):
 
     def _clear(self):
         self.sent, self.answered, self.move_start = 0, -1, 0
+        self.desired_sent = {}
 
     def _reset_state(self):
         super()._reset_state()
@@ -698,13 +780,20 @@ class Server:
 
     def _abort(self):
         """The Arm stopped (a reflex, or a refused command or finish): abort the Move with
-        kReflexAborted, then let the reflex hold settle."""
+        kReflexAborted (with kInputErrorAborted for an unserved command, UNSERVED_V5_VELOCITY),
+        then let the reflex hold settle."""
         rs = self._server
         if rs.current_motion_id:
-            rs.send_response(RobotCommand.kMove, rs.current_motion_id, MoveStatus.kReflexAborted)
+            if self.arm.state()["_error"] == UNSERVED_V5_VELOCITY:
+                rs.send_response(RobotCommand.kMove, rs.current_motion_id,
+                                 MoveStatus.kInputErrorAborted)
+                self.counts["input_aborts"] = self.counts.get("input_aborts", 0) + 1
+            else:
+                rs.send_response(RobotCommand.kMove, rs.current_motion_id,
+                                 MoveStatus.kReflexAborted)
+                self.counts["reflex_aborts"] += 1
             rs.stop_motion(send_preemption_signal=False)
             rs.reset_current_motion_id()
-            self.counts["reflex_aborts"] += 1
         # The robot stops under the reflex hold; commands (recovery included) wait until it
         # has, so the arm a recovery finds does not depend on when the client sends it.
         for _ in range(self.reflex_settle):
@@ -721,7 +810,7 @@ class Server:
             return False
         controller, generator = rs.modes
         if controller == MoveCommandControllerMode.kExternalController:
-            robot.torque_control(command.tau_J_d)
+            robot.torque_control(command.tau_J_d, command=command)
         elif generator == MoveCommandMotionGeneratorMode.kJointPosition:
             robot.joint_position_control(command.q_c)
         elif generator == MoveCommandMotionGeneratorMode.kJointVelocity:

@@ -55,3 +55,14 @@ mjf_link_mujoco(mpc_handoff)
 add_executable(spec_edit spec_edit.cpp)
 target_link_libraries(spec_edit PRIVATE mj_franka::mj_franka)
 mjf_link_mujoco(spec_edit)
+
+# libfranka's joint_impedance_control example natively: a motion generator and a torque law in one
+# motion (docs/motion.md, issue #97); offline. tests/test_combined_motion.py compares its traces
+# with Python's.
+# No fused multiply-add, so that its commands round as Python's do.
+add_executable(combined_motion combined_motion.cpp)
+target_link_libraries(combined_motion PRIVATE mj_franka::mj_franka)
+target_compile_options(combined_motion PRIVATE -ffp-contract=off)
+target_compile_definitions(combined_motion PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}"
+  MJF_FR3_XML="${mj_franka_FR3_XML}")
+mjf_link_mujoco(combined_motion)

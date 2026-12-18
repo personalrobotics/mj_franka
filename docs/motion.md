@@ -14,7 +14,9 @@ returns `franka::JointPositions` or `franka::JointVelocities` from its control c
   it stops. It is closed. Everything below that the robot does is a simulation model, chosen to
   be plausible and declared here. It has not been compared with a Panda (#7).
 
-Torque mode (`Controller`, `Session`) is unchanged and independent of this page.
+Torque mode (`Controller`, `Session`) is unchanged and independent of this page. A motion
+generator can also run with an external torque instead of the internal controller
+([below](#with-an-external-torque)).
 
 ## Use
 
@@ -43,9 +45,9 @@ runs recorded sequences of both kinds, an interrupted motion and a switch betwee
 
 | Motion generator | Joint impedance controller | Cartesian impedance controller | With an external torque | On a robot ([hardware](hardware.md#joint-motion-generators-on-a-robot)) |
 |---|---|---|---|---|
-| Joint position | supported (simulation model) | refused | not offered | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported |
-| Joint velocity | supported (simulation model) | refused | not offered | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported |
-| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | refused | not offered | not offered |
+| Joint position | supported (simulation model) | refused | supported, `external_torque` ([below](#with-an-external-torque)) | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: not offered |
+| Joint velocity | supported (simulation model) | refused | supported, `external_torque` | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: not offered |
+| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | refused | supported, `external_torque` | not offered |
 | None (torque mode) | `Controller` and `Session`, unchanged | | | `Session` |
 
 "Refused": the constructor throws `std::invalid_argument` (Python: `ValueError`). "Not offered":
@@ -123,6 +125,69 @@ state. Starting after a reflex is the simulated error recovery.
 The period's flags: `MOTION_FILTERED` (the filter ran), `MOTION_LIMITED` (the rate limiter changed
 the command's velocity), `MOTION_STOPPING` (stop's period), `MOTION_LAST`.
 
+## With an external torque
+
+libfranka's `robot.control(torque_callback, motion_callback)` runs a motion generator and the
+client's own torque in one Move: the generator makes the robot's desired state, and the torque
+callback, not the internal controller, moves the arm. libfranka's `joint_impedance_control`
+example is one: a Cartesian pose generator draws a circle, and its torque law
+`K (q_d − q) − D dq` (plus Coriolis) tracks the desired joints the robot reports. A `Motion` or
+`CartesianMotion` with `config.external_torque` runs this (#97), with a native torque law
+([hardware.md](hardware.md#torque-laws-on-a-robot); `JointImpedanceLaw` is the example's).
+
+```python
+from mj_franka import hardware
+
+config = mj_franka.MotionConfig(mj_franka.MotionType.JOINT_POSITION)
+config.external_torque = True        # also: config.torque (TorqueConfig), config.add_coriolis
+motion = mj_franka.Motion(panda, config, hardware.JointImpedanceLaw())
+motion.start(data)
+trace = motion.run(data, commands, mj_franka.MotionFinish.GENERATOR, targets)  # n x 7 each
+```
+
+Each period, both callbacks read the same state, including the desired state after the last
+period (the law's observation carries `q_d`, `dq_d` and `O_T_EE_d`):
+- **The generator** runs steps 1 to 3 above (or the Cartesian ones): its published command,
+  desired state and checks. The filter and limiter are `limit_rate` and `cutoff_frequency`.
+- **The law** gives its torque for the period's target, plus Coriolis with `add_coriolis` (the
+  default, as libfranka's examples). libfranka's torque filter and rate limiter shape it against
+  the last published torque, `tau_J_d` (`config.torque`; libfranka uses one pair of arguments for
+  both streams, so set them alike to match a client). A non-finite torque faults, "Commanding
+  value is infinite or NaN.", before any physics step.
+- **The robot's torque rate check (model).** A published torque that changes faster than
+  `Config.max_torque_rate` (the nominal 1000 N·m/s) from the last one faults,
+  `controller_torque_discontinuity`, before any physics step. With libfranka's limiter on it
+  never trips. Torque mode alone (`TorqueControl`) does not run this check.
+- **One physics step** under the published torque, with the model's gravity compensation and no
+  internal controller (`TorqueControl`'s step, filters off), then the collision reflex.
+- **The finish.** `MotionFinish.GENERATOR` is the motion callback's `franka::MotionFinished`,
+  `MotionFinish.CONTROLLER` the torque callback's. Either finishes the motion if every `|dq_d|`
+  is at rest (step 5), else faults `motion_finished_while_moving`.
+
+**The order, from each robot's libfranka.** The two versions call the callbacks in different
+orders (`src/control_loop.cpp`), and a finish skips the other one:
+
+| | Calls | A generator finish | A law finish |
+|---|---|---|---|
+| Panda, libfranka 0.9.2 | the generator, then the law | the law is not called; the last torque is re-sent (`MOTION_LAW_SKIPPED`) | both new |
+| FR3, libfranka 0.21.3 | the law, then the generator | both new | the generator is not called; the last motion command is re-sent (`MOTION_GENERATOR_SKIPPED`) |
+
+The profile's `franka_rate` limits select the order. (The plan for #97 assumed the loop was the
+same in both versions; the sources show it is not, and each profile follows its own.)
+
+**Stopping.** After `stop()`, the generator sends its rest command (step 6) and the law holds its
+rest target (`TorqueLaw.rest_target`; zero for `JointImpedanceLaw`) until the joints are at rest.
+
+**Checkpoints.** `capture()` and `restore()` save and restore the whole motion, both streams and
+the world: continuing from a restored checkpoint is bitwise the same. A law's own state, if it
+has any, is the caller's.
+
+**What it is not.** There is no second controller: with zero task torque the arm does not follow
+`q_d`. The example's law damps toward zero velocity, so a moving joint lags `q_d` by about
+`D·dq_d/K` (joint 7: 0.3 rad per rad/s): the example's circle lags by up to 0.14 rad on both
+robots. There is no `MotionSession` for it, and it is not offered on a robot (#7). An FCI server
+serves it ([fci.md](fci.md#a-motion-generator-with-an-external-torque)).
+
 ## Evidence
 
 | Claim | Check | Tolerance |
@@ -135,6 +200,8 @@ the command's velocity), `MOTION_STOPPING` (stop's period), `MOTION_LAST`.
 | Stop | the interrupted motion ends stopped and at rest | 1e-3 rad/s |
 | The motion session hands each command over unchanged | `tests/test_motion_session.py`: every case natively and through a `MotionSession` with `run_simulated` ([hardware](hardware.md#joint-motion-generators-on-a-robot)) | bitwise |
 | Refusals and faults | Cartesian impedance, a 2 ms timestep, a jump with the limiter off, NaN, finishing while moving | the declared reason |
+| With an external torque: both published streams, the desired state and the arm equal libfranka's own control loop | `tests/motion_libfranka`'s `combined_libfranka` and `combined_libfranka_fr3` compile libfranka's `src/control_loop.cpp` (0.9.2, and 0.21.3) with a fake robot, and compare 16 cases per robot (four generators, the filter on and off, either finish; seeded torque pulses that saturate the limiter), with libfranka's callback counts; three planted defects (a stale state, a second filter, Coriolis twice) must show | bitwise |
+| With an external torque: behaviour | `tests/test_combined_motion.py`, both robots: libfranka's joint impedance example in Python and C++ (`examples/downstream/combined_motion.cpp`), the start, the finishes in each order, faults (NaN, the torque rate), the reflex and a restart, `stop()`, checkpoints in contact with siblings, and no second controller | bitwise; declared reasons |
 | Pinned trace | `tests/data/motion_reference.json`, written on Linux x86-64: the published command, `q_d`, `q` and `dq` of every case, and how it ended | Linux: bitwise (SHA-256). macOS: command and `q_d` 1e-12, q 1e-9 rad, dq 1e-7 rad/s |
 
 **Physical evidence: none.** No motion generator has run on a Panda. The libfranka frontend

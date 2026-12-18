@@ -135,6 +135,11 @@ struct Limits {
   // 0.21.3: a joint-position or Cartesian-pose motion's first command is filtered and limited
   // against itself (ControlLoop's initialized_filter_), not against the desired state.
   bool first_reference_is_command;
+  // A motion generator with an external torque (ControlLoop with both callbacks): 0.9.2 runs the
+  // motion callback first, then the control callback (spinMotion && spinControl); 0.21.3 the
+  // control callback first, then the motion callback (loop()). The second is not called in a
+  // period the first finishes, and finishMotion re-sends its previous command.
+  bool control_first;
 };
 
 inline const Limits &limits(const PandaConfig &c) {
@@ -154,6 +159,7 @@ inline const Limits &limits(const PandaConfig &c) {
                             kMaxElbowAcceleration,
                             kMaxElbowJerk,
                             kMaxTorqueRate,
+                            false,
                             false};
   static const Limits fr3{"0.21.3",
                           fr3::kMaxJointAcceleration,
@@ -171,6 +177,7 @@ inline const Limits &limits(const PandaConfig &c) {
                           fr3::kMaxElbowAcceleration,
                           fr3::kMaxElbowJerk,
                           fr3::kMaxTorqueRate,
+                          true,
                           true};
   return c.robot == "fr3" ? fr3 : panda;
 }

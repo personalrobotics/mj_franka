@@ -13,13 +13,34 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "mj_franka/checkpoint.hpp"
 #include "mj_franka/controller.hpp"
 #include "mj_franka/model.hpp"
 
 namespace mj_franka {
+
+class TorqueLaw;  // torque_law.hpp
+class ExternalTorque;  // internal
+
+// libfranka's default flange-to-nominal-end-effector transform for the Franka Hand: a rotation
+// of -pi/4 about z, then 0.1034 m along z (column-major).
+constexpr std::array<double, 16> kFrankaHandF_T_NE{
+    0.7071067811865476, -0.7071067811865476, 0, 0, 0.7071067811865476, 0.7071067811865476, 0, 0,
+    0, 0, 1, 0, 0, 0, 0.1034, 1};
+constexpr std::array<double, 16> kIdentityTransform{1, 0, 0, 0, 0, 1, 0, 0,
+                                                    0, 0, 1, 0, 0, 0, 0, 1};
+
+// libfranka's torque path: the arguments of control() for a Torques callback, with its defaults:
+// the torque rate limiter, and the low-pass filter's cutoff (Hz; 1000 or more turns the filter
+// off). TorqueControl's (torque.hpp), and a motion's with an external torque.
+struct TorqueConfig {
+  bool limit_rate = true;
+  double cutoff_frequency = 100.0;
+};
 
 enum class MotionType : int {
   kJointPosition = 0,  // the caller commands joint positions q_c (rad)
@@ -43,6 +64,27 @@ struct MotionConfig {
   double rest_velocity = 1e-3;
   // A stop that has not reached rest after this many periods ends with a fault.
   int max_stop_periods = 1000;
+  // With an external torque (docs/motion.md, "With an external torque"; libfranka's
+  // control(torque_callback, motion_callback)): the robot runs no internal controller and applies
+  // a TorqueLaw's torque, which the motion is constructed with, published through libfranka's
+  // torque path with these arguments; add_coriolis adds the observation's Coriolis to the law's
+  // torque, as libfranka's examples do. The law observes the end effector EE = F * F_T_NE *
+  // NE_T_EE (F the flange).
+  bool external_torque = false;
+  TorqueConfig torque{};
+  bool add_coriolis = true;
+  std::array<double, 16> F_T_NE = kFrankaHandF_T_NE;
+  std::array<double, 16> NE_T_EE = kIdentityTransform;
+};
+
+// Which callback ends a motion with an external torque (step's finish). Each robot follows its own
+// libfranka: on the Panda (0.9.2) the generator runs first, and a generator finish skips the law
+// and re-sends the last published torque; on the FR3 (0.21.3) the law runs first, and a law finish
+// skips the generator and re-sends the last published motion command.
+enum class MotionFinish : int {
+  kNone = 0,
+  kGenerator = 1,   // the motion callback returned franka::MotionFinished
+  kController = 2,  // the control callback did
 };
 
 enum class MotionStatus : int {
@@ -60,6 +102,11 @@ enum MotionFlag : std::uint32_t {
   kMotionLimited = 1u << 1,   // the rate limiter changed the command
   kMotionStopping = 1u << 2,  // stop()'s deceleration, not the caller's command
   kMotionLast = 1u << 3,      // the motion's last period
+  // With an external torque:
+  kMotionTorqueFiltered = 1u << 4,   // libfranka's torque filter ran
+  kMotionTorqueLimited = 1u << 5,    // its torque rate limiter changed the torque
+  kMotionLawSkipped = 1u << 6,       // the law was not called: the last torque was re-sent
+  kMotionGeneratorSkipped = 1u << 7, // the command was not used: the last one was re-sent
 };
 
 // One control period.
@@ -73,8 +120,14 @@ struct MotionPeriod {
   // The robot's desired state after this period (rad, rad/s, rad/s^2).
   std::array<double, 7> q_d{}, dq_d{}, ddq_d{};
   // Measured after the physics step: joint positions, velocities, and the joint torque the
-  // internal controller applied (servo force plus the Coriolis feedforward; N m).
+  // internal controller applied (servo force plus the Coriolis feedforward; N m). With an
+  // external torque, tau is the torque the arm received: the published one clamped to the torque
+  // limits (actuator force plus qfrc_applied), as TorqueStep::applied.
   std::array<double, 7> q{}, dq{}, tau{};
+  // With an external torque (else zero): the law's task torque, the requested torque (with
+  // Coriolis if added), the published one (libfranka's tau_J_d), and the Coriolis the
+  // observation carried (N m).
+  std::array<double, 7> tau_task{}, tau_requested{}, tau_published{}, coriolis{};
 };
 
 class Motion {
@@ -82,6 +135,11 @@ class Motion {
   // Throws std::invalid_argument for a Cartesian impedance controller, a model timestep other
   // than 1 ms, or a non-direct target mapping. The PandaModel's mjModel must outlive the Motion.
   Motion(const PandaModel &panda, MotionConfig config = {});
+  // With an external torque: config.external_torque must be set. The law must outlive the
+  // Motion. Throws std::invalid_argument as above, for a law's target width outside
+  // 1..kMaxTargetWidth, or for an F_T_NE or NE_T_EE that is not a homogeneous transform.
+  Motion(const PandaModel &panda, MotionConfig config, TorqueLaw &law);
+  ~Motion();
   Motion(const Motion &) = delete;
   Motion &operator=(const Motion &) = delete;
 
@@ -95,8 +153,17 @@ class Motion {
   // and desired-state update, then one physics step. finished makes it the last period: the
   // motion finishes if at rest, else faults. Throws std::logic_error unless running.
   const MotionPeriod &step(mjData *d, const double *command, bool finished = false);
+  // With an external torque: one period of both streams, in the robot's libfranka's order, on
+  // the same observation: the command through Motion's steps 1 to 3, the law's torque for target
+  // (the law's target_width() values) through libfranka's torque filter and rate limiter, the
+  // robot's torque rate check, then one physics step under that torque and the collision reflex.
+  // finish ends the motion as MotionFinish says; it finishes if at rest, else faults. Throws
+  // std::logic_error unless running, std::invalid_argument without an external torque.
+  const MotionPeriod &step(mjData *d, const double *command, const double *target,
+                           MotionFinish finish);
   // Interrupt: from the next period, ignore commands and send the rest command instead (the
-  // desired position held, or zero velocity) until the joints are at rest.
+  // desired position held, or zero velocity) until the joints are at rest. With an external
+  // torque, the law holds its rest target (TorqueLaw::rest_target) meanwhile.
   void stop() { stopping_ = true; }
 
   // Step through n commands (n x 7, row-major) until the motion ends; with finish, the last
@@ -104,6 +171,18 @@ class Motion {
   // row per period to trace if given. Returns the status.
   MotionStatus run(mjData *d, const double *commands, int n, bool finish,
                    std::vector<MotionPeriod> *trace = nullptr);
+  // With an external torque: n commands and n targets (n x target_width), the last period ending
+  // the motion as finish says.
+  MotionStatus run(mjData *d, const double *commands, const double *targets, int n,
+                   MotionFinish finish, std::vector<MotionPeriod> *trace = nullptr);
+
+  // With an external torque: the motion's whole state with d's (the world, the reflex, the
+  // published streams and the desired state), and its restoration, which leaves d current:
+  // continuing from a restored checkpoint is bitwise the same as continuing from the captured
+  // state. The law's own state, if it has any, is the caller's. Throws std::invalid_argument
+  // without an external torque, or for another motion's checkpoint.
+  Checkpoint capture(const mjData *d) const;
+  void restore(mjData *d, const Checkpoint &checkpoint);
 
   // The robot's desired state: as start() set it, then after the last period.
   const std::array<double, 7> &q_d() const { return q_d_; }
@@ -116,6 +195,12 @@ class Motion {
 
  private:
   void end(MotionStatus status, const char *reason);
+  // Steps 1 to 3 for one command (or stop()'s): the published command and the desired state it
+  // gives (in q_d, dq_d, ddq_d), or the fault's reason.
+  const char *generate(const double *command, std::array<double, 7> &q_d,
+                       std::array<double, 7> &dq_d, std::array<double, 7> &ddq_d);
+  // How a period ends the motion (step 5), after its physics step.
+  void conclude(bool reflex, bool finished);
 
   const PandaModel &panda_;
   MotionConfig c_;
@@ -129,6 +214,8 @@ class Motion {
   int stop_periods_ = 0;
   std::array<double, 7> q_d_{}, dq_d_{}, ddq_d_{};
   MotionPeriod p_;
+  std::array<double, 7> last_published_{};  // with an external torque: the last sent command
+  std::unique_ptr<ExternalTorque> external_;  // with an external torque
 };
 
 }  // namespace mj_franka

@@ -56,6 +56,14 @@ target_compile_definitions(motion_bench PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
 mjf_link_mujoco(motion_bench)
 
+# Motions with an external torque against Motion, CartesianMotion and TorqueControl (#97); timing.
+add_executable(combined_bench ${PROJECT_SOURCE_DIR}/bench/combined_bench.cpp)
+target_link_libraries(combined_bench PRIVATE mj_franka)
+target_compile_options(combined_bench PRIVATE -ffp-contract=off)
+target_compile_definitions(combined_bench PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+mjf_link_mujoco(combined_bench)
+
 # Native Cartesian impedance batches against joint-target batches (docs/impedance.md); timing.
 add_executable(impedance_bench ${PROJECT_SOURCE_DIR}/bench/impedance_bench.cpp)
 target_link_libraries(impedance_bench PRIVATE mj_franka Eigen3::Eigen)

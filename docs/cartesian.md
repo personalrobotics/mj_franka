@@ -25,6 +25,10 @@ elbow. A `CartesianMotion` takes the same command per period.
 - **Client-side inverse kinematics:** your own IK, sending joint positions. That is a joint
   motion ([motion.md](motion.md)); the robot never sees a pose.
 
+A `CartesianMotion` can also run with an external torque law instead of the internal controller
+(`CartesianConfig.external_torque`), as libfranka's `joint_impedance_control` example does:
+[motion.md](motion.md#with-an-external-torque).
+
 ## Use
 
 ```python
