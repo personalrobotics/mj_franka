@@ -101,15 +101,53 @@ void check_shape(const In &a, std::initializer_list<long> shape, const char *nam
   if (!ok) throw nb::value_error((std::string("bad shape for ") + name).c_str());
 }
 
+// A 4 x 4 row-major matrix to 16 column-major values, and back.
+void to_column_major(const double *rows, double *cols) {
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c) cols[4 * c + r] = rows[4 * r + c];
+}
+void to_row_major(const double *cols, double *rows) {
+  for (int r = 0; r < 4; ++r)
+    for (int c = 0; c < 4; ++c) rows[4 * r + c] = cols[4 * c + r];
+}
+
+nb::ndarray<nb::numpy, double> matrix_of(const std::array<double, 16> &t) {
+  auto out = owned<double>({4, 4});
+  to_row_major(t.data(), out.data());
+  return out;
+}
+
+std::array<double, 16> transform_of(const In &a, const char *name) {
+  check_shape(a, {4, 4}, name);
+  std::array<double, 16> t;
+  to_column_major(a.data(), t.data());
+  return t;
+}
+
 // ---- joint motion generators (docs/motion.md) ----
 
 struct PyMotion {
   PyMotion(Panda &p, MotionConfig c) : motion(p.panda, c) {}
+  PyMotion(Panda &p, MotionConfig c, TorqueLaw &law)
+      : motion(p.panda, c, law), width(law.target_width()) {}
   Motion motion;
+  int width = 0;  // the law's target width
 };
 
+// A motion's finish: a MotionFinish, or a bool (True: the generator's).
+MotionFinish finish_of(nb::handle f) {
+  if (nb::isinstance<MotionFinish>(f)) return nb::cast<MotionFinish>(f);
+  return nb::cast<bool>(f) ? MotionFinish::kGenerator : MotionFinish::kNone;
+}
+
+// A target per period for a law of the given width: (n, width), or (width) for one period.
+std::vector<double> targets_of(const In &a, int width, long n, const char *name) {
+  check_shape(a, {n, static_cast<long>(width)}, name);
+  return std::vector<double>(a.data(), a.data() + size_t(n) * width);
+}
+
 // A motion's trace as per-period arrays.
-nb::dict trace_dict(const std::vector<MotionPeriod> &t) {
+nb::dict trace_dict(const std::vector<MotionPeriod> &t, bool external = false) {
   const size_t n = t.size();
   auto period = owned<std::int64_t>({n});
   auto time = owned<double>({n});
@@ -134,6 +172,19 @@ nb::dict trace_dict(const std::vector<MotionPeriod> &t) {
       std::copy((t[i].*field).begin(), (t[i].*field).end(), a.data() + 7 * i);
     out[name] = a;
   }
+  if (external) {
+    const std::pair<const char *, std::array<double, 7> MotionPeriod::*> torques[] = {
+        {"tau_task", &MotionPeriod::tau_task},
+        {"tau_requested", &MotionPeriod::tau_requested},
+        {"tau_published", &MotionPeriod::tau_published},
+        {"coriolis", &MotionPeriod::coriolis}};
+    for (const auto &[name, field] : torques) {
+      auto a = owned<double>({n, 7});
+      for (size_t i = 0; i < n; ++i)
+        std::copy((t[i].*field).begin(), (t[i].*field).end(), a.data() + 7 * i);
+      out[name] = a;
+    }
+  }
   return out;
 }
 
@@ -155,6 +206,14 @@ void bind_motion(nb::module_ &m) {
   m.attr("MOTION_LIMITED") = static_cast<std::uint32_t>(kMotionLimited);
   m.attr("MOTION_STOPPING") = static_cast<std::uint32_t>(kMotionStopping);
   m.attr("MOTION_LAST") = static_cast<std::uint32_t>(kMotionLast);
+  m.attr("MOTION_TORQUE_FILTERED") = static_cast<std::uint32_t>(kMotionTorqueFiltered);
+  m.attr("MOTION_TORQUE_LIMITED") = static_cast<std::uint32_t>(kMotionTorqueLimited);
+  m.attr("MOTION_LAW_SKIPPED") = static_cast<std::uint32_t>(kMotionLawSkipped);
+  m.attr("MOTION_GENERATOR_SKIPPED") = static_cast<std::uint32_t>(kMotionGeneratorSkipped);
+  nb::enum_<MotionFinish>(m, "MotionFinish", nb::is_arithmetic())
+      .value("NONE", MotionFinish::kNone)
+      .value("GENERATOR", MotionFinish::kGenerator)
+      .value("CONTROLLER", MotionFinish::kController);
 
   nb::class_<MotionConfig>(m, "MotionConfig")
       .def(nb::init<>())
@@ -170,7 +229,20 @@ void bind_motion(nb::module_ &m) {
       .def_rw("limit_rate", &MotionConfig::limit_rate)
       .def_rw("cutoff_frequency", &MotionConfig::cutoff_frequency)
       .def_rw("rest_velocity", &MotionConfig::rest_velocity)
-      .def_rw("max_stop_periods", &MotionConfig::max_stop_periods);
+      .def_rw("max_stop_periods", &MotionConfig::max_stop_periods)
+      .def_rw("external_torque", &MotionConfig::external_torque)
+      .def_rw("torque", &MotionConfig::torque)
+      .def_rw("add_coriolis", &MotionConfig::add_coriolis)
+      .def_prop_rw(
+          "F_T_NE", [](const MotionConfig &c) { return matrix_of(c.F_T_NE); },
+          [](MotionConfig &c, In a) { c.F_T_NE = transform_of(a, "F_T_NE"); },
+          nb::for_getter(nb::rv_policy::move),
+          "With an external torque: the law's flange to nominal end effector, 4 x 4.")
+      .def_prop_rw(
+          "NE_T_EE", [](const MotionConfig &c) { return matrix_of(c.NE_T_EE); },
+          [](MotionConfig &c, In a) { c.NE_T_EE = transform_of(a, "NE_T_EE"); },
+          nb::for_getter(nb::rv_policy::move),
+          "With an external torque: the law's nominal to actual end effector, 4 x 4.");
 
   nb::class_<MotionPeriod>(m, "MotionPeriod")
       .def_ro("period", &MotionPeriod::period)
@@ -184,12 +256,21 @@ void bind_motion(nb::module_ &m) {
       .def_ro("ddq_d", &MotionPeriod::ddq_d)
       .def_ro("q", &MotionPeriod::q)
       .def_ro("dq", &MotionPeriod::dq)
-      .def_ro("tau", &MotionPeriod::tau);
+      .def_ro("tau", &MotionPeriod::tau)
+      .def_ro("tau_task", &MotionPeriod::tau_task)
+      .def_ro("tau_requested", &MotionPeriod::tau_requested)
+      .def_ro("tau_published", &MotionPeriod::tau_published)
+      .def_ro("coriolis", &MotionPeriod::coriolis);
 
   nb::class_<PyMotion>(m, "Motion")
       .def(nb::init<Panda &, MotionConfig>(), "panda"_a, "config"_a = MotionConfig{},
            nb::keep_alive<1, 2>(),
            "A joint-position or joint-velocity motion on a 1 ms Panda model (docs/motion.md).")
+      .def(nb::init<Panda &, MotionConfig, TorqueLaw &>(), "panda"_a, "config"_a, "law"_a,
+           nb::keep_alive<1, 2>(), nb::keep_alive<1, 4>(),
+           "With an external torque (config.external_torque): the generator and a native torque "
+           "law (mj_franka.hardware.JointImpedanceLaw, CartesianImpedanceLaw) in one motion "
+           "(docs/motion.md, 'With an external torque').")
       .def_prop_ro("config", [](const PyMotion &p) { return p.motion.config(); })
       .def(
           "start",
@@ -197,34 +278,75 @@ void bind_motion(nb::module_ &m) {
           "data"_a, "Start at data's state: the desired state is the measured joints, at rest.")
       .def(
           "step",
-          [](PyMotion &p, nb::object data, In command, bool finished) {
+          [](PyMotion &p, nb::object data, In command, nb::object finished,
+             std::optional<In> target) {
             check_shape(command, {7}, "command");
             mjData *d = address_of<mjData>(data, "MjData");
+            if (p.motion.config().external_torque) {
+              if (!target) throw nb::value_error("a motion with an external torque needs a target");
+              const int w = p.width;
+              const std::vector<double> t = targets_of(*target, w, 1, "target");
+              const MotionFinish f = finish_of(finished);
+              nb::gil_scoped_release release;
+              return p.motion.step(d, command.data(), t.data(), f);
+            }
+            if (target) throw nb::value_error("a target needs an external torque");
+            const bool f = nb::cast<bool>(finished);
             nb::gil_scoped_release release;
-            return p.motion.step(d, command.data(), finished);
+            return p.motion.step(d, command.data(), f);
           },
-          "data"_a, "command"_a, "finished"_a = false,
-          "One 1 ms control period; finished makes it the last.")
+          "data"_a, "command"_a, "finished"_a = false, "target"_a = nb::none(),
+          "One 1 ms control period; finished makes it the last. With an external torque, target "
+          "is the law's (target_width values, as a 1 x width array) and finished a MotionFinish "
+          "(True: the generator's).")
       .def("stop", [](PyMotion &p) { p.motion.stop(); },
            "Interrupt: from the next period, bring the joints to rest.")
       .def(
           "run",
-          [](PyMotion &p, nb::object data, In commands, bool finish) {
+          [](PyMotion &p, nb::object data, In commands, nb::object finish,
+             std::optional<In> targets) {
             check_shape(commands, {-1, 7}, "commands");
             mjData *d = address_of<mjData>(data, "MjData");
             const int n = static_cast<int>(commands.shape(0));
             std::vector<MotionPeriod> trace;
             trace.reserve(n);
+            if (p.motion.config().external_torque) {
+              if (!targets) throw nb::value_error("a motion with an external torque needs targets");
+              const std::vector<double> t = targets_of(*targets, p.width, n, "targets");
+              const MotionFinish f = finish_of(finish);
+              {
+                nb::gil_scoped_release release;
+                p.motion.run(d, commands.data(), t.data(), n, f, &trace);
+              }
+              return trace_dict(trace, true);
+            }
+            if (targets) throw nb::value_error("targets need an external torque");
+            const bool f = nb::cast<bool>(finish);
             {
               nb::gil_scoped_release release;
-              p.motion.run(d, commands.data(), n, finish, &trace);
+              p.motion.run(d, commands.data(), n, f, &trace);
             }
             return trace_dict(trace);
           },
-          "data"_a, "commands"_a, "finish"_a = true,
+          "data"_a, "commands"_a, "finish"_a = true, "targets"_a = nb::none(),
           "Step through commands (n x 7) until the motion ends; with finish, the last command "
           "finishes it. Returns per-period arrays: period, time, flags, status, command, "
-          "published, q_d, dq_d, ddq_d, q, dq, tau. Releases the GIL.")
+          "published, q_d, dq_d, ddq_d, q, dq, tau. With an external torque: targets (n x the "
+          "law's width), finish a MotionFinish (True: the generator's), and also tau_task, "
+          "tau_requested, tau_published and coriolis. Releases the GIL.")
+      .def(
+          "capture",
+          [](const PyMotion &p, nb::object data) {
+            return p.motion.capture(address_of<const mjData>(data, "MjData"));
+          },
+          "data"_a, "With an external torque: the motion's and data's whole state, a Checkpoint.")
+      .def(
+          "restore",
+          [](PyMotion &p, nb::object data, const Checkpoint &cp) {
+            p.motion.restore(address_of<mjData>(data, "MjData"), cp);
+          },
+          "data"_a, "checkpoint"_a,
+          "Restore a capture() of this motion: continuing is bitwise the same; data is current.")
       .def_prop_ro("status", [](const PyMotion &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyMotion &p) { return p.motion.reason(); })
       .def_prop_ro("last", [](const PyMotion &p) { return p.motion.last(); });
@@ -234,34 +356,15 @@ void bind_motion(nb::module_ &m) {
 
 struct PyCartesian {
   PyCartesian(Panda &p, CartesianConfig c) : motion(p.panda, c) {}
+  PyCartesian(Panda &p, CartesianConfig c, TorqueLaw &law)
+      : motion(p.panda, c, law), width(law.target_width()) {}
   CartesianMotion motion;
+  int width = 0;  // with an external torque: the law's target width
 };
 
-// A 4 x 4 row-major matrix to 16 column-major values, and back.
-void to_column_major(const double *rows, double *cols) {
-  for (int r = 0; r < 4; ++r)
-    for (int c = 0; c < 4; ++c) cols[4 * c + r] = rows[4 * r + c];
-}
-void to_row_major(const double *cols, double *rows) {
-  for (int r = 0; r < 4; ++r)
-    for (int c = 0; c < 4; ++c) rows[4 * r + c] = cols[4 * c + r];
-}
-
-nb::ndarray<nb::numpy, double> matrix_of(const std::array<double, 16> &t) {
-  auto out = owned<double>({4, 4});
-  to_row_major(t.data(), out.data());
-  return out;
-}
-
-std::array<double, 16> transform_of(const In &a, const char *name) {
-  check_shape(a, {4, 4}, name);
-  std::array<double, 16> t;
-  to_column_major(a.data(), t.data());
-  return t;
-}
-
 // A Cartesian motion's trace as per-period arrays: poses n x 4 x 4 (row-major), twists n x 6.
-nb::dict cartesian_trace_dict(const std::vector<CartesianPeriod> &t, bool pose) {
+nb::dict cartesian_trace_dict(const std::vector<CartesianPeriod> &t, bool pose,
+                             bool external = false) {
   using P = CartesianPeriod;
   const size_t n = t.size();
   nb::dict out;
@@ -313,6 +416,10 @@ nb::dict cartesian_trace_dict(const std::vector<CartesianPeriod> &t, bool pose) 
   out["elbow_c"] = rows(&P::elbow_c, 2);
   out["q_d"] = rows(&P::q_d, 7), out["dq_d"] = rows(&P::dq_d, 7), out["ddq_d"] = rows(&P::ddq_d, 7);
   out["q"] = rows(&P::q, 7), out["dq"] = rows(&P::dq, 7), out["tau"] = rows(&P::tau, 7);
+  if (external) {
+    out["tau_task"] = rows(&P::tau_task, 7), out["tau_requested"] = rows(&P::tau_requested, 7);
+    out["tau_published"] = rows(&P::tau_published, 7), out["coriolis"] = rows(&P::coriolis, 7);
+  }
   return out;
 }
 
@@ -346,13 +453,20 @@ void bind_cartesian(nb::module_ &m) {
           "NE_T_EE", [](const CartesianConfig &c) { return matrix_of(c.NE_T_EE); },
           [](CartesianConfig &c, In a) { c.NE_T_EE = transform_of(a, "NE_T_EE"); },
           nb::for_getter(nb::rv_policy::move),
-          "Nominal to actual end effector, 4 x 4 (libfranka's setEE; default identity).");
+          "Nominal to actual end effector, 4 x 4 (libfranka's setEE; default identity).")
+      .def_rw("external_torque", &CartesianConfig::external_torque)
+      .def_rw("torque", &CartesianConfig::torque)
+      .def_rw("add_coriolis", &CartesianConfig::add_coriolis);
 
   nb::class_<PyCartesian>(m, "CartesianMotion")
       .def(nb::init<Panda &, CartesianConfig>(), "panda"_a, "config"_a = CartesianConfig{},
            nb::keep_alive<1, 2>(),
            "A Cartesian pose or Cartesian velocity motion on a 1 ms Panda model "
            "(docs/cartesian.md).")
+      .def(nb::init<Panda &, CartesianConfig, TorqueLaw &>(), "panda"_a, "config"_a, "law"_a,
+           nb::keep_alive<1, 2>(), nb::keep_alive<1, 4>(),
+           "With an external torque (config.external_torque): the generator and a native torque "
+           "law in one motion (docs/motion.md, 'With an external torque').")
       .def_prop_ro("config", [](const PyCartesian &p) { return p.motion.config(); })
       .def(
           "start",
@@ -364,7 +478,8 @@ void bind_cartesian(nb::module_ &m) {
           "their forward kinematics, at rest.")
       .def(
           "step",
-          [](PyCartesian &p, nb::object data, In command, std::optional<In> elbow, bool finished) {
+          [](PyCartesian &p, nb::object data, In command, std::optional<In> elbow,
+             nb::object finished, std::optional<In> target) {
             const bool pose = p.motion.config().type == CartesianType::kPose;
             std::array<double, 16> c{};
             if (pose) {
@@ -379,17 +494,29 @@ void bind_cartesian(nb::module_ &m) {
               e = {elbow->data()[0], elbow->data()[1]};
             }
             mjData *d = address_of<mjData>(data, "MjData");
+            if (p.motion.config().external_torque) {
+              if (!target) throw nb::value_error("a motion with an external torque needs a target");
+              const std::vector<double> t = targets_of(*target, p.width, 1, "target");
+              const MotionFinish f = finish_of(finished);
+              nb::gil_scoped_release release;
+              p.motion.step(d, c.data(), elbow ? e.data() : nullptr, t.data(), f);
+              return;
+            }
+            if (target) throw nb::value_error("a target needs an external torque");
+            const bool f = nb::cast<bool>(finished);
             nb::gil_scoped_release release;
-            p.motion.step(d, c.data(), elbow ? e.data() : nullptr, finished);
+            p.motion.step(d, c.data(), elbow ? e.data() : nullptr, f);
           },
           "data"_a, "command"_a, "elbow"_a = nb::none(), "finished"_a = false,
+          "target"_a = nb::none(),
           "One 1 ms control period: a pose (4 x 4) or a twist (6), and optionally an elbow "
-          "[q3, sign]; finished makes it the last.")
+          "[q3, sign]; finished makes it the last. With an external torque, as Motion.step.")
       .def("stop", [](PyCartesian &p) { p.motion.stop(); },
            "Interrupt: from the next period, bring the motion to rest.")
       .def(
           "run",
-          [](PyCartesian &p, nb::object data, In commands, std::optional<In> elbows, bool finish) {
+          [](PyCartesian &p, nb::object data, In commands, std::optional<In> elbows,
+             nb::object finish, std::optional<In> targets) {
             const bool pose = p.motion.config().type == CartesianType::kPose;
             std::vector<double> flat;
             int n;
@@ -412,16 +539,30 @@ void bind_cartesian(nb::module_ &m) {
             mjData *d = address_of<mjData>(data, "MjData");
             std::vector<CartesianPeriod> trace;
             trace.reserve(n);
+            if (p.motion.config().external_torque) {
+              if (!targets) throw nb::value_error("a motion with an external torque needs targets");
+              const std::vector<double> t = targets_of(*targets, p.width, n, "targets");
+              const MotionFinish f = finish_of(finish);
+              {
+                nb::gil_scoped_release release;
+                p.motion.run(d, flat.data(), n, elbows ? elbows->data() : nullptr, t.data(), f,
+                             &trace);
+              }
+              return cartesian_trace_dict(trace, pose, true);
+            }
+            if (targets) throw nb::value_error("targets need an external torque");
+            const bool f = nb::cast<bool>(finish);
             {
               nb::gil_scoped_release release;
-              p.motion.run(d, flat.data(), n, elbows ? elbows->data() : nullptr, finish, &trace);
+              p.motion.run(d, flat.data(), n, elbows ? elbows->data() : nullptr, f, &trace);
             }
             return cartesian_trace_dict(trace, pose);
           },
           "data"_a, "commands"_a, "elbows"_a = nb::none(), "finish"_a = true,
+          "targets"_a = nb::none(),
           "Step through commands (n x 4 x 4 poses or n x 6 twists) and optional elbows (n x 2) "
           "until the motion ends; with finish, the last command finishes it. Returns per-period "
-          "arrays (docs/cartesian.md). Releases the GIL.")
+          "arrays (docs/cartesian.md). With an external torque, as Motion.run. Releases the GIL.")
       .def(
           "capture",
           [](const PyCartesian &p, nb::object data) {
@@ -1610,6 +1751,27 @@ void bind_torque_session(nb::module_ &h) {
           "stiffness"_a, "damping"_a, "Between sessions, never while one using this law runs.")
       .def_rw("alignment_translation", &CartesianImpedanceLaw::alignment_translation)
       .def_rw("alignment_rotation", &CartesianImpedanceLaw::alignment_rotation);
+
+  nb::class_<JointImpedanceLaw, TorqueLaw>(h, "JointImpedanceLaw")
+      .def(
+          "__init__",
+          [](JointImpedanceLaw *l, std::optional<In> K, std::optional<In> D) {
+            std::array<double, 7> k = JointImpedanceLaw::kStiffness, d = JointImpedanceLaw::kDamping;
+            if (K) {
+              check_shape(*K, {7}, "stiffness");
+              std::copy(K->data(), K->data() + 7, k.begin());
+            }
+            if (D) {
+              check_shape(*D, {7}, "damping");
+              std::copy(D->data(), D->data() + 7, d.begin());
+            }
+            new (l) JointImpedanceLaw(k, d);
+          },
+          "stiffness"_a = nb::none(), "damping"_a = nb::none(),
+          "libfranka's joint impedance example law: K (q_d - q) - D dq toward the desired joints "
+          "the robot reports, plus a feedforward target (7, N m). Default gains the example's.")
+      .def_prop_ro("stiffness", &JointImpedanceLaw::stiffness)
+      .def_prop_ro("damping", &JointImpedanceLaw::damping);
 
   nb::class_<TorqueSessionConfig>(h, "TorqueSessionConfig")
       .def(nb::init<>())

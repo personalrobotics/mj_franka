@@ -55,6 +55,7 @@ CartesianImpedanceLaw = _hw.CartesianImpedanceLaw
 CartesianSession = _hw.CartesianSession
 CartesianSessionConfig = _hw.CartesianSessionConfig
 Config = _hw.Config
+JointImpedanceLaw = _hw.JointImpedanceLaw
 MotionSession = _hw.MotionSession
 MotionSessionConfig = _hw.MotionSessionConfig
 Session = _hw.Session
@@ -82,6 +83,7 @@ __all__ = [
     "CartesianSession",
     "CartesianSessionConfig",
     "Config",
+    "JointImpedanceLaw",
     "MotionSession",
     "MotionSessionConfig",
     "Session",

@@ -16,9 +16,13 @@ import mujoco  # noqa: F401  (loads libmujoco before the extension that links it
 
 from ._core import (
     MOTION_FILTERED,
+    MOTION_GENERATOR_SKIPPED,
     MOTION_LAST,
+    MOTION_LAW_SKIPPED,
     MOTION_LIMITED,
     MOTION_STOPPING,
+    MOTION_TORQUE_FILTERED,
+    MOTION_TORQUE_LIMITED,
     STATE_SIZE,
     TORQUE_FILTERED,
     TORQUE_LIMITED,
@@ -37,6 +41,7 @@ from ._core import (
     InternalController,
     Motion,
     MotionConfig,
+    MotionFinish,
     MotionPeriod,
     MotionStatus,
     MotionType,
@@ -71,9 +76,13 @@ from .mpc import sphere_scene
 
 __all__ = [
     "MOTION_FILTERED",
+    "MOTION_GENERATOR_SKIPPED",
     "MOTION_LAST",
+    "MOTION_LAW_SKIPPED",
     "MOTION_LIMITED",
     "MOTION_STOPPING",
+    "MOTION_TORQUE_FILTERED",
+    "MOTION_TORQUE_LIMITED",
     "STATE_SIZE",
     "TORQUE_FILTERED",
     "TORQUE_LIMITED",
@@ -92,6 +101,7 @@ __all__ = [
     "InternalController",
     "Motion",
     "MotionConfig",
+    "MotionFinish",
     "MotionPeriod",
     "MotionStatus",
     "MotionType",
