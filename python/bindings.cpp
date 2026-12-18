@@ -142,7 +142,8 @@ MotionFinish finish_of(nb::handle f) {
 
 // A target per period for a law of the given width: (n, width), or (width) for one period.
 std::vector<double> targets_of(const In &a, int width, long n, const char *name) {
-  check_shape(a, {n, static_cast<long>(width)}, name);
+  if (n == 1 && a.ndim() == 1) check_shape(a, {static_cast<long>(width)}, name);
+  else check_shape(a, {n, static_cast<long>(width)}, name);
   return std::vector<double>(a.data(), a.data() + size_t(n) * width);
 }
 
@@ -297,7 +298,7 @@ void bind_motion(nb::module_ &m) {
           },
           "data"_a, "command"_a, "finished"_a = false, "target"_a = nb::none(),
           "One 1 ms control period; finished makes it the last. With an external torque, target "
-          "is the law's (target_width values, as a 1 x width array) and finished a MotionFinish "
+          "is the law's (target_width values) and finished a MotionFinish "
           "(True: the generator's).")
       .def("stop", [](PyMotion &p) { p.motion.stop(); },
            "Interrupt: from the next period, bring the joints to rest.")
