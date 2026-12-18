@@ -149,6 +149,10 @@ jobs:
           "$RUNNER_TEMP/build-motion/motion_libfranka" | tee -a "$RUNNER_TEMP/motion.txt"
           # docs/fr3.md (#17): the FR3 against libfranka 0.21.3's own limiter and URDF limits.
           "$RUNNER_TEMP/build-motion/motion_libfranka_fr3" | tee -a "$RUNNER_TEMP/motion.txt"
+          # docs/motion.md, "With an external torque" (#97): a motion with an external torque
+          # against libfranka's own control loop, 0.9.2's and 0.21.3's, with planted defects.
+          "$RUNNER_TEMP/build-motion/combined_libfranka" | tee -a "$RUNNER_TEMP/motion.txt"
+          "$RUNNER_TEMP/build-motion/combined_libfranka_fr3" | tee -a "$RUNNER_TEMP/motion.txt"
           cmake -S tests/franka_adapters -B "$RUNNER_TEMP/build-adapters" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
           cmake --build "$RUNNER_TEMP/build-adapters" -j

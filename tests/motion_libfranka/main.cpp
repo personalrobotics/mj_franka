@@ -31,6 +31,8 @@
 #include <mj_franka/motion.hpp>
 #include <mj_franka/torque.hpp>
 
+#include "sequences.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -55,35 +57,10 @@ constexpr bool kFr3 = false;
 #endif
 
 using namespace mj_franka;
-using Rows = std::vector<std::array<double, 7>>;
 
 namespace {
 
-constexpr std::array<double, 7> kAmplitude{0.3, 0.2, 0.0, -0.25, 0.0, 0.2, 0.3};
-constexpr std::array<double, 7> kVelocity{0.5, 0.4, 0.0, -0.4, 0.0, 0.4, 0.5};
-constexpr int kMove = 1500, kHold = 1000, kStopAt = 700;
-
-Rows position_commands(const std::array<double, 7> &q0) {
-  Rows out;
-  for (int k = 1; k <= kMove + kHold; ++k) {
-    const double s = std::sin(std::numbers::pi * std::min(k, kMove) / kMove / 2);
-    std::array<double, 7> q;
-    for (int j = 0; j < 7; ++j) q[j] = q0[j] + s * s * kAmplitude[j];
-    out.push_back(q);
-  }
-  return out;
-}
-
-Rows velocity_commands() {
-  Rows out;
-  for (int k = 1; k <= 1000 + kHold; ++k) {
-    const double s = k <= 1000 ? std::sin(std::numbers::pi * k / 1000) : 0.0;
-    std::array<double, 7> v;
-    for (int j = 0; j < 7; ++j) v[j] = s * s * kVelocity[j];
-    out.push_back(v);
-  }
-  return out;
-}
+constexpr int kStopAt = 700;
 
 // Position jumps of up to 0.3 rad every 200 periods (larger ones can bring links into contact); velocity steps of up to 3 rad/s, beyond the
 // limit, every 100 periods, each followed by its opposite so that the joints stay in range.
@@ -110,11 +87,6 @@ Rows saturating(MotionType type, const std::array<double, 7> &q0, std::uint64_t 
   return out;
 }
 
-double profile(int k, int move) {
-  const double s = std::sin(std::numbers::pi / 2 * std::min(k, move) / move);
-  return s * s;
-}
-
 struct Case {
   std::string name;
   MotionConfig config;
@@ -126,39 +98,6 @@ struct Case {
   // end must still be libfranka's.
   bool may_fault = false;
 };
-
-#ifdef MJF_FR3
-// The FR3's joint velocity limits as libfranka 0.21.3 reads them from the robot's URDF: a URDF
-// with franka_description's joint_limits.yaml values, as its xacro writes them.
-franka::JointVelocityLimitsConfig fr3_limits() {
-  std::ifstream in(MJF_FR3_JOINT_LIMITS);
-  std::string line, urdf = "<robot name=\"fr3\">", joint;
-  std::string lower, upper, velocity, offset, deceleration;
-  auto close = [&] {
-    if (joint.empty()) return;
-    urdf += "<joint name=\"fr3_" + joint + "\" type=\"revolute\"><limit lower=\"" + lower +
-            "\" upper=\"" + upper + "\" velocity=\"" + velocity +
-            "\"/><position_based_velocity_limits velocity_offset=\"" + offset +
-            "\" deceleration_limit=\"" + deceleration + "\"/></joint>";
-  };
-  while (std::getline(in, line)) {
-    std::istringstream words(line);
-    std::string key, value;
-    words >> key >> value;
-    if (key.empty()) continue;
-    key.pop_back();  // the colon
-    if (line[0] != ' ') close(), joint = key;
-    else if (key == "lower") lower = value;
-    else if (key == "upper") upper = value;
-    else if (key == "velocity") velocity = value;
-    else if (key == "velocity_offset") offset = value;
-    else if (key == "deceleration_limit") deceleration = value;
-  }
-  close();
-  return franka::JointVelocityLimitsConfig(urdf + "</robot>");
-}
-const franka::JointVelocityLimitsConfig kLimits = fr3_limits();
-#endif
 
 // libfranka's published command for one period, from the robot's desired state before it.
 std::array<double, 7> libfranka(const MotionConfig &c, const MotionPeriod &p,
@@ -248,26 +187,6 @@ Rows toward_ends(MotionType type, const std::array<double, 7> &q0, double speed,
 // flange axis that holds libfranka's rotational rate limiter at its cap (the one saturating
 // motion the Panda's joint limits allow: joint 7 alone turns), with jerk-limited steps.
 
-using Pose = std::array<double, 16>;
-
-Pose rotate(const double *axis, double angle, const Pose &t) {  // R(axis, angle) * t's rotation
-  const double n = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
-  const double a[3] = {axis[0] / n, axis[1] / n, axis[2] / n};
-  const double c = std::cos(angle), s = std::sin(angle), v = 1 - c;
-  const double r[3][3] = {
-      {c + a[0] * a[0] * v, a[0] * a[1] * v - a[2] * s, a[0] * a[2] * v + a[1] * s},
-      {a[1] * a[0] * v + a[2] * s, c + a[1] * a[1] * v, a[1] * a[2] * v - a[0] * s},
-      {a[2] * a[0] * v - a[1] * s, a[2] * a[1] * v + a[0] * s, c + a[2] * a[2] * v}};
-  Pose out = t;
-  for (int i = 0; i < 3; ++i)
-    for (int j = 0; j < 3; ++j) {
-      double x = 0;
-      for (int k = 0; k < 3; ++k) x += r[i][k] * t[4 * j + k];
-      out[4 * j + i] = x;
-    }
-  return out;
-}
-
 struct CartesianCase {
   std::string name;
   CartesianConfig config;
@@ -281,26 +200,10 @@ std::vector<CartesianCase> cartesian_cases(const PandaModel &panda,
                                            const std::array<double, 7> &q0) {
   CartesianConfig pose, vel;
   vel.type = CartesianType::kVelocity;
-  {  // the example's tool: 30 degrees about (1, 1, 1), then (2, -3, 5) cm
-    const double axis[3] = {1, 1, 1};
-    Pose tool = rotate(axis, std::numbers::pi / 6, kIdentityTransform);
-    tool[12] = 0.02, tool[13] = -0.03, tool[14] = 0.05;
-    pose.NE_T_EE = vel.NE_T_EE = tool;
-  }
+  pose.NE_T_EE = vel.NE_T_EE = example_tool();
   const Pose t0 = CartesianMotion(panda, pose).forward(q0);
-  std::vector<double> pc, vc, held, el;
-  const double axis[3] = {0.3, -1.0, 0.5}, shift[3] = {0.10, -0.08, -0.12};
-  for (int k = 1; k <= kMove + kHold; ++k) {
-    const double s = profile(k, kMove);
-    Pose t = rotate(axis, 0.5 * s, t0);
-    for (int i = 0; i < 3; ++i) t[12 + i] += s * shift[i];
-    pc.insert(pc.end(), t.begin(), t.end());
-  }
-  const double twist[6] = {0.15, -0.10, 0.10, 0.30, -0.40, 0.50};
-  for (int k = 1; k <= 1000 + kHold; ++k) {
-    const double s = k <= 1000 ? std::sin(std::numbers::pi * k / 1000) : 0.0;
-    for (double v : twist) vc.push_back(s * s * v);
-  }
+  std::vector<double> pc = cartesian_pose_commands(t0), vc = cartesian_velocity_commands(), held,
+                      el;
   for (int k = 1; k <= 2500; ++k) {
     held.insert(held.end(), t0.begin(), t0.end());
     double e = q0[2];
