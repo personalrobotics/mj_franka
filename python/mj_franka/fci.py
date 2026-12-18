@@ -267,6 +267,7 @@ class Arm:
         self._record = record
         self._reason = ""
         self._error = None  # the motion generator check that refused a command (#79)
+        self._refusal = None  # a server's refusal of the command in force (refuse())
         self.period = 0
         self.log = {"robot": robot, "hand": self._hand_model, "reflex_site": reflex_site,
                     "segments": []}
@@ -368,6 +369,14 @@ class Arm:
                                         None if elbow is None else np.array(elbow, dtype=float)),
                              np.array(tau, dtype=float))
 
+    def refuse(self, error, command):
+        """Refuse a command the server cannot serve (the Panda's joint velocity generator with an
+        external torque, #97): the next step does not apply it, and the arm stops as on a
+        reflex, as a refused generator command stops it, with error (a reason) in state()
+        "_error". command is logged as the refused one."""
+        with self._lock:
+            self._refusal = (str(error), np.array(command, dtype=float))
+
     def set_collision_behavior(self, lower_torque, upper_torque, lower_force, upper_force):
         """libfranka's setCollisionBehavior (nominal thresholds): contact flags above lower,
         the reflex above upper; torques (7, N m) and the wrench at the stiffness frame (6)."""
@@ -455,6 +464,7 @@ class Arm:
             self._collision = np.zeros(13)
             self._reason = ""
             self._error = None
+            self._refusal = None
             self._command = (JOINT, self.data.qpos[:7].copy(), np.zeros(7))
             self._in_reflex = False
             self._restart = True
@@ -479,6 +489,9 @@ class Arm:
                 kind, a, b, generator = REFLEX, segment["held"], np.zeros(7), None
             if segment is None or self._restart or segment["kind"] != kind:
                 segment = self._start(kind)
+            refusal, self._refusal = self._refusal, None
+            if refusal is not None and kind != REFLEX:
+                return self._refuse(refusal[0], segment, refusal[1], None, tag)
             desired = None
             if kind in (JOINT, COMBINED):
                 # The desired state as a native Motion's step 2 derives it, from the last

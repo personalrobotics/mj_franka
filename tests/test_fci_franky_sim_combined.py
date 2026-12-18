@@ -12,8 +12,10 @@ and franky-sim (tests/requirements-fci-franky-sim*.txt). The robot is served in 
 calling robot.control(torque_callback, motion_callback) with libfranka's defaults and
 libfranka's joint impedance example law on q_d. Its Moves: a joint position motion that the
 generator finishes, a Cartesian pose motion that the law finishes, a Cartesian velocity motion
-that the generator finishes, and on the FR3 a joint velocity motion that the law finishes (on
-the Panda that Move is torque control under v5: docs/fci.md).
+that the generator finishes, a joint velocity motion that the law finishes, then torque control
+alone. Under v5 (the Panda), torque control alone is an external controller with a joint velocity
+generator sending zeros, so the joint velocity Move is not served: the server refuses its first
+nonzero velocity and aborts the Move (docs/fci.md).
 
 Declared on #97 before the first run:
   moves     every Move completes, with no cycle lost and no reflex; libfranka's callback counts
@@ -27,6 +29,20 @@ Declared on #97 before the first run:
             commands and torques from the segment's start, gives the served arm bitwise: q, dq,
             the applied and published torques, and the desired joints and their velocities
   repeat    the report is the same, byte for byte, on a second run on the same host
+
+Declared on #97 before its first run, after review (the Panda's joint velocity Move, and torque
+control alone, on both arms):
+  unserved  Panda: the joint velocity Move throws "libfranka: Move command aborted: invalid input
+            provided!" (kInputErrorAborted) after 2 callbacks of each kind; the server steps its
+            first command (velocity 0) as torque control, then refuses the second (the first
+            nonzero velocity) before applying it: that period steps the reflex hold, as a
+            refused generator command does, and the refusal names the reason. One input abort,
+            no reflex abort; automaticErrorRecovery() succeeds. FR3: the Move completes as a
+            combined segment, as the other Moves do.
+  torque    torque control alone completes on both arms, after the Panda's recovery: one torque
+            segment of 1000 steps, 1000 law callbacks, replayed bitwise; on the Panda it is
+            served as before this change (the existing libfranka 0.9.2 torque reports stay
+            byte-identical to main's, the C8 gate)
 
 Writes the report (outcomes, counts, SHA-256 of each served segment) and exits 1 on any failure.
 """
@@ -48,6 +64,7 @@ from mj_franka import fci, hardware
 from mj_franka import fci_franky_sim as fs
 
 HOST = "127.0.0.1"
+# The combined Moves: name, generator, which finishes, periods.
 MOVES = {"panda": [("position", fci.POSITION, "generator", 2000),
                    ("cartesian_pose", fci.CARTESIAN_POSE, "law", 2000),
                    ("cartesian_velocity", fci.CARTESIAN_VELOCITY, "generator", 1500)],
@@ -55,6 +72,9 @@ MOVES = {"panda": [("position", fci.POSITION, "generator", 2000),
                  ("cartesian_pose", fci.CARTESIAN_POSE, "law", 2000),
                  ("cartesian_velocity", fci.CARTESIAN_VELOCITY, "generator", 1500),
                  ("velocity", fci.VELOCITY, "law", 1500)]}
+NAMES = ["position", "cartesian_pose", "cartesian_velocity", "velocity", "torque"]
+TORQUE_STEPS = 1000
+INPUT_ERROR = "libfranka: Move command aborted: invalid input provided!"
 failures = []
 
 
@@ -136,13 +156,17 @@ def main():
     report = {"robot": robot, "mj_franka": mj_franka.__version__, "mujoco": mujoco.__version__,
               "moves": {}}
     moves = got["moves"]
-    check(proc.returncode == 0 and [m["name"] for m in moves] == [x[0] for x in MOVES[robot]]
-          and all(m["outcome"] == "completed" for m in moves),
+    by_name = {m["name"]: m for m in moves}
+    combined = [x[0] for x in MOVES[robot]]
+    check(proc.returncode == 0 and [m["name"] for m in moves] == NAMES
+          and all(by_name[n]["outcome"] == "completed" for n in combined + ["torque"]),
           f"{robot} moves: exit {proc.returncode}; "
           f"{[(m['name'], m['outcome'][:80]) for m in moves]}")
-    check(server.counts["lost"] == 0 and server.counts["reflex_aborts"] == 0,
+    inputs = server.counts.get("input_aborts", 0)
+    check(server.counts["lost"] == 0 and server.counts["reflex_aborts"] == 0
+          and inputs == (1 if robot == "panda" else 0),
           f"{robot} lockstep: {server.counts['lost']} cycles lost, "
-          f"{server.counts['reflex_aborts']} reflex aborts")
+          f"{server.counts['reflex_aborts']} reflex aborts, {inputs} input aborts")
     equal, where = fci.replay(server.arm.log, server.arm.model)
     check(equal, f"{robot} replay: {'bitwise' if equal else where}")
     segments = [s for s in server.arm.log["segments"] if s["kind"] == fci.COMBINED]
@@ -174,6 +198,48 @@ def main():
                                  "sha256": digest(rows["q"], rows["dq"], rows["applied"], q_d)}
     check(len(segments) == len(MOVES[robot]),
           f"{robot} served: {len(segments)} combined segments for {len(MOVES[robot])} Moves")
+    torques = [s for s in server.arm.log["segments"] if s["kind"] == fci.TORQUE]
+    if robot == "panda" and check(len(torques) == 2 and "velocity" in by_name,
+                                  f"panda: {len(torques)} torque segments (want 2: the joint "
+                                  f"velocity Move's, then torque control's)"):
+        # The joint velocity Move under v5: served as torque control until its first nonzero
+        # velocity, which is refused before it is applied.
+        move, segment = by_name["velocity"], torques.pop(0)
+        refused = segment.get("refused", {})
+        steps = len(segment["rows"]["q"])
+        after = next((s for s in server.arm.log["segments"]
+                      if s["start_period"] == segment["start_period"] + steps), None)
+        check(move["outcome"] == INPUT_ERROR and move["recovery"] == "recovered"
+              and (move["motion_calls"], move["control_calls"]) == (2, 2),
+              f"panda velocity: {move['outcome']!r}, callbacks motion {move['motion_calls']}, "
+              f"control {move['control_calls']} (want 2, 2); recovery {move['recovery']!r}")
+        check(steps == 1 and refused.get("error") == fs.UNSERVED_V5_VELOCITY
+              and refused.get("period") == segment["start_period"] + steps
+              and np.any(np.asarray(refused.get("command", np.zeros(7))) != 0)
+              and after is not None and after["kind"] == fci.REFLEX
+              and len(after["rows"]["q"]) >= 1,
+              f"panda velocity: {steps} period(s) served as torque control (want 1), then "
+              f"refused at period {refused.get('period')}, before applying it: the reflex hold "
+              f"steps that period; reason {refused.get('error')!r}")
+        report["moves"]["velocity"] = {"outcome": move["outcome"],
+                                       "motion_calls": move["motion_calls"],
+                                       "control_calls": move["control_calls"],
+                                       "recovery": move["recovery"], "served_steps": steps,
+                                       "refused_period": refused.get("period"),
+                                       "refused_dq_c": [float(v) for v in
+                                                        refused.get("command", [])]}
+    move = by_name.get("torque", {"outcome": "missing", "motion_calls": -1, "control_calls": -1})
+    segment = torques[-1] if torques else {"rows": {"q": []}}
+    steps = len(segment["rows"]["q"])
+    check(move["outcome"] == "completed" and move["control_calls"] == TORQUE_STEPS
+          and move["motion_calls"] == 0 and len(torques) == 1 and steps == TORQUE_STEPS,
+          f"{robot} torque: {move['outcome']!r}, {move['control_calls']} law callbacks, one "
+          f"torque segment of {steps} steps (want {TORQUE_STEPS}); replayed with the rest")
+    if steps:
+        rows = {k: np.array(v) for k, v in segment["rows"].items()}
+        report["moves"]["torque"] = {"outcome": move["outcome"],
+                                     "control_calls": move["control_calls"], "steps": steps,
+                                     "sha256": digest(rows["q"], rows["dq"], rows["applied"])}
     report["failures"] = failures
     Path(args.report).write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
     print(f"{len(failures)} failure(s); report: {args.report}")

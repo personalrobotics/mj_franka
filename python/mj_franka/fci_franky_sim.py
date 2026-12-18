@@ -59,9 +59,10 @@ the reflex.
 Modes. Torque control, and joint position, joint velocity, Cartesian pose and Cartesian velocity
 motion generators under the internal joint impedance controller. A motion generator with an
 external torque (#97; libfranka's control(torque_callback, motion_callback)) is served with both
-streams applied (Arm.combined), except that under v5 a joint velocity generator with an external
-controller is torque control: libfranka 0.9.2's torque control is that Move, and the two cannot
-be told apart. Each Move starts a fresh
+streams applied (Arm.combined), except under v5 a joint velocity generator with an external
+torque: libfranka 0.9.2's torque control is that Move with zero velocities, and is served as
+torque control; a nonzero velocity in it is refused before it is applied and the Move aborted
+(UNSERVED_V5_VELOCITY, docs/fci.md). Each Move starts a fresh
 control on the Arm, as a native start() does. A motion's finishing command is applied for one
 period before the Move succeeds: libfranka documents it as the last command executed, and a
 native Motion applies it once (franky-sim alone would end the Move without it).
@@ -160,6 +161,13 @@ GENERATOR_ERRORS = {
     "cartesian_motion_generator_joint_velocity_discontinuity": 29,
     "controller_torque_discontinuity": 32,  # #97: a motion with an external torque
 }
+# Under robot protocol v5 (libfranka 0.9.2, the Panda), torque control alone is an external
+# controller with a joint velocity generator whose every command is zero (libfranka's
+# Robot::control). A nonzero joint velocity in that Move can only come from a joint velocity
+# generator run with an external torque, which is not served (docs/fci.md): it is refused
+# before it is applied, and the Move aborted with kInputErrorAborted.
+UNSERVED_V5_VELOCITY = ("a joint velocity motion generator with an external torque is not served "
+                        "under robot protocol v5")
 logger = logging.getLogger(__name__)
 
 
@@ -264,14 +272,19 @@ class _Robot(BaseRobot):
         # With a motion generator (#97), its command goes with it: franky-sim's own (TORQUE
         # mode) ignores it. command is the client's message (default: the one in force).
         tau = np.array(torques, dtype=float)
+        if command is None and self.server is not None:
+            command = self.server._FrankaRobotServer__current_control_command
+        if self.server is not None and self.server.unserved(command):
+            logger.warning("%s: the Move is aborted", UNSERVED_V5_VELOCITY)
+            self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
+            self.arm.refuse(UNSERVED_V5_VELOCITY, command.dq_c)
+            return
         self._tracked_state_components["tau_J_d"].set(self._time(), tau,
                                                       call_observers=has_new_command)
         generator = None if self.server is None else self.server.combined()
         if generator is None:
             self.arm.torque(tau)
             return
-        if command is None:
-            command = self.server._FrankaRobotServer__current_control_command
         if generator == fci.POSITION:
             self.arm.combined(generator, command.q_c, None, tau)
         elif generator == fci.VELOCITY:
@@ -569,7 +582,8 @@ class _RobotServer(FrankaRobotServer):
         fci.POSITION, VELOCITY, CARTESIAN_POSE or CARTESIAN_VELOCITY; else None. Under protocol
         v5 a torque Move is an external controller with a joint velocity generator, whatever
         the client meant (libfranka 0.9.2's torque control sends zero velocities): it is served
-        as torque control alone, so the Panda's joint velocity generator is not combined."""
+        as torque control alone, so the Panda's joint velocity generator is not combined (a
+        nonzero velocity in it is refused: unserved())."""
         if self.modes is None or self.modes[0] != MoveCommandControllerMode.kExternalController:
             return None
         generator = self.modes[1]
@@ -582,6 +596,15 @@ class _RobotServer(FrankaRobotServer):
                 MoveCommandMotionGeneratorMode.kCartesianPosition: fci.CARTESIAN_POSE,
                 MoveCommandMotionGeneratorMode.kCartesianVelocity: fci.CARTESIAN_VELOCITY,
                 }[generator]
+
+    def unserved(self, command):
+        """Whether command, in the running Move, is a joint velocity generator's with an
+        external torque under protocol v5 (UNSERVED_V5_VELOCITY): any nonzero dq_c in an
+        external controller Move with a joint velocity generator."""
+        return (command is not None and self.modes is not None and self.protocol.version < 7
+                and self.modes == (MoveCommandControllerMode.kExternalController,
+                                   MoveCommandMotionGeneratorMode.kJointVelocity)
+                and any(v != 0.0 for v in command.dq_c))
 
     @property
     def robot_state(self):
@@ -736,13 +759,20 @@ class Server:
 
     def _abort(self):
         """The Arm stopped (a reflex, or a refused command or finish): abort the Move with
-        kReflexAborted, then let the reflex hold settle."""
+        kReflexAborted (with kInputErrorAborted for an unserved command, UNSERVED_V5_VELOCITY),
+        then let the reflex hold settle."""
         rs = self._server
         if rs.current_motion_id:
-            rs.send_response(RobotCommand.kMove, rs.current_motion_id, MoveStatus.kReflexAborted)
+            if self.arm.state()["_error"] == UNSERVED_V5_VELOCITY:
+                rs.send_response(RobotCommand.kMove, rs.current_motion_id,
+                                 MoveStatus.kInputErrorAborted)
+                self.counts["input_aborts"] = self.counts.get("input_aborts", 0) + 1
+            else:
+                rs.send_response(RobotCommand.kMove, rs.current_motion_id,
+                                 MoveStatus.kReflexAborted)
+                self.counts["reflex_aborts"] += 1
             rs.stop_motion(send_preemption_signal=False)
             rs.reset_current_motion_id()
-            self.counts["reflex_aborts"] += 1
         # The robot stops under the reflex hold; commands (recovery included) wait until it
         # has, so the arm a recovery finds does not depend on when the client sends it.
         for _ in range(self.reflex_settle):
