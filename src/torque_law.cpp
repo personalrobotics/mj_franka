@@ -62,4 +62,16 @@ std::string CartesianImpedanceLaw::check_start(const TorqueObservation &o,
          " rad)";
 }
 
+void JointImpedanceLaw::torque(const TorqueObservation &o, const double *target,
+                               double *tau) noexcept {
+  // The example's expression, term for term: k (q_d - q) - d dq, then the feedforward.
+  for (int j = 0; j < 7; ++j)
+    tau[j] = stiffness_[j] * (o.q_d[j] - o.q[j]) - damping_[j] * o.dq[j] + target[j];
+}
+
+void JointImpedanceLaw::rest_target(const TorqueObservation &, const double *,
+                                    double *out) noexcept {
+  std::fill(out, out + 7, 0.0);
+}
+
 }  // namespace mj_franka

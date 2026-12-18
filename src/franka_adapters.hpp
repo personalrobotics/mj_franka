@@ -134,6 +134,7 @@ TorqueObservation observe_torque(const franka::RobotState &s, const franka::Dura
   o.tau_J = s.tau_J, o.tau_J_d = s.tau_J_d, o.tau_ext = s.tau_ext_hat_filtered;
   o.wrench_ext = s.O_F_ext_hat_K;
   o.F_T_NE = s.F_T_NE, o.NE_T_EE = s.NE_T_EE;
+  o.q_d = s.q_d, o.dq_d = s.dq_d, o.O_T_EE_d = s.O_T_EE_d;
   o.robot_mode = static_cast<int>(s.robot_mode);
   o.joint_collision = any(s.joint_collision);
   o.cartesian_collision = any(s.cartesian_collision);
