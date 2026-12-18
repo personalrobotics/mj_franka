@@ -29,12 +29,7 @@
 
 namespace mj_franka {
 
-struct TorqueConfig {
-  // libfranka's control() arguments, with its defaults: the torque rate limiter, and the low-pass
-  // filter's cutoff (Hz; 1000 or more turns the filter off).
-  bool limit_rate = true;
-  double cutoff_frequency = 100.0;
-};
+// TorqueConfig: motion.hpp, which a motion with an external torque shares.
 
 enum TorqueFlag : std::uint32_t {
   kTorqueFiltered = 1u << 0,   // the low-pass filter ran
