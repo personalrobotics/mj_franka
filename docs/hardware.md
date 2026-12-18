@@ -628,8 +628,12 @@ refused).
 
 `FrankaRobot(host, robot, enforce_realtime)` names the robot, `"panda"` or `"fr3"`. Before
 connecting, it throws `std::invalid_argument` for another name, or when the build's libfranka is
-not that robot's. The session types are the same for both robots. The robot's server version and
-served URDF name are not yet checked at connect.
+not that robot's. After connecting, before any command or setting, it throws
+`std::runtime_error` if the robot's server version is not the robot's (5 for the Panda, 10 for the
+FR3) or, with libfranka 0.21.3, if the URDF the robot serves does not name it `fr3`
+(`FrankaInfo::served_robot`). The session types are the same for both robots. `recover()` runs
+libfranka's `automaticErrorRecovery`, so that a session can follow a reflex on the same
+connection. `callback_ns()` holds each control callback's duration from the last run.
 
 | Robot | libfranka | Robot server (protocol) | Robot system |
 |---|---|---|---|
@@ -676,6 +680,22 @@ libfranka's own `franka::Model` built from `test/fr3.urdf`.
 - On the FR3, a joint position motion stopped at period 300 of the test case faults with
   `motion_finished_while_moving` in both paths; the test stops it at 700.
 
+**End to end against the served FR3.** `tests/fr3_hardware/e2e.py` runs `fr3_e2e` (C++,
+`FrankaRobot` with libfranka 0.21.3, no Python in the process) against `mj_franka.fci_franky_sim`
+in lockstep, realtime off. Cases: timed targets to the finish, a `stop()` from another thread, a
+press onto a table ending in the reflex, then `recover()` and a second session on the same
+connection, joint position and velocity, Cartesian pose and velocity, and Cartesian impedance.
+In each, every state the session read equals the served state rounded to float32; for the
+torque sessions, every command the server received is libfranka's rate limiting of the session's
+torque and nothing else, and the server shapes nothing; the timed sessions' traces replay through
+`run_recorded` bitwise; `fci.replay` repeats every served run bitwise. A Panda `FrankaRobot`, and
+an FR3 serving a URDF named `ur5`, are refused with no Move and no setting. Planted defects
+(gravity added in the server, a second filter in the server, a stale state) are each detected.
+This run found that a session's `F_T_NE` check refused every Cartesian and torque session on the
+FR3, whose float32 state carries the Hand's `F_T_NE` 1.2e-8 off; the check now also accepts the
+float32 rounding. Callback durations, success rates and period gaps are recorded per run but
+not gated: lockstep on a hosted runner says nothing about 1 kHz on a robot.
+
 ## What has been checked
 
 | Claim | Robot | Versions | Evidence |
@@ -699,6 +719,7 @@ libfranka's own `franka::Model` built from `test/fr3.urdf`.
 | Every session type on the FR3 carries state and commands through libfranka 0.21.3's types bitwise against `run_simulated` or `run_recorded`, with the torque shaping as libfranka applies it; planted defects (Coriolis omitted, stale state, filter on, wrong `F_T_NE`, allocation) detected | simulated | libfranka 0.21.3 sources, MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/franka_adapters/fr3.cpp`; CI job `fr3-libfranka`; siddh run `20261218T012135Z-i95-fixtures` |
 | `franka::Model` (0.21.3, `test/fr3.urdf`) matches MuJoCo's FR3: Jacobian within 1.03e-15, rigid-hand Coriolis within 2.5e-14, task torque within 9.1e-15; a law that subtracts gravity computed with the earth vector is detected | none (offline model) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/model.cpp`; CI run 50200888624 |
 | mj_franka's code in the FR3 callback allocates nothing, `franka::Model`'s calls excluded; a planted allocation is detected | none (offline model) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/model.cpp`; CI run 50217144950 |
+| `FrankaRobot` with libfranka 0.21.3 runs every session type against a served FR3: states equal the served ones rounded to float32, libfranka's limiter is the only torque shaping, recorded and native replays are bitwise, reflex then `recover()` then a second session, a stop; a Panda profile and a wrong served robot are refused before any command; three planted defects detected | served (mj_franka.fci_franky_sim, lockstep, realtime off) | libfranka 0.21.3 `.deb`, franky-sim `3b2423f`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/e2e.py`; CI run 50238923360 |
 | `franka::Model` (0.21.3) allocates nothing in the callback | **refuted**: once per `coriolis` call, 130 times per `zeroJacobian` call (measured, not gated) | libfranka 0.21.3 `.deb` | `tests/fr3_hardware/model.cpp`; CI runs 50200888624, 50217144950 |
 | Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
