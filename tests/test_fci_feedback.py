@@ -50,8 +50,8 @@ Declared before the first run. For A and A2:
              is set), to 1e-15
   sequence   within each motion, the message IDs the client read increase; after the arm
              first moves they are consecutive (no state skipped, none read twice)
-  frame      at every state read: NE_T_EE equals the one set (cast to the wire's type);
-             F_T_EE equals F_T_NE NE_T_EE to 1e-6; O_T_EE equals MuJoCo's link7 pose at the
+  frame      at every state read in a motion, NE_T_EE equals the one set (cast to the wire's
+             type); at every state read: F_T_EE equals F_T_NE NE_T_EE to 1e-6; O_T_EE equals MuJoCo's link7 pose at the
              Arm's q, moved 0.107 m to the flange, times F_T_EE: position within 1e-5 m and
              orientation within 1e-5 rad (the float32 wire, and Franka's published kinematics
              against the model's)
@@ -68,6 +68,18 @@ For N1 and N2:
              N2 at F_T_EE; transport still passes (the client read what was sent, so the
              comparison places the defect in the server's mapping, not on the wire)
   N2 frame   the frame check fails, first at the same message
+
+Run 1 (siddh, runs/20261218T005513Z-i25-fb): the Panda passed every check and its two reports
+were byte-identical. The FR3 failed frame in A and A2, and N2's frame check fired before the
+defect; both were the oracle's, and the checks were amended, not the thresholds:
+- Orientation was measured as arccos((trace(Ra^T Rb) - 1) / 2). float32's rounding leaves a
+  rotation slightly off orthonormal, the trace about 6e-8 low, and arccos made that 3.4e-4 rad
+  (the Panda's float64 gave 7.9e-8 rad the same way); position agreed to 3e-8 m. Orientation
+  is now the spectral norm of the difference.
+- In one FR3 run, NE_T_EE was the identity in the idle state read straight after setEE:
+  libfranka returns the newest state it has, which can predate the server applying setEE.
+  NE_T_EE is now checked in the motions' states, which follow it. That read also made the
+  two FR3 reports differ.
 
 The report holds no message ID or wall-clock value: how many paused states the client reads
 before a motion's first step depends on the wall clock. It holds, per case, the checks, the
@@ -291,8 +303,10 @@ def flange_poses(model, qs):
 
 
 def rotation_error(a, b):
-    c = (np.trace(a.T @ b) - 1.0) / 2.0
-    return float(np.arccos(np.clip(c, -1.0, 1.0)))
+    """The angle between two rotations, for small ones: the spectral norm of their difference
+    (2 sin(angle / 2)). arccos of the trace is not usable here: float32's rounding leaves a
+    rotation slightly off orthonormal, and arccos turns a trace error e into sqrt(2 e)."""
+    return float(np.linalg.norm(a - b, 2))
 
 
 def rows_of(log):
@@ -352,10 +366,12 @@ def compare(name, defect=None):
     known = [i for i, m in enumerate(mids) if int(m) in sent]
     flanges = flange_poses(model, [sent[int(mids[i])][1]["q"] for i in known])
     ne_set = wire.cast(cols(NE_T_EE))
+    in_motion = set(np.flatnonzero(np.array(meta["phase"]) != "idle").tolist())
     for i, flange in zip(known, flanges):
         mid = mids[i]
         f_t_ee, o_t_ee = mat(read["F_T_EE"][i]), mat(read["O_T_EE"][i])
-        frame.add(int(mid), "NE_T_EE", read["NE_T_EE"][i], ne_set)
+        if i in in_motion:
+            frame.add(int(mid), "NE_T_EE", read["NE_T_EE"][i], ne_set)
         frame.add(int(mid), "F_T_EE = F_T_NE NE_T_EE", f_t_ee,
                   mat(read["F_T_NE"][i]) @ mat(read["NE_T_EE"][i]), 1e-6)
         oracle = flange @ f_t_ee
