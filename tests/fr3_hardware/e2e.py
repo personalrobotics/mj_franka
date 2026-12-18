@@ -240,7 +240,8 @@ def verify(r, deterministic=True):
         and info.get("served_robot") == "fr3"
         and all(s["dropped"] == 0 for s in c["sessions"]),
         f"{name} client: exit {r['returncode']}, statuses {statuses} (expected "
-        f"{EXPECTED[base]}), info {info}, exception {c and c.get('exception')}")
+        f"{EXPECTED[base]}), reasons {[s['reason'] for s in c['sessions']] if ok else None}, "
+        f"info {info}, exception {c and c.get('exception')}")
     outcome["lockstep"] = check(r["server"].counts["lost"] == 0,
                                 f"{name} lockstep: {r['server'].counts['lost']} cycles lost")
     ids = np.rint(rows[:, 1] * 1000).astype(int) if len(rows) else np.zeros(0, int)
