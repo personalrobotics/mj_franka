@@ -7,6 +7,8 @@
 #include <franka/model.h>
 #include <franka/robot.h>
 
+#include <chrono>
+#include <regex>
 #include <stdexcept>
 
 #include "franka_adapters.hpp"
@@ -27,6 +29,28 @@ const char *libfranka_for(const std::string &robot) {
   return nullptr;
 }
 
+// The robot server (protocol) version each robot's libfranka speaks.
+int server_for(const std::string &robot) { return robot == "panda" ? 5 : 10; }
+
+// The name attribute of a URDF's <robot> element ("" if there is none).
+std::string urdf_robot_name(const std::string &urdf) {
+  static const std::regex robot(R"re(<robot\s[^>]*?\bname\s*=\s*"([^"]*)")re");
+  std::smatch m;
+  return std::regex_search(urdf, m, robot) ? m[1].str() : std::string();
+}
+
+// The callback's duration, kept while there is reserved room (never allocating).
+template <class F>
+auto timed(std::vector<std::int64_t> &ns, F &&f) {
+  const auto t0 = std::chrono::steady_clock::now();
+  auto out = f();
+  if (ns.size() < ns.capacity())
+    ns.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                     std::chrono::steady_clock::now() - t0)
+                     .count());
+  return out;
+}
+
 }  // namespace
 
 FrankaRobot::FrankaRobot(const std::string &host, const std::string &robot,
@@ -41,12 +65,25 @@ FrankaRobot::FrankaRobot(const std::string &host, const std::string &robot,
                                 "; the " + robot + " needs libfranka " + needs);
   robot_ = std::make_unique<franka::Robot>(
       host, enforce_realtime ? franka::RealtimeConfig::kEnforce : franka::RealtimeConfig::kIgnore);
-  model_ = std::make_unique<franka::Model>(robot_->loadModel());
   info_.host = host;
   info_.robot = robot;
   info_.libfranka_version = MJF_LIBFRANKA_VERSION;
   info_.server_version = robot_->serverVersion();
+  // Before any command or setting: the robot answering must be the one named.
+  if (info_.server_version != server_for(robot))
+    throw std::runtime_error("FrankaRobot: the robot at " + host + " runs server version " +
+                             std::to_string(info_.server_version) + "; the " + robot +
+                             " needs " + std::to_string(server_for(robot)));
+#ifdef MJF_LIBFRANKA_ROBOT_MODEL
+  info_.served_robot = urdf_robot_name(robot_->getRobotModel());
+  if (info_.served_robot != robot)
+    throw std::runtime_error("FrankaRobot: the robot at " + host + " serves a URDF named \"" +
+                             info_.served_robot + "\", not \"" + robot + "\"");
+#endif
+  model_ = std::make_unique<franka::Model>(robot_->loadModel());
 }
+
+void FrankaRobot::recover() { robot_->automaticErrorRecovery(); }
 
 FrankaRobot::~FrankaRobot() = default;
 
@@ -57,7 +94,8 @@ namespace {
 // libfranka's side of run_session.
 class LibfrankaOps final : public RobotOps {
  public:
-  LibfrankaOps(franka::Robot &robot, const franka::Model &model) : robot_(robot), model_(model) {}
+  LibfrankaOps(franka::Robot &robot, const franka::Model &model, std::vector<std::int64_t> &ns)
+      : robot_(robot), model_(model), ns_(ns) {}
   std::array<double, 7> joints() override { return robot_.readOnce().q; }
   void set_collision_behavior(const HardwareConfig &c) override {
     // Lower thresholds only register a contact; the upper ones stop the robot (the reflex).
@@ -66,10 +104,14 @@ class LibfrankaOps final : public RobotOps {
   }
   void control(Session &session) override {
     const franka::Model &model = model_;
+    std::vector<std::int64_t> &ns = ns_;
     robot_.control(
-        [&session, &model](const franka::RobotState &s, franka::Duration period) -> franka::Torques {
-          return franka_adapters::torques(
-              session.step(franka_adapters::observe(s, period, model)));
+        [&session, &model, &ns](const franka::RobotState &s,
+                                franka::Duration period) -> franka::Torques {
+          return timed(ns, [&] {
+            return franka_adapters::torques(
+                session.step(franka_adapters::observe(s, period, model)));
+          });
         },
         true, franka::kMaxCutoffFrequency);
   }
@@ -81,6 +123,7 @@ class LibfrankaOps final : public RobotOps {
  private:
   franka::Robot &robot_;
   const franka::Model &model_;
+  std::vector<std::int64_t> &ns_;
 };
 
 }  // namespace
@@ -90,7 +133,8 @@ namespace {
 // libfranka's side of run_motion_session.
 class LibfrankaMotionOps final : public MotionOps {
  public:
-  explicit LibfrankaMotionOps(franka::Robot &robot) : robot_(robot) {}
+  LibfrankaMotionOps(franka::Robot &robot, std::vector<std::int64_t> &ns)
+      : robot_(robot), ns_(ns) {}
   std::array<double, 7> joints() override { return robot_.readOnce().q; }
   void set_collision_behavior(const MotionSessionConfig &c) override {
     robot_.setCollisionBehavior(c.joint_reflex_nm, c.joint_reflex_nm, c.cartesian_reflex,
@@ -103,17 +147,22 @@ class LibfrankaMotionOps final : public MotionOps {
     const MotionConfig &m = session.config().motion;
     if (m.type == MotionType::kJointPosition) {
       robot_.control(
-          [&session](const franka::RobotState &s, franka::Duration period) -> franka::JointPositions {
-            return franka_adapters::joint_positions(
-                session.step(franka_adapters::observe_motion(s, period)));
+          [&session, &ns = ns_](const franka::RobotState &s,
+                                franka::Duration period) -> franka::JointPositions {
+            return timed(ns, [&] {
+              return franka_adapters::joint_positions(
+                  session.step(franka_adapters::observe_motion(s, period)));
+            });
           },
           franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
     } else {
       robot_.control(
-          [&session](const franka::RobotState &s,
-                     franka::Duration period) -> franka::JointVelocities {
-            return franka_adapters::joint_velocities(
-                session.step(franka_adapters::observe_motion(s, period)));
+          [&session, &ns = ns_](const franka::RobotState &s,
+                                franka::Duration period) -> franka::JointVelocities {
+            return timed(ns, [&] {
+              return franka_adapters::joint_velocities(
+                  session.step(franka_adapters::observe_motion(s, period)));
+            });
           },
           franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
     }
@@ -125,6 +174,7 @@ class LibfrankaMotionOps final : public MotionOps {
 
  private:
   franka::Robot &robot_;
+  std::vector<std::int64_t> &ns_;
 };
 
 }  // namespace
@@ -134,7 +184,8 @@ namespace {
 // libfranka's side of run_cartesian_session.
 class LibfrankaCartesianOps final : public CartesianOps {
  public:
-  explicit LibfrankaCartesianOps(franka::Robot &robot) : robot_(robot) {}
+  LibfrankaCartesianOps(franka::Robot &robot, std::vector<std::int64_t> &ns)
+      : robot_(robot), ns_(ns) {}
   CartesianObservation state() override {
     return franka_adapters::observe_cartesian(robot_.readOnce(), franka::Duration(0));
   }
@@ -150,17 +201,22 @@ class LibfrankaCartesianOps final : public CartesianOps {
     const CartesianConfig &m = session.config().motion;
     if (m.type == CartesianType::kPose) {
       robot_.control(
-          [&session](const franka::RobotState &s, franka::Duration period) -> franka::CartesianPose {
-            return franka_adapters::cartesian_pose(
-                session.step(franka_adapters::observe_cartesian(s, period)));
+          [&session, &ns = ns_](const franka::RobotState &s,
+                                franka::Duration period) -> franka::CartesianPose {
+            return timed(ns, [&] {
+              return franka_adapters::cartesian_pose(
+                  session.step(franka_adapters::observe_cartesian(s, period)));
+            });
           },
           franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
     } else {
       robot_.control(
-          [&session](const franka::RobotState &s,
-                     franka::Duration period) -> franka::CartesianVelocities {
-            return franka_adapters::cartesian_velocities(
-                session.step(franka_adapters::observe_cartesian(s, period)));
+          [&session, &ns = ns_](const franka::RobotState &s,
+                                franka::Duration period) -> franka::CartesianVelocities {
+            return timed(ns, [&] {
+              return franka_adapters::cartesian_velocities(
+                  session.step(franka_adapters::observe_cartesian(s, period)));
+            });
           },
           franka::ControllerMode::kJointImpedance, m.limit_rate, m.cutoff_frequency);
     }
@@ -172,14 +228,16 @@ class LibfrankaCartesianOps final : public CartesianOps {
 
  private:
   franka::Robot &robot_;
+  std::vector<std::int64_t> &ns_;
 };
 
 // libfranka's side of run_torque_session: torque control with no motion generator, libfranka's
 // filter and limiter as the session's configuration says.
 class LibfrankaTorqueOps final : public TorqueOps {
  public:
-  LibfrankaTorqueOps(franka::Robot &robot, const franka::Model &model)
-      : robot_(robot), model_(model) {}
+  LibfrankaTorqueOps(franka::Robot &robot, const franka::Model &model,
+                     std::vector<std::int64_t> &ns)
+      : robot_(robot), model_(model), ns_(ns) {}
   TorqueObservation state() override {
     return franka_adapters::observe_torque(robot_.readOnce(), franka::Duration(0), model_);
   }
@@ -191,10 +249,14 @@ class LibfrankaTorqueOps final : public TorqueOps {
   void control(TorqueSession &session) override {
     const franka::Model &model = model_;
     const TorqueConfig &t = session.config().torque;
+    std::vector<std::int64_t> &ns = ns_;
     robot_.control(
-        [&session, &model](const franka::RobotState &s, franka::Duration period) -> franka::Torques {
-          return franka_adapters::torques(
-              session.step(franka_adapters::observe_torque(s, period, model)));
+        [&session, &model, &ns](const franka::RobotState &s,
+                                franka::Duration period) -> franka::Torques {
+          return timed(ns, [&] {
+            return franka_adapters::torques(
+                session.step(franka_adapters::observe_torque(s, period, model)));
+          });
         },
         t.limit_rate, t.cutoff_frequency);
   }
@@ -206,27 +268,38 @@ class LibfrankaTorqueOps final : public TorqueOps {
  private:
   franka::Robot &robot_;
   const franka::Model &model_;
+  std::vector<std::int64_t> &ns_;
 };
+
+// Before each run: an empty record with its room reserved.
+void reserve(std::vector<std::int64_t> &ns) {
+  ns.clear();
+  ns.reserve(FrankaRobot::callback_capacity);
+}
 
 }  // namespace
 
 SessionStatus FrankaRobot::run(CartesianSession &session) {
-  LibfrankaCartesianOps ops(*robot_);
+  reserve(callback_ns_);
+  LibfrankaCartesianOps ops(*robot_, callback_ns_);
   return run_cartesian_session(session, ops);
 }
 
 SessionStatus FrankaRobot::run(TorqueSession &session) {
-  LibfrankaTorqueOps ops(*robot_, *model_);
+  reserve(callback_ns_);
+  LibfrankaTorqueOps ops(*robot_, *model_, callback_ns_);
   return run_torque_session(session, ops);
 }
 
 SessionStatus FrankaRobot::run(MotionSession &session) {
-  LibfrankaMotionOps ops(*robot_);
+  reserve(callback_ns_);
+  LibfrankaMotionOps ops(*robot_, callback_ns_);
   return run_motion_session(session, ops);
 }
 
 SessionStatus FrankaRobot::run(Session &session) {
-  LibfrankaOps ops(*robot_, *model_);
+  reserve(callback_ns_);
+  LibfrankaOps ops(*robot_, *model_, callback_ns_);
   return run_session(session, ops);
 }
 

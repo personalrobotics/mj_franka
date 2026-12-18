@@ -118,6 +118,9 @@ if(MJF_LIBFRANKA)
   add_library(mj_franka::mj_franka_hardware ALIAS mj_franka_hardware)
   target_link_libraries(mj_franka_hardware PUBLIC mj_franka Franka::Franka)
   target_compile_definitions(mj_franka_hardware PRIVATE MJF_LIBFRANKA_VERSION="${Franka_VERSION}")
+  if(Franka_VERSION VERSION_GREATER_EQUAL 0.18)  # Robot::getRobotModel(), the served URDF
+    target_compile_definitions(mj_franka_hardware PRIVATE MJF_LIBFRANKA_ROBOT_MODEL)
+  endif()
   target_compile_options(mj_franka_hardware PRIVATE -ffp-contract=off -fno-fast-math)
   message(STATUS "mj_franka_hardware: libfranka ${Franka_VERSION}")
   # Installed as the package's optional component (find_package(mj_franka COMPONENTS hardware)),
