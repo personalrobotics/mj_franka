@@ -27,11 +27,19 @@ through first contact.
 Cases:
   A   the client as above
   A2  A again
+  F   A on the hand-less arm: the bare flange (fci_franky_sim.Server(hand=False))
+  T   A with examples/mounted_tool.py's pusher (0.35 kg) on the bare flange, the reflex's
+      wrench at its tip (Server(hand=False, reflex_site="wrench_ref"))
 Negative controls, each a deliberate defect the checks must flag at its first sample:
   N1  stale: once the arm has stepped 200 times, the next state sent repeats the previous
       state's bytes under the new message ID
   N2  wrong TCP: from the same point on, the F_T_EE sent is moved 1 mm along the TCP's x
       axis and rotated 1 degree about its z axis
+  N3  T, with the Hand's m_ee, F_x_Cee and I_ee sent from the same point on
+  N4  T, with the pusher sent as a setLoad payload (m_load, F_x_Cload, I_load) and the end
+      effector fields zero, from the same point on
+  N5  (Panda) A, with the served model library built from a URDF whose links carry the
+      rotor inertia (each link's izz raised by its joint's armature)
 
 Declared before the first run. For A and A2:
   client     the client exits 0; both motions complete
@@ -57,9 +65,18 @@ Declared before the first run. For A and A2:
              against the model's)
   wrench     K_F_ext_hat_K equals O_F_ext_hat_K rotated into O_T_EE's axes to 1e-5 (times
              max(1, |F|)); at the press's end the hand pushes down: O_F_ext_hat_K z < -1 N
+             (the hand only: F and T need not reach the table)
+  end effector  in every state read, the end effector is the attachment's and the load zero:
+             A, the Hand's (m_ee, F_x_Cee, I_ee and F_T_NE as the Arm with the hand
+             publishes them); F, none (all zero, and F_T_NE the identity: the bare flange
+             does not inherit the Hand's mass or its frame); T, the pusher's mass exactly, its
+             centre of mass within 1e-6 m and inertia within 1e-9 kg m^2 of
+             examples/mounted_tool.py's constants (computed from MuJoCo's poses against
+             Franka's published flange), F_T_NE the identity
   distinct   in the motion, max |q_d - q| > 1e-4 rad; in the press, max |tau_J - tau_J_d| >
              1 N m: the comparison sees measured and commanded values as separate fields
-  contact    a contact flag is raised in the press; the robot mode is never Reflex
+  contact    a contact flag is raised in the press; the robot mode is never Reflex (the hand
+             only)
   repeat     A and A2: the server's trace (commands, q, dq, published and applied torque,
              load) is bitwise equal, and every per-field maximum error is equal
   model      (P3) at the state read after the press and at 20 seeded joint states (q uniform
@@ -73,13 +90,23 @@ Declared before the first run. For A and A2:
              is reported, not checked: a different model. For both, the rotor inertia the
              client leaves out is reported: dof_armature over the plant's diagonal, and
              ||M_client^-1 M_plant - I||_2, the relative error in the accelerations a torque
-             produces (#25's contract: the client's model is rigid-body)
+             produces (#25's contract: the client's model is rigid-body). Checked for A, F
+             and T; on the FR3 also the plant's gravity within 1e-4 N m, which flags an end
+             effector counted twice or not at all (0.35 kg at 5 cm is about 0.2 N m) and
+             passes the model difference (run 3: 2.2e-6 N m with the hand)
 For N1 and N2:
   detected   mapping fails, and its first mismatch is at the message the defect was put in:
              N1 at a field that changes every period (q, or an earlier field in the layout),
              N2 at F_T_EE; transport still passes (the client read what was sent, so the
              comparison places the defect in the server's mapping, not on the wire)
   N2 frame   the frame check fails, first at the same message
+For N3 and N4:
+  detected   mapping's first mismatch is m_ee at the defect's message; the end effector check
+             fails; transport passes. N3: the model check fails (the client's gravity counts
+             the Hand, not the pusher). N4: the model check passes: libfranka's totals combine
+             end effector and load the same, so only the fields show it
+For N5:
+  detected   the model check fails; mapping passes (the defect is in the model, not the state)
 
 Run 1 (siddh, runs/20261218T005513Z-i25-fb): the Panda passed every check and its two reports
 were byte-identical. The FR3 failed frame in A and A2, and N2's frame check fired before the
@@ -127,6 +154,9 @@ import mj_franka
 from mj_franka import fci
 from mj_franka import fci_franky_sim as fs
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "examples"))
+import mounted_tool as tool  # noqa: E402  (the pusher's dimensions and inertia)
+
 HOST = "127.0.0.1"
 HERE = Path(__file__).resolve().parent
 ROWS = ("command", "q", "dq", "applied", "published", "load")
@@ -135,6 +165,7 @@ STEPS = 7000
 INJECT_AT = 200  # steps
 N_MODEL, MODEL_SEED = 20, 25
 MODEL_TOL = {"mass": 1e-10, "coriolis": 1e-10, "gravity": 1e-10, "zero_jacobian": 1e-12}
+GRAVITY_ONCE = 1e-4  # N m: the FR3 client's gravity against the plant's (see the docstring)
 MODES = {0: "Other", 1: "Idle", 2: "Move", 3: "Guiding", 4: "Reflex", 5: "UserStopped",
          6: "AutomaticErrorRecovery"}
 # The fields the server takes from the Arm, under the same names. q_d, dq_d and ddq_d too,
@@ -170,6 +201,11 @@ NE_T_EE = transform(rz(np.radians(30)) @ rx(np.radians(20)), [0.01, -0.02, 0.05]
 WRONG_TCP = transform(rz(np.radians(1)), [0.001, 0.0, 0.0])
 
 ROBOT, CLIENT = "fr3", None  # main() sets the Panda's from the command line
+# The pusher's centre of mass and inertia, as published, against examples/mounted_tool.py's
+# constants: the Arm computes them from MuJoCo's body poses relative to Franka's published
+# flange, which agree to the model's rounding (examples/mounted_tool.py's flange check, 1e-6).
+EE_TOL = {"F_x_Cee": 1e-6, "I_ee": 1e-9}
+HAND_EE = {}  # the hand's end effector and F_T_NE, as the Arm with the hand publishes them
 failures = []
 
 
@@ -188,8 +224,19 @@ def mat(v):
     return np.asarray(v, dtype=float).reshape(4, 4, order="F")
 
 
-def scene():
-    spec = mujoco.MjSpec.from_file(str(mj_franka.models.path(ROBOT)))
+def scene(attachment="hand"):
+    """The table under the hand, as tests/test_fci_franky_sim_contact.py's; on the hand-less
+    arm for the bare flange, and with examples/mounted_tool.py's pusher for the pusher."""
+    spec = mujoco.MjSpec.from_file(str(mj_franka.models.path(ROBOT, attachment == "hand")))
+    if attachment == "pusher":
+        flange = spec.site("flange")
+        body = spec.body("link7").add_body(
+            name="pusher", pos=flange.pos, quat=flange.quat, gravcomp=1, explicitinertial=True,
+            mass=tool.MASS, ipos=tool.COM, inertia=tool.INERTIA)
+        body.add_geom(name="pusher", type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+                      size=[tool.RADIUS, tool.LENGTH / 2, 0], pos=[0, 0, tool.LENGTH / 2],
+                      contype=2, conaffinity=1)
+        body.add_site(name="wrench_ref", pos=tool.WRENCH_POS, size=[0.002] * 3)
     spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
                             size=[0.2, 0.2, 0.245], pos=[0.55, 0.0, 0.245])
     return spec.compile()
@@ -259,6 +306,19 @@ class Capture:
             values = self.wire.struct.unpack(data)
             wrong = mat(self.wire.field(values, "F_T_EE")) @ WRONG_TCP
             return self.wire.repack(values, "F_T_EE", cols(wrong))
+        if self.defect in ("hand_params", "as_payload"):
+            if self.injected is None:
+                self.injected = mid
+            values = self.wire.struct.unpack(data)
+            ee = {f: self.wire.field(values, f) for f in ("m_ee", "F_x_Cee", "I_ee")}
+            if self.defect == "hand_params":
+                new = {f: HAND_EE[f] for f in ee}
+            else:
+                new = {"m_ee": [0.0], "F_x_Cee": np.zeros(3), "I_ee": np.zeros(9),
+                       "m_load": ee["m_ee"], "F_x_Cload": ee["F_x_Cee"], "I_load": ee["I_ee"]}
+            for f, v in new.items():
+                values = self.wire.struct.unpack(self.wire.repack(values, f, np.ravel(v)))
+            return self.wire.struct.pack(*values)
         return data
 
 
@@ -368,13 +428,14 @@ def model_feedback(name, model, got):
            "acceleration_gap_median": round(float(np.median(gap)), 3),
            "acceleration_gap_max": round(float(np.max(gap)), 3)}
     if ROBOT == "panda":
-        check(all(plant[k] <= MODEL_TOL[k] for k in MODEL_TOL),
-              f"{name} model: client vs the plant's rigid body {plant} (tolerances {MODEL_TOL})")
+        out["passes"] = all(plant[k] <= MODEL_TOL[k] for k in MODEL_TOL)
+        out["what"] = f"client vs the plant's rigid body {plant} (tolerances {MODEL_TOL})"
     else:
         out["client_minus_served_urdf"] = served
-        check(all(served[k] <= MODEL_TOL[k] for k in MODEL_TOL),
-              f"{name} model: client vs its served URDF {served} (tolerances {MODEL_TOL}); "
-              f"vs the plant's rigid body {plant} (reported)")
+        out["passes"] = (all(served[k] <= MODEL_TOL[k] for k in MODEL_TOL)
+                         and plant["gravity"] <= GRAVITY_ONCE)
+        out["what"] = (f"client vs its served URDF {served} (tolerances {MODEL_TOL}); vs the "
+                       f"plant's rigid body {plant} (gravity within {GRAVITY_ONCE})")
     print(f"{name} armature: a_i / M_ii median {out['armature_over_plant_diagonal_median']}; "
           f"||M_client^-1 M_plant - I|| median {out['acceleration_gap_median']}, max "
           f"{out['acceleration_gap_max']}")
@@ -392,9 +453,28 @@ def read_client(out):
     return meta, rows[:, 0].astype(np.int64), fields
 
 
-def serve(defect=None):
-    model = scene()
-    server = fs.Server(ROBOT, HOST, model=model)
+ATTACH = {"hand": {}, "flange": {"hand": False},
+          "pusher": {"hand": False, "reflex_site": "wrench_ref"}}
+
+
+def armature_urdf(model):
+    """N5: the Panda's served URDF with each link's inertia about its joint axis (izz in the
+    link frame) raised by the joint's armature: rotor inertia folded into the rigid body."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(fs.urdf(model, "panda"))
+    for i in range(1, 8):
+        inertia = root.find(f"link[@name='link{i}']/inertial/inertia")
+        izz = float(inertia.get("izz")) + float(model.dof_armature[i - 1])
+        inertia.set("izz", repr(izz))
+    return ET.tostring(root, encoding="unicode")
+
+
+def serve(defect=None, attachment="hand"):
+    model = scene(attachment)
+    server = fs.Server(ROBOT, HOST, model=model, **ATTACH[attachment])
+    if defect == "armature":
+        server._server.description = armature_urdf(server.arm.model)
     wire = Wire(ROBOT)
     capture = Capture(server, wire, defect)
     stop = threading.Event()
@@ -468,8 +548,21 @@ def digest(rows):
     return h.hexdigest()
 
 
-def compare(name, defect=None):
-    server, model, wire, capture, client, rc = serve(defect)
+def expected_ee(attachment):
+    """The end effector the server must publish, from its own source: the Arm's hand, none,
+    or examples/mounted_tool.py's pusher (inertia about its centre of mass, axes along F's)."""
+    if attachment == "hand":
+        return dict(HAND_EE)
+    zero = {"m_ee": [0.0], "F_x_Cee": np.zeros(3), "I_ee": np.zeros(9),
+            "F_T_NE": np.eye(4).reshape(-1)}
+    if attachment == "flange":
+        return zero
+    return dict(zero, m_ee=[tool.MASS], F_x_Cee=np.array(tool.COM),
+                I_ee=np.diag(tool.INERTIA).reshape(-1))
+
+
+def compare(name, defect=None, attachment="hand"):
+    server, model, wire, capture, client, rc = serve(defect, attachment)
     if client is None:
         check(False, f"{name} client: exits 0 and reports (exit {rc})")
         return {"client": "no report"}
@@ -541,7 +634,12 @@ def compare(name, defect=None):
     contact = bool(np.any(read["cartesian_contact"][press]) or np.any(read["joint_contact"][press]))
     reflex = any(e["mode"] == "Reflex" for e in meta["events"])
     rows = rows_of(server.arm.log)
+    want = expected_ee(attachment)
+    ee_err = {f: float(np.max(np.abs(read[f] - wire.cast(want[f])))) for f in want}
+    ee_err.update({f: float(np.max(np.abs(read[f]))) for f in ("m_load", "F_x_Cload", "I_load")})
+    ee_ok = all(v <= EE_TOL.get(f, 0.0) for f, v in ee_err.items())
     result = {
+        "attachment": attachment, "end_effector_error": ee_err,
         "client": {"swing": meta["swing"], "press": meta["press"]},
         "steps": int(server.counts["steps"]),
         "lost": int(server.counts["lost"]),
@@ -553,7 +651,9 @@ def compare(name, defect=None):
     }
     firsts = {"transport": transport.first, "mapping": mapping.first,
               "constant": constant.first, "frame": frame.first}
-    if defect is None:
+    hand = attachment == "hand"
+    clean = defect is None
+    if clean:
         check(rc == 0 and meta["swing"] == "completed" and meta["press"] == "completed"
               and server.counts["lost"] == 0,
               f"{name} client: exit {rc}; swing {meta['swing'][:80]}; press "
@@ -569,15 +669,41 @@ def compare(name, defect=None):
                   for s in sequence.values()), f"{name} sequence: {sequence}")
         check(frame.first is None,
               f"{name} frame: first mismatch {frame.first}; max {frame.max}")
-        check(wrench <= 1e-5 and fz is not None and fz < -1.0,
+        check(wrench <= 1e-5 and (not hand or (fz is not None and fz < -1.0)),
               f"{name} wrench: frame error {wrench:.1e}; O_F_ext_hat_K z at the press's end "
               f"{fz}")
-        check(gap_q > 1e-4 and gap_tau > 1.0,
-              f"{name} distinct: max |q_d - q| {gap_q:.2e} rad; max |tau_J_d - tau_J| "
-              f"{gap_tau:.2f} N m")
-        check(contact and not reflex, f"{name} contact: flag raised {contact}; reflex {reflex}")
-        result["trace"] = trace(server, capture, mids, read, press)
+        check(ee_ok, f"{name} end effector ({attachment}): served as declared, no load; "
+              f"errors {ee_err}")
+        if hand:
+            check(gap_q > 1e-4 and gap_tau > 1.0,
+                  f"{name} distinct: max |q_d - q| {gap_q:.2e} rad; max |tau_J_d - tau_J| "
+                  f"{gap_tau:.2f} N m")
+            check(contact and not reflex,
+                  f"{name} contact: flag raised {contact}; reflex {reflex}")
+            result["trace"] = trace(server, capture, mids, read, press)
         result["model"] = model_feedback(name, model, meta["model"])
+        check(result["model"]["passes"], f"{name} model: {result['model']['what']}")
+    elif defect == "armature":
+        result["model"] = model_feedback(name, model, meta["model"])
+        check(not result["model"]["passes"] and mapping.first is None,
+              f"{name} detected: the model check fails ({result['model']['what']}); mapping "
+              f"first mismatch {mapping.first}")
+    elif defect in ("hand_params", "as_payload"):
+        result["model"] = model_feedback(name, model, meta["model"])
+        at_defect = mapping.first is not None and mapping.first[0] == capture.injected
+        result["detected"] = {"mapping_first_at_defect": bool(at_defect),
+                              "mapping_first_field": None if mapping.first is None
+                              else mapping.first[1],
+                              "end_effector_check_fails": not ee_ok,
+                              "model_check_fails": not result["model"]["passes"]}
+        model_ok = (not result["model"]["passes"] if defect == "hand_params"
+                    else result["model"]["passes"])
+        check(at_defect and mapping.first[1] == "m_ee" and not ee_ok and model_ok
+              and transport.first is None,
+              f"{name} detected: mapping's first mismatch {mapping.first} (defect at message "
+              f"{capture.injected}); end effector check fails {not ee_ok}; model check "
+              f"{'passes' if result['model']['passes'] else 'fails'} (declared: "
+              f"{'fails' if defect == 'hand_params' else 'passes: the totals hide it'})")
     else:
         result["detected"] = {
             "mapping_first_at_defect": bool(mapping.first is not None
@@ -648,6 +774,9 @@ def main():
         ROBOT, CLIENT = "panda", sys.argv[4]
         report["robot"] = ROBOT
     report["protocol"] = fs.PROTOCOLS[ROBOT]
+    s = fci.Arm(ROBOT).state()
+    HAND_EE.update({f: np.ravel(s[f]).astype(float) for f in ("m_ee", "F_x_Cee", "I_ee",
+                                                               "F_T_NE")})
     cases = report["cases"]
     cases["A"] = compare("A")
     cases["A2"] = compare("A2")
@@ -660,6 +789,12 @@ def main():
           f"{'equal' if same else 'differ'}")
     cases["N1"] = compare("N1", "stale")
     cases["N2"] = compare("N2", "tcp")
+    cases["F"] = compare("F", attachment="flange")
+    cases["T"] = compare("T", attachment="pusher")
+    cases["N3"] = compare("N3", "hand_params", "pusher")
+    cases["N4"] = compare("N4", "as_payload", "pusher")
+    if ROBOT == "panda":
+        cases["N5"] = compare("N5", "armature")
     report["failures"] = failures
     Path(sys.argv[1]).write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
     print(f"{len(failures)} failures")
