@@ -128,7 +128,7 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 | `joint_contact`, `cartesian_contact` | 1.0 where the load's magnitude exceeds the lower threshold, this period | |
 | `joint_collision`, `cartesian_collision` | 1.0 where it exceeded the upper threshold at the reflex; kept until `recover()` | |
 | `O_T_EE` | the robot model's kinematics (`CartesianMotion.forward`) at q, with F_T_EE | m; base frame |
-| `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default), `set_ee`, their product, identity | |
+| `F_T_NE`, `NE_T_EE`, `F_T_EE`, `EE_T_K` | the Franka Hand's F_T_NE (libfranka's default) with the hand, the identity without it (the bare flange, or a tool whose TCP the client sets with `set_ee`; before #25 the hand-less arm published the Hand's), `set_ee`, their product, identity | |
 | `m_ee`, `F_x_Cee`, `I_ee` | the end effector: every body beyond link7 (the hand and fingers, a mounted tool, or none), at the start state. A constant, as a configured end effector is: it does not follow the fingers | kg; m in the flange frame; kg m² about the centre of mass, flange frame |
 | `m_load`, `F_x_Cload`, `I_load` | `set_load`'s payload, as given; zero until one is set ([Loads](#loads)) | kg; m in the flange frame; kg m² about the centre of mass, flange frame's axes, column-major |
 | `_time`, `_period`, `_segment`, `_reflex`, `_reason` | not wire fields; a shim must not send them | |
