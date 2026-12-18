@@ -14,6 +14,11 @@ same seven torques per period and advances the simulation by one physics step.
   the collision reflex. The arm's response to the torque is a simulation model, and so is every
   trajectory a torque controller produces here. None has been compared with a Panda (#7).
 
+A torque with a motion generator in the same Move (libfranka's `control(torque_callback,
+motion_callback)`) is a `Motion` or `CartesianMotion` with an external torque
+([motion.md](motion.md#with-an-external-torque)); it applies the torque with this page's step and
+adds the robot's torque rate check, which `TorqueControl` alone does not run.
+
 ## Who supplies what
 
 The torque is libfranka's: **link-side joint torque without gravity**, in N m, one per arm joint.

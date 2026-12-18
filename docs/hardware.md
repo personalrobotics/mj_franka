@@ -524,6 +524,7 @@ the base and EE = F · `F_T_NE` · `NE_T_EE`. Matrices are column-major.
 | `coriolis` | Coriolis and centrifugal torque (N m) | `Model::coriolis` | `TorqueControl::coriolis` |
 | `tau_J`, `tau_J_d`, `tau_ext` | measured, last published, external torque, without gravity | `RobotState` | `TorqueControl`'s applied and published torque, the reflex's load |
 | `wrench_ext` | the external wrench estimate | `O_F_ext_hat_K` | the reflex's load |
+| `q_d`, `dq_d`, `O_T_EE_d` | the desired state the robot reports | `RobotState` | with a motion generator (a `Motion` or `CartesianMotion` with an external torque, [motion.md](motion.md#with-an-external-torque)), its desired state after the last period; zero in a `TorqueSession`'s `run_simulated` |
 
 **Who adds what.**
 - **Gravity:** the robot. In simulation, the model's gravity compensation ([torque.md](torque.md)).
