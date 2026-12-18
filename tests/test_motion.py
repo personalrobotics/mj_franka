@@ -17,9 +17,10 @@ wheel, on examples/joint_motion.py's cases and the packaged Panda.
   stop         the interrupted motion ends stopped, at rest (|dq_d| <= 1e-3 rad/s), within the
                limits above; the periods it took are reported
   switch       three motions, each started where the previous one finished, all finished
-  refusals     a Cartesian impedance controller and a 2 ms timestep are refused; a step command
-               with the rate limiter off, a NaN command, and finishing while moving end in a
-               fault with libfranka's error name or the declared reason
+  refusals     a Cartesian impedance controller with an external torque (#96) and a 2 ms timestep
+               are refused; a step command with the rate limiter off, a NaN command, and
+               finishing while moving end in a fault with libfranka's error name or the declared
+               reason
   reference    tests/data/motion_reference.json, written on Linux x86-64: per motion the
                SHA-256 of published, q_d, q and dq, every 10th period, and the end. On Linux
                x86-64 the hashes must match (bitwise); elsewhere the published command and q_d
@@ -39,6 +40,7 @@ import mujoco
 import numpy as np
 
 import mj_franka
+from mj_franka import hardware
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "tests" / "data" / "motion_reference.json"
@@ -153,9 +155,10 @@ def refusals():
     panda, data = ex.world()
     cfg = mj_franka.MotionConfig()
     cfg.controller = mj_franka.InternalController.CARTESIAN_IMPEDANCE
+    cfg.external_torque = True
     try:
-        mj_franka.Motion(panda, cfg)
-        fail("refusals: a Cartesian impedance controller was accepted")
+        mj_franka.Motion(panda, cfg, hardware.JointImpedanceLaw())
+        fail("refusals: a Cartesian impedance controller with an external torque was accepted")
     except ValueError as e:
         rep["cartesian_impedance"] = str(e)
     model = mj_franka.models.load("panda")
