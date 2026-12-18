@@ -358,6 +358,7 @@ def main():
             if not gl:
                 r[f"{kind}_render"] = r[f"{kind}_segment"] = "skipped"
                 continue
+            vis.geom_group[added] = 4  # planted defect: the visual geoms out of the default groups
             img_v, img_p = render(vis), render(plain)
             img_v0 = render(vis, groups=(1, 1, 0))
             frac = float(np.mean(np.any(img_v != img_p, axis=2)))
