@@ -5,7 +5,8 @@ an offset and rotated end effector. It imports nothing from mj_franka.
     python tests/fci_feedback_libfranka_client.py <host> <out.json> <case.json>
 
 The case gives setCollisionBehavior's four threshold arrays, setEE's NE_T_EE (column-major
-16) and the press's step count. Writes <out.json> (the field layout, the mode and error
+16), the press's step count, and the joint states (model_q, model_dq) at which the client then
+queries libfranka's Model, after the state read once the press ends. Writes <out.json> (the field layout, the mode and error
 events, and how each motion ended) and <out.json>.bin: one float64 row per state read, in the
 layout's order, beginning with the state's time in ms (libfranka sets it from the message ID);
 the JSON's phase lists each row's motion (idle, swing or press).
@@ -115,6 +116,24 @@ def press(fr, robot, rec, steps):
         return f"{type(e).__name__}: {e}"
 
 
+def model_queries(robot, state, qs, dqs):
+    """libfranka's Model at the state read after the press, then at each sample's q and dq in
+    that state: mass, Coriolis, gravity and the end effector's zero Jacobian, with the state's
+    end effector totals and O_ddP_O."""
+    model = robot.load_model()
+    out = []
+    for q, dq in [(None, None), *zip(qs, dqs)]:
+        if q is not None:
+            state.q, state.dq = q, dq
+        out.append({"q": list(state.q), "dq": list(state.dq), "mass": list(model.mass(state)),
+                    "coriolis": list(model.coriolis(state)),
+                    "gravity": list(model.gravity(state)),
+                    "zero_jacobian": list(model.zero_jacobian(state))})
+    return {"m_total": state.m_total, "F_x_Ctotal": list(state.F_x_Ctotal),
+            "I_total": list(state.I_total), "O_ddP_O": list(state.O_ddP_O),
+            "F_T_EE": list(state.F_T_EE), "samples": out}
+
+
 def main():
     if len(sys.argv) != 4:
         sys.exit(__doc__)
@@ -128,8 +147,10 @@ def main():
     rec(robot.read_once(), "idle")
     result = {"fields": FIELDS, "swing": swing(fr, robot, rec)}
     result["press"] = press(fr, robot, rec, case["steps"])
-    rec(robot.read_once(), "idle")
+    after = robot.read_once()
+    rec(after, "idle")
     result["events"], result["phase"] = rec.events, rec.phases
+    result["model"] = model_queries(robot, after, case["model_q"], case["model_dq"])
     np.array(rec.rows, dtype="<f8").tofile(f"{out}.bin")
     out.write_text(json.dumps(result, indent=1) + "\n")
 

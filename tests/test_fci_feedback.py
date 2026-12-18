@@ -62,6 +62,18 @@ Declared before the first run. For A and A2:
   contact    a contact flag is raised in the press; the robot mode is never Reflex
   repeat     A and A2: the server's trace (commands, q, dq, published and applied torque,
              load) is bitwise equal, and every per-field maximum error is equal
+  model      (P3) at the state read after the press and at 20 seeded joint states (q uniform
+             in the joint ranges, dq uniform in +-1 rad/s, seed 25), libfranka's Model with the
+             state's end effector totals: the Panda's against the plant's rigid body (the arm
+             block of mj_fullM with the fingers at the home keyframe, less diag(dof_armature);
+             qfrc_bias at zero velocity; its change with dq; mj_jac at the end effector):
+             mass, Coriolis and gravity to 1e-10, the zero Jacobian to 1e-12. The FR3's
+             against libfranka 0.21.3's RobotModel recomputed with pinocchio on the URDF it
+             was served (franky-sim's), to the same tolerances; its difference from the plant
+             is reported, not checked: a different model. For both, the rotor inertia the
+             client leaves out is reported: dof_armature over the plant's diagonal, and
+             ||M_client^-1 M_plant - I||_2, the relative error in the accelerations a torque
+             produces (#25's contract: the client's model is rigid-body)
 For N1 and N2:
   detected   mapping fails, and its first mismatch is at the message the defect was put in:
              N1 at a field that changes every period (q, or an earlier field in the layout),
@@ -80,6 +92,10 @@ defect; both were the oracle's, and the checks were amended, not the thresholds:
   libfranka returns the newest state it has, which can predate the server applying setEE.
   NE_T_EE is now checked in the motions' states, which follow it. That read also made the
   two FR3 reports differ.
+Run 2 (runs/20261218T005730Z-i25-fb): every check passed on both arms; each arm's two
+reports byte-identical. FR3: transport and mapping exact; O_T_EE against MuJoCo 3.0e-8 m and
+6.6e-8 rad; the wrench frames 1.2e-7. Panda: the same, with 8.9e-16 m and 2.4e-15 rad.
+P3's model check was added after run 2.
 
 The report holds no message ID or wall-clock value: how many paused states the client reads
 before a motion's first step depends on the wall clock. It holds, per case, the checks, the
@@ -111,6 +127,8 @@ ROWS = ("command", "q", "dq", "applied", "published", "load")
 THRESHOLDS = [[5.0] * 7, [200.0] * 7, [5.0] * 6, [300.0] * 6]
 STEPS = 7000
 INJECT_AT = 200  # steps
+N_MODEL, MODEL_SEED = 20, 25
+MODEL_TOL = {"mass": 1e-10, "coriolis": 1e-10, "gravity": 1e-10, "zero_jacobian": 1e-12}
 MODES = {0: "Other", 1: "Idle", 2: "Move", 3: "Guiding", 4: "Reflex", 5: "UserStopped",
          6: "AutomaticErrorRecovery"}
 # The fields the server takes from the Arm, under the same names. q_d, dq_d and ddq_d too,
@@ -238,6 +256,125 @@ class Capture:
         return data
 
 
+def model_samples(model):
+    """N_MODEL joint states, seeded: q uniform in the joint ranges, dq uniform in +-1 rad/s."""
+    rng = np.random.default_rng(MODEL_SEED)
+    lo, hi = model.jnt_range[:7].T
+    q = rng.uniform(lo, hi, size=(N_MODEL, 7))
+    dq = rng.uniform(-1.0, 1.0, size=(N_MODEL, 7))
+    return {"model_q": q.tolist(), "model_dq": dq.tolist()}
+
+
+def plant_model(model, sample, f_t_ee):
+    """The plant at the sample, fingers at the home keyframe and at rest (so locked): the arm
+    block of mj_fullM, gravity (qfrc_bias at zero velocity), Coriolis (its change with dq) and
+    the zero Jacobian at the end effector (link7, 0.107 m to the flange, then F_T_EE)."""
+    d = mujoco.MjData(model)
+    mujoco.mj_resetDataKeyframe(model, d, model.key("home").id)
+    d.qpos[:7], d.qvel[:] = sample["q"], 0.0
+    mujoco.mj_forward(model, d)
+    full = np.zeros((model.nv, model.nv))
+    mujoco.mj_fullM(model, d, full)
+    g = d.qfrc_bias[:7].copy()
+    link7 = model.body("link7").id
+    ee = (transform(d.xmat[link7].reshape(3, 3), d.xpos[link7])
+          @ transform(np.eye(3), fci._FLANGE) @ f_t_ee)
+    jp, jr = np.zeros((3, model.nv)), np.zeros((3, model.nv))
+    mujoco.mj_jac(model, d, jp, jr, ee[:3, 3], link7)
+    d.qvel[:7] = sample["dq"]
+    mujoco.mj_forward(model, d)
+    return {"mass": full[:7, :7], "gravity": g, "coriolis": d.qfrc_bias[:7] - g,
+            "zero_jacobian": np.vstack([jp, jr])[:, :7]}
+
+
+def urdf_model(urdf, got, sample):
+    """libfranka 0.21.3's RobotModel (src/robot_model.cpp), with pinocchio, on the URDF it was
+    served: the end effector's totals added to link8's joint; gravity with I_total zero and
+    O_ddP_O; Coriolis as RNEA at zero acceleration less gravity (Model::coriolis(state)'s
+    -9.81, which cancels); the Jacobian at link8 times F_T_EE, world-aligned."""
+    import pinocchio as pin
+
+    pm = pin.buildModelFromXML(urdf)
+    assert pm.nq == 7, pm.nq
+    link8 = pm.getFrameId("link8")
+    joint = pm.frames[link8].parentJoint
+    base = pm.inertias[joint].copy()
+    placement = pm.frames[link8].placement
+    com, inertia = np.array(got["F_x_Ctotal"]), mat9(got["I_total"])
+    q, dq = np.array(sample["q"]), np.array(sample["dq"])
+
+    def with_ee(rotational):
+        pm.inertias[joint] = base + placement.act(pin.Inertia(got["m_total"], com, rotational))
+        return pm.createData()
+
+    data = with_ee(inertia)
+    mass = pin.crba(pm, data, q)
+    mass = np.triu(mass) + np.triu(mass, 1).T
+    pm.gravity.linear = np.array([0.0, 0.0, -9.81])
+    coriolis = pin.rnea(pm, data, q, dq, np.zeros(7)) - pin.computeGeneralizedGravity(
+        pm, pm.createData(), q)
+    data = with_ee(np.zeros((3, 3)))
+    pm.gravity.linear = np.array(got["O_ddP_O"])
+    gravity = pin.computeGeneralizedGravity(pm, data, q).copy()
+    ee = pm.addFrame(pin.Frame("check_ee", joint, link8, placement * pin.SE3(mat(got["F_T_EE"])),
+                               pin.FrameType.OP_FRAME))
+    data = pm.createData()
+    jac = pin.computeFrameJacobian(pm, data, q, ee, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED)
+    return {"mass": mass, "gravity": gravity, "coriolis": coriolis, "zero_jacobian": jac}
+
+
+def mat9(v):
+    return np.asarray(v, dtype=float).reshape(3, 3, order="F")
+
+
+def client_model(sample):
+    return {"mass": np.asarray(sample["mass"]).reshape(7, 7, order="F"),
+            "gravity": np.asarray(sample["gravity"]),
+            "coriolis": np.asarray(sample["coriolis"]),
+            "zero_jacobian": np.asarray(sample["zero_jacobian"]).reshape(6, 7, order="F")}
+
+
+def model_feedback(name, model, got):
+    """P3: the client's Model against the plant (both arms) and, for the FR3, against the URDF
+    it was served; and the rotor inertia the client's mass matrix leaves out."""
+    arm = np.asarray(model.dof_armature[:7])
+    f_t_ee = mat(got["F_T_EE"])
+    plant, served = dict.fromkeys(MODEL_TOL, 0.0), dict.fromkeys(MODEL_TOL, 0.0)
+    ratio, gap = [], []
+    if ROBOT == "fr3":
+        from franky_sim.urdf import FR3_URDF
+    for sample in got["samples"]:
+        c, p = client_model(sample), plant_model(model, sample, f_t_ee)
+        rigid = dict(p, mass=p["mass"] - np.diag(arm))
+        for k in MODEL_TOL:
+            plant[k] = max(plant[k], float(np.max(np.abs(c[k] - rigid[k]))))
+        if ROBOT == "fr3":
+            u = urdf_model(FR3_URDF, got, sample)
+            for k in MODEL_TOL:
+                served[k] = max(served[k], float(np.max(np.abs(c[k] - u[k]))))
+        ratio.append(arm / np.diag(p["mass"]))
+        gap.append(float(np.linalg.norm(np.linalg.solve(c["mass"], p["mass"]) - np.eye(7), 2)))
+    ratio = np.array(ratio)
+    out = {"samples": len(got["samples"]), "client_minus_plant_rigid": plant,
+           "armature": arm.tolist(),
+           "armature_over_plant_diagonal_median": np.round(np.median(ratio, 0), 4).tolist(),
+           "armature_over_plant_diagonal_max": np.round(ratio.max(0), 4).tolist(),
+           "acceleration_gap_median": round(float(np.median(gap)), 3),
+           "acceleration_gap_max": round(float(np.max(gap)), 3)}
+    if ROBOT == "panda":
+        check(all(plant[k] <= MODEL_TOL[k] for k in MODEL_TOL),
+              f"{name} model: client vs the plant's rigid body {plant} (tolerances {MODEL_TOL})")
+    else:
+        out["client_minus_served_urdf"] = served
+        check(all(served[k] <= MODEL_TOL[k] for k in MODEL_TOL),
+              f"{name} model: client vs its served URDF {served} (tolerances {MODEL_TOL}); "
+              f"vs the plant's rigid body {plant} (reported)")
+    print(f"{name} armature: a_i / M_ii median {out['armature_over_plant_diagonal_median']}; "
+          f"||M_client^-1 M_plant - I|| median {out['acceleration_gap_median']}, max "
+          f"{out['acceleration_gap_max']}")
+    return out
+
+
 def read_client(out):
     meta = json.loads(out.read_text())
     sizes = [size for _, size in meta["fields"]]
@@ -257,7 +394,8 @@ def serve(defect=None):
     stop = threading.Event()
     thread = threading.Thread(target=server.serve, kwargs={"realtime": False, "stop": stop})
     thread.start()
-    case = {"thresholds": THRESHOLDS, "NE_T_EE": cols(NE_T_EE).tolist(), "steps": STEPS}
+    case = {"thresholds": THRESHOLDS, "NE_T_EE": cols(NE_T_EE).tolist(), "steps": STEPS,
+            **model_samples(model)}
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "client.json"
         command = ([CLIENT, "feedback"] if CLIENT
@@ -433,6 +571,7 @@ def compare(name, defect=None):
               f"{gap_tau:.2f} N m")
         check(contact and not reflex, f"{name} contact: flag raised {contact}; reflex {reflex}")
         result["trace"] = trace(server, capture, mids, read, press)
+        result["model"] = model_feedback(name, model, meta["model"])
     else:
         result["detected"] = {
             "mapping_first_at_defect": bool(mapping.first is not None

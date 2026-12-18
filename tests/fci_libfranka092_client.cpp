@@ -20,6 +20,7 @@
 // feedback: tests/fci_feedback_libfranka_client.py (#25), the same motions, fields and files.
 
 #include <franka/exception.h>
+#include <franka/model.h>
 #include <franka/robot.h>
 
 #include <algorithm>
@@ -408,7 +409,27 @@ int feedback(const std::string& host, const std::string& out, const std::string&
   } catch (const franka::Exception& e) {
     pressed = failure("Exception", e);
   }
-  rec(robot.readOnce(), "idle");
+  franka::RobotState after = robot.readOnce();
+  rec(after, "idle");
+  // libfranka's Model at that state, then at each of the case's q and dq in it.
+  std::vector<double> mq = numbers(json, "model_q"), mdq = numbers(json, "model_dq");
+  franka::Model model = robot.loadModel();
+  std::ostringstream m;
+  m << "{\"m_total\": " << num(after.m_total) << ", \"F_x_Ctotal\": " << arr(after.F_x_Ctotal)
+    << ", \"I_total\": " << arr(after.I_total) << ", \"O_ddP_O\": " << arr(after.O_ddP_O)
+    << ", \"F_T_EE\": " << arr(after.F_T_EE) << ", \"samples\": [";
+  for (size_t k = 0; k <= mq.size() / 7; ++k) {
+    if (k > 0) {
+      std::copy(mq.begin() + 7 * (k - 1), mq.begin() + 7 * k, after.q.begin());
+      std::copy(mdq.begin() + 7 * (k - 1), mdq.begin() + 7 * k, after.dq.begin());
+    }
+    m << (k ? ",\n  " : "") << "{\"q\": " << arr(after.q) << ", \"dq\": " << arr(after.dq)
+      << ", \"mass\": " << arr(model.mass(after)) << ", \"coriolis\": "
+      << arr(model.coriolis(after)) << ", \"gravity\": " << arr(model.gravity(after))
+      << ", \"zero_jacobian\": "
+      << arr(model.zeroJacobian(franka::Frame::kEndEffector, after)) << "}";
+  }
+  m << "]}";
   std::ofstream bin(out + ".bin", std::ios::binary);
   bin.write(reinterpret_cast<const char*>(rec.rows.data()),
             static_cast<std::streamsize>(rec.rows.size() * sizeof(double)));
@@ -425,7 +446,7 @@ int feedback(const std::string& host, const std::string& out, const std::string&
   for (size_t i = 0; i < rec.events.size(); ++i) r << (i ? ",\n  " : "") << rec.events[i];
   r << "],\n \"phase\": [";
   for (size_t i = 0; i < rec.phases.size(); ++i) r << (i ? ", " : "") << quote(rec.phases[i]);
-  r << "]}\n";
+  r << "],\n \"model\": " << m.str() << "}\n";
   std::ofstream(out) << r.str();
   return 0;
 }
