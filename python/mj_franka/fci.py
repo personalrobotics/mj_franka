@@ -279,6 +279,21 @@ class Arm:
             q = self.data.qpos[:7].copy() if q is None else np.array(q, dtype=float)
             self._command = (JOINT, q, np.zeros(7))
 
+    def hold_desired(self):
+        """Hold as the robot's internal controller does after a Move (#81): a motion
+        generator's last desired joints (the stop its finish implies), within the same joint
+        segment, or after torque control the joints where the arm is. Not during a reflex hold,
+        which recover() ends."""
+        with self._lock:
+            if self._in_reflex:
+                return
+            segment = self._segment
+            if segment is not None and segment["kind"] == JOINT and self._desired is not None:
+                q = self._desired[0].copy()
+            else:
+                q = self.data.qpos[:7].copy()
+            self._command = (JOINT, q, np.zeros(7))
+
     def track(self, q_d, dq_d):
         """Track the robot's desired state (rad, rad/s), as the server computed it."""
         with self._lock:
