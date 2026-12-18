@@ -15,7 +15,8 @@ operations, run in order; each records "ok" or the exception it raised:
                                 impedance controller holds the joints the Move started at
   ["hold_set", ms, K_theta]     the hold, started asynchronously, with setJointImpedance sent
                                 while it runs, then joined
-  ["joint", offsets]            a JointMotion to the joints read now plus offsets (rad)
+  ["joint", offsets(, factor)]  a JointMotion to the joints read now plus offsets (rad), with
+                                franky's relative dynamics factor (default 1)
   ["torque_hold", ms]           a CartesianImpedanceMotion (franky's, torque control) at the
                                 pose read now, stopped after ms by a TorqueStopMotion
   ["load", m, F_x_C, I]         setLoad
@@ -94,7 +95,9 @@ def main():
         elif kind == "joint":
             entry["start"] = read()
             target = np.array(entry["start"]["q"]) + np.array(args[0])
-            entry["result"] = attempt(lambda: robot.move(f.JointMotion(target)))
+            factor = args[1] if len(args) > 1 else 1.0
+            entry["result"] = attempt(lambda: robot.move(
+                f.JointMotion(target, relative_dynamics_factor=factor)))
             entry["end"] = read()
         elif kind == "torque_hold":
             entry["start"] = read()

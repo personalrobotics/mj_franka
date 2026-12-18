@@ -14,9 +14,9 @@ Cases:
   H1   a JointMotion (joints 1 and 7 by 0.1 rad), 1 s of nothing, the JointMotion back
   H1T  franky's CartesianImpedanceMotion (torque control) for 0.5 s, 1 s of nothing, a JointMotion
   H3   the bare flange with examples/mounted_tool.py's pusher, a setLoad payload (0.5 kg), then H1
-  H4   a table the fingertips rest on (top 0.513 m: about 1.7 N at the keyframe), contact
-       thresholds of 1 N and 1 N m (reflex at 100), a 0.5 s zero-velocity hold, 1 s of nothing,
-       the hold again
+  H4   a table 6 mm below the fingertips (top 0.505 m), contact thresholds of 1 N and 1 N m
+       (reflex at 100), a slow JointMotion (joint 2 by 0.05 rad, franky's relative dynamics
+       0.1) that presses the hand onto it, 1 s of nothing, a 0.5 s zero-velocity hold
   H5   tests/test_fci_impedance.py's joint spring (joints 1 to 4), a 0.5 s hold, 0.5 s of nothing,
        setJointImpedance x0.25 on joints 1 to 4, 1.5 s of nothing, the hold again
 
@@ -51,6 +51,18 @@ arm sags and settles)" for H5. A setLoad payload is carried and compensated by t
 tests/test_fci_impedance.py, which moves the hold's equilibrium. H1T (the hold after torque
 control) and H4's contact thresholds were added.
 
+Run 2 (siddh, runs/20261218T041416Z-i80-run2) crashed in every case at the server's start: with
+the hold, the shim no longer set franky-sim's idle torque tracker, which franky-sim needs to
+publish its first state. Fixed in the shim (6528282); no check changed.
+Amended after run 3 (runs/20261218T042654Z-i80-run3): H1, H1T, H3 and H5 passed on the FR3, and
+H1, H1T and H3 on the Panda, where H5's settle check then crashed on its own tolerance (a scalar
+where the FR3's is per joint: a test bug, fixed). H4 failed on both arms, by its fixture: with
+the hold, physics runs from the server's start, before the client sets its thresholds, and the
+table the fingertips started in (0.513 m) struck them at 47 to 73 N on the Arm alone, a reflex
+at the profile's 20 N. The table is now 6 mm below the fingertips and the client presses the
+hand onto it after setting the thresholds (probed on the Arm alone: about 22 N, no reflex, on
+both arms). The checks are unchanged.
+
 Writes the report and exits 1 on any failure.
 """
 
@@ -75,7 +87,7 @@ import mounted_tool as tool  # noqa: E402  (the pusher's dimensions and inertia)
 HOST = "127.0.0.1"
 HERE = Path(__file__).resolve().parent
 K_S, OFFSET, SPRUNG = 100.0, 0.1, 4  # as tests/test_fci_impedance.py's spring
-TABLE_TOP = 0.513
+TABLE_TOP = 0.505
 DEFAULT = list(fci.DEFAULT_K_THETA)
 X025 = [k * 0.25 if j < SPRUNG else k for j, k in enumerate(DEFAULT)]
 SWING = [0.1, 0, 0, 0, 0, 0, 0.1]
@@ -88,7 +100,7 @@ CASES = {
     "H1T": ("plain", [["torque_hold", 500], ["sleep", 1.0], ["joint", SWING]]),
     "H3": ("pusher", [LOAD, ["joint", SWING], ["sleep", 1.0], ["joint", BACK]]),
     "H4": ("table", [["collision", [100.0] * 7, [100.0] * 6, [1.0] * 7, [1.0] * 6],
-                     ["hold", 500], ["sleep", 1.0], ["hold", 500]]),
+                     ["joint", [0, 0.05, 0, 0, 0, 0, 0], 0.1], ["sleep", 1.0], ["hold", 500]]),
     "H5": ("spring", [COLLISION, ["hold", 500], ["sleep", 0.5], ["impedance", X025],
                       ["sleep", 1.5], ["hold", 500]]),
 }
@@ -301,7 +313,7 @@ def main():
             got = row(log, idle[-1], "q")
             friction = np.array([model.dof_frictionloss[model.joint(f"joint{j + 1}").dofadr[0]]
                                  for j in range(7)])
-            tol = 1e-3 + (friction / (k + K_S) if ROBOT == "fr3" else 0.0)
+            tol = 1e-3 + (friction / (k + K_S) if ROBOT == "fr3" else np.zeros(7))
             err = np.abs(got - want)[:SPRUNG]
             check(np.all(err <= tol[:SPRUNG]) and seg["gains"] is not None
                   and np.array_equal(seg["gains"], X025),
