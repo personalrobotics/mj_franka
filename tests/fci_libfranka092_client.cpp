@@ -345,6 +345,34 @@ struct Recorder {
   }
 };
 
+// The swing: joints 1, 4 and 7 by 0.05 rad on a raised cosine over 400 ms from the first q_d,
+// then 100 ms at the goal; the time counts states since the arm first moved.
+std::string swing_motion(franka::Robot& robot, Recorder& rec, const std::string& phase) {
+  const Vec7 kSwing{0.05, 0.0, 0.0, -0.05, 0.0, 0.0, 0.05};
+  constexpr int kSwingMs = 400;
+  try {
+    bool started = false;
+    int moved = 0;
+    Vec7 start{}, q0{};
+    robot.control(
+        [&](const franka::RobotState& s, franka::Duration) -> franka::JointPositions {
+          rec(s, phase);
+          if (!started) start = s.q_d, q0 = s.q, started = true;
+          if (moved || s.q != q0) ++moved;
+          double tm = std::min(moved + 1, kSwingMs);
+          Vec7 goal;
+          for (int i = 0; i < 7; ++i)
+            goal[i] = start[i] + kSwing[i] * 0.5 * (1 - std::cos(M_PI * tm / kSwingMs));
+          franka::JointPositions c(goal);
+          return moved + 1 >= kSwingMs + 100 ? franka::MotionFinished(c) : c;
+        },
+        franka::ControllerMode::kJointImpedance, false, franka::kMaxCutoffFrequency);
+    return "completed";
+  } catch (const franka::Exception& e) {
+    return failure("Exception", e);
+  }
+}
+
 int feedback(const std::string& host, const std::string& out, const std::string& json) {
   std::vector<double> t = numbers(json, "thresholds"), ne = numbers(json, "NE_T_EE");
   int steps = static_cast<int>(numbers(json, "steps").at(0));
@@ -362,31 +390,7 @@ int feedback(const std::string& host, const std::string& out, const std::string&
   robot.setEE(ne_t_ee);
   Recorder rec;
   rec(robot.readOnce(), "idle");
-  // The swing: joints 1, 4 and 7 by 0.05 rad on a raised cosine over 400 ms from the first q_d,
-  // then 100 ms at the goal; the time counts states since the arm first moved.
-  const Vec7 kSwing{0.05, 0.0, 0.0, -0.05, 0.0, 0.0, 0.05};
-  constexpr int kSwingMs = 400;
-  std::string swing = "completed";
-  try {
-    bool started = false;
-    int moved = 0;
-    Vec7 start{}, q0{};
-    robot.control(
-        [&](const franka::RobotState& s, franka::Duration) -> franka::JointPositions {
-          rec(s, "swing");
-          if (!started) start = s.q_d, q0 = s.q, started = true;
-          if (moved || s.q != q0) ++moved;
-          double tm = std::min(moved + 1, kSwingMs);
-          Vec7 goal;
-          for (int i = 0; i < 7; ++i)
-            goal[i] = start[i] + kSwing[i] * 0.5 * (1 - std::cos(M_PI * tm / kSwingMs));
-          franka::JointPositions c(goal);
-          return moved + 1 >= kSwingMs + 100 ? franka::MotionFinished(c) : c;
-        },
-        franka::ControllerMode::kJointImpedance, false, franka::kMaxCutoffFrequency);
-  } catch (const franka::Exception& e) {
-    swing = failure("Exception", e);
-  }
+  std::string swing = swing_motion(robot, rec, "swing");
   // The press: fci_contact_libfranka_client.py's law toward joint 2 + 0.12 at kRate.
   std::string pressed = "completed";
   try {
@@ -411,6 +415,14 @@ int feedback(const std::string& host, const std::string& out, const std::string&
   }
   franka::RobotState after = robot.readOnce();
   rec(after, "idle");
+  std::string again;
+  if (after.robot_mode == franka::RobotMode::kReflex) {  // recover, then the swing again
+    robot.automaticErrorRecovery();
+    rec(robot.readOnce(), "idle");
+    again = swing_motion(robot, rec, "again");
+    after = robot.readOnce();
+    rec(after, "idle");
+  }
   // libfranka's Model at that state, then at each of the case's q and dq in it.
   std::vector<double> mq = numbers(json, "model_q"), mdq = numbers(json, "model_dq");
   franka::Model model = robot.loadModel();
@@ -441,7 +453,9 @@ int feedback(const std::string& host, const std::string& out, const std::string&
   r << (first ? "" : ", ") << "[" << quote(#f) << ", " << size_of(shape.f) << "]", first = false;
   FEEDBACK_FIELDS(NAME)
 #undef NAME
-  r << "],\n \"swing\": " << quote(swing) << ", \"press\": " << quote(pressed)
+  r << "],\n \"swing\": " << quote(swing) << ", \"press\": " << quote(pressed);
+  if (!again.empty()) r << ", \"again\": " << quote(again);
+  r
     << ",\n \"events\": [";
   for (size_t i = 0; i < rec.events.size(); ++i) r << (i ? ",\n  " : "") << rec.events[i];
   r << "],\n \"phase\": [";

@@ -6,7 +6,8 @@ an offset and rotated end effector. It imports nothing from mj_franka.
 
 The case gives setCollisionBehavior's four threshold arrays, setEE's NE_T_EE (column-major
 16), the press's step count, and the joint states (model_q, model_dq) at which the client then
-queries libfranka's Model, after the state read once the press ends. Writes <out.json> (the field layout, the mode and error
+queries libfranka's Model, after the state read once the press ends. If the press ended in a
+reflex, the client first recovers (automaticErrorRecovery) and runs the swing again ("again"). Writes <out.json> (the field layout, the mode and error
 events, and how each motion ended) and <out.json>.bin: one float64 row per state read, in the
 layout's order, beginning with the state's time in ms (libfranka sets it from the message ID);
 the JSON's phase lists each row's motion (idle, swing or press).
@@ -67,13 +68,13 @@ class Recorder:
             self.last = event
 
 
-def swing(fr, robot, rec):
+def swing(fr, robot, rec, phase="swing"):
     try:
         control = robot.start_joint_position_control(fr.ControllerMode.JointImpedance)
         start, q0, moved = None, None, 0
         while True:
             state, _ = control.readOnce()
-            rec(state, "swing")
+            rec(state, phase)
             q = np.array(state.q)
             if start is None:
                 start, q0 = np.array(state.q_d), q
@@ -149,6 +150,12 @@ def main():
     result["press"] = press(fr, robot, rec, case["steps"])
     after = robot.read_once()
     rec(after, "idle")
+    if after.robot_mode.name == "Reflex":  # recover, then the swing again
+        robot.automatic_error_recovery()
+        rec(robot.read_once(), "idle")
+        result["again"] = swing(fr, robot, rec, "again")
+        after = robot.read_once()
+        rec(after, "idle")
     result["events"], result["phase"] = rec.events, rec.phases
     result["model"] = model_queries(robot, after, case["model_q"], case["model_dq"])
     np.array(rec.rows, dtype="<f8").tofile(f"{out}.bin")

@@ -27,6 +27,9 @@ through first contact.
 Cases:
   A   the client as above
   A2  A again
+  R   A with tests/test_fci_franky_sim_contact.py's low thresholds (upper 20 N m and 20 N)
+      and 9000 press steps, so the press ends in a reflex; the client then recovers
+      (automaticErrorRecovery) and runs the joint motion again
   F   A on the hand-less arm: the bare flange (fci_franky_sim.Server(hand=False))
   T   A with examples/mounted_tool.py's pusher (0.35 kg) on the bare flange, the reflex's
       wrench at its tip (Server(hand=False, reflex_site="wrench_ref"))
@@ -92,8 +95,16 @@ Declared before the first run. For A and A2:
              ||M_client^-1 M_plant - I||_2, the relative error in the accelerations a torque
              produces (#25's contract: the client's model is rigid-body). Checked for A, F
              and T; on the FR3 also the plant's gravity within 1e-4 N m, which flags an end
-             effector counted twice or not at all (0.35 kg at 5 cm is about 0.2 N m) and
+             effector counted twice or not at all (the pusher's 0.35 kg, tens of cm from the shoulder
+             and elbow axes, is of order 1 N m) and
              passes the model difference (run 3: 2.2e-6 N m with the hand)
+For R, the checks above (but contact, distinct and the wrench's sign), and:
+  reflex     the press ends with libfranka's reflex exception; the client reads mode Reflex,
+             with joint_reflex or cartesian_reflex in current_errors and last_motion_errors;
+             a contact flag was read before it; the collision flags are set in that state;
+             the server sent as many error bits as the client read names
+  recovery   after automaticErrorRecovery the client reads Idle with no current error
+  next       the joint motion after recovery completes, read in mode Move, never Reflex
 For N1 and N2:
   detected   mapping fails, and its first mismatch is at the message the defect was put in:
              N1 at a field that changes every period (q, or an earlier field in the layout),
@@ -129,6 +140,12 @@ byte-identical. The Panda's model against the plant's rigid body: mass 6.2e-15, 
 gravity 0, Coriolis 2.4e-14, Jacobian 1.8e-16; against the plant (reported): gravity 2.2e-6,
 mass 6.7e-9. Armature over the plant's diagonal, joint 7: 0.97 on both;
 ||M_client^-1 M_plant - I||_2 median 39 (FR3) and 33 (Panda).
+Run 4 (runs/20261218T010443Z-i25-fb), with F, T and N3-N5 added: every check passed on both
+arms; each arm's two reports byte-identical. F served no end effector and F_T_NE the identity
+(fixed in fci.Arm for this: before, the hand-less arm published the Hand's F_T_NE); T served
+the pusher within 3e-16 of its constants. N3 and N4 were flagged at m_ee at the defect's
+message; N3's model check failed and N4's passed, as declared; N5's failed by 1.4 in mass.
+R was added after run 4.
 
 The report holds no message ID or wall-clock value: how many paused states the client reads
 before a motion's first step depends on the wall clock. It holds, per case, the checks, the
@@ -162,6 +179,9 @@ HERE = Path(__file__).resolve().parent
 ROWS = ("command", "q", "dq", "applied", "published", "load")
 THRESHOLDS = [[5.0] * 7, [200.0] * 7, [5.0] * 6, [300.0] * 6]
 STEPS = 7000
+# R: tests/test_fci_franky_sim_contact.py's low thresholds and press length, so it ends in a
+# reflex (there after 6916 commands on the Panda).
+REFLEX_THRESHOLDS, REFLEX_STEPS = [[5.0] * 7, [20.0] * 7, [5.0] * 6, [20.0] * 6], 9000
 INJECT_AT = 200  # steps
 N_MODEL, MODEL_SEED = 20, 25
 MODEL_TOL = {"mass": 1e-10, "coriolis": 1e-10, "gravity": 1e-10, "zero_jacobian": 1e-12}
@@ -470,7 +490,7 @@ def armature_urdf(model):
     return ET.tostring(root, encoding="unicode")
 
 
-def serve(defect=None, attachment="hand"):
+def serve(defect=None, attachment="hand", reflex=False):
     model = scene(attachment)
     server = fs.Server(ROBOT, HOST, model=model, **ATTACH[attachment])
     if defect == "armature":
@@ -480,7 +500,8 @@ def serve(defect=None, attachment="hand"):
     stop = threading.Event()
     thread = threading.Thread(target=server.serve, kwargs={"realtime": False, "stop": stop})
     thread.start()
-    case = {"thresholds": THRESHOLDS, "NE_T_EE": cols(NE_T_EE).tolist(), "steps": STEPS,
+    case = {"thresholds": REFLEX_THRESHOLDS if reflex else THRESHOLDS,
+            "NE_T_EE": cols(NE_T_EE).tolist(), "steps": REFLEX_STEPS if reflex else STEPS,
             **model_samples(model)}
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "client.json"
@@ -561,8 +582,8 @@ def expected_ee(attachment):
                 I_ee=np.diag(tool.INERTIA).reshape(-1))
 
 
-def compare(name, defect=None, attachment="hand"):
-    server, model, wire, capture, client, rc = serve(defect, attachment)
+def compare(name, defect=None, attachment="hand", reflex=False):
+    server, model, wire, capture, client, rc = serve(defect, attachment, reflex)
     if client is None:
         check(False, f"{name} client: exits 0 and reports (exit {rc})")
         return {"client": "no report"}
@@ -651,13 +672,17 @@ def compare(name, defect=None, attachment="hand"):
     }
     firsts = {"transport": transport.first, "mapping": mapping.first,
               "constant": constant.first, "frame": frame.first}
-    hand = attachment == "hand"
+    hand = attachment == "hand" and not reflex
     clean = defect is None
     if clean:
-        check(rc == 0 and meta["swing"] == "completed" and meta["press"] == "completed"
+        pressed = ("reflex" in meta["press"] and meta.get("again") == "completed" if reflex
+                   else meta["press"] == "completed")
+        check(rc == 0 and meta["swing"] == "completed" and pressed
               and server.counts["lost"] == 0,
               f"{name} client: exit {rc}; swing {meta['swing'][:80]}; press "
-              f"{meta['press'][:80]}; {server.counts['lost']} lost")
+              f"{meta['press'][:100]}; again {meta.get('again')}; {server.counts['lost']} lost")
+        if reflex:
+            result["reflex"] = reflex_checks(name, meta, mids, read, phases, wire, sent)
         check(transport.first is None and not missing and mode_ok,
               f"{name} transport: {len(mids)} states read, {len(missing)} not sent; first "
               f"mismatch {transport.first}; modes {'equal' if mode_ok else 'differ'}")
@@ -728,11 +753,49 @@ def compare(name, defect=None, attachment="hand"):
     return result
 
 
+def reflex_checks(name, meta, mids, read, phases, wire, sent):
+    """R: the reflex, recovery and the next motion, as the client read them."""
+    events = meta["events"]
+    hit = next((e for e in events if e["mode"] == "Reflex"), None)
+    tripped = sorted(set(hit["current_errors"]) & {"joint_reflex", "cartesian_reflex"}) if hit \
+        else []
+    after = [e for e in events if hit and e["time_ms"] > hit["time_ms"]]
+    recovered = next((e for e in after if e["mode"] == "Idle"), None)
+    again = [e for e in after if e["phase"] == "again"]
+    row = int(np.flatnonzero(mids == hit["time_ms"])[0]) if hit else None
+    press = phases["press"]
+    before = press[press < row] if row is not None else press
+    contact_first = bool(np.any(read["cartesian_contact"][before])
+                         or np.any(read["joint_contact"][before]))
+    collision = (bool(np.any(read["cartesian_collision"][row])
+                      or np.any(read["joint_collision"][row])) if row is not None else False)
+    bits = (int(np.sum(wire.field(sent[int(hit["time_ms"])][0], "errors"))) if hit else 0)
+    out = {"tripped": tripped, "contact_before": contact_first, "collision_at_reflex": collision,
+           "error_bits_sent": bits,
+           "recovered": None if recovered is None else {
+               "mode": recovered["mode"], "current_errors": recovered["current_errors"]},
+           "again_modes": sorted({e["mode"] for e in again})}
+    check(hit is not None and tripped and set(tripped) <= set(hit["last_motion_errors"])
+          and contact_first and collision and bits == len(hit["current_errors"]),
+          f"{name} reflex: read in mode Reflex with {tripped} in current and last motion "
+          f"errors; contact flagged first {contact_first}; collision flags at that state "
+          f"{collision}; {bits} error bits sent for {len(hit['current_errors']) if hit else 0} "
+          f"read")
+    check(recovered is not None and not recovered["current_errors"],
+          f"{name} recovery: {out['recovered']}")
+    check(meta.get("again") == "completed" and "Move" in out["again_modes"]
+          and "Reflex" not in out["again_modes"],
+          f"{name} next: the swing after recovery {meta.get('again')}; modes read "
+          f"{out['again_modes']}")
+    return out
+
+
 def phase_rows(meta, mids):
     """The rows of each motion, by the phase the client wrote for each row."""
     phase = np.array(meta["phase"])
     assert len(phase) == len(mids), "the client wrote a phase for every row"
-    return {p: np.flatnonzero(phase == p) for p in ("swing", "press")}
+    return {p: np.flatnonzero(phase == p) for p in ("swing", "press", "again")
+            if p != "again" or "again" in meta}
 
 
 def sequence_of(mids, read, idx):
@@ -789,6 +852,7 @@ def main():
           f"{'equal' if same else 'differ'}")
     cases["N1"] = compare("N1", "stale")
     cases["N2"] = compare("N2", "tcp")
+    cases["R"] = compare("R", reflex=True)
     cases["F"] = compare("F", attachment="flange")
     cases["T"] = compare("T", attachment="pusher")
     cases["N3"] = compare("N3", "hand_params", "pusher")
