@@ -62,6 +62,13 @@ jobs:
           "$RUNNER_TEMP/build-downstream/joint_motion" > "$RUNNER_TEMP/joint-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/cartesian_motion" > "$RUNNER_TEMP/cartesian-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/torque_law" > "$RUNNER_TEMP/torque-law-cpp.txt"
+          # docs/motion.md, "With an external torque" (#97): libfranka's joint impedance example;
+          # tests/test_combined_motion.py compares the traces with Python's.
+          mkdir -p "$RUNNER_TEMP/combined-cpp"
+          for robot in panda fr3; do
+            "$RUNNER_TEMP/build-downstream/combined_motion" --robot $robot \
+              --out "$RUNNER_TEMP/combined-cpp" | tee -a "$RUNNER_TEMP/combined-cpp.txt"
+          done
           # docs/mpc.md#planning-while-the-arm-moves (#52): the handoff rules, deterministic clock.
           "$RUNNER_TEMP/build-downstream/mpc_handoff" --out "$RUNNER_TEMP/mpc-handoff.json" \
             | tee "$RUNNER_TEMP/mpc-handoff.txt"
@@ -142,6 +149,10 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_payload.py" \
             "$RUNNER_TEMP/payload-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
           python -I "$GITHUB_WORKSPACE/examples/payload.py" | tee -a "$RUNNER_TEMP/motion.txt"
+          # docs/motion.md, "With an external torque" (#97): transitions, checkpoints, the example.
+          python -I "$GITHUB_WORKSPACE/tests/test_combined_motion.py" \
+            "$RUNNER_TEMP/combined-motion-report.json" --cpp "$RUNNER_TEMP/combined-cpp" \
+            | tee -a "$RUNNER_TEMP/motion.txt"
           cd "$GITHUB_WORKSPACE"
           cmake -S tests/motion_libfranka -B "$RUNNER_TEMP/build-motion" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix" -DMJF_PYTHON_EXECUTABLE="$(which python)"
@@ -266,6 +277,8 @@ jobs:
             ${{ runner.temp }}/motion-report.json
             ${{ runner.temp }}/franka-adapters-fr3.json
             ${{ runner.temp }}/payload-report.json
+            ${{ runner.temp }}/combined-motion-report.json
+            ${{ runner.temp }}/combined-cpp.txt
             ${{ runner.temp }}/motion-session-report.json
             ${{ runner.temp }}/cartesian-report.json
             ${{ runner.temp }}/cartesian-session-report.json
