@@ -29,7 +29,7 @@ constexpr int kExtra = 2 + 7;
 
 TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config)
     : panda_(panda), c_(config),
-      one_(panda.model(), one_period(panda, InternalController::kJointImpedance)),
+      one_(panda.model(), one_period(panda)),
       controller_(one_) {
   servo_gains(panda, kp_, kv_);
   const mjModel *m = panda.model();

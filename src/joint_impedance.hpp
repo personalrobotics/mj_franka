@@ -18,9 +18,7 @@
 namespace mj_franka {
 
 // The arm's configuration with a one-period tick: the internal controller steps once per period.
-inline PandaConfig one_period(const PandaModel &panda, InternalController controller) {
-  if (controller != InternalController::kJointImpedance)
-    throw std::invalid_argument("a Cartesian impedance controller is not modeled (docs/motion.md)");
+inline PandaConfig one_period(const PandaModel &panda) {
   if (panda.model()->opt.timestep != franka_rate::kDeltaT)
     throw std::invalid_argument("a motion needs a 1 ms model timestep, libfranka's period");
   PandaConfig cfg = panda.config();

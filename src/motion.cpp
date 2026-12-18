@@ -5,9 +5,11 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "cartesian_desired.hpp"
 #include "external_torque.hpp"
 #include "franka_rate.hpp"
 #include "generator_checks.hpp"
+#include "internal_impedance.hpp"
 #include "joint_impedance.hpp"
 
 namespace mj_franka {
@@ -37,16 +39,30 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 }  // namespace
 
 Motion::Motion(const PandaModel &panda, MotionConfig config)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
+    : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  if (c_.controller == InternalController::kCartesianImpedance)
+    internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (c_.external_torque)
     throw std::invalid_argument("a motion with an external torque needs a torque law");
   servo_gains(panda, stiffness_, damping_);
+  if (c_.controller == InternalController::kCartesianImpedance) {
+    // The model (internal_impedance.hpp), applied by the external torque's plumbing with no
+    // libfranka filter or limiter and with Coriolis: the robot's own torque, not a client's.
+    const std::array<double, 16> F_T_EE = end_effector(c_.F_T_NE, c_.NE_T_EE);
+    internal_law_ = internal_impedance::law(panda, F_T_EE, c_.EE_T_K, c_.cartesian_stiffness);
+    external_ = std::make_unique<ExternalTorque>(
+        panda, *internal_law_, TorqueConfig{false, fr::kMaxCutoffFrequency}, true, c_.F_T_NE,
+        c_.NE_T_EE);
+    internal_ = true;
+  }
 }
 
 Motion::Motion(const PandaModel &panda, MotionConfig config, TorqueLaw &law)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
+    : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  if (c_.controller == InternalController::kCartesianImpedance)
+    internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (!c_.external_torque)
     throw std::invalid_argument("a torque law needs MotionConfig.external_torque");
   servo_gains(panda, stiffness_, damping_);
@@ -83,7 +99,7 @@ void Motion::end(MotionStatus status, const char *reason) {
 
 const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished) {
   if (status_ != MotionStatus::kRunning) throw std::logic_error("no motion is running");
-  if (external_)
+  if (external_ && !internal_)
     throw std::invalid_argument("a motion with an external torque steps with a target and finish");
   ++p_.period;
   p_.time = d->time;
@@ -97,6 +113,31 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
   }
   q_d_ = q_d, dq_d_ = dq_d, ddq_d_ = ddq_d;
   p_.q_d = q_d_, p_.dq_d = dq_d_, p_.ddq_d = ddq_d_;
+
+  if (internal_) {
+    // 4. The internal Cartesian impedance controller (model, internal_impedance.hpp) on the state
+    // the period begins with and the new desired state, the desired pose that of q_d; then one
+    // physics step under its torque, with the model's gravity compensation, and the reflex.
+    ExternalTorque &x = *external_;
+    const TorqueObservation o = x.observe(d, p_.period, q_d_, dq_d_, x.forward(q_d_));
+    static constexpr double kUnused = 0.0;
+    std::array<double, 7> published{};
+    if (!x.publish(o, &kUnused, false, p_.tau_task, p_.tau_requested, published, p_.coriolis,
+                   p_.flags)) {
+      for (int j = 0; j < 7; ++j) {
+        p_.q[j] = d->qpos[panda_.qadr[j]];
+        p_.dq[j] = d->qvel[panda_.dadr[j]];
+      }
+      p_.tau.fill(0.0);
+      end(MotionStatus::kFault, "the internal controller's torque is infinite or NaN (model)");
+      return p_;
+    }
+    p_.tau_published = published;
+    const bool reflex = x.apply(d, published, p_.tau, p_.q, p_.dq);
+    p_.time = d->time;
+    conclude(reflex, finished);
+    return p_;
+  }
 
   // 4. The internal joint impedance controller (model) for one physics step: the shipped servo,
   // driven at q_d + (D / K) dq_d, applies clamp(K (q_d - q) + D (dq_d - dq), forcerange), the
@@ -202,7 +243,7 @@ void Motion::conclude(bool reflex, bool finished) {
 const MotionPeriod &Motion::step(mjData *d, const double *command, const double *target,
                                  MotionFinish finish) {
   if (status_ != MotionStatus::kRunning) throw std::logic_error("no motion is running");
-  if (!external_) throw std::invalid_argument("this motion has no external torque");
+  if (!external_ || internal_) throw std::invalid_argument("this motion has no external torque");
   ExternalTorque &x = *external_;
   ++p_.period;
   p_.time = d->time;
@@ -272,7 +313,7 @@ MotionStatus Motion::run(mjData *d, const double *commands, int n, bool finish,
 
 MotionStatus Motion::run(mjData *d, const double *commands, const double *targets, int n,
                          MotionFinish finish, std::vector<MotionPeriod> *trace) {
-  if (!external_) throw std::invalid_argument("this motion has no external torque");
+  if (!external_ || internal_) throw std::invalid_argument("this motion has no external torque");
   const int width = external_->width();
   for (int k = 0; k < n && status_ == MotionStatus::kRunning; ++k) {
     step(d, commands + 7 * k, targets + width * k, k == n - 1 ? finish : MotionFinish::kNone);
@@ -288,7 +329,10 @@ constexpr int kMotionExtra = 4 + 4 * 7;
 }  // namespace
 
 Checkpoint Motion::capture(const mjData *d) const {
-  if (!external_) throw std::invalid_argument("only a motion with an external torque checkpoints");
+  if (!external_)
+    throw std::invalid_argument(
+        "only a motion with an external torque or the internal Cartesian impedance controller "
+        "checkpoints");
   std::array<double, kMotionExtra> x{};
   double *o = x.data();
   *o++ = static_cast<double>(status_);
@@ -303,7 +347,10 @@ Checkpoint Motion::capture(const mjData *d) const {
 }
 
 void Motion::restore(mjData *d, const Checkpoint &checkpoint) {
-  if (!external_) throw std::invalid_argument("only a motion with an external torque checkpoints");
+  if (!external_)
+    throw std::invalid_argument(
+        "only a motion with an external torque or the internal Cartesian impedance controller "
+        "checkpoints");
   const double *x = external_->restore(one_, d, checkpoint, kMotionExtra);
   status_ = static_cast<MotionStatus>(static_cast<int>(*x++));
   stopping_ = *x++ != 0.0;
