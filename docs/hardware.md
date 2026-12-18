@@ -656,6 +656,22 @@ URDF name, the system version and `serverVersion()` on the lab's robot are pendi
 | Robot system version | pending (#18) |
 | Served URDF `<robot name>` | pending (#18) |
 
+**Offline qualification.** `tests/franka_adapters/fr3.cpp` runs every session type on the FR3
+model through libfranka 0.21.3's own types (`control_types`, `duration`, `errors`,
+`rate_limiting`, `lowpass_filter`) and compares each period with `run_simulated` or
+`run_recorded`. It also writes two fixtures (`tests/data/fr3_hw`, Linux x86-64 bytes, regenerated
+and checked by `tools/make_fr3_hw_fixtures.py`). `tests/fr3_hardware/model.cpp` replays them with
+libfranka's own `franka::Model` built from `test/fr3.urdf`.
+
+- The stand-in model's Coriolis moves the fingers; `franka::Model` treats the hand as rigid. Against
+  MuJoCo's rigid-hand Coriolis (fixture column `coriolis_rigid`), `franka::Model` agrees within
+  2.5e-14; against the stand-in's, it differs by up to 1.1e-4 N·m.
+- `franka::Model::coriolis` allocates once per call and `zeroJacobian` 151 times per call, inside
+  the 1 ms callback (Pinocchio, linked statically). The replay's allocation gate fails on this and
+  is left failing: the FR3 torque backend is not allocation-free until that is resolved.
+- On the FR3, a joint position motion stopped at period 300 of the test case faults with
+  `motion_finished_while_moving` in both paths; the test stops it at 700.
+
 ## What has been checked
 
 | Claim | Robot | Versions | Evidence |
@@ -675,6 +691,10 @@ URDF name, the system version and `serverVersion()` on the lab's robot are pendi
 | A `TorqueSession` of `CartesianImpedanceLaw`, run with `run_simulated`, requests the native `CartesianImpedance`'s torque bitwise (tolerance 1e-12 N·m) on #29's contact trace with its tool, the oblique compliance frame and the reflex, filter and limiter off and on; published and applied torque, `q`, `dq` bitwise; finish, stop, underrun, the rest limit, refusals, invalid input and trace drops | simulated | MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/test_torque_session.py`; `examples/downstream/torque_law.cpp` (`JointHoldLaw`) |
 | The torque backend's per-period code (`src/franka_adapters.hpp`) carries state, the model's Jacobian and Coriolis, and the torque through libfranka's own types bitwise, with no allocation; start refusals; `run_torque_session`'s order and errors | a fake robot and model, libfranka 0.9.2's types | libfranka 0.9.2 sources (control_types, duration, errors), macOS arm64 and Linux x86-64 | `tests/franka_adapters` |
 | The torque backend (`FrankaRobot::run(TorqueSession&)`) builds, and `torque_law_franka` links, loads and runs its offline path | none (never connected) | libfranka 0.9.2, Poco 1.12.5p2, Linux x86_64 gcc 13.3 | siddh run `20261211T061650Z-torque-law` |
+| `mj_franka_hardware` configures only against libfranka 0.9.2 or 0.21.3, and an installed build is found with `find_package(mj_franka COMPONENTS hardware)`; `FrankaRobot(host, "fr3")` refuses `"panda"` and unknown names before connecting, and the wheel needs no libfranka, Poco or fmt | none (never connected) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/version_gate.py`, `consumer.cpp`; CI job `fr3-libfranka` (run 50196228250) |
+| Every session type on the FR3 carries state and commands through libfranka 0.21.3's types bitwise against `run_simulated` or `run_recorded`, with the torque shaping as libfranka applies it; planted defects (Coriolis omitted, stale state, filter on, wrong `F_T_NE`, allocation) detected | simulated | libfranka 0.21.3 sources, MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/franka_adapters/fr3.cpp`; CI job `fr3-libfranka`; siddh run `20261218T012135Z-i95-fixtures` |
+| `franka::Model` (0.21.3, `test/fr3.urdf`) matches MuJoCo's FR3: Jacobian within 1.03e-15, rigid-hand Coriolis within 2.5e-14, task torque within 9.1e-15; a law that subtracts gravity computed with the earth vector is detected | none (offline model) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/model.cpp`; CI run 50200888624 |
+| The FR3 torque backend allocates nothing in the callback | **refuted**: `franka::Model` allocates (above) | libfranka 0.21.3 `.deb` | `tests/fr3_hardware/model.cpp`; CI run 50200888624 |
 | Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
 Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start
