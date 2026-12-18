@@ -29,7 +29,8 @@ Cases:
   A2  A again
   R   A with tests/test_fci_franky_sim_contact.py's low thresholds (upper 20 N m and 20 N)
       and 9000 press steps, so the press ends in a reflex; the client then recovers
-      (automaticErrorRecovery) and runs the joint motion again
+      (automaticErrorRecovery) and lifts the hand off the table (joint 2 back 0.05 rad, the
+      same raised cosine)
   F   A on the hand-less arm: the bare flange (fci_franky_sim.Server(hand=False))
   T   A with examples/mounted_tool.py's pusher (0.35 kg) on the bare flange, the reflex's
       wrench at its tip (Server(hand=False, reflex_site="wrench_ref"))
@@ -104,7 +105,7 @@ For R, the checks above (but contact, distinct and the wrench's sign), and:
              a contact flag was read before it; the collision flags are set in that state;
              the server sent as many error bits as the client read names
   recovery   after automaticErrorRecovery the client reads Idle with no current error
-  next       the joint motion after recovery completes, read in mode Move, never Reflex
+  next       the lift after recovery completes, read in mode Move, never Reflex
 For N1 and N2:
   detected   mapping fails, and its first mismatch is at the message the defect was put in:
              N1 at a field that changes every period (q, or an earlier field in the layout),
@@ -152,6 +153,11 @@ below the fingertips, and under R's low thresholds that tripped a reflex in the 
 (joint_reflex), before the press. In R transport, mapping, the frames, the end effector and the
 model passed. The motion now moves joints 1 and 7 only (a turn about the vertical and a wrist
 roll), which leave the hand's height; every case was rerun.
+Run 6 (runs/20261218T011235Z-i25-fb): every case but R passed on both arms. In R the press now
+ended in the reflex, read as declared, and recovery passed; the declared next motion, the
+swing again, was refused by a second cartesian_reflex: after recovery the hand still rests on
+the table at the threshold, and turning in contact trips it. The next motion is now a lift,
+as tests/test_fci_franky_sim_contact.py's after its reflex.
 
 The report holds no message ID or wall-clock value: how many paused states the client reads
 before a motion's first step depends on the wall clock. It holds, per case, the checks, the

@@ -345,10 +345,12 @@ struct Recorder {
   }
 };
 
-// The swing: joints 1 and 7 by 0.05 rad on a raised cosine over 400 ms from the first q_d,
+// A joint motion (the swing: joints 1 and 7 by 0.05 rad; after a reflex, the lift) on a raised cosine over 400 ms from the first q_d,
 // then 100 ms at the goal; the time counts states since the arm first moved.
-std::string swing_motion(franka::Robot& robot, Recorder& rec, const std::string& phase) {
-  const Vec7 kSwing{0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05};  // joints 1 and 7: the hand stays level
+const Vec7 kSwing{0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05};  // joints 1 and 7: the hand stays level
+const Vec7 kLift{0.0, -0.05, 0.0, 0.0, 0.0, 0.0, 0.0};   // joint 2 back: the hand up
+std::string swing_motion(franka::Robot& robot, Recorder& rec, const std::string& phase,
+                         const Vec7& amplitude) {
   constexpr int kSwingMs = 400;
   try {
     bool started = false;
@@ -362,7 +364,7 @@ std::string swing_motion(franka::Robot& robot, Recorder& rec, const std::string&
           double tm = std::min(moved + 1, kSwingMs);
           Vec7 goal;
           for (int i = 0; i < 7; ++i)
-            goal[i] = start[i] + kSwing[i] * 0.5 * (1 - std::cos(M_PI * tm / kSwingMs));
+            goal[i] = start[i] + amplitude[i] * 0.5 * (1 - std::cos(M_PI * tm / kSwingMs));
           franka::JointPositions c(goal);
           return moved + 1 >= kSwingMs + 100 ? franka::MotionFinished(c) : c;
         },
@@ -390,7 +392,7 @@ int feedback(const std::string& host, const std::string& out, const std::string&
   robot.setEE(ne_t_ee);
   Recorder rec;
   rec(robot.readOnce(), "idle");
-  std::string swing = swing_motion(robot, rec, "swing");
+  std::string swing = swing_motion(robot, rec, "swing", kSwing);
   // The press: fci_contact_libfranka_client.py's law toward joint 2 + 0.12 at kRate.
   std::string pressed = "completed";
   try {
@@ -419,7 +421,7 @@ int feedback(const std::string& host, const std::string& out, const std::string&
   if (after.robot_mode == franka::RobotMode::kReflex) {  // recover, then the swing again
     robot.automaticErrorRecovery();
     rec(robot.readOnce(), "idle");
-    again = swing_motion(robot, rec, "again");
+    again = swing_motion(robot, rec, "again", kLift);
     after = robot.readOnce();
     rec(after, "idle");
   }

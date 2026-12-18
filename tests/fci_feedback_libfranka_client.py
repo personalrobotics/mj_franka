@@ -7,7 +7,8 @@ an offset and rotated end effector. It imports nothing from mj_franka.
 The case gives setCollisionBehavior's four threshold arrays, setEE's NE_T_EE (column-major
 16), the press's step count, and the joint states (model_q, model_dq) at which the client then
 queries libfranka's Model, after the state read once the press ends. If the press ended in a
-reflex, the client first recovers (automaticErrorRecovery) and runs the swing again ("again"). Writes <out.json> (the field layout, the mode and error
+reflex, the client first recovers (automaticErrorRecovery) and lifts the hand off the table with
+the same raised cosine on joint 2 ("again"). Writes <out.json> (the field layout, the mode and error
 events, and how each motion ended) and <out.json>.bin: one float64 row per state read, in the
 layout's order, beginning with the state's time in ms (libfranka sets it from the message ID);
 the JSON's phase lists each row's motion (idle, swing or press).
@@ -40,6 +41,7 @@ FIELDS = (
 SWING = [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05]  # rad: joints 1 and 7, which do not lower the hand
 SWING_MS = 400  # a raised cosine over 400 ms, then 100 ms at the goal; the time counts
 # states read since the arm first moved, as tests/fci_joint_libfranka_client.py's does
+LIFT = [0.0, -0.05, 0.0, 0.0, 0.0, 0.0, 0.0]  # rad: joint 2 back, the hand up off the table
 PRESS = [0.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0]  # joint 2 forward: the hand goes down
 RATE = 0.01  # rad/s, as tests/fci_contact_libfranka_client.py presses
 
@@ -68,7 +70,7 @@ class Recorder:
             self.last = event
 
 
-def swing(fr, robot, rec, phase="swing"):
+def swing(fr, robot, rec, phase="swing", amplitude=SWING):
     try:
         control = robot.start_joint_position_control(fr.ControllerMode.JointImpedance)
         start, q0, moved = None, None, 0
@@ -81,7 +83,7 @@ def swing(fr, robot, rec, phase="swing"):
             if moved or not np.array_equal(q, q0):
                 moved += 1
             t = min(moved + 1, SWING_MS)  # ms, counting states since the arm first moved
-            goal = start + np.array(SWING) * 0.5 * (1 - np.cos(np.pi * t / SWING_MS))
+            goal = start + np.array(amplitude) * 0.5 * (1 - np.cos(np.pi * t / SWING_MS))
             command = fr.JointPositions(goal.tolist())
             if moved + 1 >= SWING_MS + 100:
                 command.motion_finished = True
@@ -153,7 +155,7 @@ def main():
     if after.robot_mode.name == "Reflex":  # recover, then the swing again
         robot.automatic_error_recovery()
         rec(robot.read_once(), "idle")
-        result["again"] = swing(fr, robot, rec, "again")
+        result["again"] = swing(fr, robot, rec, "again", LIFT)
         after = robot.read_once()
         rec(after, "idle")
     result["events"], result["phase"] = rec.events, rec.phases
