@@ -367,14 +367,14 @@ def main():
             r[f"{kind}_render"] = "pass" if frac > 0.05 else "fail"
 
             seg_v, seg_p = segment(vis), segment(plain)
-            visual = np.flatnonzero(vis.geom_group == 2)
-            on = seg_v[np.isin(seg_v, visual)]
+            on = seg_v[np.isin(seg_v, added)]
             cover = on.size / seg_v.size
             shown = set(vis.geom_bodyid[on].tolist())
-            missing = [vis.body(b).name for b in sorted(set(vis.geom_bodyid[visual].tolist()))
+            missing = [vis.body(b).name for b in sorted(set(vis.geom_bodyid[added].tolist()))
                        if b not in shown]
             pixels = np.bincount(vis.geom_bodyid[on], minlength=vis.nbody)
-            fewest = min((int(pixels[b]), vis.body(b).name) for b in shown)
+            fewest = min(((int(pixels[b]), vis.body(b).name) for b in shown),
+                         default=(0, "none"))
             robot_p = int(np.isin(seg_p, np.flatnonzero(plain.geom_bodyid > 0)).sum())
             check(cover >= 0.03 and not missing and robot_p == 0,
                   f"{robot} {kind} segment: visual geoms cover {cover:.2%} (>= 3%), "
