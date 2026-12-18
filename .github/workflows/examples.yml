@@ -439,7 +439,7 @@ jobs:
           find . -name '*.so*' -type f | sort | while read -r f; do
             echo "$f"; readelf -d "$f" | grep NEEDED || true
           done | tee "$RUNNER_TEMP/fr3/wheel-needed.txt"
-          if grep -Ei 'franka|poco|fmt' "$RUNNER_TEMP/fr3/wheel-needed.txt"; then
+          if grep NEEDED "$RUNNER_TEMP/fr3/wheel-needed.txt" | grep -Ei 'franka|poco|fmt'; then
             echo "the wheel needs libfranka, Poco or fmt"; exit 1
           fi
 
