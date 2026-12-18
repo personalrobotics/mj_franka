@@ -335,25 +335,12 @@ generator.
 | Robot | Joint position | Joint velocity | Cartesian pose | Cartesian velocity |
 |---|---|---|---|---|
 | FR3 (v10) | served | served | served | served |
-| Panda (v5) | served | **refused** at its first nonzero velocity | served | served |
+| Panda (v5) | served | torque control alone | served | served |
 
 Under v5, libfranka 0.9.2's torque control is itself an external controller with a joint velocity
-generator, and every command it sends has zero velocities. A Move in those modes is therefore
-served as torque control, as before.
-
-A nonzero velocity can only come from a joint velocity generator run with an external torque,
-which is not served. The shim refuses the first command that carries one, before applying it:
-- That period steps the reflex hold, as for a refused generator command.
-- The Move is aborted with `kInputErrorAborted`, so libfranka throws "Move command aborted: invalid
-  input provided!".
-- The server logs the reason (`fci_franky_sim.UNSERVED_V5_VELOCITY`), and the Arm reports it in
-  `state()["_error"]`.
-- `automaticErrorRecovery()` recovers, as after a reflex.
-
-**What remains:** a combined joint velocity Move whose velocities are all exactly zero cannot be
-told apart from torque control, and is served as torque control.
-
-pylibfranka and franky offer no combined mode; libfranka's C++ API does.
+generator, sending zero velocities. A combined joint velocity Move cannot be told apart from it,
+so it is served as torque control, as before: the generator's command is ignored. pylibfranka and
+franky offer no combined mode; libfranka's C++ API does.
 
 #### Holding between Moves (#81)
 
