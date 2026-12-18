@@ -1,0 +1,302 @@
+// The FR3 fixtures (tests/data/fr3_hw) replayed with libfranka 0.21.3's own franka::Model, built
+// offline from libfranka's test/fr3.urdf (issue #95, P2; decision D8: Model(urdf) is marked
+// internal and is used here as test-only evidence). Linux, linking the installed libfranka.
+//
+//   fr3_model <fixture dir> <fr3.urdf> <report.json>
+//
+// Each fixture holds the robot state the FR3 reported each period of a native rollout, the
+// Coriolis the stand-in gave (MuJoCo's qfrc_bias - qfrc_gravcomp of the packaged FR3 with the
+// hand) and the torque the session sent; its JSON gives the end effector and the hand as the end
+// effector load (m_ee, F_x_Cee, I_ee; no payload: total = end effector). A fresh franka::Model is
+// built for each fixture's load.
+//
+// Declared before the first run:
+//   coriolis   every period, |Model::coriolis(state) - the fixture's| <= 1e-10 N m.
+//   jacobian   every period, |Model::zeroJacobian(kEndEffector, state) - the kinematics'| <= 1e-12
+//              (panda_kinematics::jacobian at the state's F_T_EE, the stand-in's).
+//   pose       reported only: |Model::pose(kEndEffector, state) - the fixture's O_T_EE|.
+//   session    the fixture's session (timed targets; Cartesian impedance, filter off) replayed on
+//              the fixture's states through franka_adapters with the real Model: the same number
+//              of periods, the last one finished, and every sent torque within 1e-9 N m of the
+//              fixture's (the Coriolis difference above, and the Jacobian's through the law).
+//   allocation no allocation (operator new, malloc, calloc, realloc) in any period's observe ->
+//              step -> command, the Model's coriolis and zeroJacobian included.
+//   gravity    the session's torque holds no gravity. Planted defect N-g: the replay with
+//              Model::gravity added to every sent torque must fail the session check.
+//   cache      reported only: a Model first evaluated with no end effector load, then with the
+//              fixture's, against the fresh Model (franka::Model caches the end effector inertia).
+// The report is byte-identical across runs on one host. Exits 1 if any check fails.
+#include <franka/model.h>
+
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <mj_franka/hardware.hpp>
+#include <mj_franka/torque_session.hpp>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "count_alloc.hpp"
+#include "fr3_cases.hpp"
+#include "franka_adapters.hpp"
+#include "panda_kinematics.hpp"
+
+using namespace mj_franka;
+using namespace mj_franka::fr3_cases;
+namespace fa = mj_franka::franka_adapters;
+namespace pk = mj_franka::panda_kinematics;
+
+namespace {
+
+std::string read(const std::string &path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot read " + path);
+  std::stringstream s;
+  s << in.rdbuf();
+  return s.str();
+}
+
+// The numbers of a JSON array (or one number) after "key": in the fixture's own JSON.
+std::vector<double> numbers(const std::string &json, const std::string &key) {
+  const size_t at = json.find("\"" + key + "\":");
+  if (at == std::string::npos) throw std::runtime_error("no " + key);
+  size_t i = at + key.size() + 3;
+  std::vector<double> out;
+  const bool array = json[json.find_first_not_of(' ', i)] == '[';
+  if (array) i = json.find('[', i) + 1;
+  while (true) {
+    char *end;
+    out.push_back(std::strtod(json.c_str() + i, &end));
+    i = end - json.c_str();
+    i = json.find_first_not_of(' ', i);
+    if (!array || json[i] != ',') break;
+    ++i;
+  }
+  return out;
+}
+template <size_t N>
+std::array<double, N> fixed(const std::vector<double> &v) {
+  if (v.size() != N) throw std::runtime_error("expected " + std::to_string(N) + " numbers");
+  std::array<double, N> a;
+  std::copy(v.begin(), v.end(), a.begin());
+  return a;
+}
+
+std::string num(double x) {
+  char buf[40];
+  std::snprintf(buf, sizeof buf, "%.17g", x);
+  return buf;
+}
+
+struct Row {
+  double time;
+  A7 q, dq, tau_J, tau_J_d;
+  T16 O_T_EE;
+  A7 coriolis, tau;
+};
+
+struct FixtureCase {
+  std::string name, kind;
+  T16 F_T_NE, NE_T_EE, F_T_EE;
+  double m_ee;
+  std::array<double, 3> F_x_Cee;
+  std::array<double, 9> I_ee;
+  std::vector<Row> rows;
+};
+
+FixtureCase load(const std::string &dir, const std::string &base) {
+  FixtureCase f;
+  const std::string json = read(dir + "/" + base + ".json");
+  f.name = base;
+  f.kind = json.find("\"kind\": \"timed\"") != std::string::npos ? "timed" : "torque";
+  f.F_T_NE = fixed<16>(numbers(json, "F_T_NE"));
+  f.NE_T_EE = fixed<16>(numbers(json, "NE_T_EE"));
+  f.F_T_EE = fixed<16>(numbers(json, "F_T_EE"));
+  f.m_ee = numbers(json, "m_ee").at(0);
+  f.F_x_Cee = fixed<3>(numbers(json, "F_x_Cee"));
+  f.I_ee = fixed<9>(numbers(json, "I_ee"));
+  const std::string bin = read(dir + "/" + base + ".f64");
+  if (bin.size() % (8 * kFixtureColumns)) throw std::runtime_error(base + ".f64: partial row");
+  const double *v = reinterpret_cast<const double *>(bin.data());
+  for (size_t r = 0; r < bin.size() / (8 * kFixtureColumns); ++r, v += kFixtureColumns) {
+    Row row;
+    const double *p = v;
+    row.time = *p++;
+    for (A7 *a : {&row.q, &row.dq, &row.tau_J, &row.tau_J_d}) {
+      std::copy(p, p + 7, a->begin());
+      p += 7;
+    }
+    std::copy(p, p + 16, row.O_T_EE.begin()), p += 16;
+    std::copy(p, p + 7, row.coriolis.begin()), p += 7;
+    std::copy(p, p + 7, row.tau.begin());
+    f.rows.push_back(row);
+  }
+  return f;
+}
+
+franka::RobotState state(const FixtureCase &f, const Row &r, bool with_load = true) {
+  franka::RobotState s;
+  s.time = franka::Duration(static_cast<uint64_t>(std::llround(r.time * 1000)));
+  s.q = r.q, s.dq = r.dq, s.tau_J = r.tau_J, s.tau_J_d = r.tau_J_d, s.O_T_EE = r.O_T_EE;
+  s.F_T_NE = f.F_T_NE, s.NE_T_EE = f.NE_T_EE, s.F_T_EE = f.F_T_EE;
+  s.EE_T_K = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+  if (with_load) {
+    s.m_ee = s.m_total = f.m_ee;
+    s.F_x_Cee = s.F_x_Ctotal = f.F_x_Cee;
+    s.I_ee = s.I_total = f.I_ee;
+  }
+  return s;
+}
+
+template <size_t N>
+double maxdiff(const std::array<double, N> &a, const std::array<double, N> &b) {
+  double e = 0;
+  for (size_t i = 0; i < N; ++i) {
+    const double x = std::abs(a[i] - b[i]);
+    e = std::isnan(x) ? INFINITY : std::max(e, x);
+  }
+  return e;
+}
+
+struct Replay {
+  long periods = 0, allocations = 0;
+  bool finished_last = false;
+  double tau_err = 0;
+  long first_over = -1;
+};
+
+// The fixture's session on its states, with the real Model; gravity adds Model::gravity to each
+// sent torque (planted defect N-g).
+Replay replay(const FixtureCase &f, const franka::Model &model, bool gravity) {
+  Replay out;
+  auto period = [&](size_t k) {
+    return franka::Duration(
+        k == 0 ? 0 : static_cast<uint64_t>(std::llround((f.rows[k].time - f.rows[k - 1].time) * 1000)));
+  };
+  auto record = [&](size_t k, A7 tau, bool finished, const franka::RobotState &s) {
+    if (gravity) {
+      const A7 g = model.gravity(s);
+      for (int j = 0; j < 7; ++j) tau[j] += g[j];
+    }
+    const double e = maxdiff(tau, f.rows[k].tau);
+    out.tau_err = std::max(out.tau_err, e);
+    if (!(e <= 1e-9) && out.first_over < 0) out.first_over = static_cast<long>(k);
+    ++out.periods;
+    out.finished_last = finished;
+  };
+  if (f.kind == "timed") {
+    Session s;
+    const std::vector<double> seq = timed_targets(f.rows.front().q, kTicks);
+    s.submit(seq.data(), kTicks);
+    s.finish(kHold);
+    if (s.start(f.rows.front().q.data()) != SessionStatus::kRunning) return out;
+    for (size_t k = 0; k < f.rows.size(); ++k) {
+      const franka::RobotState st = state(f, f.rows[k]);
+      count_alloc::counting = true;
+      const franka::Torques t = fa::torques(s.step(fa::observe(st, period(k), model)));
+      count_alloc::counting = false;
+      record(k, t.tau_J, t.motion_finished, st);
+      if (t.motion_finished) break;
+    }
+  } else {
+    CartesianImpedanceLaw law;
+    TorqueSession s(law, torque_config(false));
+    const std::vector<double> targets = impedance_targets(f.rows.front().q);
+    s.submit(targets.data(), 16, static_cast<int>(targets.size()) / 16);
+    s.finish();
+    if (s.start(fa::observe_torque(state(f, f.rows.front()), period(0), model)) !=
+        SessionStatus::kRunning)
+      return out;
+    for (size_t k = 0; k < f.rows.size(); ++k) {
+      const franka::RobotState st = state(f, f.rows[k]);
+      count_alloc::counting = true;
+      const franka::Torques t = fa::torques(s.step(fa::observe_torque(st, period(k), model)));
+      count_alloc::counting = false;
+      record(k, t.tau_J, t.motion_finished, st);
+      if (t.motion_finished) break;
+    }
+  }
+  out.allocations = count_alloc::take();
+  return out;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  if (argc != 4) {
+    std::fprintf(stderr, "usage: fr3_model <fixture dir> <fr3.urdf> <report.json>\n");
+    return 2;
+  }
+  const std::string dir = argv[1], urdf = read(argv[2]);
+  bool all = true;
+  std::string json = "{\n \"test\": \"fr3_model\",\n \"issue\": 95,\n \"libfranka\": \"0.21.3\",\n"
+                     " \"model\": \"franka::Model(test/fr3.urdf)\",\n \"cases\": [\n";
+  const char *bases[] = {"timed_free_finished", "torque_impedance_filter_off_finished"};
+  for (size_t i = 0; i < 2; ++i) {
+    const FixtureCase f = load(dir, bases[i]);
+    const franka::Model model(urdf);  // fresh, for this fixture's load
+    double cor = 0, jac = 0, pose = 0;
+    long cor_first = -1, jac_first = -1;
+    for (size_t k = 0; k < f.rows.size(); ++k) {
+      const franka::RobotState s = state(f, f.rows[k]);
+      const double c = maxdiff(model.coriolis(s), f.rows[k].coriolis);
+      std::array<double, 42> J;
+      Eigen::Map<Eigen::Matrix<double, 6, 7>>(J.data()) = pk::jacobian(s.q, pk::from_array(s.F_T_EE));
+      const double j = maxdiff(model.zeroJacobian(franka::Frame::kEndEffector, s), J);
+      pose = std::max(pose, maxdiff(model.pose(franka::Frame::kEndEffector, s), f.rows[k].O_T_EE));
+      if (!(c <= 1e-10) && cor_first < 0) cor_first = static_cast<long>(k);
+      if (!(j <= 1e-12) && jac_first < 0) jac_first = static_cast<long>(k);
+      cor = std::max(cor, c), jac = std::max(jac, j);
+    }
+    // The cache: one Model, first with no load, then with the fixture's.
+    const franka::Model cached(urdf);
+    double cache = 0;
+    for (const Row &r : f.rows) {
+      (void)cached.coriolis(state(f, r, false));
+      cache = std::max(cache, maxdiff(cached.coriolis(state(f, r)), model.coriolis(state(f, r))));
+    }
+    const Replay rep = replay(f, model, false), ng = replay(f, model, true);
+    std::vector<std::string> failures;
+    if (cor_first >= 0) failures.push_back("coriolis over 1e-10 from period " + std::to_string(cor_first));
+    if (jac_first >= 0) failures.push_back("jacobian over 1e-12 from period " + std::to_string(jac_first));
+    if (rep.periods != static_cast<long>(f.rows.size()) || !rep.finished_last)
+      failures.push_back("the replay ran " + std::to_string(rep.periods) + " of " +
+                         std::to_string(f.rows.size()) + " periods");
+    if (rep.first_over >= 0)
+      failures.push_back("torque over 1e-9 from period " + std::to_string(rep.first_over));
+    if (rep.allocations != 0)
+      failures.push_back(std::to_string(rep.allocations) + " allocations in the periods");
+    const bool ng_detected = ng.first_over >= 0;
+    if (!ng_detected) failures.push_back("planted N-g (gravity added) not detected");
+    const bool pass = failures.empty();
+    all = all && pass;
+    std::printf("%-4s %-38s %4zu periods: coriolis %.3g, jacobian %.3g, pose %.3g, torque %.3g, "
+                "%ld allocations; N-g %s (torque off by %.3g from period %ld); cache %.3g\n",
+                pass ? "ok" : "FAIL", f.name.c_str(), f.rows.size(), cor, jac, pose, rep.tau_err,
+                rep.allocations, ng_detected ? "detected" : "NOT DETECTED", ng.tau_err,
+                ng.first_over, cache);
+    for (const std::string &e : failures) std::printf("       %s\n", e.c_str());
+    json += "  {\"fixture\": \"" + f.name + "\", \"kind\": \"" + f.kind +
+            "\", \"periods\": " + std::to_string(f.rows.size()) + ",\n   \"coriolis_max_error\": " +
+            num(cor) + ", \"jacobian_max_error\": " + num(jac) + ", \"pose_max_error\": " +
+            num(pose) + ",\n   \"replay\": {\"periods\": " + std::to_string(rep.periods) +
+            ", \"finished\": " + (rep.finished_last ? "true" : "false") +
+            ", \"torque_max_error\": " + num(rep.tau_err) +
+            ", \"allocations\": " + std::to_string(rep.allocations) +
+            "},\n   \"planted_gravity\": {\"detected\": " + (ng_detected ? "true" : "false") +
+            ", \"first_period\": " + std::to_string(ng.first_over) +
+            ", \"torque_max_error\": " + num(ng.tau_err) + "},\n   \"cache_max_difference\": " +
+            num(cache) + ",\n   \"failures\": [";
+    for (size_t e = 0; e < failures.size(); ++e) json += (e ? ", \"" : "\"") + failures[e] + "\"";
+    json += std::string("], \"pass\": ") + (pass ? "true" : "false") + "}" + (i == 0 ? ",\n" : "\n");
+  }
+  json += std::string(" ],\n \"allocation_counters\": ") +
+          (count_alloc::kMallocCounted ? "\"operator new, malloc, calloc, realloc\"" : "\"operator new\"") +
+          ",\n \"pass\": " + (all ? "true" : "false") + "\n}\n";
+  std::ofstream(argv[3]) << json;
+  std::printf("%s\n", all ? "PASS" : "FAIL");
+  return all ? 0 : 1;
+}
