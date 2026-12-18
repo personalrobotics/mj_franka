@@ -40,6 +40,14 @@ libfranka waits for a state in the new mode before it sends a command. A client 
 several paused states, as many as the wall clock allows; commands handled together before the
 first step take one step, under the last of them (#117). The pacing (realtime) changes only when steps happen, never what they compute.
 
+Holding between Moves (#81): with idle="hold", physics also runs while no Move does, one step per
+millisecond of wall-clock time, each stepped state published. The arm holds as the robot's
+internal controller does: after a motion generator's Move, its last desired joints; after
+torque control, where the arm is; after a reflex, the reflex hold until recovery; after a
+recovery, where the arm is. A Move still pauses from its start until its first command, then runs
+in lockstep. How many idle periods pass depends on the wall clock (each is logged), so a run
+depends on it too; the default, idle="pause", keeps physics paused between Moves.
+
 Contact and errors. setCollisionBehavior's nominal thresholds reach the Arm: contact flags
 above the lower ones, the reflex above the upper ones. A reflex aborts the Move with
 kReflexAborted after the state that shows it is published: robot mode kReflex, the joint or
@@ -64,8 +72,16 @@ Loads (#94): setLoad's payload is carried by the simulated plant from the next p
 Move (kCommandNotPossibleRejected), and an invalid one (kInvalidArgumentRejected); a refused
 load leaves the last one in force. franky-sim alone accepts every setLoad.
 
-Not yet: the Cartesian impedance controller (refused), the impedance setters (#80), the
-acceleration thresholds, and the gripper.
+Settings (#80): setJointImpedance reaches the Arm's internal joint impedance controller
+(Arm.set_joint_impedance: libfranka's default K_theta is the packaged servo, others scale it),
+and setK the published stiffness frame (EE_T_K, the external wrench at K). Both are refused during
+a Move (kCommandNotPossibleRejected) and when invalid (kInvalidArgumentRejected), leaving the last
+in force. setCartesianImpedance (checked the same way) and setGuidingMode are accepted and
+recorded with no effect: the internal Cartesian impedance controller is not
+served, and no one guides the arm by hand. setCollisionBehavior's acceleration thresholds and
+setFilters (protocol v5) are acknowledged by franky-sim, without effect.
+
+Not yet: the Cartesian impedance controller (refused) and the gripper.
 """
 
 import argparse
@@ -92,7 +108,11 @@ try:
         RobotMode,
         LoadModelLibraryCommand,
         LoadModelLibraryStatus,
+        SetCartesianImpedanceCommand,
         SetCollisionBehaviorCommand,
+        SetEEToKCommand,
+        SetGuidingModeCommand,
+        SetJointImpedanceCommand,
         SetLoadCommand,
         UDPCommand,
     )
@@ -220,9 +240,10 @@ class _Robot(BaseRobot):
     """franky-sim's robot, backed by an Arm. BaseRobot keeps the desired-state trackers and the
     pinocchio model they use; every control law is replaced."""
 
-    def __init__(self, arm):
+    def __init__(self, arm, idle_hold=False):
         super().__init__(has_gripper=False)
         self.arm = arm
+        self.idle_hold = idle_hold  # the Arm holds its own target while idle (#81)
 
     def _time(self):
         # BaseRobot's clock: the time the next step's trackers are finalized at. Private in
@@ -245,13 +266,15 @@ class _Robot(BaseRobot):
         raise AssertionError("torque_control is replaced; nothing calls this")
 
     def _joint_position_control(self, target_q):
-        # franky-sim calls this for a joint position motion's command, and for the idle hold.
-        # Physics is paused while idle, so the hold is never stepped; there tau_J_d is zero.
-        # In a motion, a step replaces tau_J_d with the Arm's (_Simulator._step).
+        # franky-sim calls this for a joint position motion's command, and while idle for its
+        # own hold, at the last q_d. Paused while idle, that hold is never stepped, and tau_J_d
+        # is zero. Holding while idle (#81), the Arm keeps its own target (Arm.hold_desired,
+        # Arm.recover), which a step's echo publishes. In a motion, a step replaces tau_J_d
+        # with the Arm's (_Simulator._step).
         self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
         if self.server is not None and self.server.current_motion_id:
             self.arm.position(target_q)
-        else:
+        elif not self.idle_hold:
             self.arm.hold(target_q)
 
     def _joint_velocity_control(self, target_dq):
@@ -366,6 +389,70 @@ class _SetCollisionBehavior(SetCollisionBehaviorCommand):
         self.reply(server, 0)
 
 
+class _SetJointImpedance(SetJointImpedanceCommand):
+    """franky-sim acknowledges and drops it; here the Arm's servo takes it (#80)."""
+
+    def handle(self, server):
+        if server.current_motion_id:
+            logger.warning("setJointImpedance rejected: a Move is running")
+            self.reply(server, 1)  # kCommandNotPossibleRejected
+            return
+        try:
+            server.robot.arm.set_joint_impedance(self.K_theta)
+        except ValueError as e:
+            logger.warning("setJointImpedance rejected: %s", e)
+            self.reply(server, 2)  # kInvalidArgumentRejected
+            return
+        server.settings.append(("setJointImpedance", tuple(self.K_theta)))
+        self.reply(server, 0)
+
+
+class _SetEEToK(SetEEToKCommand):
+    """franky-sim stores it without effect on the state it publishes; here the Arm publishes the
+    stiffness frame and the external wrench at it (#80)."""
+
+    def handle(self, server):
+        if server.current_motion_id:
+            logger.warning("setK rejected: a Move is running")
+            self.reply(server, 1)  # kCommandNotPossibleRejected
+            return
+        try:
+            server.robot.arm.set_k(self.EE_T_K)
+        except ValueError as e:
+            logger.warning("setK rejected: %s", e)
+            self.reply(server, 2)  # kInvalidArgumentRejected
+            return
+        server.settings.append(("setK", tuple(self.EE_T_K)))
+        server.send_state()  # the new frame before the reply, as after setLoad
+        self.reply(server, 0)
+
+
+class _SetCartesianImpedance(SetCartesianImpedanceCommand):
+    """Accepted and recorded, without effect: the internal Cartesian impedance controller is
+    not served (#96). Checked as setJointImpedance is (#80)."""
+
+    def handle(self, server):
+        k = np.asarray(self.K_x, dtype=float)
+        if server.current_motion_id:
+            logger.warning("setCartesianImpedance rejected: a Move is running")
+            self.reply(server, 1)
+            return
+        if k.shape != (6,) or not np.all(np.isfinite(k)) or not np.all(k > 0):
+            logger.warning("setCartesianImpedance rejected: K_x %s", k.tolist())
+            self.reply(server, 2)
+            return
+        server.settings.append(("setCartesianImpedance", tuple(self.K_x)))
+        self.reply(server, 0)
+
+
+class _SetGuidingMode(SetGuidingModeCommand):
+    """Accepted and recorded, without effect: no one guides the simulated arm by hand (#80)."""
+
+    def handle(self, server):
+        server.settings.append(("setGuidingMode", tuple(self.guiding_mode), self.nullspace))
+        self.reply(server, 0)
+
+
 class _SetLoad(SetLoadCommand):
     """franky-sim accepts every load, also during a Move; here the Arm carries it, and refuses
     an invalid one. libfranka raises CommandException on either refusal."""
@@ -381,6 +468,8 @@ class _SetLoad(SetLoadCommand):
             logger.warning("setLoad rejected: %s", e)
             self.reply(server, 2)  # kInvalidArgumentRejected
             return
+        server.settings.append(("setLoad", self.m_load, tuple(self.F_x_Cload),
+                                tuple(self.I_load)))
         server.send_state()  # the loaded state before the reply, as after a recovery
         self.reply(server, 0)
 
@@ -429,6 +518,7 @@ class _RobotServer(FrankaRobotServer):
         self.last_motion_errors = (False,) * N_ERRORS
         self.modes = None  # the running Move's controller and generator modes
         self.on_finish = None  # called with a motion's finishing command, before it ends it
+        self.settings = []  # the settings accepted (#80), in order
         super().__init__(robot, [host], robot_server_version=protocol)
         # Private in franky-sim 3b2423f: the handlers it has no hook for (design, F2, F4).
         commands = self._FrankaServer__command_class_map
@@ -436,6 +526,10 @@ class _RobotServer(FrankaRobotServer):
         commands[RobotCommand.kAutomaticErrorRecovery] = _AutomaticErrorRecovery
         commands[RobotCommand.kSetLoad] = _SetLoad
         commands[RobotCommand.kLoadModelLibrary] = _LoadModelLibrary
+        commands[RobotCommand.kSetJointImpedance] = _SetJointImpedance
+        commands[RobotCommand.kSetCartesianImpedance] = _SetCartesianImpedance
+        commands[RobotCommand.kSetEEToK] = _SetEEToK
+        commands[RobotCommand.kSetGuidingMode] = _SetGuidingMode
 
     def reflex_errors(self):
         """libfranka's error bits for the Arm's reflex, by the channels that tripped it, or for
@@ -522,18 +616,24 @@ class Server:
     arm is the mj_franka.fci.Arm (its log is the consumed-command log replay() takes), on model
     (default: the packaged FR3, such as one with a table added) from keyframe. serve() runs the
     lockstep loop until stop is set; counts holds steps, unstepped states, commands handled,
-    stale commands dropped (from an earlier Move), lost cycles and reflex aborts. on_publish(message_id, state), if given, is called for each state
+    stale commands dropped (from an earlier Move), lost cycles and reflex aborts; settings lists
+    the settings accepted (#80). on_publish(message_id, state), if given, is called for each state
     sent with the Arm's state it serialized. After a reflex the arm steps reflex_settle more
     periods under the reflex hold before any command is read. hand and reflex_site are the
     Arm's: hand=False serves the hand-less arm, the bare flange or a tool mounted on it in
-    model, published as the end effector (m_ee, F_x_Cee, I_ee), never as a payload.
+    model, published as the end effector (m_ee, F_x_Cee, I_ee), never as a payload. idle is
+    "pause" (physics paused between Moves) or "hold" (#81: the arm held, physics run at 1 kHz of
+    wall-clock time, counted as idle; needs serve(realtime=True)).
     """
 
     def __init__(self, robot="fr3", host="127.0.0.1", record=True, timeout=0.5,
                  on_publish=None, model=None, keyframe="home", reflex_settle=500, hand=True,
-                 reflex_site=None):
+                 reflex_site=None, idle="pause"):
         if robot not in PROTOCOLS:
             raise ValueError(f"robot must be one of {sorted(PROTOCOLS)}, not {robot!r}")
+        if idle not in ("pause", "hold"):
+            raise ValueError(f"idle must be 'pause' or 'hold', not {idle!r}")
+        self.idle = idle
         self.arm = fci.Arm(robot, model=model, keyframe=keyframe, record=record, hand=hand,
                            reflex_site=reflex_site)
         # The Panda's description, from the plant (before any setLoad: the client adds the load).
@@ -544,7 +644,9 @@ class Server:
         self._last_step = time.perf_counter()
         self.on_publish = on_publish
         self.counts = {"steps": 0, "unstepped": 0, "lost": 0, "reflex_aborts": 0}
-        self._robot = _Robot(self.arm)
+        if idle == "hold":
+            self.counts["idle"] = 0
+        self._robot = _Robot(self.arm, idle_hold=idle == "hold")
         self._sim = _Simulator(self._robot)
         self._sim.init()
         self._server = _RobotServer(self._robot, host, PROTOCOLS[robot], description)
@@ -559,6 +661,11 @@ class Server:
     @property
     def host(self):
         return self._server.hostname
+
+    @property
+    def settings(self):
+        """The settings accepted (#80), in order: (name, values...)."""
+        return list(self._server.settings)
 
     def _send(self):
         self._server.send_state()
@@ -640,6 +747,9 @@ class Server:
         """Run until stop (a threading.Event) is set. realtime: at most one step per
         millisecond of wall-clock time; False steps as soon as each command arrives."""
         rs = self._server
+        hold = self.idle == "hold"
+        if hold and not realtime:
+            raise ValueError("idle='hold' steps with the wall clock: it needs realtime=True")
         stop = stop if stop is not None else threading.Event()
         self._realtime = realtime
         next_publish = waiting_since = self._last_step = time.perf_counter()
@@ -648,6 +758,8 @@ class Server:
             rs.process_commands()
             now = time.perf_counter()
             if rs.current_motion_id != motion:
+                if hold and motion and not rs.current_motion_id:
+                    self.arm.hold_desired()  # the Move ended: hold as the robot does (#81)
                 motion, self._stepped = rs.current_motion_id, False
             # A motion's first command steps whichever paused state it answers: they are all
             # the same arm. After it, a step needs the answer to the latest (stepped) state.
@@ -668,6 +780,13 @@ class Server:
                     waiting_since = time.perf_counter()
                 else:
                     time.sleep(0)
+            elif hold and not motion:
+                if now >= next_publish:
+                    self._last_step = now
+                    self._step(-1)  # publishes the stepped state
+                    self.counts["idle"] += 1
+                    next_publish = now + 1e-3
+                time.sleep(max(0.0, min(next_publish - time.perf_counter(), 1e-3)))
             else:
                 if now >= next_publish:
                     self._send()
@@ -694,11 +813,16 @@ def main(argv=None):
                         help="address to bind the command port 1337 (default: loopback)")
     parser.add_argument("--no-realtime", action="store_true",
                         help="step as soon as each command arrives, not at most every 1 ms")
+    parser.add_argument("--idle-hold", action="store_true",
+                        help="hold the arm with physics running between Moves (#81)")
     parser.add_argument("--record", action="store_true",
                         help="keep the consumed-command log in memory (about 0.5 kB a step)")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
-    server = Server(args.robot, args.host, record=args.record)
+    if args.idle_hold and args.no_realtime:
+        parser.error("--idle-hold needs the wall clock: not with --no-realtime")
+    server = Server(args.robot, args.host, record=args.record,
+                    idle="hold" if args.idle_hold else "pause")
     logger.info("%s served at %s:1337, robot protocol v%d", args.robot, server.host,
                 PROTOCOLS[args.robot])
     try:

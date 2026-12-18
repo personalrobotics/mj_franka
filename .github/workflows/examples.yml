@@ -351,6 +351,20 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_fci_feedback.py" \
             "$RUNNER_TEMP/fci-feedback-report.json" | tee "$RUNNER_TEMP/fci-feedback.txt"
 
+      - name: "Settings: joint impedance, setK and the accepted ones, to franky (#80)"
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_impedance.py" \
+            "$RUNNER_TEMP/fci-impedance-report.json" | tee "$RUNNER_TEMP/fci-impedance.txt"
+
+      - name: "Holding the arm between Moves, to franky (#81)"
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_idle_hold.py" \
+            "$RUNNER_TEMP/fci-idle-hold-report.json" | tee "$RUNNER_TEMP/fci-idle-hold.txt"
+
       - name: "Panda (#24): the server and libfranka 0.9.2 clients in a venv of their own"
         run: |
           uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/venv-panda"
@@ -390,6 +404,17 @@ jobs:
             "$RUNNER_TEMP/fci-feedback-panda-report.json" --robot panda "$RUNNER_TEMP/client092" \
             | tee "$RUNNER_TEMP/fci-feedback-panda.txt"
 
+      - name: "Panda: settings (#80) and holding between Moves (#81)"
+        run: |
+          source "$RUNNER_TEMP/venv-panda/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_impedance.py" \
+            "$RUNNER_TEMP/fci-impedance-panda-report.json" --robot panda \
+            | tee "$RUNNER_TEMP/fci-impedance-panda.txt"
+          python -I "$GITHUB_WORKSPACE/tests/test_fci_idle_hold.py" \
+            "$RUNNER_TEMP/fci-idle-hold-panda-report.json" --robot panda \
+            | tee "$RUNNER_TEMP/fci-idle-hold-panda.txt"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -419,6 +444,14 @@ jobs:
             ${{ runner.temp }}/fci-feedback.txt
             ${{ runner.temp }}/fci-feedback-panda-report.json
             ${{ runner.temp }}/fci-feedback-panda.txt
+            ${{ runner.temp }}/fci-impedance-report.json
+            ${{ runner.temp }}/fci-impedance.txt
+            ${{ runner.temp }}/fci-idle-hold-report.json
+            ${{ runner.temp }}/fci-idle-hold.txt
+            ${{ runner.temp }}/fci-impedance-panda-report.json
+            ${{ runner.temp }}/fci-impedance-panda.txt
+            ${{ runner.temp }}/fci-idle-hold-panda-report.json
+            ${{ runner.temp }}/fci-idle-hold-panda.txt
           if-no-files-found: warn
 
   fr3-libfranka:
