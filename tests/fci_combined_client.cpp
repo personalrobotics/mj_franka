@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
   const bool fr3 = std::string(argv[3]) == "fr3";
   std::vector<Move> moves;
   try {
-    franka::Robot robot(argv[1]);
+    franka::Robot robot(argv[1], franka::RealtimeConfig::kIgnore);  // no realtime kernel here
     franka::Model model = robot.loadModel();
     const int n = kMove + kRest;
     moves.push_back(run<franka::JointPositions>(
