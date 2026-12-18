@@ -1,0 +1,509 @@
+"""The feedback a libfranka client reads, per message ID, against the bytes the server sent and
+the simulated arm (#25, part P2 of the protocol posted on #25).
+
+    python tests/test_fci_feedback.py <report.json> [--robot panda <client>]
+
+Needs Linux x86-64 and tests/requirements-fci-franky-sim.txt (franky-sim, pylibfranka 0.21.3:
+the FR3, robot protocol v10). With --robot panda: tests/requirements-fci-franky-sim-panda.txt
+and <client>, tests/fci_libfranka092_client.cpp built by tests/build_fci_libfranka092_client.sh
+(libfranka 0.9.2: the Panda, v5). The server runs in this process (mj_franka.fci_franky_sim,
+loopback, realtime off) with tests/test_fci_franky_sim_contact.py's table under the hand. The
+client, tests/fci_feedback_libfranka_client.py or the C++ client's feedback mode, runs in a
+subprocess, imports nothing from mj_franka and records every RobotState field it reads.
+
+Three levels are compared, for every state the client read, matched by message ID (libfranka
+sets RobotState::time from it, in ms):
+- native: the Arm's state (mj_franka.fci.Arm.state()) when the server serialized it;
+- sent: the bytes the server sent, decoded with franky-sim's layout for the protocol;
+- read: what the client read.
+
+The client: setCollisionBehavior with lower thresholds 5 (N m, N) and upper 200 N m and
+300 N, so contact is flagged without a reflex; setEE with an offset and rotated NE_T_EE
+(NE_T_EE below); a joint position motion (joints 1, 4 and 7 by 0.05 rad, raised cosine over
+400 ms, then 100 ms at the goal), where the desired and measured joints differ; then a torque
+press onto the table (tests/fci_contact_libfranka_client.py's law at 0.01 rad/s, 7000 steps),
+through first contact.
+
+Cases:
+  A   the client as above
+  A2  A again
+Negative controls, each a deliberate defect the checks must flag at its first sample:
+  N1  stale: once the arm has stepped 200 times, the next state sent repeats the previous
+      state's bytes under the new message ID
+  N2  wrong TCP: from the same point on, the F_T_EE sent is moved 1 mm along the TCP's x
+      axis and rotated 1 degree about its z axis
+
+Declared before the first run. For A and A2:
+  client     the client exits 0; both motions complete
+  transport  every field the client read equals the field sent for that message ID, exactly
+             (v10 sends float32, which the client widens; v5 sends float64), for every state
+             it read; the robot mode it read equals the mode sent
+  mapping    every field the server takes from the Arm equals the Arm's value cast to the
+             wire's type, exactly, for every state sent: q, dq, tau_J, the external torque
+             and wrenches, the contact and collision flags, every transform, the end effector
+             and load, the Cartesian desired and commanded values, the elbows, and, while the
+             Arm has a desired joint state, q_d, dq_d, ddq_d
+  constant   the fields franky-sim fills and nothing simulates, for every state sent: theta and
+             dtheta are 0; control_command_success_rate is 1; O_ddP_O is (0, 0, -9.81); EE_T_K
+             is the identity
+  totals     the client's m_total, F_x_Ctotal and I_total equal the end effector's (no load
+             is set), to 1e-15
+  sequence   within each motion, the message IDs the client read increase; after the arm
+             first moves they are consecutive (no state skipped, none read twice)
+  frame      at every state read: NE_T_EE equals the one set (cast to the wire's type);
+             F_T_EE equals F_T_NE NE_T_EE to 1e-6; O_T_EE equals MuJoCo's link7 pose at the
+             Arm's q, moved 0.107 m to the flange, times F_T_EE: position within 1e-5 m and
+             orientation within 1e-5 rad (the float32 wire, and Franka's published kinematics
+             against the model's)
+  wrench     K_F_ext_hat_K equals O_F_ext_hat_K rotated into O_T_EE's axes to 1e-5 (times
+             max(1, |F|)); at the press's end the hand pushes down: O_F_ext_hat_K z < -1 N
+  distinct   in the motion, max |q_d - q| > 1e-4 rad; in the press, max |tau_J - tau_J_d| >
+             1 N m: the comparison sees measured and commanded values as separate fields
+  contact    a contact flag is raised in the press; the robot mode is never Reflex
+  repeat     A and A2: the server's trace (commands, q, dq, published and applied torque,
+             load) is bitwise equal, and every per-field maximum error is equal
+For N1 and N2:
+  detected   mapping fails, and its first mismatch is at the message the defect was put in:
+             N1 at a field that changes every period (q, or an earlier field in the layout),
+             N2 at F_T_EE; transport still passes (the client read what was sent, so the
+             comparison places the defect in the server's mapping, not on the wire)
+  N2 frame   the frame check fails, first at the same message
+
+The report holds no message ID or wall-clock value: how many paused states the client reads
+before a motion's first step depends on the wall clock. It holds, per case, the checks, the
+number of steps, the per-field maximum errors at each level, and for A a short trace around
+first contact (fields of the states read, by step). Two runs give the same bytes.
+"""
+
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import mujoco
+import numpy as np
+from franky_sim.franka_robot_protocol import ROBOT_PROTOCOL_VERSIONS
+from franky_sim.franka_robot_state import _state_fields, _state_struct
+
+import mj_franka
+from mj_franka import fci
+from mj_franka import fci_franky_sim as fs
+
+HOST = "127.0.0.1"
+HERE = Path(__file__).resolve().parent
+ROWS = ("command", "q", "dq", "applied", "published", "load")
+THRESHOLDS = [[5.0] * 7, [200.0] * 7, [5.0] * 6, [300.0] * 6]
+STEPS = 7000
+INJECT_AT = 200  # steps
+MODES = {0: "Other", 1: "Idle", 2: "Move", 3: "Guiding", 4: "Reflex", 5: "UserStopped",
+         6: "AutomaticErrorRecovery"}
+# The fields the server takes from the Arm, under the same names. q_d, dq_d and ddq_d too,
+# while the Arm has a desired joint state.
+ARM = ("O_T_EE", "O_T_EE_d", "F_T_EE", "F_T_NE", "NE_T_EE", "EE_T_K", "m_ee", "I_ee",
+       "F_x_Cee", "m_load", "I_load", "F_x_Cload", "elbow", "elbow_d", "elbow_c", "delbow_c",
+       "ddelbow_c", "tau_J", "q", "dq", "joint_contact", "cartesian_contact",
+       "joint_collision", "cartesian_collision", "tau_ext_hat_filtered", "O_F_ext_hat_K",
+       "K_F_ext_hat_K", "O_dP_EE_d", "O_T_EE_c", "O_dP_EE_c", "O_ddP_EE_c")
+DESIRED = ("q_d", "dq_d", "ddq_d")
+DERIVED = ("m_total", "I_total", "F_x_Ctotal")  # computed by the client, not sent
+
+
+def transform(rot, pos):
+    t = np.eye(4)
+    t[:3, :3], t[:3, 3] = rot, pos
+    return t
+
+
+def rz(a):
+    c, s = np.cos(a), np.sin(a)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def rx(a):
+    c, s = np.cos(a), np.sin(a)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
+# setEE's NE_T_EE: offset 1, -2 and 5 cm, rotated 30 degrees about z then 20 about x.
+NE_T_EE = transform(rz(np.radians(30)) @ rx(np.radians(20)), [0.01, -0.02, 0.05])
+# N2's error, applied on the TCP's side of F_T_EE.
+WRONG_TCP = transform(rz(np.radians(1)), [0.001, 0.0, 0.0])
+
+ROBOT, CLIENT = "fr3", None  # main() sets the Panda's from the command line
+failures = []
+
+
+def check(ok, what):
+    print(("ok    " if ok else "FAIL  ") + what)
+    if not ok:
+        failures.append(what)
+    return bool(ok)
+
+
+def cols(t):
+    return np.asarray(t).reshape(-1, order="F")
+
+
+def mat(v):
+    return np.asarray(v, dtype=float).reshape(4, 4, order="F")
+
+
+def scene():
+    spec = mujoco.MjSpec.from_file(str(mj_franka.models.path(ROBOT)))
+    spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
+                            size=[0.2, 0.2, 0.245], pos=[0.55, 0.0, 0.245])
+    return spec.compile()
+
+
+class Wire:
+    """franky-sim's state layout for the protocol: field slices into the unpacked struct."""
+
+    def __init__(self, robot):
+        self.protocol = ROBOT_PROTOCOL_VERSIONS[fs.PROTOCOLS[robot]]
+        self.struct = _state_struct(self.protocol)
+        self.type = np.float32 if self.protocol.float_state else np.float64
+        self.slices, at = {}, 0
+        n = self.protocol.num_errors
+        for name, size in (*_state_fields(self.protocol), ("motion_generator_mode", 1),
+                           ("controller_mode", 1), ("errors", n), ("reflex_reason", n),
+                           ("robot_mode", 1), ("control_command_success_rate", 1)):
+            self.slices[name] = slice(at, at + size)
+            at += size
+
+    def cast(self, v):
+        return np.asarray(v, dtype=float).astype(self.type).astype(float)
+
+    def field(self, values, name):
+        return np.asarray(values[self.slices[name]], dtype=float)
+
+    def repack(self, values, name, new):
+        values = list(values)
+        values[self.slices[name]] = [float(x) for x in new]
+        return self.struct.pack(*values)
+
+
+class Capture:
+    """Records, per message ID, the bytes sent (decoded) and the Arm's state when they were
+    serialized, and puts a negative control's defect into the bytes."""
+
+    def __init__(self, server, wire, defect=None):
+        self.wire, self.defect, self.sent, self.injected = wire, defect, {}, None
+        self._previous = None
+        rs = server._server
+        serialize = rs._get_state_bytes
+
+        def wrapped():
+            mid = rs._FrankaServer__message_id
+            data = serialize()
+            s = server.arm.state()
+            steps = server.counts["steps"]
+            if self.defect is not None and steps >= INJECT_AT:
+                data = self._inject(mid, data)
+            self._previous = data
+            native = {k: np.array(s[k], dtype=float) for k in ARM}
+            native["_desired"] = (None if s["_desired"] is None
+                                  else [np.array(x, dtype=float) for x in s["_desired"]])
+            native["_time"] = s["_time"]
+            self.sent[mid] = (wire.struct.unpack(data), native, steps)
+            return data
+
+        rs._get_state_bytes = wrapped
+
+    def _inject(self, mid, data):
+        if self.defect == "stale" and self.injected is None:
+            self.injected = mid
+            return self._previous
+        if self.defect == "tcp":
+            if self.injected is None:
+                self.injected = mid
+            values = self.wire.struct.unpack(data)
+            wrong = mat(self.wire.field(values, "F_T_EE")) @ WRONG_TCP
+            return self.wire.repack(values, "F_T_EE", cols(wrong))
+        return data
+
+
+def read_client(out):
+    meta = json.loads(out.read_text())
+    sizes = [size for _, size in meta["fields"]]
+    rows = np.fromfile(f"{out}.bin", dtype="<f8").reshape(-1, 1 + sum(sizes))
+    fields, at = {}, 1
+    for name, size in meta["fields"]:
+        fields[name] = rows[:, at:at + size]
+        at += size
+    return meta, rows[:, 0].astype(np.int64), fields
+
+
+def serve(defect=None):
+    model = scene()
+    server = fs.Server(ROBOT, HOST, model=model)
+    wire = Wire(ROBOT)
+    capture = Capture(server, wire, defect)
+    stop = threading.Event()
+    thread = threading.Thread(target=server.serve, kwargs={"realtime": False, "stop": stop})
+    thread.start()
+    case = {"thresholds": THRESHOLDS, "NE_T_EE": cols(NE_T_EE).tolist(), "steps": STEPS}
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "client.json"
+        command = ([CLIENT, "feedback"] if CLIENT
+                   else [sys.executable, "-I", str(HERE / "fci_feedback_libfranka_client.py")])
+        t0 = time.perf_counter()
+        proc = subprocess.run([*command, HOST, str(out), json.dumps(case)],
+                              capture_output=True, text=True, timeout=600)
+        stop.set()
+        thread.join()
+        server.close()
+        client = read_client(out) if out.exists() else None
+    print(f"client exit {proc.returncode} in {time.perf_counter() - t0:.1f} s, "
+          f"counts {server.counts}")
+    if proc.returncode:
+        print(proc.stdout[-1500:], proc.stderr[-1500:])
+    return server, model, wire, capture, client, proc.returncode
+
+
+class First:
+    """The largest error per field and the first sample (message ID, field) that differs."""
+
+    def __init__(self):
+        self.max, self.first = {}, None
+
+    def add(self, mid, name, a, b, tol=0.0):
+        err = float(np.max(np.abs(np.asarray(a, dtype=float) - np.asarray(b, dtype=float)),
+                           initial=0.0))
+        self.max[name] = max(self.max.get(name, 0.0), err)
+        if err > tol and (self.first is None or mid < self.first[0]):
+            self.first = (mid, name)
+
+
+def flange_poses(model, qs):
+    data = mujoco.MjData(model)
+    link7 = model.body("link7").id
+    out = []
+    for q in qs:
+        data.qpos[:7] = q
+        mujoco.mj_kinematics(model, data)
+        out.append(transform(data.xmat[link7].reshape(3, 3), data.xpos[link7])
+                   @ transform(np.eye(3), fci._FLANGE))
+    return out
+
+
+def rotation_error(a, b):
+    c = (np.trace(a.T @ b) - 1.0) / 2.0
+    return float(np.arccos(np.clip(c, -1.0, 1.0)))
+
+
+def rows_of(log):
+    out = {k: [] for k in ROWS}
+    for seg in log["segments"]:
+        for k in out:
+            out[k].extend(seg["rows"][k])
+    return {k: np.array(v) for k, v in out.items()}
+
+
+def digest(rows):
+    h = hashlib.sha256()
+    for k in ROWS:
+        h.update(np.ascontiguousarray(rows[k]).tobytes())
+    return h.hexdigest()
+
+
+def compare(name, defect=None):
+    server, model, wire, capture, client, rc = serve(defect)
+    if client is None:
+        check(False, f"{name} client: exits 0 and reports (exit {rc})")
+        return {"client": "no report"}
+    meta, mids, read = client
+    sent = capture.sent
+    transport, mapping, constant, frame = First(), First(), First(), First()
+    identity = np.eye(4).reshape(-1)
+    for mid, values in sorted((m, v) for m, v in sent.items()):
+        values, native, _ = values
+        for f in ARM:
+            mapping.add(mid, f, wire.field(values, f), wire.cast(native[f]))
+        if native["_desired"] is not None:
+            for f, v in zip(DESIRED, native["_desired"]):
+                mapping.add(mid, f, wire.field(values, f), wire.cast(v))
+        constant.add(mid, "theta", wire.field(values, "theta"), np.zeros(7))
+        constant.add(mid, "dtheta", wire.field(values, "dtheta"), np.zeros(7))
+        constant.add(mid, "control_command_success_rate",
+                     wire.field(values, "control_command_success_rate"), [1.0])
+        constant.add(mid, "O_ddP_O", wire.field(values, "O_ddP_O"),
+                     wire.cast([0.0, 0.0, -9.81]))
+        constant.add(mid, "EE_T_K", wire.field(values, "EE_T_K"), identity)
+    missing = [int(m) for m in mids if int(m) not in sent]
+    on_wire = [f for f, _ in meta["fields"] if f not in DERIVED]
+    for i, mid in enumerate(mids):
+        if int(mid) not in sent:
+            continue
+        values = sent[int(mid)][0]
+        for f in on_wire:
+            transport.add(int(mid), f, read[f][i], wire.field(values, f))
+    modes = [(e["time_ms"], e["mode"]) for e in meta["events"]]
+    mode_ok = all(int(m) in sent and MODES[int(wire.field(sent[int(m)][0], "robot_mode")[0])]
+                  == mode for m, mode in modes)
+    # The client's own totals.
+    totals = max(float(np.max(np.abs(read["m_total"] - read["m_ee"]))),
+                 float(np.max(np.abs(read["F_x_Ctotal"] - read["F_x_Cee"]))),
+                 float(np.max(np.abs(read["I_total"] - read["I_ee"]))))
+    # Frames, against MuJoCo at the Arm's q for each state read.
+    known = [i for i, m in enumerate(mids) if int(m) in sent]
+    flanges = flange_poses(model, [sent[int(mids[i])][1]["q"] for i in known])
+    ne_set = wire.cast(cols(NE_T_EE))
+    for i, flange in zip(known, flanges):
+        mid = mids[i]
+        f_t_ee, o_t_ee = mat(read["F_T_EE"][i]), mat(read["O_T_EE"][i])
+        frame.add(int(mid), "NE_T_EE", read["NE_T_EE"][i], ne_set)
+        frame.add(int(mid), "F_T_EE = F_T_NE NE_T_EE", f_t_ee,
+                  mat(read["F_T_NE"][i]) @ mat(read["NE_T_EE"][i]), 1e-6)
+        oracle = flange @ f_t_ee
+        frame.add(int(mid), "O_T_EE position", o_t_ee[:3, 3], oracle[:3, 3], 1e-5)
+        err = rotation_error(o_t_ee[:3, :3], oracle[:3, :3])
+        frame.add(int(mid), "O_T_EE orientation", [err], [0.0], 1e-5)
+    # Wrench frames and sign.
+    wrench = 0.0
+    for i in range(len(mids)):
+        rot = mat(read["O_T_EE"][i])[:3, :3]
+        o, k = read["O_F_ext_hat_K"][i], read["K_F_ext_hat_K"][i]
+        expect = np.concatenate([rot.T @ o[:3], rot.T @ o[3:]])
+        wrench = max(wrench, float(np.max(np.abs(k - expect))) / max(1.0, float(
+            np.max(np.abs(o)))))
+    phases = phase_rows(meta, mids)
+    press_end = phases["press"][-1] if len(phases["press"]) else None
+    fz = float(read["O_F_ext_hat_K"][press_end][2]) if press_end is not None else None
+    sequence = {p: sequence_of(mids, read, idx) for p, idx in phases.items()}
+    swing = phases["swing"]
+    press = phases["press"]
+    gap_q = float(np.max(np.abs(read["q_d"][swing] - read["q"][swing]), initial=0.0))
+    gap_tau = float(np.max(np.abs(read["tau_J_d"][press] - read["tau_J"][press]), initial=0.0))
+    contact = bool(np.any(read["cartesian_contact"][press]) or np.any(read["joint_contact"][press]))
+    reflex = any(e["mode"] == "Reflex" for e in meta["events"])
+    rows = rows_of(server.arm.log)
+    result = {
+        "client": {"swing": meta["swing"], "press": meta["press"]},
+        "steps": int(server.counts["steps"]),
+        "lost": int(server.counts["lost"]),
+        "transport_max": transport.max, "mapping_max": mapping.max,
+        "constant_max": constant.max, "frame_max": frame.max,
+        "totals_max": totals, "wrench_max": wrench, "press_end_O_F_z": fz,
+        "sequence": sequence, "max_q_d_minus_q": gap_q, "max_tau_J_d_minus_tau_J": gap_tau,
+        "contact": contact, "reflex": reflex, "trace_digest": digest(rows),
+    }
+    firsts = {"transport": transport.first, "mapping": mapping.first,
+              "constant": constant.first, "frame": frame.first}
+    if defect is None:
+        check(rc == 0 and meta["swing"] == "completed" and meta["press"] == "completed"
+              and server.counts["lost"] == 0,
+              f"{name} client: exit {rc}; swing {meta['swing'][:80]}; press "
+              f"{meta['press'][:80]}; {server.counts['lost']} lost")
+        check(transport.first is None and not missing and mode_ok,
+              f"{name} transport: {len(mids)} states read, {len(missing)} not sent; first "
+              f"mismatch {transport.first}; modes {'equal' if mode_ok else 'differ'}")
+        check(mapping.first is None,
+              f"{name} mapping: {len(sent)} states sent; first mismatch {mapping.first}")
+        check(constant.first is None, f"{name} constant: first mismatch {constant.first}")
+        check(totals <= 1e-15, f"{name} totals: max {totals:.1e}")
+        check(all(s["increasing"] and s["skipped_after_move"] == 0 and s["repeated"] == 0
+                  for s in sequence.values()), f"{name} sequence: {sequence}")
+        check(frame.first is None,
+              f"{name} frame: first mismatch {frame.first}; max {frame.max}")
+        check(wrench <= 1e-5 and fz is not None and fz < -1.0,
+              f"{name} wrench: frame error {wrench:.1e}; O_F_ext_hat_K z at the press's end "
+              f"{fz}")
+        check(gap_q > 1e-4 and gap_tau > 1.0,
+              f"{name} distinct: max |q_d - q| {gap_q:.2e} rad; max |tau_J_d - tau_J| "
+              f"{gap_tau:.2f} N m")
+        check(contact and not reflex, f"{name} contact: flag raised {contact}; reflex {reflex}")
+        result["trace"] = trace(server, capture, mids, read, press)
+    else:
+        result["detected"] = {
+            "mapping_first_at_defect": bool(mapping.first is not None
+                                            and mapping.first[0] == capture.injected),
+            "mapping_first_field": None if mapping.first is None else mapping.first[1],
+            "transport_passes": transport.first is None,
+        }
+        field_ok = (mapping.first is not None and
+                    (mapping.first[1] == "F_T_EE" if defect == "tcp"
+                     else ARM.index(mapping.first[1]) <= ARM.index("q")
+                     if mapping.first[1] in ARM else False))
+        check(result["detected"]["mapping_first_at_defect"] and field_ok
+              and transport.first is None,
+              f"{name} detected: mapping's first mismatch {mapping.first} (defect at message "
+              f"{capture.injected}); transport first mismatch {transport.first}")
+        if defect == "tcp":
+            result["detected"]["frame_first_at_defect"] = bool(
+                frame.first is not None and frame.first[0] == capture.injected)
+            check(result["detected"]["frame_first_at_defect"],
+                  f"{name} frame: first mismatch {frame.first} (defect at {capture.injected})")
+    print(f"{name}: {firsts}")
+    return result
+
+
+def phase_rows(meta, mids):
+    """The rows of each motion, by the phase the client wrote for each row."""
+    phase = np.array(meta["phase"])
+    assert len(phase) == len(mids), "the client wrote a phase for every row"
+    return {p: np.flatnonzero(phase == p) for p in ("swing", "press")}
+
+
+def sequence_of(mids, read, idx):
+    if len(idx) == 0:
+        return {"increasing": False, "skipped_after_move": -1, "repeated": -1}
+    m = mids[idx]
+    q = read["q"][idx]
+    moved = next((i for i in range(1, len(idx)) if not np.array_equal(q[i], q[0])), len(idx))
+    after = np.diff(m[max(moved - 1, 0):])
+    return {"increasing": bool(np.all(np.diff(m) > 0)),
+            "skipped_after_move": int(np.sum(after > 1)),
+            "repeated": int(np.sum(np.diff(m) == 0))}
+
+
+def trace(server, capture, mids, read, press):
+    """Ten states read on either side of the first contact flag, by the arm's step count."""
+    flags = np.any(read["cartesian_contact"][press], axis=1) | np.any(
+        read["joint_contact"][press], axis=1)
+    if not np.any(flags):
+        return []
+    first = int(press[int(np.argmax(flags))])
+    out = []
+    for i in range(max(first - 10, 0), min(first + 10, len(mids))):
+        _, native, steps = capture.sent[int(mids[i])]
+        out.append({"step": steps, **{f: read[f][i].tolist() for f in (
+            "q", "dq", "tau_J", "tau_J_d", "O_T_EE", "O_F_ext_hat_K", "cartesian_contact",
+            "joint_contact")}, "native_q": native["q"].tolist()})
+    return out
+
+
+def main():
+    global ROBOT, CLIENT
+    if len(sys.argv) not in (2, 5) or (len(sys.argv) == 5 and sys.argv[2:4] != ["--robot",
+                                                                               "panda"]):
+        sys.exit(__doc__)
+    report = {"mj_franka": mj_franka.__version__, "mujoco": mujoco.__version__,
+              "robot": "fr3", "cases": {}}
+    if len(sys.argv) == 5:
+        ROBOT, CLIENT = "panda", sys.argv[4]
+        report["robot"] = ROBOT
+    report["protocol"] = fs.PROTOCOLS[ROBOT]
+    cases = report["cases"]
+    cases["A"] = compare("A")
+    cases["A2"] = compare("A2")
+    a, a2 = cases["A"], cases["A2"]
+    same = all(a.get(k) == a2.get(k) for k in (
+        "trace_digest", "transport_max", "mapping_max", "constant_max", "frame_max",
+        "totals_max", "wrench_max"))
+    check(same, f"repeat: A and A2 trace {a.get('trace_digest', '')[:12]} / "
+          f"{a2.get('trace_digest', '')[:12]}; per-field maxima "
+          f"{'equal' if same else 'differ'}")
+    cases["N1"] = compare("N1", "stale")
+    cases["N2"] = compare("N2", "tcp")
+    report["failures"] = failures
+    Path(sys.argv[1]).write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+    print(f"{len(failures)} failures")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()
