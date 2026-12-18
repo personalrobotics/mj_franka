@@ -96,6 +96,12 @@ Run 2 (runs/20261218T005730Z-i25-fb): every check passed on both arms; each arm'
 reports byte-identical. FR3: transport and mapping exact; O_T_EE against MuJoCo 3.0e-8 m and
 6.6e-8 rad; the wrench frames 1.2e-7. Panda: the same, with 8.9e-16 m and 2.4e-15 rad.
 P3's model check was added after run 2.
+Run 3 (runs/20261218T005933Z-i25-fb): every check passed on both arms; each arm's two reports
+byte-identical. The Panda's model against the plant's rigid body: mass 6.2e-15, Coriolis
+9.8e-15, gravity 5.7e-14, Jacobian 3.6e-15. The FR3's against its served URDF: mass and
+gravity 0, Coriolis 2.4e-14, Jacobian 1.8e-16; against the plant (reported): gravity 2.2e-6,
+mass 6.7e-9. Armature over the plant's diagonal, joint 7: 0.97 on both;
+||M_client^-1 M_plant - I||_2 median 39 (FR3) and 33 (Panda).
 
 The report holds no message ID or wall-clock value: how many paused states the client reads
 before a motion's first step depends on the wall clock. It holds, per case, the checks, the
