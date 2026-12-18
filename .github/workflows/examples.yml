@@ -389,6 +389,8 @@ jobs:
             -r tests/requirements-fci-franky-sim-panda.txt
           VIRTUAL_ENV="$RUNNER_TEMP/venv-panda" uv pip freeze | tee "$RUNNER_TEMP/requirements-panda.txt"
           bash tests/build_fci_libfranka092_client.sh "$RUNNER_TEMP/venv-panda" "$RUNNER_TEMP/client092"
+          bash tests/build_fci_libfranka092_client.sh "$RUNNER_TEMP/venv-panda" \
+            "$RUNNER_TEMP/combined092" tests/fci_combined_client.cpp
 
       - name: "Panda: identity, protocol pairing, and franky's and libfranka 0.9.2's motions"
         run: |
@@ -432,6 +434,17 @@ jobs:
             "$RUNNER_TEMP/fci-idle-hold-panda-report.json" --robot panda \
             | tee "$RUNNER_TEMP/fci-idle-hold-panda.txt"
 
+      - name: "Panda: motion generators with an external torque, libfranka 0.9.2, twice (#97)"
+        run: |
+          source "$RUNNER_TEMP/venv-panda/bin/activate"
+          cd "$RUNNER_TEMP/fci"
+          for i in 1 2; do
+            python -I "$GITHUB_WORKSPACE/tests/test_fci_franky_sim_combined.py" \
+              "$RUNNER_TEMP/fci-combined-panda-report-$i.json" --robot panda "$RUNNER_TEMP/combined092" \
+              | tee "$RUNNER_TEMP/fci-combined-panda-$i.txt"
+          done
+          cmp "$RUNNER_TEMP/fci-combined-panda-report-1.json" "$RUNNER_TEMP/fci-combined-panda-report-2.json"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -439,6 +452,7 @@ jobs:
           path: |
             ${{ runner.temp }}/requirements.txt
             ${{ runner.temp }}/fci-franky-sim-report.json
+            ${{ runner.temp }}/fci-combined-panda-*
             ${{ runner.temp }}/fci-franky-sim.txt
             ${{ runner.temp }}/fci-contact-report.json
             ${{ runner.temp }}/fci-contact.txt
@@ -575,6 +589,16 @@ jobs:
           "$RUNNER_TEMP/venv-server/bin/python" -I tests/fr3_hardware/e2e.py "$RUNNER_TEMP/build-fr3/fr3_e2e" \
             "$RUNNER_TEMP/fr3/fr3-e2e-2.json" "$RUNNER_TEMP/fr3/fr3-e2e-timing-2.json" > "$RUNNER_TEMP/fr3/fr3-e2e-2.txt"
           cmp "$RUNNER_TEMP/fr3/fr3-e2e.json" "$RUNNER_TEMP/fr3/fr3-e2e-2.json"
+
+      - name: "FR3: motion generators with an external torque, libfranka 0.21.3, twice (#97)"
+        # tests/fci_combined_client.cpp, built with the other FR3 programs, against the served FR3.
+        run: |
+          for i in 1 2; do
+            "$RUNNER_TEMP/venv-server/bin/python" -I tests/test_fci_franky_sim_combined.py \
+              "$RUNNER_TEMP/fr3/fci-combined-fr3-$i.json" --robot fr3 "$RUNNER_TEMP/build-fr3/fci_combined_client" \
+              | tee "$RUNNER_TEMP/fr3/fci-combined-fr3-$i.txt"
+          done
+          cmp "$RUNNER_TEMP/fr3/fci-combined-fr3-1.json" "$RUNNER_TEMP/fr3/fci-combined-fr3-2.json"
 
       - name: Record the build
         if: always()

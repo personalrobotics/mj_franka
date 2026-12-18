@@ -1,0 +1,143 @@
+// A libfranka client that runs motion generators with an external torque (#97):
+// robot.control(torque_callback, motion_callback), libfranka's defaults (its limit_rate and
+// cutoff_frequency defaults), against an arm served by mj_franka.fci_franky_sim. It includes
+// nothing from mj_franka and calls libfranka's public API only, so one source builds against
+// libfranka 0.9.2 (the Panda, protocol v5: tests/build_fci_libfranka092_client.sh) and 0.21.3
+// (the FR3, protocol v10: tests/fr3_hardware/CMakeLists.txt).
+//
+//   fci_combined_client <host> <out.json> panda|fr3
+//
+// The torque callback is libfranka's joint_impedance_control law, K (q_d - q) - D dq plus
+// franka::Model's Coriolis, on the desired joints the robot reports. The Moves, in order, each from
+// where the last left the arm:
+//   position             joint positions q0 + A sin^2 over 1.5 s, held 0.5 s; the generator
+//                        finishes (franka::MotionFinished from the motion callback)
+//   cartesian_pose       the pose moved 5 cm along y by sin^2 over 1.5 s, held 0.5 s; the law
+//                        finishes (franka::MotionFinished from the torque callback)
+//   cartesian_velocity   a twist pulse over 1 s, then 0.5 s at rest; the generator finishes
+//   velocity (FR3 only)  a joint velocity pulse over 1 s, then 0.5 s at rest; the law finishes.
+//                        Not on the Panda: under protocol v5 that Move is torque control
+//                        (docs/fci.md).
+// Writes, per Move, its name, its outcome ("completed" or the exception), and how many times each
+// callback ran.
+#include <franka/exception.h>
+#include <franka/model.h>
+#include <franka/robot.h>
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace {
+
+using Vec7 = std::array<double, 7>;
+const Vec7 kK{600, 600, 600, 600, 250, 150, 50};  // libfranka's joint_impedance_control
+const Vec7 kD{50, 50, 50, 50, 30, 25, 15};
+constexpr int kMove = 1500, kRest = 500;
+const double kPi = std::acos(-1.0);
+
+double s2(int k, int n) {  // sin^2(pi/2 min(k, n) / n): 0 to 1
+  const double s = std::sin(kPi / 2 * std::min(k, n) / n);
+  return s * s;
+}
+double pulse(int k) {  // sin^2(pi k / 1000) for 1000 periods, then 0
+  if (k >= 1000) return 0.0;
+  const double s = std::sin(kPi * k / 1000);
+  return s * s;
+}
+
+struct Move {
+  std::string name, outcome;
+  int motion_calls = 0, control_calls = 0;
+};
+
+// One Move: the law, finishing at the last period if law_finishes, and the generator, whose
+// command for period k make(k, first state) gives, finishing at the last period otherwise.
+template <class T>
+Move run(franka::Robot &robot, franka::Model &model, const std::string &name, int n,
+         bool law_finishes, std::function<T(int, const franka::RobotState &)> make) {
+  Move m{name, "completed"};
+  franka::RobotState first;
+  auto control = [&](const franka::RobotState &s, franka::Duration) -> franka::Torques {
+    const int k = m.control_calls++;
+    const std::array<double, 7> coriolis = model.coriolis(s);
+    Vec7 tau;
+    for (int j = 0; j < 7; ++j)
+      tau[j] = kK[j] * (s.q_d[j] - s.q[j]) - kD[j] * s.dq[j] + coriolis[j];
+    franka::Torques out(tau);
+    return law_finishes && k >= n - 1 ? franka::MotionFinished(out) : out;
+  };
+  auto motion = [&](const franka::RobotState &s, franka::Duration) -> T {
+    const int k = m.motion_calls++;
+    if (k == 0) first = s;
+    T out = make(k, first);
+    return !law_finishes && k >= n - 1 ? franka::MotionFinished(out) : out;
+  };
+  try {
+    robot.control(control, motion);
+  } catch (const franka::Exception &e) {
+    m.outcome = e.what();
+  }
+  return m;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  if (argc != 4) {
+    std::fprintf(stderr, "usage: fci_combined_client <host> <out.json> panda|fr3\n");
+    return 2;
+  }
+  const bool fr3 = std::string(argv[3]) == "fr3";
+  std::vector<Move> moves;
+  try {
+    franka::Robot robot(argv[1]);
+    franka::Model model = robot.loadModel();
+    const int n = kMove + kRest;
+    moves.push_back(run<franka::JointPositions>(
+        robot, model, "position", n, false, [](int k, const franka::RobotState &s0) {
+          const Vec7 a{0.0, 0.1, 0.0, -0.1, 0.0, 0.1, 0.1};
+          Vec7 q;
+          for (int j = 0; j < 7; ++j) q[j] = s0.q_d[j] + s2(k + 1, kMove) * a[j];
+          return franka::JointPositions(q);
+        }));
+    moves.push_back(run<franka::CartesianPose>(
+        robot, model, "cartesian_pose", n, true, [](int k, const franka::RobotState &s0) {
+          std::array<double, 16> t = s0.O_T_EE_c;
+          t[13] += 0.05 * s2(k + 1, kMove);
+          return franka::CartesianPose(t);
+        }));
+    moves.push_back(run<franka::CartesianVelocities>(
+        robot, model, "cartesian_velocity", 1000 + kRest, false,
+        [](int k, const franka::RobotState &) {
+          const double p = pulse(k);
+          return franka::CartesianVelocities(
+              std::array<double, 6>{0.05 * p, 0.0, -0.05 * p, 0.0, 0.0, 0.1 * p});
+        }));
+    if (fr3)
+      moves.push_back(run<franka::JointVelocities>(
+          robot, model, "velocity", 1000 + kRest, true, [](int k, const franka::RobotState &) {
+            const double p = pulse(k);
+            return franka::JointVelocities(Vec7{0.1 * p, 0.0, 0.0, -0.1 * p, 0.0, 0.0, 0.2 * p});
+          }));
+  } catch (const franka::Exception &e) {
+    moves.push_back({"connect", e.what()});
+  }
+  std::ofstream out(argv[2]);
+  out << "{\"moves\": [";
+  for (size_t i = 0; i < moves.size(); ++i) {
+    std::string o;
+    for (char c : moves[i].outcome) o += c == '"' || c == '\\' ? ' ' : c == '\n' ? ' ' : c;
+    out << (i ? ", " : "") << "{\"name\": \"" << moves[i].name << "\", \"outcome\": \"" << o
+        << "\", \"motion_calls\": " << moves[i].motion_calls
+        << ", \"control_calls\": " << moves[i].control_calls << "}";
+  }
+  out << "]}\n";
+  for (const Move &m : moves)
+    if (m.outcome != "completed") return 1;
+  return 0;
+}

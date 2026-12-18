@@ -41,3 +41,9 @@ target_include_directories(fr3_e2e PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../src
 target_link_libraries(fr3_e2e PRIVATE mj_franka::mj_franka_hardware Eigen3::Eigen)
 target_compile_options(fr3_e2e PRIVATE -ffp-contract=off -fno-fast-math)
 mjf_link_mujoco(fr3_e2e)
+
+# A motion generator with an external torque through libfranka 0.21.3's public API alone (#97),
+# against an FR3 served by mj_franka.fci_franky_sim, driven by tests/test_fci_franky_sim_combined.py:
+#   build-fr3/fci_combined_client <host> <out.json> fr3
+add_executable(fci_combined_client ${CMAKE_CURRENT_LIST_DIR}/../fci_combined_client.cpp)
+target_link_libraries(fci_combined_client PRIVATE Franka::Franka)
