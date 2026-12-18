@@ -19,8 +19,10 @@ constexpr bool kMallocCounted = false;
 inline long take() { return news.exchange(0) + mallocs.exchange(0); }
 }  // namespace count_alloc
 
+// On Linux the malloc below counts operator new's own allocation, so it is counted once.
 void *operator new(size_t n) {
-  if (count_alloc::counting.load(std::memory_order_relaxed)) ++count_alloc::news;
+  if (!count_alloc::kMallocCounted && count_alloc::counting.load(std::memory_order_relaxed))
+    ++count_alloc::news;
   if (void *p = std::malloc(n ? n : 1)) return p;
   throw std::bad_alloc();
 }
