@@ -43,6 +43,14 @@ Planted defects on the timed case, each of which a check above must flag:
   N1 gravity added: franky-sim's own torque path (pinocchio's gravity added): shaping.
   N2 a second filter in the server (TorqueControl at 100 Hz): server.
   N3 a stale observation: the server serializes the previous state: float32.
+Amended after the first runs (CI runs 50218271631, 50219930079):
+- run 50218271631: the Cartesian and impedance sessions were refused at start: the FR3's float32
+  F_T_NE was 1.2e-8 from the session's, over CartesianSession's 1e-9; fixed in the library
+  (cartesian_session.hpp, frame_difference), the checks unchanged.
+- run 50219930079: every check passed, but the two reports differed in every trace hash. The
+  hash included each row's time, libfranka's message id, which counts the paused states the
+  server published before each Move: a wall-clock count (the server's "unstepped"). The hash now
+  leaves the time out; the float32 and shaping checks still use it to pair rows with states.
 Missed periods: in lockstep a cycle is lost only after 0.5 s; the period gaps libfranka reported
 are in the timing file (P2's fixtures carry the gating check).
 
@@ -206,7 +214,8 @@ def trace_digest(r):
     for seg in r["server"].arm.log["segments"]:
         for k in ("q", "dq", "command"):
             h.update(np.ascontiguousarray(np.asarray(seg["rows"][k], dtype=np.float64)).tobytes())
-    h.update(np.ascontiguousarray(r["rows"]).tobytes())
+    rows = np.delete(r["rows"], 1, axis=1)  # the time (message id) counts wall-clock paused states
+    h.update(np.ascontiguousarray(rows).tobytes())
     return h.hexdigest()
 
 
