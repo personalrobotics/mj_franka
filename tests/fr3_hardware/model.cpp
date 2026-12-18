@@ -44,7 +44,8 @@
 // allocation check as first declared: 801 (timed) and 129048 (torque) allocations in the
 // periods, all inside the Model's calls (1 per coriolis, 151 per zeroJacobian, counted alone at
 // the first state; 1602 per run of the planted one-per-period allocation showed the Linux counter
-// counted operator new twice, once through malloc, which count_alloc.hpp no longer does). The
+// counted operator new twice, once through malloc, which count_alloc.hpp no longer does; counted
+// once, zeroJacobian makes 130 allocations per call, CI run 50217144950). The
 // check was split: mj_franka's own code is gated with the Model's calls excluded, and libfranka's
 // allocations are measured and reported, as a property of libfranka 0.21.3 (docs/hardware.md).
 // The report is byte-identical across runs on one host. Exits 1 if any check fails.
@@ -283,9 +284,9 @@ Replay replay(const FixtureCase &f, const franka::Model &model, bool gravity, bo
   }
   out.allocations = counted.own;
   out.coriolis_calls = counted.coriolis_calls, out.coriolis_total = counted.coriolis_total;
-  out.coriolis_min = counted.coriolis_min, out.coriolis_max = counted.coriolis_max;
+  out.coriolis_min = std::max(0L, counted.coriolis_min), out.coriolis_max = counted.coriolis_max;
   out.jacobian_calls = counted.jacobian_calls, out.jacobian_total = counted.jacobian_total;
-  out.jacobian_min = counted.jacobian_min, out.jacobian_max = counted.jacobian_max;
+  out.jacobian_min = std::max(0L, counted.jacobian_min), out.jacobian_max = counted.jacobian_max;
   return out;
 }
 

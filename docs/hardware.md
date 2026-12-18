@@ -668,7 +668,7 @@ libfranka's own `franka::Model` built from `test/fr3.urdf`.
   2.5e-14; against the stand-in's, it differs by up to 1.1e-4 N·m.
 - mj_franka's own code in the callback allocates nothing; this is gated, with the Model's calls
   counted apart. libfranka 0.21.3's `franka::Model` itself allocates inside the callback:
-  `coriolis` once per call and `zeroJacobian` 151 times per call (Pinocchio, linked into
+  `coriolis` once per call and `zeroJacobian` 130 times per call (Pinocchio, linked into
   `libfranka.so`). This is a known property of that libfranka release, measured and reported by
   `tests/fr3_hardware/model.cpp`, not gated: every torque session on the FR3 calls both each period.
 - On the FR3, a joint position motion stopped at period 300 of the test case faults with
@@ -696,8 +696,8 @@ libfranka's own `franka::Model` built from `test/fr3.urdf`.
 | `mj_franka_hardware` configures only against libfranka 0.9.2 or 0.21.3, and an installed build is found with `find_package(mj_franka COMPONENTS hardware)`; `FrankaRobot(host, "fr3")` refuses `"panda"` and unknown names before connecting, and the wheel needs no libfranka, Poco or fmt | none (never connected) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/version_gate.py`, `consumer.cpp`; CI job `fr3-libfranka` (run 50196228250) |
 | Every session type on the FR3 carries state and commands through libfranka 0.21.3's types bitwise against `run_simulated` or `run_recorded`, with the torque shaping as libfranka applies it; planted defects (Coriolis omitted, stale state, filter on, wrong `F_T_NE`, allocation) detected | simulated | libfranka 0.21.3 sources, MuJoCo 3.14.0, macOS arm64 and Linux x86-64 | `tests/franka_adapters/fr3.cpp`; CI job `fr3-libfranka`; siddh run `20261218T012135Z-i95-fixtures` |
 | `franka::Model` (0.21.3, `test/fr3.urdf`) matches MuJoCo's FR3: Jacobian within 1.03e-15, rigid-hand Coriolis within 2.5e-14, task torque within 9.1e-15; a law that subtracts gravity computed with the earth vector is detected | none (offline model) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/model.cpp`; CI run 50200888624 |
-| mj_franka's code in the FR3 callback allocates nothing, `franka::Model`'s calls excluded; a planted allocation is detected | none (offline model) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/model.cpp` |
-| `franka::Model` (0.21.3) allocates nothing in the callback | **refuted**: once per `coriolis` call, 151 times per `zeroJacobian` call (measured, not gated) | libfranka 0.21.3 `.deb` | `tests/fr3_hardware/model.cpp`; CI run 50200888624 |
+| mj_franka's code in the FR3 callback allocates nothing, `franka::Model`'s calls excluded; a planted allocation is detected | none (offline model) | libfranka 0.21.3 `.deb`, Ubuntu 24.04 x86-64 | `tests/fr3_hardware/model.cpp`; CI run 50217144950 |
+| `franka::Model` (0.21.3) allocates nothing in the callback | **refuted**: once per `coriolis` call, 130 times per `zeroJacobian` call (measured, not gated) | libfranka 0.21.3 `.deb` | `tests/fr3_hardware/model.cpp`; CI runs 50200888624, 50217144950 |
 | Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
 Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start
