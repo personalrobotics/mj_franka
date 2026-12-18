@@ -5,7 +5,9 @@
 Runs tests/franka_adapters' franka_adapters_fr3 (built against the installed package, see its
 CMakeLists.txt) with --fixtures, which writes, per fixture case, the robot state the FR3 reported
 each period of its native rollout through libfranka 0.21.3's types:
-  <case>.f64   little-endian float64, one row per period, columns COLUMNS
+  <case>.f64   little-endian float64, one row per period, columns COLUMNS: the state, the
+               Coriolis the stand-in model gave (MuJoCo's, with the fingers as they moved), the
+               torque sent, and MuJoCo's Coriolis with the hand rigid (fingers at home, at rest)
   <case>.json  the case's end effector (F_T_NE, NE_T_EE, F_T_EE) and the hand as libfranka's end
                effector load in the flange frame (m_ee, F_x_Cee, I_ee), from the MuJoCo model
 and adds manifest.json: the schema version, the columns, the generator command, the commit it ran
@@ -32,7 +34,7 @@ OUT = ROOT / "tests" / "data" / "fr3_hw"
 SCHEMA = 1
 COLUMNS = (["time"] + [f"{f}_{j}" for f in ("q", "dq", "tau_J", "tau_J_d") for j in range(1, 8)]
            + [f"O_T_EE_{i}" for i in range(16)] + [f"coriolis_{j}" for j in range(1, 8)]
-           + [f"tau_{j}" for j in range(1, 8)])
+           + [f"tau_{j}" for j in range(1, 8)] + [f"coriolis_rigid_{j}" for j in range(1, 8)])
 
 
 def generate(binary, where):

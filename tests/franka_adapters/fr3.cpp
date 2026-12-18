@@ -334,7 +334,7 @@ std::string fixture_json(const Fixture &f, const Load &load) {
   };
   const T16 F_T_EE = pk::to_array(pk::from_array(f.F_T_NE) * pk::from_array(f.NE_T_EE));
   return "{\n \"name\": " + str(f.name) + ",\n \"kind\": " + str(f.kind) +
-         ",\n \"periods\": " + std::to_string(f.rows.size() / kFixtureColumns) +
+         ",\n \"periods\": " + std::to_string(f.rows.size() / (kFixtureColumns - 7)) +
          ",\n \"F_T_NE\": " + arr(f.F_T_NE.data(), 16) + ",\n \"NE_T_EE\": " +
          arr(f.NE_T_EE.data(), 16) + ",\n \"F_T_EE\": " + arr(F_T_EE.data(), 16) +
          ",\n \"m_ee\": " + num(load.m) + ",\n \"F_x_Cee\": " + arr(load.c.data(), 3) +
@@ -1176,9 +1176,25 @@ int main(int argc, char **argv) {
       std::string base;
       for (char ch : f.name) base += std::isalnum(static_cast<unsigned char>(ch)) ? ch : '_';
       while (base.find("__") != std::string::npos) base.replace(base.find("__"), 2, "_");
+      // Each row, and MuJoCo's Coriolis at its q and dq with the hand rigid.
+      constexpr int kStored = kFixtureColumns - 7;
+      mjData *rigid = mj_makeData(w.m);
+      std::vector<double> out;
+      for (size_t r = 0; r < f.rows.size(); r += kStored) {
+        out.insert(out.end(), f.rows.begin() + r, f.rows.begin() + r + kStored);
+        mj_resetDataKeyframe(w.m, rigid, w.home);
+        for (int j = 0; j < 7; ++j) {
+          rigid->qpos[w.arm.qadr[j]] = f.rows[r + 1 + j];
+          rigid->qvel[w.arm.dadr[j]] = f.rows[r + 8 + j];
+        }
+        mj_forward(w.m, rigid);
+        for (int j = 0; j < 7; ++j)
+          out.push_back(rigid->qfrc_bias[w.arm.dadr[j]] - rigid->qfrc_gravcomp[w.arm.dadr[j]]);
+      }
+      mj_deleteData(rigid);
       std::ofstream(fixture_dir + "/" + base + ".f64", std::ios::binary)
-          .write(reinterpret_cast<const char *>(f.rows.data()),
-                 static_cast<std::streamsize>(f.rows.size() * sizeof(double)));
+          .write(reinterpret_cast<const char *>(out.data()),
+                 static_cast<std::streamsize>(out.size() * sizeof(double)));
       std::ofstream(fixture_dir + "/" + base + ".json") << fixture_json(f, load);
     }
   }

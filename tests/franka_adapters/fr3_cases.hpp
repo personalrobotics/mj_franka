@@ -21,8 +21,10 @@ using T16 = std::array<double, 16>;
 using A7 = std::array<double, 7>;
 
 // The fixtures' per-period columns: time (s), q, dq, tau_J, tau_J_d, O_T_EE, the Coriolis the
-// model gave, and the torque sent; little-endian float64, row by row.
-constexpr int kFixtureColumns = 1 + 7 * 4 + 16 + 7 + 7;
+// stand-in model gave (MuJoCo's, the fingers as they moved), the torque sent, and MuJoCo's
+// Coriolis with the hand rigid (the fingers at their home positions, at rest: the end effector
+// load libfranka's model takes); little-endian float64, row by row.
+constexpr int kFixtureColumns = 1 + 7 * 4 + 16 + 7 + 7 + 7;
 
 // Timed targets: kTicks ticks out and back, then a kHold-tick hold.
 constexpr int kTicks = 60, kHold = 20;
