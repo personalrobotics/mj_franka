@@ -20,9 +20,11 @@ offline against libfranka's own code, never connected to a Panda or an FR3 ([Kno
   **untested** (the server accepts it but no test drives it with that client).
 - **Test:** `file::check` (`job`): the check's name as the file declares it, and the CI job of
   [.github/workflows](../.github/workflows) that runs the file. "siddh only" marks a test no
-  hosted runner can run: it needs the frozen reference scene, which is exported from a private,
-  pinned source (`reference/regenerate.sh`) and is not in the repository. `tests/check_matrix.py`
-  checks every reference on this page against the files and the workflows.
+  workflow runs. The reference-scene tests need the frozen reference scene, which is exported
+  from a private, pinned source (`reference/regenerate.sh`) and is not in the repository;
+  `tests/fci_franky_sim_examples.py` builds libfranka 0.21.3's own examples from its tagged
+  sources. `tests/check_matrix.py` checks every reference on this page against the files and the
+  workflows.
 - **Surfaces:** native C++ (`include/mj_franka`), Python (`mj_franka`, the same compiled code
   through bindings), `mj_franka.fci.Arm` (an FCI server's backend), served clients through
   `mj_franka.fci_franky_sim` (franky-sim, Linux x86-64), and the hardware frontends
