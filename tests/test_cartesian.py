@@ -24,11 +24,12 @@ trajectory is a simulation reference; tolerances are declared here, before any c
   fast         ends with cartesian_motion_generator_velocity_limits_violation, with libfranka's
                rate limiter idle in the last 100 periods (it allows 1.96 m/s)
   tracking     a finished motion ends within 1e-3 m and 1e-2 rad of O_T_EE_c; peaks reported
-  refusals     a Cartesian impedance controller, a 2 ms timestep, a non-homogeneous tool; NaN, a
-               non-homogeneous pose (filter off, with and without the rate limiter), an elbow
-               sign other than +-1, an inconsistent elbow sign, and finishing while moving end in
-               a fault with libfranka's message or error name; with the filter on, the same
-               non-homogeneous pose is accepted (libfranka's filter re-orthonormalizes it)
+  refusals     a Cartesian impedance controller with an external torque (#96), a 2 ms timestep, a
+               non-homogeneous tool; NaN, a non-homogeneous pose (filter off, with and without the
+               rate limiter), an elbow sign other than +-1, an inconsistent elbow sign, and
+               finishing while moving end in a fault with libfranka's message or error name;
+               with the filter on, the same non-homogeneous pose is accepted (libfranka's filter
+               re-orthonormalizes it)
   checkpoint   the velocity case captured at period 500: restored siblings A, B, A; both A equal
                the uninterrupted continuation bitwise in every array, B differs
   reference    tests/data/cartesian_reference.json, written on Linux x86-64: per case the SHA-256
@@ -49,6 +50,7 @@ import mujoco
 import numpy as np
 
 import mj_franka
+from mj_franka import hardware
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / "tests" / "data" / "cartesian_reference.json"
@@ -242,7 +244,8 @@ def refusals():
     def impedance():
         c = mj_franka.CartesianConfig()
         c.controller = mj_franka.InternalController.CARTESIAN_IMPEDANCE
-        mj_franka.CartesianMotion(panda, c)
+        c.external_torque = True
+        mj_franka.CartesianMotion(panda, c, hardware.JointImpedanceLaw())
 
     def timestep():
         model = mj_franka.models.load("panda")

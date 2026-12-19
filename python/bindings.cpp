@@ -33,6 +33,7 @@
 #include "mj_franka/torque_session.hpp"
 #include "../src/cartesian_desired.hpp"  // the FCI shim's Cartesian desired state; internal
 #include "../src/generator_checks.hpp"   // the FCI shim's motion generator checks; internal
+#include "../src/internal_impedance.hpp"  // the FCI shim's internal Cartesian impedance; internal
 #include "../src/v5_velocity.hpp"        // the FCI shim's Panda torque control check; internal
 
 namespace nb = nanobind;
@@ -244,7 +245,17 @@ void bind_motion(nb::module_ &m) {
           "NE_T_EE", [](const MotionConfig &c) { return matrix_of(c.NE_T_EE); },
           [](MotionConfig &c, In a) { c.NE_T_EE = transform_of(a, "NE_T_EE"); },
           nb::for_getter(nb::rv_policy::move),
-          "With an external torque: the law's nominal to actual end effector, 4 x 4.");
+          "With an external torque: the law's nominal to actual end effector, 4 x 4.")
+      .def_rw("cartesian_stiffness", &MotionConfig::cartesian_stiffness,
+              "Under the internal Cartesian impedance controller: setCartesianImpedance's K_x "
+              "(N/m, N m/rad), diagonal in the stiffness frame K (default libfranka's "
+              "3000 x 3, 300 x 3).")
+      .def_prop_rw(
+          "EE_T_K", [](const MotionConfig &c) { return matrix_of(c.EE_T_K); },
+          [](MotionConfig &c, In a) { c.EE_T_K = transform_of(a, "EE_T_K"); },
+          nb::for_getter(nb::rv_policy::move),
+          "Under the internal Cartesian impedance controller: setK's end effector to stiffness "
+          "frame, 4 x 4 (default identity).");
 
   nb::class_<MotionPeriod>(m, "MotionPeriod")
       .def_ro("period", &MotionPeriod::period)
@@ -328,7 +339,8 @@ void bind_motion(nb::module_ &m) {
               nb::gil_scoped_release release;
               p.motion.run(d, commands.data(), n, f, &trace);
             }
-            return trace_dict(trace);
+            return trace_dict(trace, p.motion.config().controller ==
+                                         InternalController::kCartesianImpedance);
           },
           "data"_a, "commands"_a, "finish"_a = true, "targets"_a = nb::none(),
           "Step through commands (n x 7) until the motion ends; with finish, the last command "
@@ -458,7 +470,14 @@ void bind_cartesian(nb::module_ &m) {
           "Nominal to actual end effector, 4 x 4 (libfranka's setEE; default identity).")
       .def_rw("external_torque", &CartesianConfig::external_torque)
       .def_rw("torque", &CartesianConfig::torque)
-      .def_rw("add_coriolis", &CartesianConfig::add_coriolis);
+      .def_rw("add_coriolis", &CartesianConfig::add_coriolis)
+      .def_rw("cartesian_stiffness", &CartesianConfig::cartesian_stiffness,
+              "Under the internal Cartesian impedance controller, as MotionConfig's.")
+      .def_prop_rw(
+          "EE_T_K", [](const CartesianConfig &c) { return matrix_of(c.EE_T_K); },
+          [](CartesianConfig &c, In a) { c.EE_T_K = transform_of(a, "EE_T_K"); },
+          nb::for_getter(nb::rv_policy::move),
+          "Under the internal Cartesian impedance controller, as MotionConfig's.");
 
   nb::class_<PyCartesian>(m, "CartesianMotion")
       .def(nb::init<Panda &, CartesianConfig>(), "panda"_a, "config"_a = CartesianConfig{},
@@ -558,7 +577,9 @@ void bind_cartesian(nb::module_ &m) {
               nb::gil_scoped_release release;
               p.motion.run(d, flat.data(), n, elbows ? elbows->data() : nullptr, f, &trace);
             }
-            return cartesian_trace_dict(trace, pose);
+            return cartesian_trace_dict(trace, pose,
+                                        p.motion.config().controller ==
+                                            InternalController::kCartesianImpedance);
           },
           "data"_a, "commands"_a, "elbows"_a = nb::none(), "finish"_a = true,
           "targets"_a = nb::none(),
@@ -590,6 +611,34 @@ void bind_cartesian(nb::module_ &m) {
       .def_prop_ro("status", [](const PyCartesian &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyCartesian &p) { return p.motion.reason(); })
       .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
+
+  // Private, for the FCI shim (python/mj_franka/fci.py): the internal Cartesian impedance
+  // controller's task and null-space torque (7, without Coriolis), as a native Motion or
+  // CartesianMotion under it computes it (src/internal_impedance.hpp), on panda's servo gains.
+  // Transforms are 16 column-major values, as on the wire.
+  m.def(
+      "_internal_cartesian_impedance",
+      [](Panda &p, In q, In dq, In O_T_EE_d, In q_d, In dq_d, In K_x, In F_T_NE, In NE_T_EE,
+         In EE_T_K) {
+        const auto take = [](const In &a, auto &out, const char *name) {
+          check_shape(a, {static_cast<long>(out.size())}, name);
+          std::copy(a.data(), a.data() + out.size(), out.begin());
+        };
+        std::array<double, 16> f_t_ne, ne_t_ee, ee_t_k;
+        std::array<double, 6> k;
+        take(F_T_NE, f_t_ne, "F_T_NE"), take(NE_T_EE, ne_t_ee, "NE_T_EE");
+        take(EE_T_K, ee_t_k, "EE_T_K"), take(K_x, k, "K_x");
+        internal_impedance::check(k, ee_t_k, false);
+        std::array<double, 7> a_q, a_dq, a_q_d, a_dq_d, tau{};
+        std::array<double, 16> o_t_ee_d;
+        take(q, a_q, "q"), take(dq, a_dq, "dq"), take(O_T_EE_d, o_t_ee_d, "O_T_EE_d");
+        take(q_d, a_q_d, "q_d"), take(dq_d, a_dq_d, "dq_d");
+        internal_impedance::torque(p.panda, end_effector(f_t_ne, ne_t_ee), ee_t_k, k, a_q, a_dq,
+                                   o_t_ee_d, a_q_d, a_dq_d, tau.data());
+        return tau;
+      },
+      "panda"_a, "q"_a, "dq"_a, "O_T_EE_d"_a, "q_d"_a, "dq_d"_a, "K_x"_a, "F_T_NE"_a,
+      "NE_T_EE"_a, "EE_T_K"_a);
 
   // Private, for the FCI shim (python/mj_franka/fci.py): CartesianMotion's desired state for one
   // period, its steps 3 and 5 without their checks (src/cartesian_desired.hpp). Poses are 16

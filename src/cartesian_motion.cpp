@@ -11,6 +11,7 @@
 #include "external_torque.hpp"
 #include "franka_rate.hpp"
 #include "generator_checks.hpp"
+#include "internal_impedance.hpp"
 #include "joint_impedance.hpp"
 #include "panda_kinematics.hpp"
 
@@ -94,19 +95,31 @@ CartesianDesired cartesian_desired(bool pose, const std::array<double, 16> &publ
 }
 
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
+    : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  if (c_.controller == InternalController::kCartesianImpedance)
+    internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (c_.external_torque)
     throw std::invalid_argument("a motion with an external torque needs a torque law");
   if (!fr::is_homogeneous(c_.F_T_NE) || !fr::is_homogeneous(c_.NE_T_EE))
     throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
   F_T_EE_ = end_effector(c_.F_T_NE, c_.NE_T_EE);
   servo_gains(panda, stiffness_, damping_);
+  if (c_.controller == InternalController::kCartesianImpedance) {
+    // As Motion's (motion.cpp): the model applied by the external torque's plumbing.
+    internal_law_ = internal_impedance::law(panda, F_T_EE_, c_.EE_T_K, c_.cartesian_stiffness);
+    external_ = std::make_unique<ExternalTorque>(
+        panda, *internal_law_, TorqueConfig{false, fr::kMaxCutoffFrequency}, true, c_.F_T_NE,
+        c_.NE_T_EE);
+    internal_ = true;
+  }
 }
 
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config, TorqueLaw &law)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda, config.controller)),
+    : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  if (c_.controller == InternalController::kCartesianImpedance)
+    internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (!c_.external_torque)
     throw std::invalid_argument("a torque law needs CartesianConfig.external_torque");
   if (!fr::is_homogeneous(c_.F_T_NE) || !fr::is_homogeneous(c_.NE_T_EE))
@@ -329,7 +342,7 @@ void CartesianMotion::conclude(bool reflex, bool finished) {
 const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
                                              const double *elbow, bool finished) {
   if (status_ != MotionStatus::kRunning) throw std::logic_error("no motion is running");
-  if (external_)
+  if (external_ && !internal_)
     throw std::invalid_argument("a motion with an external torque steps with a target and finish");
   ++p_.period;
   p_.time = d->time;
@@ -339,6 +352,24 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   CartesianDesired n;
   if (const char *error = generate(command, elbow, n)) return fault(d, error);
   commit(n);
+
+  if (internal_) {
+    // 6. The internal Cartesian impedance controller (model, internal_impedance.hpp), as Motion's,
+    // toward the desired pose O_T_EE_c.
+    ExternalTorque &x = *external_;
+    const TorqueObservation o = x.observe(d, p_.period, q_d_, dq_d_, O_T_EE_c_);
+    static constexpr double kUnused = 0.0;
+    std::array<double, 7> published{};
+    if (!x.publish(o, &kUnused, false, p_.tau_task, p_.tau_requested, published, p_.coriolis,
+                   p_.flags))
+      return fault(d, "the internal controller's torque is infinite or NaN (model)");
+    p_.tau_published = published;
+    const bool reflex = x.apply(d, published, p_.tau, p_.q, p_.dq);
+    p_.time = d->time;
+    p_.O_T_EE = forward(p_.q);
+    conclude(reflex, finished);
+    return p_;
+  }
 
   // 6. The internal joint impedance controller (model), as Motion's.
   const bool reflex =
@@ -353,7 +384,7 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
                                              const double *elbow, const double *target,
                                              MotionFinish finish) {
   if (status_ != MotionStatus::kRunning) throw std::logic_error("no motion is running");
-  if (!external_) throw std::invalid_argument("this motion has no external torque");
+  if (!external_ || internal_) throw std::invalid_argument("this motion has no external torque");
   ExternalTorque &x = *external_;
   ++p_.period;
   p_.time = d->time;
@@ -414,7 +445,7 @@ MotionStatus CartesianMotion::run(mjData *d, const double *commands, int n, cons
 MotionStatus CartesianMotion::run(mjData *d, const double *commands, int n, const double *elbows,
                                   const double *targets, MotionFinish finish,
                                   std::vector<CartesianPeriod> *trace) {
-  if (!external_) throw std::invalid_argument("this motion has no external torque");
+  if (!external_ || internal_) throw std::invalid_argument("this motion has no external torque");
   const int width = c_.type == CartesianType::kPose ? 16 : 6, tw = external_->width();
   for (int k = 0; k < n && status_ == MotionStatus::kRunning; ++k) {
     step(d, commands + width * k, elbows ? elbows + 2 * k : nullptr, targets + tw * k,

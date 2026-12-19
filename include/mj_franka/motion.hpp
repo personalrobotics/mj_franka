@@ -50,8 +50,15 @@ enum class MotionType : int {
 // The robot's internal controller (libfranka's ControllerMode).
 enum class InternalController : int {
   kJointImpedance = 0,
-  kCartesianImpedance = 1,  // not modeled: a Motion refuses it
+  // A declared model of the robot's closed controller (docs/motion.md, "Under the internal
+  // Cartesian impedance controller"; #96): a Cartesian impedance law at the stiffness frame K
+  // toward the desired pose, with the joint servo in its null space.
+  kCartesianImpedance = 1,
 };
+
+// libfranka's setDefaultBehavior Cartesian stiffness K_x (examples/examples_common.cpp, 0.9.2 and
+// 0.21.3): N/m along x, y, z, then N m/rad about them, in the stiffness frame K.
+constexpr std::array<double, 6> kDefaultCartesianStiffness{3000, 3000, 3000, 300, 300, 300};
 
 struct MotionConfig {
   MotionType type = MotionType::kJointPosition;
@@ -75,6 +82,11 @@ struct MotionConfig {
   bool add_coriolis = true;
   std::array<double, 16> F_T_NE = kFrankaHandF_T_NE;
   std::array<double, 16> NE_T_EE = kIdentityTransform;
+  // Under the internal Cartesian impedance controller (controller = kCartesianImpedance; not with
+  // an external torque): setCartesianImpedance's K_x, diagonal in the stiffness frame K, and
+  // setK's EE_T_K (column-major). The end effector is F_T_NE and NE_T_EE's, as above.
+  std::array<double, 6> cartesian_stiffness = kDefaultCartesianStiffness;
+  std::array<double, 16> EE_T_K = kIdentityTransform;
 };
 
 // Which callback ends a motion with an external torque (step's finish). Each robot follows its own
@@ -121,19 +133,23 @@ struct MotionPeriod {
   std::array<double, 7> q_d{}, dq_d{}, ddq_d{};
   // Measured after the physics step: joint positions, velocities, and the joint torque the
   // internal controller applied (servo force plus the Coriolis feedforward; N m). With an
-  // external torque, tau is the torque the arm received: the published one clamped to the torque
-  // limits (actuator force plus qfrc_applied), as TorqueStep::applied.
+  // external torque or under the internal Cartesian impedance controller, tau is the torque the
+  // arm received: the published one clamped to the torque limits (actuator force plus
+  // qfrc_applied), as TorqueStep::applied.
   std::array<double, 7> q{}, dq{}, tau{};
   // With an external torque (else zero): the law's task torque, the requested torque (with
   // Coriolis if added), the published one (libfranka's tau_J_d), and the Coriolis the
-  // observation carried (N m).
+  // observation carried (N m). Under the internal Cartesian impedance controller: its task and
+  // null-space torque, that plus Coriolis, the same again (no filter or limiter), and Coriolis.
   std::array<double, 7> tau_task{}, tau_requested{}, tau_published{}, coriolis{};
 };
 
 class Motion {
  public:
-  // Throws std::invalid_argument for a Cartesian impedance controller, a model timestep other
-  // than 1 ms, or a non-direct target mapping. The PandaModel's mjModel must outlive the Motion.
+  // Throws std::invalid_argument for a model timestep other than 1 ms, a non-direct target
+  // mapping, or, under the internal Cartesian impedance controller, a K_x that is not finite and
+  // positive, an F_T_NE, NE_T_EE or EE_T_K that is not a homogeneous transform, or an external
+  // torque. The PandaModel's mjModel must outlive the Motion.
   Motion(const PandaModel &panda, MotionConfig config = {});
   // With an external torque: config.external_torque must be set. The law must outlive the
   // Motion. Throws std::invalid_argument as above, for a law's target width outside
@@ -150,8 +166,9 @@ class Motion {
   // when idle or after the previous motion ended (after a reflex, this is error recovery).
   void start(mjData *d);
   // One control period: command (7) through the filter and the rate limiter, the robot's checks
-  // and desired-state update, then one physics step. finished makes it the last period: the
-  // motion finishes if at rest, else faults. Throws std::logic_error unless running.
+  // and desired-state update, then one physics step under the internal controller. finished
+  // makes it the last period: the motion finishes if at rest, else faults. Throws
+  // std::logic_error unless running.
   const MotionPeriod &step(mjData *d, const double *command, bool finished = false);
   // With an external torque: one period of both streams, in the robot's libfranka's order, on
   // the same observation: the command through Motion's steps 1 to 3, the law's torque for target
@@ -176,11 +193,12 @@ class Motion {
   MotionStatus run(mjData *d, const double *commands, const double *targets, int n,
                    MotionFinish finish, std::vector<MotionPeriod> *trace = nullptr);
 
-  // With an external torque: the motion's whole state with d's (the world, the reflex, the
-  // published streams and the desired state), and its restoration, which leaves d current:
-  // continuing from a restored checkpoint is bitwise the same as continuing from the captured
-  // state. The law's own state, if it has any, is the caller's. Throws std::invalid_argument
-  // without an external torque, or for another motion's checkpoint.
+  // With an external torque or under the internal Cartesian impedance controller: the motion's
+  // whole state with d's (the world, the reflex, the published streams and the desired state),
+  // and its restoration, which leaves d current: continuing from a restored checkpoint is bitwise
+  // the same as continuing from the captured state. The law's own state, if it has any, is the
+  // caller's. Throws std::invalid_argument under the joint impedance controller, or for another
+  // motion's checkpoint.
   Checkpoint capture(const mjData *d) const;
   void restore(mjData *d, const Checkpoint &checkpoint);
 
@@ -215,7 +233,11 @@ class Motion {
   std::array<double, 7> q_d_{}, dq_d_{}, ddq_d_{};
   MotionPeriod p_;
   std::array<double, 7> last_published_{};  // with an external torque: the last sent command
-  std::unique_ptr<ExternalTorque> external_;  // with an external torque
+  // With an external torque, or (internal_ set) under the internal Cartesian impedance
+  // controller, whose model is internal_law_, applied by the same plumbing.
+  std::unique_ptr<TorqueLaw> internal_law_;
+  std::unique_ptr<ExternalTorque> external_;
+  bool internal_ = false;
 };
 
 }  // namespace mj_franka

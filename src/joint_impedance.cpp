@@ -18,7 +18,7 @@ constexpr int kExtra = 2;
 
 JointImpedance::JointImpedance(const PandaModel &panda)
     : panda_(panda),
-      one_(panda.model(), one_period(panda, InternalController::kJointImpedance)),
+      one_(panda.model(), one_period(panda)),
       controller_(one_) {
   servo_gains(panda, stiffness_, damping_);
 }

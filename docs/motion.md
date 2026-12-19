@@ -45,13 +45,14 @@ runs recorded sequences of both kinds, an interrupted motion and a switch betwee
 
 | Motion generator | Joint impedance controller | Cartesian impedance controller | With an external torque | On a robot ([hardware](hardware.md#joint-motion-generators-on-a-robot)) |
 |---|---|---|---|---|
-| Joint position | supported (simulation model) | refused | supported, `external_torque` ([below](#with-an-external-torque)) | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: not offered |
-| Joint velocity | supported (simulation model) | refused | supported, `external_torque` | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: not offered |
-| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | refused | supported, `external_torque` | not offered |
+| Joint position | supported (simulation model) | supported, a declared model ([below](#under-the-internal-cartesian-impedance-controller)) | supported, `external_torque` ([below](#with-an-external-torque)) | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: not offered |
+| Joint velocity | supported (simulation model) | supported, a declared model | supported, `external_torque` | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: not offered |
+| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | supported, a declared model | supported, `external_torque` | not offered |
 | None (torque mode) | `Controller` and `Session`, unchanged | | | `Session` |
 
-"Refused": the constructor throws `std::invalid_argument` (Python: `ValueError`). "Not offered":
-there is no API for it. A `Motion` also refuses a model whose timestep is not 1 ms (libfranka's
+"Refused": the constructor throws `std::invalid_argument` (Python: `ValueError`); the internal
+Cartesian impedance controller with an external torque is refused, as libfranka offers no such
+control. "Not offered": there is no API for it. A `Motion` also refuses a model whose timestep is not 1 ms (libfranka's
 period) and the affine target mapping.
 
 ## One period
@@ -188,6 +189,53 @@ has any, is the caller's.
 robots. There is no `MotionSession` for it, and it is not offered on a robot (#7). An FCI server
 serves it ([fci.md](fci.md#a-motion-generator-with-an-external-torque)).
 
+## Under the internal Cartesian impedance controller
+
+libfranka's `robot.control(motion_callback, ControllerMode::kCartesianImpedance)` (0.21.3:
+`start*Control(kCartesianImpedance)`) runs a motion generator under the robot's internal Cartesian
+impedance controller, not its joint impedance controller. The generator path is unchanged (steps 1
+to 3 and 5 to 6, or the Cartesian ones); only the controller differs. The robot's controller is
+closed, so this is a **declared model** (#96, [src/internal_impedance.hpp](../src/internal_impedance.hpp)):
+
+```python
+config = mj_franka.CartesianConfig(mj_franka.CartesianType.POSE)   # or a MotionConfig
+config.controller = mj_franka.InternalController.CARTESIAN_IMPEDANCE
+config.cartesian_stiffness = [1000, 1000, 1000, 100, 100, 100]  # setCartesianImpedance's K_x
+config.EE_T_K = ee_t_k                                            # setK's stiffness frame
+motion = mj_franka.CartesianMotion(panda, config)
+```
+
+Each period, on the state the period begins with, toward the new desired state:
+- **The desired pose** is the Cartesian generator's `O_T_EE_c`, or `FK(q_d)` for a joint
+  generator. Its stiffness frame is `O_T_K_d = O_T_EE_d · EE_T_K`; the measured one is
+  `O_T_K = O_T_EE · EE_T_K`. libfranka's `robot.h`: "The stiffness frame does not affect where the
+  robot will move to": the end effector, not K, goes to the commanded pose.
+- **The torque** is `τ = J_Kᵀ(−K e − D J_K dq) + N (K_n (q_d − q) + D_n (dq_d − dq)) +
+  coriolis`. K is `K_x` (default libfranka's `setDefaultBehavior`: 3000 N/m ×3, 300 N·m/rad ×3),
+  diagonal in the measured K frame; `D = 2√K_x`. e is the K frame's position and orientation
+  error, the orientation as `impedance_law::task_torque` takes it (the quaternion's vector part),
+  with the rotational stiffness doubled so that a small rotation θ gives `K_x θ`. `N = I − J_K⁺J_K`
+  projects the packaged servo's gains `K_n`, `D_n` toward `q_d` into the null space. Gravity is
+  the model's.
+- **One physics step** under that torque, clamped to the joint torque limits, as torque mode
+  (`TorqueControl`, filters off); no servo runs underneath. Then the collision reflex, torque
+  mode's, at the reflex site.
+
+`stop()` sends the generator's rest command, as under the joint impedance controller.
+`capture()` and `restore()` work as with an external torque. With an external torque, or with a
+`K_x` that is not 6 finite positive numbers or an `EE_T_K` that is not a homogeneous transform, the
+constructor throws. There is no `MotionSession` for it (#7). An FCI server serves it
+([fci.md](fci.md#the-internal-cartesian-impedance-controller)).
+
+**What the model leaves out.** `D = 2√K_x` is libfranka's choice in its examples; the robot's own
+damping is not published. Against the arm's effective mass (about 26 kg along base x at the
+Panda's home) it is well below critical: after a release the arm rings in a mode the linearized
+closed loop predicts (1.2 s period, decay 1/s on the Panda at 1000 N/m). The FR3's joint friction
+(Menagerie's identification) holds a static error the controller does not remove: at rest, the
+torque left unbalanced lies within the friction band. The robot's own controller may compensate
+friction; this model does not. [examples/cartesian_impedance_modes.py](../examples/cartesian_impedance_modes.py)
+runs one press under the external law and under this controller.
+
 ## Evidence
 
 | Claim | Check | Tolerance |
@@ -199,7 +247,8 @@ serves it ([fci.md](fci.md#a-motion-generator-with-an-external-torque)).
 | Tracking | the max \|q_d − q\| is reported; a finished motion ends within it | 1e-3 rad |
 | Stop | the interrupted motion ends stopped and at rest | 1e-3 rad/s |
 | The motion session hands each command over unchanged | `tests/test_motion_session.py`: every case natively and through a `MotionSession` with `run_simulated` ([hardware](hardware.md#joint-motion-generators-on-a-robot)) | bitwise |
-| Refusals and faults | Cartesian impedance, a 2 ms timestep, a jump with the limiter off, NaN, finishing while moving | the declared reason |
+| Refusals and faults | Cartesian impedance with an external torque, a 2 ms timestep, a jump with the limiter off, NaN, finishing while moving | the declared reason |
+| Under the internal Cartesian impedance controller | `tests/test_cartesian_impedance_internal.py`, the Panda, the FR3 and the FR3 without joint friction: free motion lag (2v/√K), presses at four stiffnesses (F = K(z − z_c), the equilibrium wrench at K), release ringing against the linearized loop, an off-axis contact, oblique anisotropic K (deflection along K⁻¹f), an offset tool and stiffness frame (signs), the reflex, `stop()`, checkpoints in contact, refusals; planted defects (ignored gains, a transposed frame) must fail. On the packaged FR3 the static checks become the friction band | 1e-3 relative and as declared in the test |
 | With an external torque: both published streams, the desired state and the arm equal libfranka's own control loop | `tests/motion_libfranka`'s `combined_libfranka` and `combined_libfranka_fr3` compile libfranka's `src/control_loop.cpp` (0.9.2, and 0.21.3) with a fake robot, and compare 16 cases per robot (four generators, the filter on and off, either finish; seeded torque pulses that saturate the limiter), with libfranka's callback counts; three planted defects (a stale state, a second filter, Coriolis twice) must show | bitwise |
 | With an external torque: behaviour | `tests/test_combined_motion.py`, both robots: libfranka's joint impedance example in Python and C++ (`examples/downstream/combined_motion.cpp`), the start, the finishes in each order, faults (NaN, the torque rate), the reflex and a restart, `stop()`, checkpoints in contact with siblings, and no second controller | bitwise; declared reasons |
 | Pinned trace | `tests/data/motion_reference.json`, written on Linux x86-64: the published command, `q_d`, `q` and `dq` of every case, and how it ended | Linux: bitwise (SHA-256). macOS: command and `q_d` 1e-12, q 1e-9 rad, dq 1e-7 rad/s |

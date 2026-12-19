@@ -59,6 +59,9 @@ struct CartesianConfig {
   bool external_torque = false;
   TorqueConfig torque{};
   bool add_coriolis = true;
+  // Under the internal Cartesian impedance controller, as MotionConfig's (motion.hpp).
+  std::array<double, 6> cartesian_stiffness = kDefaultCartesianStiffness;
+  std::array<double, 16> EE_T_K = kIdentityTransform;
 };
 
 struct CartesianDesired;  // internal: a period's desired state (src/cartesian_desired.hpp)
@@ -87,15 +90,16 @@ struct CartesianPeriod {
   // the measured joints.
   std::array<double, 7> q{}, dq{}, tau{};
   std::array<double, 16> O_T_EE{};
-  // With an external torque, as MotionPeriod's (tau: the torque the arm received).
+  // With an external torque or under the internal Cartesian impedance controller, as
+  // MotionPeriod's (tau: the torque the arm received).
   std::array<double, 7> tau_task{}, tau_requested{}, tau_published{}, coriolis{};
 };
 
 class CartesianMotion {
  public:
-  // Throws std::invalid_argument for a Cartesian impedance controller (#29), a model timestep
-  // other than 1 ms, a non-direct target mapping, or an F_T_NE or NE_T_EE that is not a
-  // homogeneous transform. The PandaModel's mjModel must outlive the motion.
+  // Throws std::invalid_argument for a model timestep other than 1 ms, a non-direct target
+  // mapping, an F_T_NE or NE_T_EE that is not a homogeneous transform, or, under the internal
+  // Cartesian impedance controller, as Motion's. The PandaModel's mjModel must outlive the motion.
   CartesianMotion(const PandaModel &panda, CartesianConfig config = {});
   // With an external torque (config.external_torque set), as Motion's.
   CartesianMotion(const PandaModel &panda, CartesianConfig config, TorqueLaw &law);
@@ -131,8 +135,9 @@ class CartesianMotion {
 
   // The motion's whole state with d's (world, internal controller, and the desired state in
   // extra), and its restoration: continuing from a restored checkpoint is bitwise the same as
-  // continuing from the captured state. With an external torque, also the torque stream's state
-  // (as Motion::capture), and restore leaves d current.
+  // continuing from the captured state. With an external torque or under the internal Cartesian
+  // impedance controller, also the torque stream's state (as Motion::capture), and restore leaves
+  // d current.
   Checkpoint capture(const mjData *d) const;
   void restore(mjData *d, const Checkpoint &checkpoint);
 
@@ -195,7 +200,9 @@ class CartesianMotion {
   std::array<double, 16> last_published_{};
   std::array<double, 2> last_elbow_published_{};
   bool last_had_elbow_ = false;
+  std::unique_ptr<TorqueLaw> internal_law_;  // as Motion's
   std::unique_ptr<ExternalTorque> external_;
+  bool internal_ = false;
 };
 
 }  // namespace mj_franka

@@ -12,8 +12,8 @@ Cases (tests/fci_joint_libfranka_client.py, pylibfranka 0.21.3, unless noted):
   P2  P again
   PR  P with the server paced to 1 ms (realtime on)
   V   one joint velocity motion with generate_joint_velocity_motion's law (2 s)
-  X   first a joint position Move and a Cartesian pose Move, both under the Cartesian impedance
-      controller, which the server must refuse; then one motion of P's
+  X   one motion of P's (until #96, first two Moves under the Cartesian impedance controller,
+      refused; the server now serves them: tests/test_fci_franky_sim_cartesian_impedance.py)
   T1  termination, torque: 300 zero-torque commands, then a finishing command of 0.5 N m on
       joint 7 (tests/fci_finish_libfranka_client.py)
   T2  termination, joint position: 300 commands holding the first q read, then a finishing
@@ -42,9 +42,6 @@ Declared before the first run. For P, P2, PR, V and X:
   echo       every state the client read after a joint step carries the desired state the Arm
              tracked and the torque it applied, rounded to float32: q_d, dq_d, ddq_d, tau_J_d
   replay     mj_franka.fci.replay(log) bitwise
-For X:
-  refused    both Moves are aborted (libfranka's CommandException), and no step is taken before
-             the motion that follows
 For T1 and T2 (declared before their first run, with PR 5's second change: libfranka
 documents the finishing command as the "last command to be executed before the motion
 terminates", and the server now applies it for one period, as a native Motion does):
@@ -321,12 +318,6 @@ def libfranka_case(name, case, realtime=False, defect=None):
           f"{len(bad)} mismatches" + (f", first {bad[0]}" if bad else ""))
     equal, first = fci.replay(r["server"].arm.log, r["server"].arm.model)
     check(equal, f"{name} replay: bitwise" + ("" if equal else f"; first difference {first}"))
-    if case.get("refuse"):
-        refused = [outcomes.get(k, "") for k in ("cartesian_impedance", "cartesian_pose")]
-        first_tag = int(tags[0]) if len(tags) else -1
-        check(all("CommandException" in o and "abort" in o.lower() for o in refused)
-              and motion_of.get(first_tag) == 0,
-              f"{name} refused: {refused}")
     return r
 
 
@@ -421,7 +412,7 @@ def main():
     r = libfranka_case("V", {"mode": "velocity", "motions": 1})
     report["cases"]["V"] = {"steps": int(len(r["rows"]["tag"])),
                             "trace_sha256": digest(r["rows"])}
-    r = libfranka_case("X", {"mode": "position", "motions": 1, "refuse": True})
+    r = libfranka_case("X", {"mode": "position", "motions": 1})
     report["cases"]["X"] = {"steps": int(len(r["rows"]["tag"]))}
 
     for name, mode in (("T1", "torque"), ("T2", "position")):

@@ -16,8 +16,7 @@ moved. libfranka's period depends on how many paused states the server published
 first step, which depends on the wall clock. pylibfranka's active control applies no filter or
 rate limiter, so the server receives the law's commands as computed.
 
-A case runs `motions` motions of its mode. With `refuse`, it first asks for Moves the server
-must refuse, and records each outcome. Writes every state read and every command sent.
+A case runs `motions` motions of its mode. Writes every state read and every command sent.
 """
 
 import json
@@ -51,17 +50,6 @@ def main():
 
     robot = fr.Robot(host, fr.RealtimeConfig.kIgnore)  # no realtime kernel on the test hosts
     outcomes = {}
-    if case.get("refuse"):
-        for name, start in (
-                ("cartesian_impedance", lambda: robot.start_joint_position_control(
-                    fr.ControllerMode.CartesianImpedance)),
-                ("cartesian_pose", lambda: robot.start_cartesian_pose_control(
-                    fr.ControllerMode.CartesianImpedance))):
-            try:
-                start()
-                outcomes[name] = "started"
-            except Exception as e:  # libfranka's CommandException
-                outcomes[name] = f"{type(e).__name__}: {e}"
 
     mode = case["mode"]
     rows = {k: [] for k in ("motion", "message_id", "sent", *FIELDS)}
