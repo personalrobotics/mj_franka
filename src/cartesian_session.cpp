@@ -30,6 +30,8 @@ CartesianSession::CartesianSession(const CartesianSessionConfig &config) : c_(co
     throw std::invalid_argument("max_commands and trace_steps must be positive");
   if (c_.motion.controller != InternalController::kJointImpedance)
     throw std::invalid_argument("a Cartesian impedance controller is not supported");
+  if (c_.motion.external_torque)
+    throw std::invalid_argument("an external torque is not supported");
   if (!fr::is_homogeneous(c_.motion.F_T_NE) || !fr::is_homogeneous(c_.motion.NE_T_EE))
     throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
   commands_.assign(static_cast<size_t>(c_.max_commands) * 16, 0.0);
