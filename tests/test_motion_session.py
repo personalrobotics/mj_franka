@@ -25,6 +25,8 @@ plumbing can be checked bitwise against the native motion:
               step with the rate limiter off) ends the session with its reason, and the trace
               holds every period up to it
   trace       a trace of 100 rows holds the first 100 periods; the rest are counted as dropped
+  external    a session for a motion with an external torque is refused at construction
+              (ValueError): not offered on a robot (#98); checked, not recorded in the report
 Writes the report and exits 1 on the first failure.
 """
 
@@ -204,7 +206,20 @@ def trace_drops():
     return {"rows": 100, "dropped": int(s.dropped_rows)}
 
 
+def external():
+    for kind in (POS, VEL):
+        cfg = mj_franka.MotionConfig(kind)
+        cfg.external_torque = True
+        try:
+            hardware.MotionSession(hardware.MotionSessionConfig(cfg))
+        except ValueError as e:
+            print(f"external: {kind.name} refused: {e}")
+            continue
+        fail(f"external: a {kind.name} session with an external torque was accepted")
+
+
 def main():
+    external()
     report_path = Path(sys.argv[1])
     report = {"agreement": agreement()}
     print(f"agreement: {report['agreement']}")

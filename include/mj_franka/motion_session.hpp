@@ -88,6 +88,8 @@ struct MotionTraceRow {
 
 class MotionSession {
  public:
+  // Throws std::invalid_argument for a Cartesian impedance controller, an external torque, or
+  // non-positive sizes.
   explicit MotionSession(const MotionSessionConfig &config = {});
   MotionSession(const MotionSession &) = delete;
   MotionSession &operator=(const MotionSession &) = delete;

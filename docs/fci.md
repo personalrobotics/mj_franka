@@ -367,7 +367,7 @@ libfranka 0.9.2's compiled filter and limiter.
 **What remains:** a combined joint velocity Move whose velocities stay in that set cannot be told
 apart from torque control, and is served as torque control, its velocities ignored. The set is
 narrow, so this covers only velocities that stay within libfranka's own filtered and limited
-zeros.
+zeros. It is declared, logged once per server at the first such Move ([Settings](#settings-80)).
 
 pylibfranka and franky offer no combined mode; libfranka's C++ API does.
 
@@ -409,14 +409,25 @@ reproducibility, and every report from before #81 is unchanged byte for byte. Th
 |---|---|---|
 | `setJointImpedance(K_theta)` | **Applied, as a model.** The packaged servo is taken to be the robot under libfranka's `setDefaultBehavior` K_theta (`fci.DEFAULT_K_THETA`: 3000 3000 3000 2500 2500 2000 2000 N m/rad). A client's K_theta scales each joint's stiffness K by K_theta / default and its damping D by the square root, keeping the damping ratio. The default leaves the servo as packaged. The robot's own rule, and the stiffness it holds before any call, are not documented | during a Move (`kCommandNotPossibleRejected`); not 7 finite positive numbers (`kInvalidArgumentRejected`) |
 | `setK(EE_T_K)` | **Applied:** `EE_T_K` published, `O_F_ext_hat_K` and `K_F_ext_hat_K` at K. The contact and reflex thresholds stay at the reflex site, as under `setEE` | during a Move; not 16 finite numbers |
-| `setCartesianImpedance(K_x)` | **Applied** (#96): the internal Cartesian impedance controller's stiffness, from the next Move under it ([above](#the-internal-cartesian-impedance-controller)); no effect under the joint impedance controller | during a Move; not 6 finite positive numbers |
-| `setGuidingMode` | **Accepted, no effect:** no one guides the simulated arm by hand | never |
-| `setFilters` (protocol v5) | **Accepted by franky-sim, no effect:** the client filters | never |
-| `setCollisionBehavior`'s acceleration thresholds | **Accepted, no effect:** the nominal thresholds apply in every phase | as the nominal ones |
+| `setCartesianImpedance(K_x)` | **Applied** (#96): the internal Cartesian impedance controller's stiffness, from the next Move under it ([above](#the-internal-cartesian-impedance-controller)); no effect under the joint impedance controller: **declared, logged** at the first such Move | during a Move; not 6 finite positive numbers |
+| `setGuidingMode` | **Accepted, no effect; declared, logged:** no one guides the simulated arm by hand | never |
+| `setFilters` (protocol v5) | **Accepted by franky-sim, no effect; declared, logged:** the client filters | never |
+| `setCollisionBehavior`'s acceleration thresholds | **Accepted, no effect; declared, logged:** the nominal thresholds apply in every phase | as the nominal ones |
 
 `Server.settings` lists the settings accepted, in order. libfranka's setters take no control
 lock, so a client can send one during a Move; the robot's refusal reaches it as a
 `CommandException`.
+
+**Declared, logged** (#98): franky and libfranka send some of these at every connect, so they are
+served, not refused. The server logs one line (INFO, `mj_franka.fci_franky_sim`) the first time
+each is received, naming it and saying it has no effect in simulation
+(`fci_franky_sim.NO_EFFECT`); the reply and the trace are unchanged. A Panda Move served as
+torque control with its joint velocities unused
+([above](#a-motion-generator-with-an-external-torque)) is declared the same way.
+[tests/test_fci_declared.py](../tests/test_fci_declared.py) checks, on both robots, that each is
+accepted, logged once when sent twice, and leaves the trace bitwise equal to a run without it;
+that the constant feedback fields ([below](#feedback-at-the-client-25)) hold their documented
+values in every state sent; and that `--idle-hold` with `--no-realtime` is refused.
 
 [tests/test_fci_impedance.py](../tests/test_fci_impedance.py) checks them on both robots with a
 franky client, on the packaged arm with a joint spring on joints 1 to 4 (100 N m/rad, a passive

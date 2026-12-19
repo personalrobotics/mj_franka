@@ -307,6 +307,10 @@ order as a torque session:
 A libfranka exception ends the session with `reflex` or `fault` and its message, as for a torque
 session. A session's own fault stands over a robot error that follows from it.
 
+**Constructing.** `MotionSession` throws `std::invalid_argument` (Python: `ValueError`) for the
+internal Cartesian impedance controller or an external torque (`external_torque`): neither is
+offered on a robot. `CartesianSession` does the same.
+
 **Starting.** A session refuses to start with no command queued, with a non-finite joint reading,
 or with a position motion whose first command is more than `alignment_tolerance` (0.01 rad) from
 the measured joints. A velocity motion needs no alignment.

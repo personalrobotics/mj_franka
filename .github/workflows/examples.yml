@@ -514,6 +514,21 @@ jobs:
           cmp "$RUNNER_TEMP/fci-internal-impedance-panda-report-1.json" \
             "$RUNNER_TEMP/fci-internal-impedance-panda-report-2.json"
 
+      - name: "Settings accepted with no effect, declared and logged, both arms, twice (#98)"
+        run: |
+          bash tests/build_fci_libfranka092_client.sh "$RUNNER_TEMP/venv-panda" \
+            "$RUNNER_TEMP/declared092" tests/fci_declared_libfranka092_client.cpp
+          cd "$RUNNER_TEMP/fci"
+          for i in 1 2; do
+            "$RUNNER_TEMP/venv/bin/python" -I "$GITHUB_WORKSPACE/tests/test_fci_declared.py" \
+              "$RUNNER_TEMP/fci-declared-fr3-report-$i.json" | tee "$RUNNER_TEMP/fci-declared-fr3-$i.txt"
+            "$RUNNER_TEMP/venv-panda/bin/python" -I "$GITHUB_WORKSPACE/tests/test_fci_declared.py" \
+              "$RUNNER_TEMP/fci-declared-panda-report-$i.json" --robot panda "$RUNNER_TEMP/declared092" \
+              | tee "$RUNNER_TEMP/fci-declared-panda-$i.txt"
+          done
+          cmp "$RUNNER_TEMP/fci-declared-fr3-report-1.json" "$RUNNER_TEMP/fci-declared-fr3-report-2.json"
+          cmp "$RUNNER_TEMP/fci-declared-panda-report-1.json" "$RUNNER_TEMP/fci-declared-panda-report-2.json"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -523,6 +538,7 @@ jobs:
             ${{ runner.temp }}/fci-franky-sim-report.json
             ${{ runner.temp }}/fci-combined-panda-*
             ${{ runner.temp }}/fci-internal-impedance-*
+            ${{ runner.temp }}/fci-declared-*
             ${{ runner.temp }}/fci-franky-sim.txt
             ${{ runner.temp }}/fci-contact-report.json
             ${{ runner.temp }}/fci-contact.txt

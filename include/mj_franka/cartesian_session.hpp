@@ -126,8 +126,8 @@ struct CartesianTraceRow {
 
 class CartesianSession {
  public:
-  // Throws std::invalid_argument for a Cartesian impedance controller, non-positive sizes, or an
-  // F_T_NE or NE_T_EE that is not a homogeneous transform.
+  // Throws std::invalid_argument for a Cartesian impedance controller, an external torque,
+  // non-positive sizes, or an F_T_NE or NE_T_EE that is not a homogeneous transform.
   explicit CartesianSession(const CartesianSessionConfig &config = {});
   CartesianSession(const CartesianSession &) = delete;
   CartesianSession &operator=(const CartesianSession &) = delete;
