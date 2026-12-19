@@ -33,7 +33,16 @@ For each robot (mj_franka.models.ROBOTS), declared before the first run:
              of the visual model differs from the plain model's in more than 5% of its pixels
              (the plain model's collision geometry is group 3, hidden), and the two are the
              same with the arm's visual geometry hidden (group 2 off); otherwise reported as
-             skipped, not passed
+             skipped, not passed. With --require-render (the Linux CI job, software OpenGL
+             through Mesa's EGL), no OpenGL context is a failure, not a skip; a skip on GitHub
+             Actions is also a ::warning::.
+  segment    (#91, declared before its first gating run) a 192 x 192 segmentation render from
+             the same camera, default groups: the visual model's group-2 geoms cover at least
+             3% of the image, and every body with a visual geom shows at least one pixel; the
+             plain model shows no geom of the robot. Measured on macOS (Apple GL), before:
+             6.1-7.0% at 96 x 96 and the fingers 4-5 pixels each, so 192 x 192 for the bodies
+             and about half the coverage as the bound: a renderer's rasterization differs at
+             edges, while a hidden, empty or missing mesh drops a body or most of the coverage.
 Run 1 (macOS arm64), amended, the failures kept in the record:
   - flange: the orientation against the hand's frame was 1.6e-8 off, both robots (position 0).
     The oracle was wrong: Menagerie writes the hand's mounting quaternion to 7 digits
@@ -52,6 +61,7 @@ Exits 1 on any failure.
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -224,7 +234,7 @@ def digest(rows):
     return h.hexdigest()
 
 
-def render(m, groups=(1, 1, 1)):
+def render(m, groups=(1, 1, 1), size=96, segmentation=False):
     d = mujoco.MjData(m)
     mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
     mujoco.mj_forward(m, d)
@@ -233,12 +243,19 @@ def render(m, groups=(1, 1, 1)):
     cam.distance, cam.azimuth, cam.elevation = 1.8, 135.0, -20.0
     opt = mujoco.MjvOption()
     opt.geomgroup[:3] = groups
-    with mujoco.Renderer(m, 96, 96) as r:
+    with mujoco.Renderer(m, size, size) as r:
+        if segmentation:
+            r.enable_segmentation_rendering()
         r.update_scene(d, camera=cam, scene_option=opt)
         return r.render().copy()
 
 
-PROBE = ("import mujoco; m = mujoco.MjModel.from_xml_string('<mujoco/>'); "
+# MUJOCO_GL's backend imported first: mujoco's own import swallows its ImportError (#91), and
+# that error is the reason to report (on a hosted Linux runner without libEGL: "PyOpenGL found
+# no EGL library to bind to").
+PROBE = ("import importlib, os; gl = os.environ.get('MUJOCO_GL'); "
+         "gl and importlib.import_module('mujoco.' + gl); "
+         "import mujoco; m = mujoco.MjModel.from_xml_string('<mujoco/>'); "
          "r = mujoco.Renderer(m, 8, 8); r.update_scene(mujoco.MjData(m)); r.render()")
 
 
@@ -254,14 +271,28 @@ def write_ppm(path, img):
     path.write_bytes(b"P6 %d %d 255\n" % (img.shape[1], img.shape[0]) + img.tobytes())
 
 
+def segment(m):
+    """The segmentation render's geom ids (-1 where no geom)."""
+    s = render(m, size=192, segmentation=True)
+    return np.where(s[..., 1] == mujoco.mjtObj.mjOBJ_GEOM, s[..., 0], -1)
+
+
 def main():
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    require = "--require-render" in args
+    if require:
+        args.remove("--require-render")
+    if len(args) != 1:
         sys.exit(__doc__)
-    out = Path(sys.argv[1])
+    out = Path(args[0])
     report = {}
     gl, why = can_render()
-    if not gl:
+    if not gl and require:
+        check(False, f"render: --require-render, and no OpenGL context: {why}")
+    elif not gl:
         print(f"SKIP render (no OpenGL context): {why}")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"::warning title=Visual-model render check skipped (#91)::{why}")
     for robot in models.ROBOTS:
         r = report[robot] = {}
         hand_m, bare_m = models.load(robot), models.load(robot, hand=False)
@@ -325,7 +356,7 @@ def main():
             r[f"{kind}_press"] = {"ticks": a[2], "box_contacts": a[1], "digest": digest(a[0])}
 
             if not gl:
-                r[f"{kind}_render"] = "skipped"
+                r[f"{kind}_render"] = r[f"{kind}_segment"] = "skipped"
                 continue
             img_v, img_p = render(vis), render(plain)
             img_v0 = render(vis, groups=(1, 1, 0))
@@ -334,6 +365,23 @@ def main():
                   f"{robot} {kind} render: the visual model differs in {frac:.1%} of pixels; "
                   "with group 2 hidden it equals the plain model's")
             r[f"{kind}_render"] = "pass" if frac > 0.05 else "fail"
+
+            seg_v, seg_p = segment(vis), segment(plain)
+            on = seg_v[np.isin(seg_v, added)]
+            cover = on.size / seg_v.size
+            shown = set(vis.geom_bodyid[on].tolist())
+            missing = [vis.body(b).name for b in sorted(set(vis.geom_bodyid[added].tolist()))
+                       if b not in shown]
+            pixels = np.bincount(vis.geom_bodyid[on], minlength=vis.nbody)
+            fewest = min(((int(pixels[b]), vis.body(b).name) for b in shown),
+                         default=(0, "none"))
+            robot_p = int(np.isin(seg_p, np.flatnonzero(plain.geom_bodyid > 0)).sum())
+            check(cover >= 0.03 and not missing and robot_p == 0,
+                  f"{robot} {kind} segment: visual geoms cover {cover:.2%} (>= 3%), "
+                  f"{len(shown)} bodies shown, missing {missing or 'none'}, fewest pixels "
+                  f"{fewest[0]} ({fewest[1]}); the plain model shows {robot_p} robot pixels")
+            r[f"{kind}_segment"] = "pass" if cover >= 0.03 and not missing and robot_p == 0 \
+                else "fail"
             write_ppm(out.with_name(f"{out.stem}-{robot}-{kind}-visual.ppm"), img_v)
             write_ppm(out.with_name(f"{out.stem}-{robot}-{kind}-plain.ppm"), img_p)
     out.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")

@@ -223,17 +223,33 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_profiles.py" "$RUNNER_TEMP/profiles.json" \
             | tee "$RUNNER_TEMP/profiles.txt"
 
+      - name: Install software OpenGL through EGL (#91)
+        # The runner has Mesa's llvmpipe (libgl1-mesa-dri) but no libEGL, so mujoco's EGL backend
+        # fails to import. Only this job's render check needs it; the package does not.
+        if: runner.os == 'Linux'
+        env:
+          MUJOCO_GL: egl
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libegl1 libgl1-mesa-dri
+          source "$RUNNER_TEMP/venv/bin/activate"
+          python -I -c "import mujoco.egl as egl; from OpenGL import GL
+          c = egl.GLContext(8, 8); c.make_current()
+          print(GL.glGetString(GL.GL_RENDERER).decode(), '|', GL.glGetString(GL.GL_VERSION).decode())
+          c.free()"
+
       - name: Check the models without the hand and with visual geometry, and a mounted tool (#74, #75)
         # docs/api.md#models: the bare arm's structure, flange and config; the arm the same as the
-        # hand model's; the visual variants' dynamics bitwise the same; renders where OpenGL is
-        # available (macOS; Linux through EGL), reported as skipped elsewhere.
+        # hand model's; the visual variants' dynamics bitwise the same; renders (#91): required on
+        # Linux, through EGL; on hosted macOS, which has no usable CGL pixel format, a ::warning::
+        # skip.
         env:
           MUJOCO_GL: ${{ runner.os == 'Linux' && 'egl' || '' }}
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir -p "$RUNNER_TEMP/models" && cd "$RUNNER_TEMP"
           python -I "$GITHUB_WORKSPACE/tests/test_models.py" "$RUNNER_TEMP/models/models.json" \
-            | tee "$RUNNER_TEMP/models/models.txt"
+            ${{ runner.os == 'Linux' && '--require-render' || '' }} | tee "$RUNNER_TEMP/models/models.txt"
           # docs/api.md#models: models.spec() for every variant, isolation, and the C++ mjSpec
           # edit above; calibration, with YAML through the extra (#119).
           VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$(ls "$RUNNER_TEMP"/wheel/*.whl)[calibration]"
