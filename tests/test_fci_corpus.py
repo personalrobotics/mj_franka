@@ -1,0 +1,566 @@
+"""The common corpus (#98, acceptance item 3): free space, contact, the reflex and recovery,
+served to a libfranka client and run natively, on both arms with the Hand, the bare flange and a
+mounted tool, under three separate criteria. The protocol, declared on #98 before the first
+run, is below with its amendments and results.
+
+    python tests/test_fci_corpus.py <report.json> [--robot panda <client>]
+
+Needs what tests/test_fci_feedback.py needs (Linux x86-64; tests/requirements-fci-franky-sim.txt,
+or for the Panda tests/requirements-fci-franky-sim-panda.txt and <client>, the libfranka 0.9.2
+client built by tests/build_fci_libfranka092_client.sh), whose scenario, server and checks it
+reuses: setCollisionBehavior, the offset and rotated setEE, a joint position swing of joints 1
+and 7, then a torque press onto the table through first contact; under R's thresholds the press
+ends in the reflex, then automaticErrorRecovery and a lift.
+
+Cases, served one after another to the client:
+  C-hand    #25's A: the Hand, thresholds 5 / 200 N m and 5 / 300 N, the table top at 0.49 m
+  R-hand    #25's R: R's thresholds (upper 20 N m, 20 N), 9000 press steps
+  C-flange  the bare flange (fci_franky_sim.Server(hand=False)), the table raised TABLE["flange"]
+  R-flange  the same under R's thresholds
+  C-tool    examples/mounted_tool.py's pusher, the reflex's wrench at its tip, the table raised
+            TABLE["pusher"]
+  R-tool    the same under R's thresholds
+The raises bring each attachment's lowest point at home to about the Hand's clearance: Hand
+2.16 cm; flange 2.25 cm (FR3) and 2.07 cm (Panda); tool 2.15 cm (MuJoCo's mj_geomDistance). On
+the table #25 uses, the flange and the tool stop 13.5 and 5.5 cm short of it.
+
+Legs, for each case:
+  served  the client against fci_franky_sim, as #25 runs it; the test also records every
+          fci.Arm method the server calls, in order (commands, settings, begin, recover, finish,
+          step), and for each state sent how many calls preceded it
+  Arm     a fresh mj_franka.fci.Arm on the same scene, given that call stream, in process, with
+          no server
+  native  mj_franka's primitives alone, on one MjData through the whole session: each joint
+          position Move a Motion (JOINT_POSITION, no filter or rate limiter) fed the client's
+          q_c, its finishing command with finished set; each torque Move a TorqueControl (no
+          filter or limiter) fed the client's torques; the reflex detected by that control,
+          after which the robot's reflex hold is a JointImpedance on the unarmed profile at the
+          joints where it stopped, until recovery re-arms it. Profiles from models.config with
+          setCollisionBehavior's upper thresholds. Its segments start at the Moves and at the
+          recovery; it is not told when the reflex comes.
+
+Criteria, each with its own oracle and reported separately. Declared before the first run:
+  1 repeatability (bitwise, every period)
+      native   two native runs, each on a freshly compiled scene, are equal
+      served   native equals the served Arm's log: q, dq, the applied torque, and the published
+               torque and load where the primitive reports them (TorqueControl, JointImpedance);
+               in Motion periods q_d and dq_d; the segment kind; the same number of periods (so
+               the reflex at the same period)
+      Arm      the in-process Arm equals the served Arm's log: every row (command, tag, q, dq,
+               applied, published, load), the segment kinds and their start states
+  2 feedback (the protocol-rounded state, exactly)
+      #25      every check tests/test_fci_feedback.py's compare() makes: client, transport,
+               mapping, constant, totals, sequence, frame, wrench frames, end effector and model;
+               for C-hand also distinct and contact; for the R cases reflex, recovery and next
+      in process  every state the client read equals the in-process Arm's state after the same
+               number of calls, cast to the wire's type (float32 for the FR3, v10; float64 for
+               the Panda, v5), for every field #25's mapping covers
+      sign     for every attachment, in the C cases: a contact flag is raised in the press, no
+               reflex, and O_F_ext_hat_K z at the press's end is below -1 N (the robot pushes
+               down: libfranka's sign)
+  3 tracking (the model's, from the served run, float64, every period)
+      free       the swing: max |q - q_d| (q after the step, q_d the step's desired), and the
+                 pose error at q against q_d
+      contact    the press, to its end or the reflex: max |q - goal|, goal the client's press
+                 target for the state the step's command answered (rebuilt from the states the
+                 client read, by the client's rule), and the pose error at q against goal
+      recovered  (R cases) the lift after recovery, as free
+      The pose is MuJoCo's link7 moved to the flange, times F_T_EE; position error in m,
+      orientation error the spectral norm of the rotations' difference. Bounds (BOUNDS: joints
+      rad, position m, orientation rad): free 1e-2, 1e-2, 1e-2; contact 5e-2, 3e-2, 5e-2;
+      recovered 2e-2, 2e-2, 2e-2. Run 1 on siddh records every value as a regression reference
+      (TRACKING); each later run must match within 1e-10 (TRACKING_TOL), as #97.
+A case fails a criterion if any of its checks fails. Planted defects (run and reported on #98,
+not committed), each to fail its own criterion and only that one: P1 the native leg applies each
+command one period late (repeatability); P2 the feedback oracle casts to the wrong wire type
+(feedback); P3 joints 1 and 2's position servos 0.8 times as stiff and damped, in the scene for
+every leg (tracking).
+
+The report holds no message ID or wall-clock value, and two runs on one host give the same bytes.
+Across hosts only the tracking values are compared, with the references, within 1e-10: #25's
+orientation and wrench figures have differed in their last digit between hosted runners.
+
+Run 1 (siddh, runs/20261219T160924Z-i98-corpus-run1, the uncommitted test on main's library):
+every check passed on both arms but the regression references, which did not exist yet; its
+values are TRACKING. Every case: native twice, native against served and Arm against served
+equal bitwise, the reflex at the same period (FR3 R-hand 7495, R-flange 8098, R-tool 7702; Panda
+7433, 7663, 7632); every state read equal to the in-process Arm's after the wire's cast. The
+flange and the tool reached the table: O_F_ext_hat_K z at the press's end -14.9 and -18.8 N
+(FR3), -16.7 and -19.2 N (Panda); the Hand -20.0 and -20.4 N. Tracking, over both arms and the
+three attachments: free 3.7e-3 to 4.5e-3 rad, 2.7 to 4.0 mm, 4.9e-3 to 5.9e-3 rad; contact
+2.3e-2 to 2.8e-2 rad, 17.7 to 21.3 mm, 2.3e-2 to 4.0e-2 rad (the flange's orientation the
+largest); recovered 6.4e-3 to 7.1e-3 rad, 4.2 to 5.1 mm, 7.4e-3 to 1.03e-2 rad. After run 1 the
+report dropped two counts that depend on the wall clock (the calls recorded, which include the
+server's holds while idle, and the states read), so that two runs give the same bytes; no check
+changed. An earlier attempt (20261219T160857Z) ran nothing: the test files had not been copied.
+"""
+
+import copy
+import hashlib
+import json
+import sys
+import threading
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import fci_feedback_libfranka_client as client  # noqa: E402  (the press's rule)
+import test_fci_feedback as fb  # noqa: E402  (the scenario, the served run, #25's checks)
+
+import mj_franka  # noqa: E402
+from mj_franka import fci  # noqa: E402
+
+CASES = (("C-hand", "hand", False), ("R-hand", "hand", True), ("C-flange", "flange", False),
+         ("R-flange", "flange", True), ("C-tool", "pusher", False), ("R-tool", "pusher", True))
+TABLE = {"hand": 0.0, "flange": 0.114, "pusher": 0.033}  # m, the table's raise
+BOUNDS = {"free": (1e-2, 1e-2, 1e-2), "contact": (5e-2, 3e-2, 5e-2),
+          "recovered": (2e-2, 2e-2, 2e-2)}  # |q - target| rad, position m, orientation rad
+# Each case's tracking, (max |q - target|, position, orientation), as run 1 measured it: the
+# regression references.
+TRACKING = {
+    ("panda", "C-hand", "free"):
+        (0.004134889364631383, 0.003958054422182955, 0.005915208742932082),
+    ("panda", "C-hand", "contact"):
+        (0.024316552537201087, 0.018073509338222007, 0.023769274741165622),
+    ("panda", "R-hand", "free"):
+        (0.004134889364631383, 0.003958054422182955, 0.005915208742932082),
+    ("panda", "R-hand", "contact"):
+        (0.023808571605096737, 0.01769243455159494, 0.023265531355149107),
+    ("panda", "R-hand", "recovered"):
+        (0.006913277827948514, 0.005054339109480868, 0.010307264732610054),
+    ("panda", "C-flange", "free"):
+        (0.003659859221054218, 0.0034007309680080533, 0.0048670242363721946),
+    ("panda", "C-flange", "contact"):
+        (0.02394278813169469, 0.019763326963365732, 0.03790391890891613),
+    ("panda", "R-flange", "free"):
+        (0.003659859221054218, 0.0034007309680080533, 0.0048670242363721946),
+    ("panda", "R-flange", "contact"):
+        (0.02505067051507829, 0.0206850284611323, 0.03967266463845912),
+    ("panda", "R-flange", "recovered"):
+        (0.006362317227891165, 0.0048830327574364285, 0.009264718212861582),
+    ("panda", "C-tool", "free"):
+        (0.0038821555462650384, 0.0036812006916026267, 0.005354838304665582),
+    ("panda", "C-tool", "contact"):
+        (0.024768861375787897, 0.019243781430219833, 0.02420894834814679),
+    ("panda", "R-tool", "free"):
+        (0.0038821555462650384, 0.0036812006916026267, 0.005354838304665582),
+    ("panda", "R-tool", "contact"):
+        (0.02576945410456182, 0.020024892424141513, 0.025165392808491675),
+    ("panda", "R-tool", "recovered"):
+        (0.006611204131342696, 0.00509138182537303, 0.009731523417171213),
+    ("fr3", "C-hand", "free"):
+        (0.004527585437346916, 0.003134639665159167, 0.005912366221220989),
+    ("fr3", "C-hand", "contact"):
+        (0.025868575135308443, 0.018052892356175458, 0.025635082198338596),
+    ("fr3", "R-hand", "free"):
+        (0.004527585437346916, 0.003134639665159167, 0.005912366221220989),
+    ("fr3", "R-hand", "contact"):
+        (0.02582387965360948, 0.018019318034262197, 0.025590178438843477),
+    ("fr3", "R-hand", "recovered"):
+        (0.007058591835035721, 0.004293917707072216, 0.008170034476668),
+    ("fr3", "C-flange", "free"):
+        (0.004082760966257535, 0.0027075201057284687, 0.005022818586585492),
+    ("fr3", "C-flange", "contact"):
+        (0.023275689358676632, 0.017935994303997255, 0.033709774300219264),
+    ("fr3", "R-flange", "free"):
+        (0.004082760966257535, 0.0027075201057284687, 0.005022818586585492),
+    ("fr3", "R-flange", "contact"):
+        (0.027367891033205742, 0.021323342638605736, 0.040230624872134475),
+    ("fr3", "R-flange", "recovered"):
+        (0.006570405699009255, 0.004238457304086081, 0.007385095510251731),
+    ("fr3", "C-tool", "free"):
+        (0.004290199954525557, 0.0029177127343227036, 0.005430331653671278),
+    ("fr3", "C-tool", "contact"):
+        (0.026132123680110246, 0.01924510538031437, 0.02652075414704074),
+    ("fr3", "R-tool", "free"):
+        (0.004290199954525557, 0.0029177127343227036, 0.005430331653671278),
+    ("fr3", "R-tool", "contact"):
+        (0.027659725828549732, 0.020440308607741486, 0.028009963955941856),
+    ("fr3", "R-tool", "recovered"):
+        (0.006790771520725273, 0.00440591016216533, 0.007736786619863827),
+}
+TRACKING_TOL = 1e-10
+# The fci.Arm methods a server calls; the served run records each call.
+CALLS = ("hold", "hold_desired", "track", "position", "velocity", "cartesian_pose",
+         "cartesian_velocity", "begin", "torque", "combined", "refuse", "set_collision_behavior",
+         "set_ee", "set_load", "set_joint_impedance", "set_k", "set_cartesian_impedance",
+         "recover", "step", "finish")
+FIELDS = ("q", "dq", "applied", "published", "load")
+failures = {"repeatability": [], "feedback": [], "tracking": []}
+
+
+def check(criterion, ok, what):
+    print(("ok    " if ok else "FAIL  ") + f"[{criterion}] {what}")
+    if not ok:
+        failures[criterion].append(what)
+    return bool(ok)
+
+
+class Calls:
+    """The served Arm's method calls, in order, and for each message ID sent the number of calls
+    made before it was serialized. One lock orders every call and serialization."""
+
+    def __init__(self):
+        self.calls, self.at, self.lock = [], {}, threading.RLock()
+
+    def __call__(self, server, capture):
+        arm = server.arm
+        for name in CALLS:
+            setattr(arm, name, self._wrap(name, getattr(arm, name)))
+        rs = server._server
+        serialize = rs._get_state_bytes  # the Capture's
+
+        def wrapped():
+            with self.lock:
+                self.at[rs._FrankaServer__message_id] = len(self.calls)
+                return serialize()
+
+        rs._get_state_bytes = wrapped
+
+    def _wrap(self, name, method):
+        def call(*args, **kwargs):
+            with self.lock:
+                self.calls.append((name, copy.deepcopy(args), copy.deepcopy(kwargs)))
+                return method(*args, **kwargs)
+        return call
+
+
+def arm_leg(attachment, calls, needed):
+    """A fresh Arm on the scene, given the calls; its state after each needed number of
+    calls."""
+    arm = fci.Arm(fb.ROBOT, model=fb.scene(attachment, TABLE[attachment]),
+                  **fb.ATTACH[attachment])
+    states = {0: arm.state()} if 0 in needed else {}
+    for i, (name, args, kwargs) in enumerate(calls, 1):
+        getattr(arm, name)(*args, **kwargs)
+        if i in needed:
+            states[i] = arm.state()
+    return arm, states
+
+
+def native_leg(attachment, calls):
+    """The session with Motion, TorqueControl and JointImpedance alone (see the docstring).
+    Returns one row per period: kind, q, dq, applied, published, load (None in a Motion
+    period), q_d and dq_d (None in a torque period)."""
+    robot, hand = fb.ROBOT, attachment == "hand"
+    site = fb.ATTACH[attachment].get("reflex_site")
+    model = fb.scene(attachment, TABLE[attachment])
+    data = mujoco.MjData(model)
+    mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
+    mujoco.mj_forward(model, data)
+
+    def profile(upper, armed):
+        config = mj_franka.models.config(robot, hand)
+        if site is not None:
+            config.reflex_site = site
+        config.reflex_thresholds = [float(x) for x in upper]
+        config.reflex = armed
+        return mj_franka.Panda(model, config)
+
+    upper = list(mj_franka.models.config(robot, hand).reflex_thresholds)
+    # The finishing command is the last step before a finish().
+    finishing = set()
+    last = None
+    for i, (name, _, _) in enumerate(calls):
+        if name == "step":
+            last = i
+        elif name == "finish" and last is not None:
+            finishing.add(last)
+    zero = np.zeros(7)
+    command = ("hold", data.qpos[:7].copy())
+    control, kind, restart, in_reflex, held = None, None, True, False, None
+    rows = []
+    for i, (name, args, kwargs) in enumerate(calls):
+        if name == "set_collision_behavior":
+            upper = list(args[1]) + list(args[3])
+            restart = True
+        elif name == "begin":
+            restart = True
+        elif name == "position":
+            command = ("position", np.array(args[0], dtype=float))
+        elif name == "torque":
+            command = ("torque", np.array(args[0], dtype=float))
+        elif name == "hold":
+            q = args[0] if args else kwargs.get("q")
+            command = ("hold", data.qpos[:7].copy() if q is None else np.array(q, dtype=float))
+        elif name == "recover":
+            in_reflex, restart = False, True
+            command = ("hold", data.qpos[:7].copy())
+        elif name in ("set_ee", "finish"):
+            pass  # kinematics, and the Arm's finish check: no effect on the physics
+        elif name != "step":
+            raise ValueError(f"the native leg does not take {name}")
+        if name != "step":
+            continue
+        want = "reflex" if in_reflex else command[0]
+        if control is None or restart or want != kind:
+            if want == "reflex":
+                control, held = mj_franka.JointImpedance(profile(upper, False)), data.qpos[:7].copy()
+            elif want == "hold":
+                control = mj_franka.JointImpedance(profile(upper, True))
+            elif want == "position":
+                config = mj_franka.MotionConfig(mj_franka.MotionType.JOINT_POSITION)
+                config.cutoff_frequency, config.limit_rate = 1000.0, False
+                control = mj_franka.Motion(profile(upper, True), config)
+            else:
+                control = mj_franka.TorqueControl(profile(upper, True), mj_franka.TorqueConfig(
+                    limit_rate=False, cutoff_frequency=1000.0))
+            control.start(data)
+            kind, restart = want, False
+        if want == "position":
+            p = control.step(data, command[1], i in finishing)
+            row = (p.q, p.dq, p.tau, p.tau, None, p.q_d, p.dq_d)
+        elif want == "torque":
+            p = control.step(data, command[1])
+            row = (p.q, p.dq, p.applied, p.published, p.load, None, None)
+        else:
+            target = held if want == "reflex" else command[1]
+            p = control.step(data, target, zero)
+            row = (p.q, p.dq, p.tau, p.tau, p.load, p.q_d, p.dq_d)
+        rows.append((want, *(None if v is None else np.array(v, dtype=float) for v in row)))
+        if p.status == mj_franka.MotionStatus.REFLEX:
+            in_reflex = True
+        elif p.status not in (mj_franka.MotionStatus.RUNNING, mj_franka.MotionStatus.FINISHED):
+            raise RuntimeError(f"native {want} period {len(rows) - 1}: {p.status.name}")
+    return rows
+
+
+def native_digest(rows):
+    h = hashlib.sha256()
+    for row in rows:
+        h.update(row[0].encode())
+        for v in row[1:]:
+            h.update(b"-" if v is None else v.tobytes())
+    return h.hexdigest()
+
+
+def served_rows(log):
+    """The served log, one row per period: kind, and each logged field."""
+    out = []
+    for seg in log["segments"]:
+        kind = seg["kind"]
+        rows = seg["rows"]
+        for k in range(len(rows["q"])):
+            out.append((kind, {f: np.asarray(rows[f][k]) for f in (*FIELDS, "command", "tag")}))
+    return out
+
+
+KINDS = {"position": fci.JOINT, "hold": fci.JOINT, "torque": fci.TORQUE, "reflex": fci.REFLEX}
+
+
+def native_vs_served(native, served):
+    """The first (period, field) where native differs from the served log, or None."""
+    if len(native) != len(served):
+        return (min(len(native), len(served)), f"periods {len(native)} vs {len(served)}")
+    for k, (row, (kind, s)) in enumerate(zip(native, served)):
+        want, q, dq, applied, published, load, q_d, dq_d = row
+        if KINDS[want] != kind:
+            return (k, f"kind {want} vs {kind}")
+        pairs = [("q", q, s["q"]), ("dq", dq, s["dq"]), ("applied", applied, s["applied"]),
+                 ("published", published, s["published"])]
+        if load is not None:
+            pairs.append(("load", load, s["load"]))
+        if q_d is not None:
+            pairs += [("q_d", q_d, s["command"][:7]), ("dq_d", dq_d, s["command"][7:])]
+        for field, a, b in pairs:
+            if not np.array_equal(a, b):
+                return (k, field)
+    return None
+
+
+def arm_vs_served(arm_log, log):
+    """The first difference between the in-process Arm's log and the served one, or None."""
+    a, b = arm_log["segments"], log["segments"]
+    if len(a) != len(b):
+        return ("segments", len(a), len(b))
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x["kind"] != y["kind"]:
+            return (i, "kind")
+        if not np.array_equal(x["start"], y["start"]):
+            return (i, "start")
+        for f in (*FIELDS, "command", "tag"):
+            if not np.array_equal(np.array(x["rows"][f]), np.array(y["rows"][f])):
+                return (i, f)
+    return None
+
+
+def in_process(kept, calls, states):
+    """Every state the client read against the in-process Arm's, cast to the wire's type."""
+    wire, capture = kept["wire"], kept["capture"]
+    _, mids, read = kept["client"]
+    first, n = fb.First(), 0
+    for i, mid in enumerate(mids):
+        mid = int(mid)
+        if mid not in capture.sent:
+            continue
+        s = states[calls.at[mid]]
+        n += 1
+        for f in fb.ARM:
+            first.add(mid, f, read[f][i], wire.cast(np.ravel(s[f])))
+        if s["_desired"] is not None:
+            for f, v in zip(fb.DESIRED, s["_desired"]):
+                first.add(mid, f, read[f][i], wire.cast(v))
+    return n, first
+
+
+def poses(model, qs, f_t_ee):
+    return [p @ f_t_ee for p in fb.flange_poses(model, qs)]
+
+
+def errors(model, q, target, f_t_ee):
+    """max |q - target|, position and orientation errors of the pose, over the periods."""
+    a, b = poses(model, q, f_t_ee), poses(model, target, f_t_ee)
+    return (float(np.max(np.abs(np.asarray(q) - np.asarray(target)))),
+            max(float(np.linalg.norm(x[:3, 3] - y[:3, 3])) for x, y in zip(a, b)),
+            max(fb.rotation_error(x[:3, :3], y[:3, :3]) for x, y in zip(a, b)))
+
+
+def press_goals(meta, mids, read, steps):
+    """The client's press target for each state it read in the press, by message ID: the rule
+    of tests/fci_feedback_libfranka_client.py's press() (the C++ client's is the same)."""
+    offset = np.array(client.PRESS)
+    goals, start, counted = {}, None, 0
+    for i in np.flatnonzero(np.array(meta["phase"]) == "press"):
+        if counted >= steps:
+            break
+        q = read["q"][i]
+        if start is None:
+            start = q
+        if counted or not np.array_equal(q, start):
+            counted += 1
+        goals[int(mids[i])] = start + offset * min(
+            1.0, (counted + 1) * 1e-3 * client.RATE / np.max(np.abs(offset)))
+    return goals
+
+
+def tracking(kept, reflex):
+    """Per phase: (max |q - target|, position, orientation) and the number of periods."""
+    server, model = kept["server"], kept["model"]
+    meta, mids, read = kept["client"]
+    f_t_ee = fb.mat(server.arm.state()["F_T_EE"])
+    goals = press_goals(meta, mids, read, fb.REFLEX_STEPS if reflex else fb.STEPS)
+    out, after_reflex = {}, False
+    for seg in server.arm.log["segments"]:
+        rows = seg["rows"]
+        q = np.array(rows["q"])
+        if seg["kind"] == fci.JOINT and seg.get("generator") == fci.POSITION:
+            phase = "recovered" if after_reflex else "free"
+            target = np.array(rows["command"])[:, :7]
+        elif seg["kind"] == fci.TORQUE:
+            phase = "contact"
+            keep = [k for k, t in enumerate(rows["tag"]) if int(t) in goals]
+            q, target = q[keep], np.array([goals[int(rows["tag"][k])] for k in keep])
+        else:
+            after_reflex |= seg["kind"] == fci.REFLEX
+            continue
+        if phase in out or not len(q):
+            raise RuntimeError(f"phase {phase} twice, or empty")
+        out[phase] = (*errors(model, q, target, f_t_ee), len(q))
+    return out
+
+
+def run(name, attachment, reflex):
+    calls, kept = Calls(), {}
+    before = len(fb.failures)
+    result = fb.compare(name, attachment=attachment, reflex=reflex, table=TABLE[attachment],
+                        on_serve=calls, keep=kept)
+    compare_failed = fb.failures[before:]
+    # Not the number of calls or of states read: the paused states read, and the server's holds
+    # while idle, depend on the wall clock.
+    out = {"attachment": attachment, "table_raise": TABLE[attachment],
+           "periods": int(kept["server"].counts["steps"])}
+    if kept["client"] is None:
+        check("feedback", False, f"{name}: no client report")
+        return out
+    log = kept["server"].arm.log
+
+    # 1 repeatability
+    native = native_leg(attachment, calls.calls)
+    again = native_leg(attachment, calls.calls)
+    digest = native_digest(native)
+    served = served_rows(log)
+    first_native = native_vs_served(native, served)
+    arm, states = arm_leg(attachment, calls.calls, set(calls.at.values()))
+    first_arm = arm_vs_served(arm.log, log)
+    reflexes = [k for k, (kind, _) in enumerate(served) if kind == fci.REFLEX][:1]
+    out["repeatability"] = {
+        "native_digest": digest, "native_runs_equal": digest == native_digest(again),
+        "native_vs_served_first": first_native, "arm_vs_served_first": first_arm,
+        "served_digest": fb.digest(fb.rows_of(log)), "first_reflex_period": reflexes}
+    check("repeatability", digest == native_digest(again),
+          f"{name} native: two runs equal ({len(native)} periods)")
+    check("repeatability", first_native is None,
+          f"{name} served: native equals the served Arm's log; first difference {first_native}")
+    check("repeatability", first_arm is None,
+          f"{name} Arm: the in-process Arm equals the served Arm's log; first difference "
+          f"{first_arm}")
+
+    # 2 feedback
+    n, first = in_process(kept, calls, states)
+    out["feedback"] = {"compare_failed": compare_failed,
+                       # the field only: a message ID depends on the wall clock
+                       "in_process_first": None if first.first is None else first.first[1],
+                       "in_process_max": {k: v for k, v in sorted(first.max.items())},
+                       "contact": result.get("contact"), "reflex": result.get("reflex"),
+                       "press_end_O_F_z": result.get("press_end_O_F_z"),
+                       "max_q_d_minus_q": result.get("max_q_d_minus_q"),
+                       "model_passes": result.get("model", {}).get("passes")}
+    if compare_failed:
+        failures["feedback"].extend(compare_failed)
+    check("feedback", first.first is None,
+          f"{name} in process: {n} states read equal the in-process Arm's, cast to the wire; "
+          f"first mismatch {first.first}")
+    if not reflex:
+        fz = result.get("press_end_O_F_z")
+        check("feedback", result.get("contact") and not result.get("reflex")
+              and fz is not None and fz < -1.0,
+              f"{name} sign ({attachment}): contact flag {result.get('contact')}, reflex "
+              f"{result.get('reflex')}, O_F_ext_hat_K z at the press's end {fz} N")
+
+    # 3 tracking
+    phases = tracking(kept, reflex)
+    want = ("free", "contact", "recovered") if reflex else ("free", "contact")
+    check("tracking", sorted(phases) == sorted(want), f"{name} phases: {sorted(phases)}")
+    out["tracking"] = {}
+    for phase, (e_q, e_p, e_r, periods) in phases.items():
+        bound = BOUNDS[phase]
+        out["tracking"][phase] = {"periods": periods, "q": e_q, "position": e_p,
+                                  "orientation": e_r}
+        check("tracking", e_q <= bound[0] and e_p <= bound[1] and e_r <= bound[2],
+              f"{name} {phase}: max |q - target| {e_q:.3e} rad, position {e_p:.3e} m, "
+              f"orientation {e_r:.3e} rad ({periods} periods; bounds {bound})")
+        ref = TRACKING.get((fb.ROBOT, name, phase))
+        if ref is None:
+            check("tracking", False, f"{name} {phase}: no regression reference")
+        else:
+            diff = max(abs(a - b) for a, b in zip((e_q, e_p, e_r), ref))
+            check("tracking", diff <= TRACKING_TOL,
+                  f"{name} {phase}: within {TRACKING_TOL} of the reference")
+    return out
+
+
+def main():
+    if len(sys.argv) not in (2, 5) or (len(sys.argv) == 5 and sys.argv[2:4] != ["--robot",
+                                                                               "panda"]):
+        sys.exit(__doc__)
+    if len(sys.argv) == 5:
+        fb.ROBOT, fb.CLIENT = "panda", sys.argv[4]
+    report = {"mj_franka": mj_franka.__version__, "mujoco": mujoco.__version__,
+              "robot": fb.ROBOT, "protocol": fb.fs.PROTOCOLS[fb.ROBOT], "cases": {}}
+    s = fci.Arm(fb.ROBOT).state()
+    fb.HAND_EE.update({f: np.ravel(s[f]).astype(float) for f in ("m_ee", "F_x_Cee", "I_ee",
+                                                                  "F_T_NE")})
+    for name, attachment, reflex in CASES:
+        report["cases"][name] = run(name, attachment, reflex)
+    report["criteria"] = {k: not v for k, v in failures.items()}
+    report["failures"] = failures
+    Path(sys.argv[1]).write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+    print(f"criteria {report['criteria']}; {sum(map(len, failures.values()))} failures")
+    sys.exit(1 if any(failures.values()) else 0)
+
+
+if __name__ == "__main__":
+    main()
