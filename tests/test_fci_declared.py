@@ -81,7 +81,7 @@ ACC = ["collision_acc", [1.0] * 7, [2.0] * 7, [100.0] * 7, [100.0] * 7,
        [1.0] * 6, [2.0] * 6, [100.0] * 6, [100.0] * 6]
 K_X = [2 * k for k in (3000.0, 3000.0, 3000.0, 300.0, 300.0, 300.0)]
 HOLD = ["hold", HOLD_MS]
-GUIDING, ACCEL, CART, FILTERS, V5 = fs.NO_EFFECT  # the declared settings, in their order
+GUIDING, FILTERS, ACCEL, CART, V5 = fs.NO_EFFECT  # the declared settings, in their order
 
 # Each case: its client (operations for franky, or "filters"/"none" for the C++ client), the
 # NO_EFFECT lines it must log once (every other: none), and the case its trace must equal.
