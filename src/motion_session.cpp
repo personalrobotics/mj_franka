@@ -22,6 +22,8 @@ MotionSession::MotionSession(const MotionSessionConfig &config) : c_(config) {
     throw std::invalid_argument("max_commands and trace_steps must be positive");
   if (c_.motion.controller != InternalController::kJointImpedance)
     throw std::invalid_argument("a Cartesian impedance controller is not supported");
+  if (c_.motion.external_torque)
+    throw std::invalid_argument("an external torque is not supported");
   commands_.assign(static_cast<size_t>(c_.max_commands) * 7, 0.0);
   trace_.resize(static_cast<size_t>(c_.trace_steps));
 }

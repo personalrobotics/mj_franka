@@ -86,7 +86,8 @@ stiffness (Arm.set_cartesian_impedance, #96). All three are refused during a Mov
 (kCommandNotPossibleRejected) and when invalid (kInvalidArgumentRejected), leaving the last in
 force. setGuidingMode is accepted and recorded with no effect: no one guides the arm by hand.
 setCollisionBehavior's acceleration thresholds and setFilters (protocol v5) are acknowledged by
-franky-sim, without effect.
+franky-sim, without effect. Each setting accepted with no effect is declared (#98): logged once
+per server, the first time it is received (NO_EFFECT); the reply and the trace are unchanged.
 
 Not yet: the gripper.
 """
@@ -118,6 +119,7 @@ try:
         SetCartesianImpedanceCommand,
         SetCollisionBehaviorCommand,
         SetEEToKCommand,
+        SetFiltersCommand,
         SetGuidingModeCommand,
         SetJointImpedanceCommand,
         SetLoadCommand,
@@ -172,6 +174,22 @@ GENERATOR_ERRORS = {
 # Move aborted with kInputErrorAborted.
 UNSERVED_V5_VELOCITY = ("a joint velocity motion generator with an external torque is not served "
                         "under robot protocol v5")
+# What the server accepts with no effect (#98: declared, not refused, since franky and libfranka
+# send some at every connect): logged once per server, the first time each is received, with why
+# and where docs/fci.md says so. The reply and the trace are unchanged
+# (tests/test_fci_declared.py).
+NO_EFFECT = {
+    "setGuidingMode": ("no one guides the simulated arm by hand", "settings-80"),
+    "setFilters": ("the client filters (protocol v5)", "settings-80"),
+    "setCollisionBehavior's acceleration thresholds": (
+        "the nominal thresholds apply in every phase", "settings-80"),
+    "setCartesianImpedance under the joint impedance controller": (
+        "K_x applies only to Moves under the internal Cartesian impedance controller",
+        "settings-80"),
+    "the joint velocities of an external controller Move under protocol v5": (
+        "served as torque control: velocities libfranka 0.9.2's torque control can send are not "
+        "applied", "a-motion-generator-with-an-external-torque"),
+}
 logger = logging.getLogger(__name__)
 
 
@@ -423,6 +441,7 @@ class _SetCollisionBehavior(SetCollisionBehaviorCommand):
             logger.warning("setCollisionBehavior rejected: %s", e)
             self.reply(server, 2)  # kInvalidArgumentRejected
             return
+        server.declare("setCollisionBehavior's acceleration thresholds")
         self.reply(server, 0)
 
 
@@ -488,7 +507,16 @@ class _SetGuidingMode(SetGuidingModeCommand):
 
     def handle(self, server):
         server.settings.append(("setGuidingMode", tuple(self.guiding_mode), self.nullspace))
+        server.declare("setGuidingMode")
         self.reply(server, 0)
+
+
+class _SetFilters(SetFiltersCommand):
+    """franky-sim acknowledges it without effect (protocol v5); here it is also declared."""
+
+    def handle(self, server):
+        server.declare("setFilters")
+        super().handle(server)
 
 
 class _SetLoad(SetLoadCommand):
@@ -558,6 +586,7 @@ class _RobotServer(FrankaRobotServer):
         self.modes = None  # the running Move's controller and generator modes
         self.on_finish = None  # called with a motion's finishing command, before it ends it
         self.settings = []  # the settings accepted (#80), in order
+        self.declared = set()  # the NO_EFFECT keys logged (#98)
         super().__init__(robot, [host], robot_server_version=protocol)
         # Private in franky-sim 3b2423f: the handlers it has no hook for (design, F2, F4).
         commands = self._FrankaServer__command_class_map
@@ -569,6 +598,16 @@ class _RobotServer(FrankaRobotServer):
         commands[RobotCommand.kSetCartesianImpedance] = _SetCartesianImpedance
         commands[RobotCommand.kSetEEToK] = _SetEEToK
         commands[RobotCommand.kSetGuidingMode] = _SetGuidingMode
+        commands[RobotCommand.kSetFilters] = _SetFilters
+
+    def declare(self, setting):
+        """Log, the first time on this server, that setting (a NO_EFFECT key) has no effect."""
+        if setting in self.declared:
+            return
+        self.declared.add(setting)
+        why, anchor = NO_EFFECT[setting]
+        logger.info("%s: accepted, no effect in simulation: %s (docs/fci.md#%s)", setting, why,
+                    anchor)
 
     def reflex_errors(self):
         """libfranka's error bits for the Arm's reflex, by the channels that tripped it, or for
@@ -685,6 +724,13 @@ class _RobotServer(FrankaRobotServer):
             raise ValueError("the arm stopped on a reflex: automaticErrorRecovery first")
         super().start_motion(controller_mode, motion_generator_mode, motion_id)
         self.modes = (controller_mode, motion_generator_mode)
+        if (controller_mode == MoveCommandControllerMode.kJointImpedance
+                and any(s[0] == "setCartesianImpedance" for s in self.settings)):
+            self.declare("setCartesianImpedance under the joint impedance controller")
+        if self.protocol.version < 7 and self.modes == (
+                MoveCommandControllerMode.kExternalController,
+                MoveCommandMotionGeneratorMode.kJointVelocity):
+            self.declare("the joint velocities of an external controller Move under protocol v5")
         # A fresh control, as a native start(); a generator under the internal Cartesian
         # impedance controller (#96) runs that controller's model.
         self.robot.arm.begin(

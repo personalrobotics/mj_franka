@@ -45,9 +45,9 @@ runs recorded sequences of both kinds, an interrupted motion and a switch betwee
 
 | Motion generator | Joint impedance controller | Cartesian impedance controller | With an external torque | On a robot ([hardware](hardware.md#joint-motion-generators-on-a-robot)) |
 |---|---|---|---|---|
-| Joint position | supported (simulation model) | supported, a declared model ([below](#under-the-internal-cartesian-impedance-controller)) | supported, `external_torque` ([below](#with-an-external-torque)) | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: not offered |
-| Joint velocity | supported (simulation model) | supported, a declared model | supported, `external_torque` | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: not offered |
-| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | supported, a declared model | supported, `external_torque` | not offered |
+| Joint position | supported (simulation model) | supported, a declared model ([below](#under-the-internal-cartesian-impedance-controller)) | supported, `external_torque` ([below](#with-an-external-torque)) | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: refused (`MotionSession` throws) |
+| Joint velocity | supported (simulation model) | supported, a declared model | supported, `external_torque` | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: refused (`MotionSession` throws) |
+| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | supported, a declared model | supported, `external_torque` | not offered. With an external torque: refused (`CartesianSession` throws) |
 | None (torque mode) | `Controller` and `Session`, unchanged | | | `Session` |
 
 "Refused": the constructor throws `std::invalid_argument` (Python: `ValueError`); the internal
@@ -186,7 +186,7 @@ has any, is the caller's.
 **What it is not.** There is no second controller: with zero task torque the arm does not follow
 `q_d`. The example's law damps toward zero velocity, so a moving joint lags `q_d` by about
 `D·dq_d/K` (joint 7: 0.3 rad per rad/s): the example's circle lags by up to 0.14 rad on both
-robots. There is no `MotionSession` for it, and it is not offered on a robot (#7). An FCI server
+robots. It is not offered on a robot (#7): a `MotionSession` or `CartesianSession` with `external_torque` set is refused (`std::invalid_argument`, Python `ValueError`). An FCI server
 serves it ([fci.md](fci.md#a-motion-generator-with-an-external-torque)).
 
 ## Under the internal Cartesian impedance controller

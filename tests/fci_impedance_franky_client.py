@@ -1,5 +1,6 @@
-"""The franky client for tests/test_fci_impedance.py (#80) and tests/test_fci_idle_hold.py (#81):
-the robot's settings, holds, joint motions and pauses. It imports nothing from mj_franka.
+"""The franky client for tests/test_fci_impedance.py (#80), tests/test_fci_idle_hold.py (#81) and
+tests/test_fci_declared.py (#98): the robot's settings, holds, joint motions and pauses. It imports
+nothing from mj_franka.
 
     python tests/fci_impedance_franky_client.py <host> <out.json> <case.json>
 
@@ -7,6 +8,9 @@ franky-control 2.1.0, with libfranka 0.21.3 (the FR3) or 0.9.2 (the Panda). The 
 operations, run in order; each records "ok" or the exception it raised:
   ["collision", t, f]           setCollisionBehavior: torque thresholds t, force thresholds f
                                 (lower and upper), or ["collision", t, f, lower_t, lower_f]
+  ["collision_acc", lt_a, ut_a, lt, ut, lf_a, uf_a, lf, uf]
+                                setCollisionBehavior with acceleration thresholds (_a) and
+                                nominal ones, in franky's (libfranka's) argument order
   ["impedance", K_theta]        setJointImpedance
   ["cartesian_impedance", K_x]  setCartesianImpedance
   ["guiding", mode, elbow]      setGuidingMode
@@ -80,6 +84,8 @@ def main():
             else:
                 t, force, lt, lf = args
                 entry["result"] = attempt(lambda: robot.set_collision_behavior(lt, t, lf, force))
+        elif kind == "collision_acc":
+            entry["result"] = attempt(lambda: robot.set_collision_behavior(*args))
         elif kind == "impedance":
             entry["result"] = attempt(lambda: robot.set_joint_impedance(args[0]))
         elif kind == "cartesian_impedance":
