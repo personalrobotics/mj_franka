@@ -93,6 +93,14 @@ largest); recovered 6.4e-3 to 7.1e-3 rad, 4.2 to 5.1 mm, 7.4e-3 to 1.03e-2 rad. 
 report dropped two counts that depend on the wall clock (the calls recorded, which include the
 server's holds while idle, and the states read), so that two runs give the same bytes; no check
 changed. An earlier attempt (20261219T160857Z) ran nothing: the test files had not been copied.
+Run 2 (siddh, runs/20261219T161246Z-i98-corpus-run2, 876aa73 built from a bundle): every check
+passed on both arms, twice, with byte-identical reports; test_fci_feedback.py's reports at main
+and at 876aa73 byte-identical on both arms (C8). P2 failed feedback alone (28 checks per arm:
+#25's mapping, constant, frame and end effector, and in process); P3 failed tracking alone (the
+15 references per arm; every bound still held). P1 stopped the test: its late finishing
+command made the native Motion fault, and the native leg raised. A native control that ends
+otherwise than running, finished or on the reflex now ends the native session and fails
+repeatability, as any other difference does; no check changed.
 """
 
 import copy
@@ -244,7 +252,8 @@ def arm_leg(attachment, calls, needed):
 def native_leg(attachment, calls):
     """The session with Motion, TorqueControl and JointImpedance alone (see the docstring).
     Returns one row per period: kind, q, dq, applied, published, load (None in a Motion
-    period), q_d and dq_d (None in a torque period)."""
+    period), q_d and dq_d (None in a torque period); and, if a control ended other than running,
+    finished or on the reflex, how (the session stops there: a repeatability failure)."""
     robot, hand = fb.ROBOT, attachment == "hand"
     site = fb.ATTACH[attachment].get("reflex_site")
     model = fb.scene(attachment, TABLE[attachment])
@@ -324,8 +333,8 @@ def native_leg(attachment, calls):
         if p.status == mj_franka.MotionStatus.REFLEX:
             in_reflex = True
         elif p.status not in (mj_franka.MotionStatus.RUNNING, mj_franka.MotionStatus.FINISHED):
-            raise RuntimeError(f"native {want} period {len(rows) - 1}: {p.status.name}")
-    return rows
+            return rows, f"native {want} period {len(rows) - 1}: {p.status.name}"
+    return rows, None
 
 
 def native_digest(rows):
@@ -478,8 +487,8 @@ def run(name, attachment, reflex):
     log = kept["server"].arm.log
 
     # 1 repeatability
-    native = native_leg(attachment, calls.calls)
-    again = native_leg(attachment, calls.calls)
+    native, ended = native_leg(attachment, calls.calls)
+    again, _ = native_leg(attachment, calls.calls)
     digest = native_digest(native)
     served = served_rows(log)
     first_native = native_vs_served(native, served)
@@ -488,12 +497,14 @@ def run(name, attachment, reflex):
     reflexes = [k for k, (kind, _) in enumerate(served) if kind == fci.REFLEX][:1]
     out["repeatability"] = {
         "native_digest": digest, "native_runs_equal": digest == native_digest(again),
-        "native_vs_served_first": first_native, "arm_vs_served_first": first_arm,
+        "native_ended": ended, "native_vs_served_first": first_native,
+        "arm_vs_served_first": first_arm,
         "served_digest": fb.digest(fb.rows_of(log)), "first_reflex_period": reflexes}
     check("repeatability", digest == native_digest(again),
           f"{name} native: two runs equal ({len(native)} periods)")
-    check("repeatability", first_native is None,
-          f"{name} served: native equals the served Arm's log; first difference {first_native}")
+    check("repeatability", first_native is None and ended is None,
+          f"{name} served: native equals the served Arm's log; first difference {first_native}"
+          + ("" if ended is None else f"; {ended}"))
     check("repeatability", first_arm is None,
           f"{name} Arm: the in-process Arm equals the served Arm's log; first difference "
           f"{first_arm}")
