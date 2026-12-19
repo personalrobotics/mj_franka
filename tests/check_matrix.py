@@ -11,8 +11,6 @@ The matrix's tables name tests as `path::check` (`job`, ...), or `path` (`job`),
 And for each row of a table with a "Test" column:
   covered    the row names at least one test, unless its status is "not offered" or
              "untested", or it is a refusal (which always needs one)
-  pending    "pending: PR 2 (#98)" is accepted only in the table of settings accepted with no
-             effect; anywhere else it fails
   dangling   no backticked test path is left without its jobs
 Prints PASS, or every failure and exits 1. Uses the standard library only.
 """
@@ -26,8 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 REF = re.compile(r"`((?:tests|examples|bench|tools)/[^`:\s]+)(?:::([^`]+))?`\s*\(([^()]*)\)")
 PATH = re.compile(r"`((?:tests|examples|bench|tools)/[^`:\s]+)(?:::[^`]+)?`")
 JOB = re.compile(r"`([\w-]+)`")
-PENDING = "pending: PR 2 (#98)"
-PENDING_TABLE = "Settings accepted with no effect"
 NO_TEST = ("not offered", "untested")
 
 
@@ -94,11 +90,9 @@ def check(matrix, workflows):
         nrefs += len(refs)
         if len(PATH.findall(cell)) != len(refs):
             errors.append(f"{where}: a test with no job: {cell}")
-        if PENDING in cell and not heading.startswith(PENDING_TABLE):
-            errors.append(f"{where}: {PENDING!r} outside the table of settings with no effect")
         status = row.get("Status", "").lower()
         refusal = heading == "Refusals"
-        if not refs and PENDING not in cell and (refusal or not status.startswith(NO_TEST)):
+        if not refs and (refusal or not status.startswith(NO_TEST)):
             errors.append(f"{where}: no test for a row whose status is {status or 'a refusal'!r}")
         for path, name, run in refs:
             f = ROOT / path

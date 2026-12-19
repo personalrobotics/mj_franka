@@ -155,7 +155,8 @@ PASS
 | franky, pylibfranka | — | — | — | — | not offered: neither has a combined mode | — | — |
 | libfranka 0.9.2 C++ | Panda | H | `tests/fci_combined_client.cpp` | as above | supported, but joint velocity refused | `tests/test_fci_franky_sim_combined.py::unserved` (`fci-franky-sim`) | [constant fields](#settings-accepted-with-no-effect-and-constant-feedback-fields) |
 | libfranka 0.21.3 C++ | FR3 | H | `tests/fci_combined_client.cpp` | the pinned `.deb` | supported | `tests/test_fci_franky_sim_combined.py::moves` (`fr3-libfranka`) | — |
-| `FrankaRobot`, `FrankyRun` | — | — | — | — | not offered: no session type ([motion.md](motion.md#with-an-external-torque)) | — | #7 |
+| `FrankaRobot` sessions | Panda, FR3 | — | `MotionSession`, `CartesianSession` with `external_torque` | — | refused | `tests/test_motion_session.py::external` (`examples`); `tests/test_cartesian_session.py::external` (`examples`) | #7 |
+| `FrankyRun` | — | — | — | — | not offered | — | — |
 
 ## Joint impedance alone (`JointImpedance`)
 
@@ -192,6 +193,8 @@ server aborts the Move with no step), and each has a test.
 | The internal Cartesian impedance controller with an external torque, or an invalid K_x or EE_T_K | `Motion`, `CartesianMotion` | `std::invalid_argument` / `ValueError` | `tests/test_cartesian_impedance_internal.py::refusals` (`examples`) |
 | The internal Cartesian impedance controller on a robot | `MotionSession`, `CartesianSession` | `std::invalid_argument` / `ValueError` | `tests/test_cartesian_impedance_internal.py::refusals` (`examples`) |
 | A motion command the robot would refuse (limits, discontinuities, finishing while moving) | `Motion`, `CartesianMotion`, `fci.Arm`, served clients | a fault with libfranka's error name; served: the Move aborts, recovered by `automaticErrorRecovery` | `tests/test_fci_checks.py::agree` (`examples`); `tests/test_fci_franky_sim_limits.py::refused` (`fci-franky-sim`) |
+| A motion generator with an external torque on a robot | `MotionSession`, `CartesianSession` | `std::invalid_argument` / `ValueError` | `tests/test_motion_session.py::external` (`examples`); `tests/test_cartesian_session.py::external` (`examples`) |
+| `--idle-hold` with `--no-realtime`, or `Server(idle="hold").serve(realtime=False)` | `fci_franky_sim` | the command line exits 2 before serving; `serve` raises `ValueError` and steps nothing | `tests/test_fci_declared.py::refused` (`fci-franky-sim`) |
 | A session start misaligned with the arm | `MotionSession`, `CartesianSession`, `Session` | status refused, no setting changed | `tests/test_motion_session.py::refused` (`examples`); `tests/test_cartesian_session.py::refused` (`examples`); `tests/hardware.cpp::setup` (siddh only) |
 | `FrankaRobot` with the wrong robot, or a served URDF naming another robot | `FrankaRobot` (libfranka 0.21.3) | `std::invalid_argument` before connecting; `std::runtime_error` after, with no Move and no setting | `tests/fr3_hardware/e2e.py::identity` (`fr3-libfranka`); `tests/fr3_hardware/version_gate.py` (`fr3-libfranka`) |
 | A libfranka other than 0.9.2 or 0.21.3 | `mj_franka_hardware` configure | CMake error | `tests/fr3_hardware/version_gate.py` (`fr3-libfranka`) |
@@ -204,20 +207,20 @@ server aborts the Move with no step), and each has a test.
 ## Settings accepted with no effect and constant feedback fields
 
 Accepted, so a client written for a robot runs unchanged, but nothing simulates them. Each is
-declared here and in [fci.md](fci.md#settings-80). The server's log lines for them, and tests
-for those not yet covered, come with the second pull request of #98. Until it merges, those
-rows read **pending: PR 2 (#98)**, which is accepted only in this table.
+declared here and in [fci.md](fci.md#settings-80). The server logs each setting once
+(`fci_franky_sim.NO_EFFECT`), and `tests/test_fci_declared.py` checks the line, that the trace
+is unchanged and that the fields hold their values, on both arms.
 
 | Setting or field | Arms | Served as | Status | Test (job) |
 |---|---|---|---|---|
-| `setGuidingMode` | Panda, FR3 | accepted, no effect: no one guides the simulated arm | declared no-effect | `tests/test_fci_impedance.py::no effect` (`fci-franky-sim`) |
-| `setFilters` (protocol v5) | Panda | accepted by franky-sim, no effect: the client filters | declared no-effect | pending: PR 2 (#98) |
-| `setCollisionBehavior`'s acceleration thresholds | Panda, FR3 | accepted, no effect: the nominal thresholds apply in every phase | declared no-effect | pending: PR 2 (#98) |
-| `setCartesianImpedance` under the joint impedance controller | Panda, FR3 | recorded; applies only to a later Move under the internal Cartesian impedance controller | declared no-effect | `tests/test_fci_impedance.py::no effect` (`fci-franky-sim`) |
-| `theta`, `dtheta` | Panda, FR3 | always 0: no motor-side state | declared no-effect | `tests/test_fci_feedback.py::constant` (`fci-franky-sim`) |
-| `control_command_success_rate` | Panda, FR3 | always 1: lockstep loses no command | declared no-effect | `tests/test_fci_feedback.py::constant` (`fci-franky-sim`) |
-| accelerometers | FR3 (not in v5) | zero | declared no-effect | `tests/test_fci_feedback.py::constant` (`fci-franky-sim`) |
-| A Panda combined joint velocity Move whose velocities stay inside torque control's set | Panda | served as torque control, its velocities ignored ([fci.md](fci.md#a-motion-generator-with-an-external-torque)) | declared no-effect | pending: PR 2 (#98) |
+| `setGuidingMode` | Panda, FR3 | accepted, no effect: no one guides the simulated arm | declared no-effect | `tests/test_fci_declared.py::logged` (`fci-franky-sim`); `tests/test_fci_declared.py::no effect` (`fci-franky-sim`); `tests/test_fci_impedance.py::no effect` (`fci-franky-sim`) |
+| `setFilters` (protocol v5) | Panda | accepted by franky-sim, no effect: the client filters | declared no-effect | `tests/test_fci_declared.py::logged` (`fci-franky-sim`); `tests/test_fci_declared.py::no effect` (`fci-franky-sim`) |
+| `setCollisionBehavior`'s acceleration thresholds | Panda, FR3 | accepted, no effect: the nominal thresholds apply in every phase | declared no-effect | `tests/test_fci_declared.py::logged` (`fci-franky-sim`); `tests/test_fci_declared.py::no effect` (`fci-franky-sim`) |
+| `setCartesianImpedance` under the joint impedance controller | Panda, FR3 | recorded; applies only to a later Move under the internal Cartesian impedance controller | declared no-effect | `tests/test_fci_declared.py::no effect` (`fci-franky-sim`); `tests/test_fci_impedance.py::no effect` (`fci-franky-sim`) |
+| `theta`, `dtheta` | Panda, FR3 | always 0: no motor-side state | declared no-effect | `tests/test_fci_feedback.py::constant` (`fci-franky-sim`); `tests/test_fci_declared.py::constant` (`fci-franky-sim`) |
+| `control_command_success_rate` | Panda, FR3 | always 1: lockstep loses no command | declared no-effect | `tests/test_fci_feedback.py::constant` (`fci-franky-sim`); `tests/test_fci_declared.py::constant` (`fci-franky-sim`) |
+| accelerometers | FR3 (not in v5) | zero | declared no-effect | `tests/test_fci_feedback.py::constant` (`fci-franky-sim`); `tests/test_fci_declared.py::constant` (`fci-franky-sim`) |
+| A Panda combined joint velocity Move whose velocities stay inside torque control's set | Panda | served as torque control, its velocities ignored ([fci.md](fci.md#a-motion-generator-with-an-external-torque)) | declared no-effect | `tests/test_fci_declared.py::accepted` (`fci-franky-sim`); `tests/test_fci_declared.py::logged` (`fci-franky-sim`) |
 
 ## Feedback per arm
 
@@ -250,4 +253,5 @@ the bare flange and a mounted tool.
 | Panda dynamics outside the declared tolerance against libfranka's model: M worst 6.0% against 5%, C·dq 13% against 10%, ddq p95 85% against 10% (#115, [design](design/official_dynamics.md)). The FR3 is within round-off | open |
 | No Panda `FrankaRobot` (libfranka 0.9.2) end to end against a served Panda; the FR3's runs in `fr3-libfranka` | open |
 | pylibfranka gives no Panda client: it does not exist for libfranka 0.9.x | none possible; the Panda is checked with franky's v5 build and a libfranka 0.9.2 C++ client |
+| Hosted CI runners can differ from each other in the last digit of `tests/test_fci_feedback.py`'s orientation-error and `wrench_max` report figures (CI run 50503285703); the traces are unchanged, and on siddh main and this branch give byte-identical reports (run `20261219T152637Z-i98-feedback`) | byte identity is claimed per host, not across hosted runners; PR 3 of #98 sets the cross-host criterion |
 | The reference-scene tests (`equivalence`, `branching`, `alloc`, `hardware` ctests; `tests/test_python.py`) run only where the frozen reference scene exists | siddh only; no hosted runner has the private pinned source |
