@@ -47,12 +47,14 @@ runs recorded sequences of both kinds, an interrupted motion and a switch betwee
 |---|---|---|---|---|
 | Joint position | supported (simulation model) | supported, a declared model ([below](#under-the-internal-cartesian-impedance-controller)) | supported, `external_torque` ([below](#with-an-external-torque)) | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: refused (`MotionSession` throws) |
 | Joint velocity | supported (simulation model) | supported, a declared model | supported, `external_torque` | libfranka: `MotionSession`, never run on a robot (#7); franky: not supported. With an external torque: refused (`MotionSession` throws) |
-| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | supported, a declared model | supported, `external_torque` | not offered. With an external torque: refused (`CartesianSession` throws) |
+| Cartesian pose or velocity ([cartesian.md](cartesian.md)) | supported, `CartesianMotion` (simulation model) | supported, a declared model | supported, `external_torque` | libfranka: `CartesianSession` ([hardware](hardware.md#cartesian-motion-generators-on-a-robot)), never run on a robot (#7); franky: not supported. With an external torque: refused (`CartesianSession` throws) |
 | None (torque mode) | `Controller` and `Session`, unchanged | | | `Session` |
 
 "Refused": the constructor throws `std::invalid_argument` (Python: `ValueError`); the internal
 Cartesian impedance controller with an external torque is refused, as libfranka offers no such
-control. "Not offered": there is no API for it. A `Motion` also refuses a model whose timestep is not 1 ms (libfranka's
+control. "Not offered": there is no API for it. On a robot, `MotionSession` and
+`CartesianSession` refuse the internal Cartesian impedance controller. Every client and surface,
+with its test: [matrix.md](matrix.md). A `Motion` also refuses a model whose timestep is not 1 ms (libfranka's
 period) and the affine target mapping.
 
 ## One period

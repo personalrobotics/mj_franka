@@ -11,6 +11,7 @@ lockstep with the client, with contact, the collision reflex, its error bits and
 - It is checked only for the clients and modes [below](#what-the-shim-was-checked-against).
 - libfranka-sim is the alternative server (design, section 8).
 - #25 qualifies the fields at the client.
+- [matrix.md](matrix.md) lists every client, mode and arm with its test and CI job.
 
 ## What it is
 
