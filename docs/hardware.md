@@ -5,8 +5,10 @@ Panda: the 1 kHz torque command, the session that produces it, what is traced, a
 ends. Simulation and hardware share one control law and one reference ramp. A trace from either
 can be compared row by row.
 
-**Status.** No robot has run any of this yet. The supported robot, firmware and libfranka pair is
-not yet identified. See [What has been checked](#what-has-been-checked).
+**Status.** No robot has run any of this yet. The Panda's robot, firmware and libfranka pair is
+not yet identified; the FR3's is declared from libfranka's compatibility matrix but not observed
+([below](#the-fr3-libfranka-0213), #18). See [What has been checked](#what-has-been-checked), and
+[matrix.md](matrix.md) for every session type, frontend and client in one place.
 
 ## Three pieces
 
@@ -724,5 +726,5 @@ not gated: lockstep on a hosted runner says nothing about 1 kHz on a robot.
 | `franka::Model` (0.21.3) allocates nothing in the callback | **refuted**: once per `coriolis` call, 130 times per `zeroJacobian` call (measured, not gated) | libfranka 0.21.3 `.deb` | `tests/fr3_hardware/model.cpp`; CI runs 50200888624, 50217144950 |
 | Commands on a physical Panda, through either frontend | **untested on hardware** | robot, firmware and libfranka unknown | trials are #7 |
 
-Out of scope here: the gripper (follow-up under #7), FR3 profiles, and moving the arm to a start
-pose beyond the alignment check.
+Out of scope here: the gripper (follow-up under #7) and moving the arm to a start pose beyond
+the alignment check. The FR3 is covered [above](#the-fr3-libfranka-0213).
