@@ -101,6 +101,12 @@ and at 876aa73 byte-identical on both arms (C8). P2 failed feedback alone (28 ch
 command made the native Motion fault, and the native leg raised. A native control that ends
 otherwise than running, finished or on the reflex now ends the native session and fails
 repeatability, as any other difference does; no check changed.
+Run 3 (runs/20261219T162254Z-i98-corpus-run3, 2145aef): every check passed on both arms, twice,
+byte-identical; each planted defect failed its own criterion alone, on both arms: P1 the
+six cases' repeatability, P2 feedback (28 checks), P3 the 15 references. In P1's R cases the
+first difference was given as the session's length (where the native Motion faulted at the late
+finishing command), not at period 1 where it is; the period count is now compared after the
+periods, so the first difference is the earliest.
 """
 
 import copy
@@ -362,8 +368,6 @@ KINDS = {"position": fci.JOINT, "hold": fci.JOINT, "torque": fci.TORQUE, "reflex
 
 def native_vs_served(native, served):
     """The first (period, field) where native differs from the served log, or None."""
-    if len(native) != len(served):
-        return (min(len(native), len(served)), f"periods {len(native)} vs {len(served)}")
     for k, (row, (kind, s)) in enumerate(zip(native, served)):
         want, q, dq, applied, published, load, q_d, dq_d = row
         if KINDS[want] != kind:
@@ -377,6 +381,8 @@ def native_vs_served(native, served):
         for field, a, b in pairs:
             if not np.array_equal(a, b):
                 return (k, field)
+    if len(native) != len(served):
+        return (min(len(native), len(served)), f"periods {len(native)} vs {len(served)}")
     return None
 
 
