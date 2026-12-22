@@ -58,6 +58,11 @@ struct PandaConfig {
   // tick ends at the step where any |load| / threshold exceeds 1.
   bool reflex = true;
   std::string reflex_site = "grasp";
+  // The wrench's reference point, libfranka's stiffness frame K (#131): its origin in
+  // reflex_site's frame (m). The wrench (still in world axes) is taken about it: the force is
+  // the same, the moment is moved there. Zero: about the site itself, the arithmetic unchanged.
+  // libfranka's setK and setEE move K on the robot; fci.Arm sets this from them.
+  std::array<double, 3> reflex_offset{0.0, 0.0, 0.0};
   std::array<double, 13> reflex_thresholds{20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20};
 
   // Panda limits (monitored, never enforced): joint velocity, acceleration and jerk of the

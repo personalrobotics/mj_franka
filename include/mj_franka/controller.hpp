@@ -170,7 +170,7 @@ class Controller {
 
   // The reflex's external load: tau_ext, MuJoCo's constraint force on the arm dofs without the
   // joint-limit rows (7), then libfranka's wrench estimate pinv(J^T) tau_ext at the reflex site
-  // (force, moment; world axes). Allocation-free; the arithmetic of arm.hpp's Scene::external,
+  // (force, moment; world axes), its moment taken about PandaConfig::reflex_offset when set. Allocation-free; the arithmetic of arm.hpp's Scene::external,
   // except that a joint-limit row's force is removed through its Jacobian entry (+1 at a lower
   // limit, -1 at an upper one; issue #42).
   void external(const mjData *d, std::array<double, 13> &out);
