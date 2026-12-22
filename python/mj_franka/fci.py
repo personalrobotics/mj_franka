@@ -307,6 +307,7 @@ class Arm:
                     "segments": []}
         self._state = None
         self._load, self._applied = np.zeros(13), np.zeros(7)
+        self._lever = self._load_lever = None  # #131: the K lever of the published load
         self._published_load = _public(None)
         self._published = self._last_desired = None
         self._desired = None
@@ -621,6 +622,7 @@ class Arm:
                     segment.setdefault("generator_commands", []).append(
                         (raw, b_raw, np.array(desired[0]), np.array(desired[1])))
             control = segment["control"]
+            self._lever = self._k_lever(segment)
             if kind == CARTESIAN_IMPEDANCE:
                 # The controller's torque on the state the period begins with, toward the new
                 # desired state (its pose: O_T_EE_c, or FK(q_d)), plus Coriolis, as a native
@@ -717,6 +719,7 @@ class Arm:
         self._enter_refusal(error)
         segment = self._segment
         control = segment["control"]
+        self._lever = self._k_lever(segment)
         r = control.step(self.data, segment["held"], np.zeros(7))
         applied = np.array(r.tau)
         self._rest_cartesian(self.data.qpos[:7])
@@ -732,6 +735,16 @@ class Arm:
         self.period += 1
         self._publish(np.array(r.load), applied, applied, None)
         return self._state
+
+    def _k_lever(self, segment):
+        """r from the reflex site to K, world axes, at the pose the next step's control takes
+        the wrench at (#131); None at the site itself."""
+        offset = segment["reflex_offset"]
+        if not np.any(offset != 0):
+            return None
+        sid = self.model.site(
+            _config(self.robot, self._hand_model, self._reflex_site).reflex_site).id
+        return self.data.site_xmat[sid].reshape(3, 3) @ offset
 
     def _start(self, kind):
         """A new segment: a fresh control started on the arm as it is now."""
@@ -844,23 +857,25 @@ class Arm:
         if load is not None:
             self._load, self._applied = load, applied
             self._published, self._last_desired = published, desired
+            self._load_lever = self._lever
         load, applied = self._load, self._applied
         # The reflex's load is what the environment exerts on the arm. libfranka 0.21.3's
         # RobotState defines the external estimates with the opposite sign: "forces applied by
-        # the robot to the environment are positive". Its wrench is about the point the
-        # segment's control took it at (the reflex site, or K offset from it, #131), in the
-        # base frame; move it to K (setK's EE_T_K, #80), in the base frame and in K.
-        sid = m.site(_config(self.robot, self._hand_model, self._reflex_site).reflex_site).id
-        site = d.site_xpos[sid]
-        offset = None if self._segment is None else self._segment["reflex_offset"]
-        if offset is not None and np.any(offset != 0):
-            site = site + d.site_xmat[sid].reshape(3, 3) @ offset
+        # the robot to the environment are positive". Its wrench is at the reflex site (taken
+        # back there from K, with the lever the step used, when the control took it at K, #131),
+        # in the base frame; move it to K (setK's EE_T_K, #80), in the base frame and in K.
+        site = d.site_xpos[m.site(
+            _config(self.robot, self._hand_model, self._reflex_site).reflex_site).id]
+        checked = load  # what the thresholds saw: at K when the control took it there
+        if self._load_lever is not None:
+            load = load.copy()
+            load[10:13] = load[10:13] + np.cross(self._load_lever, load[7:10])
         # (Unset, K is EE itself, without a product that could flip a zero's sign.)
         o_t_k = o_t_ee if np.array_equal(self._ee_t_k, np.eye(4)) else o_t_ee @ self._ee_t_k
         force = -load[7:10]
         moment = -load[10:13] + np.cross(site - o_t_k[:3, 3], force)
         rot = o_t_k[:3, :3]
-        lower = np.abs(load) > self._lower
+        lower = np.abs(checked) > self._lower
         c = self._cartesian_desired
         q_d = q if self._last_desired is None else self._last_desired[0]
         self._state = {
