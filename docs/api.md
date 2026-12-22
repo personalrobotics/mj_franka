@@ -288,7 +288,9 @@ each with a site:
 - **The wrench reference point** (libfranka's K): set the config's `reflex_site` to a site there.
   The reflex's wrench estimate, `TickResult.load[7:]` (libfranka's `O_F_ext_hat_K`), is the
   force and moment on the robot about that site's origin, in world axes. `config(robot,
-  hand=False)` uses `flange`.
+  hand=False)` uses `flange`. To take it about a point fixed relative to the site without a
+  new site, set `reflex_offset` (m, in the site's frame): the force is unchanged and the moment
+  moves there (#131; the FCI shim sets it from setK and setEE). Zero, the default, is the site.
 
 A site only marks a frame: the tool body is what moves with the arm. A checkpoint's `model_id`
 covers the tool, so a checkpoint taken with one tool is refused by a model with another, or with
