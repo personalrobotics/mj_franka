@@ -101,10 +101,13 @@ run's with no setting involved. The checks that compared a case's whole trace wi
 compare each hold with a native JointImpedance on the case's fixture, the packaged servo and the
 100 N m / 100 N thresholds, from the hold's own logged start, fed its logged commands (q, dq,
 applied and published torque, load, bitwise):
-  default     D and I1: equal to it
+  default     D, I1 and DK: equal to it
   refusals    I3: equal to it (with the rest of the check unchanged)
   setK        I4: equal to it with the logged reflex_offset; at the reflex site, all but the load
-              equal, and that native load is "DK's" in the load-at-K check (unchanged)
+              equal, and that native load is "DK's" in the load-at-K check (unchanged). The
+              wrench the client reads at K is compared with the one it reads at EE in the same
+              state, after a setK back to the identity at the hold's end (a setK publishes the
+              state in the new frame before its reply), not with DK's at its own end
   no effect   I5: equal to it
 The report no longer records the traces' SHA-256, which the race also changed. Nothing else
 changed.
@@ -138,6 +141,7 @@ X4 = [k * 4 if j < SPRUNG else k for j, k in enumerate(DEFAULT)]
 X025 = [k * 0.25 if j < SPRUNG else k for j, k in enumerate(DEFAULT)]
 # EE_T_K: K 5 cm along EE's x, turned 90 degrees about EE's z (column-major).
 EE_T_K = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.05, 0.0, 0.0, 1.0]
+IDENTITY = np.eye(4).reshape(-1).tolist()
 EE_T_K_FAR = EE_T_K[:12] + [0.30, 0.0, 0.0, 1.0]  # I6, I7 (#131): K 30 cm along EE's x
 CONTACT_X = [100.0] * 7, [100.0] * 6, [100.0] * 7, [100.0, 100.0, 100.0, 0.5, 100.0, 100.0]
 MOMENT_X = [100.0] * 7, [100.0, 100.0, 100.0, 1.0, 100.0, 100.0]  # I7: 1 N m about x
@@ -154,7 +158,8 @@ CASES = {
            ["impedance", [-1.0] * 7], ["cartesian_impedance", [0.0] * 6],
            ["hold_set", HOLD_MS, X4]],
     "DK": [COLLISION, ["hold", HOLD_MS]],
-    "I4": [COLLISION, ["k", EE_T_K], ["hold", HOLD_MS]],
+    # I4 then sets K back to EE and reads the same state: its wrench at EE (the race amendment).
+    "I4": [COLLISION, ["k", EE_T_K], ["hold", HOLD_MS], ["k", IDENTITY], ["sleep", 0]],
     "I5": [COLLISION, ["cartesian_impedance", K_X], ["guiding", [True] * 6, False],
            ["hold", HOLD_MS]],
     "I6": [["collision", *CONTACT_X], ["k", EE_T_K_FAR], ["hold_contact", HOLD_MS]],
@@ -381,7 +386,7 @@ def main():
               f"{np.round(e, 6).tolist()}; worst {err.max():.2e} (tolerance "
               f"{tol.min():.1e}..{tol.max():.1e})")
         report["cases"][name] = {"e": got.tolist(), "worst": float(err.max())}
-    for name in ("D", "I1"):
+    for name in ("D", "I1", "DK"):
         where, _ = default_hold(runs[name])
         check(where is None, f"{name} default: every hold equals the native default hold "
               f"{'bitwise' if where is None else where}")
@@ -410,8 +415,7 @@ def main():
 
     i4 = runs["I4"]
     end_k = next(r for r in i4["results"] if r["op"] == "hold")["end"]
-    dk = runs["DK"]
-    end_d = next(r for r in dk["results"] if r["op"] == "hold")["end"]
+    end_d = next(r for r in i4["results"] if r["op"] == "sleep")["end"]  # K back at EE
     o_t_ee = np.array(end_d["O_T_EE"]).reshape(4, 4).T
     ee_t_k = np.array(EE_T_K).reshape(4, 4).T
     o_t_k = o_t_ee @ ee_t_k
