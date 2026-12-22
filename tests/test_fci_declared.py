@@ -38,16 +38,30 @@ Checks:
   logged     each NO_EFFECT line (mj_franka.fci_franky_sim.NO_EFFECT) appears exactly as often
              as the case declares: once for the setting the case sends twice, once for the
              acceleration thresholds (every case sets collision behavior), none otherwise
-  no effect  the server's trace (commands, q, dq, applied and published torque, load) of G, A
-             and C equals D's bitwise; F's equals DF's
+  no effect  every hold the server ran in D, G, A, C, DF and F equals, bitwise (q, dq, applied
+             torque, load), a native JointImpedance hold on the fixture with the packaged servo
+             and the 100 N m / 100 N reflex thresholds, from the hold's logged start state, fed
+             its logged commands: no setting changed the servo, the thresholds or the plant.
+             F's trace also equals DF's (the C++ client counts its commands from the first state
+             that moved, so its step count does not depend on the wall clock)
   constant   every state sent: theta and dtheta 0, control_command_success_rate 1; the FR3's
              accelerometers (v10) zero, the Panda's (v5) not on the wire
   refused    `python -m mj_franka.fci_franky_sim --idle-hold --no-realtime` exits 2 before
              serving, naming the conflict; Server(idle="hold").serve(realtime=False) raises
              ValueError and steps nothing
   repeat     two runs give the same report byte for byte (the CI compares them): it records
-             the outcomes, the lines logged and the traces' SHA-256, not what the wall clock
-             changes (the states republished while paused; T's trace)
+             the outcomes, the lines logged and DF's and F's trace SHA-256, not what the wall
+             clock changes (the states republished while paused; how many steps a franky hold
+             takes, below)
+
+Amended after a CI failure (run 50510584787, the Panda's second repetition): "no effect" first
+compared G's, A's and C's whole trace with D's, bitwise. franky's timed hold counts every state it
+answers, including the paused states the server republishes before a Move's first step; when it
+answers more than one, the server steps them once (docs/fci.md, lockstep), so the hold takes
+fewer steps and the trace differs with no setting involved (reproduced on siddh by delaying a
+Move's first command: k extra answers, k fewer steps, the same command count). The check now
+compares each hold with the native one from its own start, which does not depend on how many
+steps it takes. Nothing else changed.
 
 Writes the report (deterministic) and exits 1 on any failure.
 """
@@ -84,15 +98,16 @@ HOLD = ["hold", HOLD_MS]
 GUIDING, FILTERS, ACCEL, CART, V5 = fs.NO_EFFECT  # the declared settings, in their order
 
 # Each case: its client (operations for franky, or "filters"/"none" for the C++ client), the
-# NO_EFFECT lines it must log once (every other: none), and the case its trace must equal.
+# NO_EFFECT lines it must log once (every other: none), and the case whose trace it must equal
+# (the C++ client's only: its step count does not depend on the wall clock).
 CASES = {
     "D": ([COLLISION, HOLD, HOLD], {ACCEL}, None),
     "G": ([COLLISION, ["guiding", [True] * 6, False], HOLD,
            ["guiding", [False, False, True, False, False, False], True], HOLD],
-          {ACCEL, GUIDING}, "D"),
-    "A": ([ACC, HOLD, ACC, HOLD], {ACCEL}, "D"),
+          {ACCEL, GUIDING}, None),
+    "A": ([ACC, HOLD, ACC, HOLD], {ACCEL}, None),
     "C": ([COLLISION, ["cartesian_impedance", K_X], HOLD, ["cartesian_impedance", K_X], HOLD],
-          {ACCEL, CART}, "D"),
+          {ACCEL, CART}, None),
     "T": ([COLLISION, ["torque_hold", TORQUE_MS], ["torque_hold", TORQUE_MS]], {ACCEL}, None),
     "DF": ("none", {ACCEL}, None),
     "F": ("filters", {ACCEL, FILTERS}, "DF"),
@@ -129,6 +144,28 @@ def digest(log):
     for k in ROWS:
         h.update(np.ascontiguousarray(np.array(rows[k])).tobytes())
     return h.hexdigest()
+
+
+def native(log, model):
+    """Whether every hold in log equals a native default hold from its start, bitwise; else
+    (segment, step, field) of the first difference."""
+    config = mj_franka.models.config(ROBOT)
+    config.reflex_thresholds = [100.0] * 13
+    for s, seg in enumerate(log["segments"]):
+        if seg["kind"] != fci.JOINT:
+            return False, (s, "kind", seg["kind"])
+        data = mujoco.MjData(model)
+        mujoco.mj_setState(model, data, seg["start"], mujoco.mjtState.mjSTATE_INTEGRATION)
+        control = mj_franka.JointImpedance(mj_franka.Panda(model, config))
+        control.start(data)
+        rows = seg["rows"]
+        for n, command in enumerate(rows["command"]):
+            out = control.step(data, command[:7], command[7:])
+            for field, value in (("q", out.q), ("dq", out.dq), ("applied", out.tau),
+                                 ("load", out.load)):
+                if not np.array_equal(np.asarray(value), np.asarray(rows[field][n])):
+                    return False, (s, n, field)
+    return True, None
 
 
 class Lines(logging.Handler):
@@ -230,9 +267,14 @@ def run(name):
           f"{name} constant: {constants.states} states sent; first differing "
           f"{constants.first}")
     # Only what the wall clock does not change: how many paused states are republished does,
-    # and so does how long franky's timed torque Move (T) runs.
+    # and so does how many steps a franky hold or torque Move takes.
     out = {"logged": sorted(s for s in counts if counts[s])}
     if name != "T":
+        equal, where = native(server.arm.log, model)
+        check(equal, f"{name} no effect: every hold equals the native default hold "
+              f"{'bitwise' if equal else where}")
+        out["native"] = equal
+    if isinstance(client, str):
         out["trace_sha256"] = digest(server.arm.log)
     return out
 
