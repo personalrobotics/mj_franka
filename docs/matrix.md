@@ -96,8 +96,8 @@ PASS
 
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|
-| C++ | Panda, FR3 | H | against libfranka 0.9.2 (Panda) and 0.21.3 (FR3) | — | supported | `tests/motion_libfranka/main.cpp` (`examples`); `examples/downstream/torque_law.cpp` (`examples`) | #134 |
-| Python | Panda | H | — | — | supported | `tests/test_torque_step.py::exact` (`examples`) | #134 |
+| C++ | Panda, FR3 | H | against libfranka 0.9.2 (Panda) and 0.21.3 (FR3) | — | supported | `tests/motion_libfranka/main.cpp` (`examples`); `examples/downstream/torque_law.cpp` (`examples`) | — |
+| Python | Panda, FR3 | H | — | — | supported | `tests/test_torque_step.py::exact` (`examples`); `tests/test_torque_step.py::rate_cases` (`examples`) | — |
 | `fci.Arm` | Panda, FR3 | H, T | — | — | supported | `tests/test_fci_core.py::segments` (`examples`); `tests/test_fci_stiffness_frame.py::reflex` (`examples`) | — |
 | franky 2.1.0 | FR3 | H | franky-control 2.1.0 | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | — |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | franky's v5 build | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | #128 |
@@ -193,6 +193,7 @@ server aborts the Move with no step), and each has a test.
 | The internal Cartesian impedance controller with an external torque, or an invalid K_x or EE_T_K | `Motion`, `CartesianMotion` | `std::invalid_argument` / `ValueError` | `tests/test_cartesian_impedance_internal.py::refusals` (`examples`) |
 | The internal Cartesian impedance controller on a robot | `MotionSession`, `CartesianSession` | `std::invalid_argument` / `ValueError` | `tests/test_cartesian_impedance_internal.py::refusals` (`examples`) |
 | A motion command the robot would refuse (limits, discontinuities, finishing while moving) | `Motion`, `CartesianMotion`, `fci.Arm`, served clients | a fault with libfranka's error name; served: the Move aborts, recovered by `automaticErrorRecovery` | `tests/test_fci_checks.py::agree` (`examples`); `tests/test_fci_franky_sim_limits.py::refused` (`fci-franky-sim`) |
+| A torque that changes faster than the robot's torque rate, 1000 N m/s (#134) | `TorqueControl`, `CartesianImpedance`, `TorqueSession` (`run_simulated`), `Motion` and `CartesianMotion` with an external torque, `fci.Arm`, served clients | a fault, `controller_torque_discontinuity`, before the physics step; served: the Move aborts, recovered by `automaticErrorRecovery` | `tests/test_torque_step.py::rate_cases` (`examples`); `tests/test_torque_session.py::rate` (`examples`); `tests/test_fci_franky_sim_limits.py::torque_cases` (`fci-franky-sim`); `tests/test_fci_franky_sim_combined.py::basis_main` (`fci-franky-sim`, `fr3-libfranka`) |
 | A motion generator with an external torque on a robot | `MotionSession`, `CartesianSession` | `std::invalid_argument` / `ValueError` | `tests/test_motion_session.py::external` (`examples`); `tests/test_cartesian_session.py::external` (`examples`) |
 | `--idle-hold` with `--no-realtime`, or `Server(idle="hold").serve(realtime=False)` | `fci_franky_sim` | the command line exits 2 before serving; `serve` raises `ValueError` and steps nothing | `tests/test_fci_declared.py::refused` (`fci-franky-sim`) |
 | A session start misaligned with the arm | `MotionSession`, `CartesianSession`, `Session` | status refused, no setting changed | `tests/test_motion_session.py::refused` (`examples`); `tests/test_cartesian_session.py::refused` (`examples`); `tests/hardware.cpp::setup` (siddh only) |
@@ -252,7 +253,6 @@ the bare flange and a mounted tool.
 | FR3 link0–link2 hulls make false self-contacts with the hand and fingers: 2–5% of self-contacts on held-out sets, up to 31 mm. The full per-link decomposition met the gates at 1.2–1.7 times the step cost and was rejected (#114, [design](design/collision_geometry.md)) | shipped as a known gap in 0.4 |
 | franky 2.1.0 plans with the FR3's limits on the Panda and the Panda's on the FR3 (#127); the arm refuses what exceeds its own | open; upstream |
 | The served Panda's model library is compiled on first use and needs a C compiler (#128) | open |
-| Torque-only mode does not check the torque rate (`controller_torque_discontinuity`) (#134) | open |
 | Panda dynamics outside the declared tolerance against libfranka's model: M worst 6.0% against 5%, C·dq 13% against 10%, ddq p95 85% against 10% (#115, [design](design/official_dynamics.md)). The FR3 is within round-off | open |
 | No Panda `FrankaRobot` (libfranka 0.9.2) end to end against a served Panda; the FR3's runs in `fr3-libfranka` | open |
 | pylibfranka gives no Panda client: it does not exist for libfranka 0.9.x | none possible; the Panda is checked with franky's v5 build and a libfranka 0.9.2 C++ client |

@@ -751,7 +751,7 @@ void bind_cartesian(nb::module_ &m) {
 // ---- external torque control (docs/torque.md) ----
 
 struct PyTorque {
-  PyTorque(Panda &p, TorqueConfig c) : control(p.panda, c) {}
+  PyTorque(Panda &p, TorqueConfig c, bool check_rate) : control(p.panda, c, check_rate) {}
   TorqueControl control;
 };
 
@@ -815,15 +815,45 @@ void bind_torque(nb::module_ &m) {
       .def_ro("reflex_use", &TorqueStep::reflex_use);
 
   nb::class_<PyTorque>(m, "TorqueControl")
-      .def(nb::init<Panda &, TorqueConfig>(), "panda"_a, "config"_a = TorqueConfig{},
-           nb::keep_alive<1, 2>(),
+      .def(nb::init<Panda &, TorqueConfig, bool>(), "panda"_a, "config"_a = TorqueConfig{},
+           "check_rate"_a = true, nb::keep_alive<1, 2>(),
            "External torque control (libfranka's Torques callback) on a 1 ms Panda model "
-           "(docs/torque.md).")
+           "(docs/torque.md). check_rate: the robot's torque rate check (rate_error), on as on "
+           "the robot.")
       .def_prop_ro("config", [](const PyTorque &p) { return p.control.config(); })
+      .def_prop_ro("check_rate", [](const PyTorque &p) { return p.control.check_rate(); })
       .def(
           "start",
-          [](PyTorque &p, nb::object data) { p.control.start(address_of<mjData>(data, "MjData")); },
-          "data"_a, "Start at data's state, with no published torque, and make data current.")
+          [](PyTorque &p, nb::object data, std::optional<In> tau_J_d) {
+            mjData *d = address_of<mjData>(data, "MjData");
+            if (!tau_J_d) return p.control.start(d);
+            check_shape(*tau_J_d, {7}, "tau_J_d");
+            std::array<double, 7> v;
+            std::copy(tau_J_d->data(), tau_J_d->data() + 7, v.begin());
+            p.control.start(d, v);
+          },
+          "data"_a, "tau_J_d"_a = nb::none(),
+          "Start at data's state and make data current. tau_J_d: the torque the robot last "
+          "reported publishing, which the filter, limiter and rate check start from (default: "
+          "none published, zero).")
+      .def(
+          "rate_error",
+          [](const PyTorque &p, In tau, std::optional<In> tau_J_d) -> nb::object {
+            check_shape(tau, {7}, "tau");
+            std::array<double, 7> v, last = p.control.tau_J_d();
+            std::copy(tau.data(), tau.data() + 7, v.begin());
+            if (tau_J_d) {
+              check_shape(*tau_J_d, {7}, "tau_J_d");
+              std::copy(tau_J_d->data(), tau_J_d->data() + 7, last.begin());
+            }
+            const char *e = p.control.rate_error(v, last);
+            return e ? nb::object(nb::str(e)) : nb::object(nb::none());
+          },
+          "tau"_a, "tau_J_d"_a = nb::none(),
+          "The robot's torque rate check on a torque it would receive next: "
+          "'controller_torque_discontinuity' if it changes faster than max_torque_rate from "
+          "the last published torque on any joint (tau_J_d: the one the robot reported; default "
+          "this control's), otherwise None.")
       .def(
           "step",
           [](PyTorque &p, nb::object data, In tau) {
@@ -1011,6 +1041,7 @@ void bind_impedance(nb::module_ &m) {
   nb::class_<ImpedanceConfig>(m, "ImpedanceConfig")
       .def(nb::init<>())
       .def_rw("torque", &ImpedanceConfig::torque)
+      .def_rw("check_rate", &ImpedanceConfig::check_rate)
       .def_rw("stop_force", &ImpedanceConfig::stop_force)
       .def_prop_rw(
           "stiffness", [](const ImpedanceConfig &c) { return square6(c.gains.stiffness); },

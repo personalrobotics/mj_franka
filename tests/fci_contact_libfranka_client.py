@@ -5,7 +5,10 @@ the reflex, recovery, a subsequent motion and a reconnect. It imports nothing fr
 
 The case gives setCollisionBehavior's four threshold arrays (lower and upper torque, lower and
 upper force). The torque law is tests/fci_franky_sim_client.py's joint impedance law toward
-a goal that leaves the motion's first q toward an offset at RATE, unshaped. A motion runs
+a goal that leaves the motion's first q toward an offset at RATE, through libfranka's rate
+limiter (no filter), as a robot client must send it (#134): pylibfranka 0.21.3's
+start_torque_control applies no limiter, so the client applies libfranka's, against the
+state's tau_J_d, to every command and to the finish (zero torque, limited). A motion runs
 `steps` commands counted from the first state that moved, or until libfranka raises. Writes
 what the client saw.
 
@@ -22,7 +25,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fci_franky_sim_client import law  # noqa: E402
+from fci_franky_sim_client import MAX_CUTOFF, law, shape  # noqa: E402
 
 PRESS = [0.0, 0.12, 0.0, 0.0, 0.0, 0.0, 0.0]  # joint 2 forward: the hand goes down
 LIFT = [0.0, -0.15, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -59,10 +62,12 @@ def motion(fr, robot, offset, steps):
             if counted or not np.array_equal(q, start):
                 counted += 1
             goal = start + offset * min(1.0, (counted + 1) * 1e-3 * RATE / np.max(np.abs(offset)))
-            control.writeOnce(fr.Torques(law(q, dq, goal).tolist()))
+            tau = shape(law(q, dq, goal), np.array(state.tau_J_d), MAX_CUTOFF, True)
+            control.writeOnce(fr.Torques(tau.tolist()))
             sent += 1
-        control.readOnce()
-        finish = fr.Torques([0.0] * 7)
+        state, _ = control.readOnce()
+        finish = fr.Torques(shape(np.zeros(7), np.array(state.tau_J_d), MAX_CUTOFF,
+                                  True).tolist())
         finish.motion_finished = True
         control.writeOnce(finish)
         return "completed", sent, contact, fz

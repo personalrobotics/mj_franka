@@ -540,6 +540,12 @@ the base and EE = F · `F_T_NE` · `NE_T_EE`. Matrices are column-major.
 - **Filtering and rate limiting:** libfranka's, from `config.torque.limit_rate` and
   `cutoff_frequency` (its defaults: on, 100 Hz), passed to `robot.control`. `TorqueControl` models
   them bitwise ([torque.md](torque.md)).
+- **Keep the limiter on.** The robot refuses a torque that changes by more than 1 N m in one
+  period (`controller_torque_discontinuity`, [torque.md](torque.md), #134). With the limiter
+  off, a stop or an underrun can make the law's torque jump to the rest target's: on #29's
+  Cartesian impedance trace in free space, a stop after 300 periods of a 10 cm move jumps by
+  2.05 N m and an underrun by 1.05 N m, and both end the session with `fault`
+  (`tests/test_torque_session.py`, `rate`). With the limiter on, both end `stopped`.
 
 There are three torques:
 - **requested:** what `step` returns, the law's torque plus Coriolis;

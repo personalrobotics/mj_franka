@@ -97,10 +97,21 @@ threshold of 1e-3 rad/s on the desired velocity, which would refuse that example
 
 **One checker.** A server that runs these checks itself, such as libfranka-sim with
 `--enforce-motion-limits`, constructs the Arm with `check_commands=False`, so a command is never
-judged twice. Torque commands alone are not checked here. With a motion generator and an
-external torque (#97), the torque's rate is checked as a native motion checks it
-(`controller_torque_discontinuity`, [motion.md](motion.md#with-an-external-torque)), after the
-generator's checks; `check_commands=False` turns that off too.
+judged twice.
+
+**The torque rate (#134).** A torque command, alone or with a motion generator (#97), is checked
+as `TorqueControl` checks it ([torque.md](torque.md), `controller_torque_discontinuity`), after
+the generator's checks: a torque that changes by more than `max_torque_rate` × 1 ms from the last
+published torque on any joint is refused before it is applied, as a generator command is. The
+last published torque is the `tau_J_d` of the state the command answers, which libfranka's
+limiter starts from: franky-sim passes the one it published, at the precision the client read it
+(float32 under protocol v10). Holding between Moves (`idle="hold"`), that is the hold's torque,
+not zero. So a client with libfranka's limiter on is never refused. pylibfranka's
+`start_torque_control` has no limiter: its torques are sent as computed, and a step of more than
+1 N m in one period is refused, as the robot refuses it. libfranka 0.21.3's `Robot::control` also
+defaults `limit_rate` to false (0.9.2's to true). The served tests' torque clients apply
+libfranka's limiter or ramp their torques, so every served test runs with this check on.
+`check_commands=False` turns this check off too.
 
 [tests/test_fci_checks.py](../tests/test_fci_checks.py) checks the Arm against native `Motion`
 and `CartesianMotion` on both robots: each check with a command sequence just beyond its limit

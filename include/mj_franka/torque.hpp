@@ -6,7 +6,9 @@
 // torque rate limiter, against the last published torque (the robot's tau_J_d). The simulated
 // robot applies that torque, clamped to the joints' torque limits, for one physics step, then runs
 // the collision reflex. The published torque is libfranka's, bitwise; everything the robot does
-// with it is a simulation model (docs/torque.md says which parts and how).
+// with it is a simulation model (docs/torque.md says which parts and how), including the robot's
+// torque rate check (controller_torque_discontinuity, #134), which refuses a published torque that
+// changes faster than the profile's max_torque_rate before it is applied.
 //
 // The torque is libfranka's: link-side joint torque without gravity. The model compensates
 // gravity, as the robot does; Coriolis is the caller's to add, as libfranka's examples do, and
@@ -60,21 +62,31 @@ struct TorqueStep {
 class TorqueControl {
  public:
   // Throws std::invalid_argument for a model timestep other than 1 ms or a non-direct target
-  // mapping. The PandaModel's mjModel must outlive the object.
-  TorqueControl(const PandaModel &panda, TorqueConfig config = {});
+  // mapping. The PandaModel's mjModel must outlive the object. check_rate is the robot's torque
+  // rate check (rate_error), on as on the robot. Off, a torque is applied however fast it
+  // changes: for the robot's own internal controllers, which the check does not cover, and for
+  // callers that check it themselves or compare with a reference that did not (docs/torque.md).
+  TorqueControl(const PandaModel &panda, TorqueConfig config = {}, bool check_rate = true);
   TorqueControl(const TorqueControl &) = delete;
   TorqueControl &operator=(const TorqueControl &) = delete;
 
   const TorqueConfig &config() const { return c_; }
   const PandaModel &panda() const { return panda_; }
+  bool check_rate() const { return check_rate_; }
 
   // Start at d's state, with no published torque yet (tau_J_d = 0), and make d current
   // (mj_forward). Allowed when idle or after the previous control ended (after a reflex, this is
   // error recovery).
   void start(mjData *d);
+  // The same, with tau_J_d the torque the robot last reported publishing (the state's tau_J_d the
+  // first command answers): the filter, the limiter and the rate check start from it, as
+  // libfranka's start from the state's (an FCI server's segment, #134).
+  void start(mjData *d, const std::array<double, 7> &tau_J_d);
   // One control period: tau (7) through the filter and the rate limiter, then one physics step,
   // the collision reflex, and the position and velocity stages of the next state (mj_step1), so d
-  // is current again. A non-finite torque faults before the physics step. d must be as start(),
+  // is current again. A non-finite torque, or with check_rate one rate_error refuses (status
+  // fault, reason controller_torque_discontinuity), faults before the physics step: d and
+  // tau_J_d are left unchanged. d must be as start(),
   // restore() or the last step left it: call mj_forward after changing it. Throws
   // std::logic_error unless running.
   const TorqueStep &step(mjData *d, const double *tau);
@@ -83,6 +95,18 @@ class TorqueControl {
   void halt(const char *reason);
   // Step through n torques (n x 7, row-major) until the control ends.
   MotionStatus run(mjData *d, const double *taus, int n, std::vector<TorqueStep> *trace = nullptr);
+
+  // The robot's torque rate check (model, #97 and #134): "controller_torque_discontinuity" if a
+  // published torque changes faster than the profile's max_torque_rate (1000 N m/s) from the
+  // last published one (tau_J_d) on any joint, |published - tau_J_d| / 1 ms > max_torque_rate;
+  // nullptr otherwise. Both are commanded torques, without gravity. libfranka's limiter, at
+  // kMaxTorqueRate = 1000 - 1e-3 N m/s, keeps every torque it publishes inside it.
+  const char *rate_error(const std::array<double, 7> &published) const;
+  // The same check from another last published torque: the one the robot reported, where it
+  // differs from the one this control holds (an FCI server's state, published at another
+  // precision than it received the torque).
+  const char *rate_error(const std::array<double, 7> &published,
+                         const std::array<double, 7> &tau_J_d) const;
 
   // The model's Coriolis and centrifugal torque on the arm at d's state, qfrc_bias -
   // qfrc_gravcomp: franka::Model::coriolis's counterpart.
@@ -108,6 +132,7 @@ class TorqueControl {
 
   const PandaModel &panda_;
   TorqueConfig c_;
+  bool check_rate_;
   PandaModel one_;  // the arm with a one-period tick: the reflex's controller
   Controller controller_;
   std::array<double, 7> kp_{}, kv_{}, ctrl_lo_{}, ctrl_hi_{}, force_lo_{}, force_hi_{};

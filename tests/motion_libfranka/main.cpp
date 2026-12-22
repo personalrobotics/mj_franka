@@ -562,7 +562,11 @@ int main(int argc, char **argv) {
     if (at_limit) d->qpos[panda.qadr[3]] = hold[3] = c.limit < 0 ? -3.0 : -0.15;
     if (c.limit < 0) d->qpos[panda.qadr[5]] = hold[5] = 3.0;  // clear of link1 (#110)
     int pressed = 0;
-    TorqueControl control(panda, c.config);
+    // The robot's torque rate check (#134) is off with libfranka's limiter off: these cases check
+    // the client's arithmetic (filter, limiter, clamp) against libfranka's own on torques that
+    // step far beyond the rate on purpose, which the robot would refuse. With the limiter on it
+    // stays on and never fires. tests/test_torque_step.py checks the refusal.
+    TorqueControl control(panda, c.config, c.config.limit_rate);
     control.start(d);
     std::mt19937_64 rng(29);
     std::array<double, 7> push{}, tau_J_d{};

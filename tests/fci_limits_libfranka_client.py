@@ -7,7 +7,11 @@ and a valid Move. It imports nothing from mj_franka.
 The case gives the generator (kind) and one value per period:
 - position: joint `joint`'s offset from the first q read (rad);
 - velocity: joint `joint`'s velocity (rad/s);
-- twist: the angular speed (rad/s) about the end effector's z axis, from the first O_T_EE read.
+- twist: the angular speed (rad/s) about the end effector's z axis, from the first O_T_EE read;
+- torque (#134): joint `joint`'s torque (N m), the others zero, in torque control alone, sent as
+  given (pylibfranka's torque control has no limiter), or with `limit_rate` shaped first as
+  libfranka 0.21.3's control loop shapes it (fci_franky_sim_client.shape, no filter) against
+  the state's tau_J_d.
 The last command carries motion_finished. libfranka raises when the robot refuses: at the
 next readOnce for a command ("motion aborted by reflex"), or from the finishing writeOnce for a
 finish ("Motion finished commanded, but the robot is still moving!"). Writes what it saw.
@@ -18,6 +22,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves this file's directory out
+from fci_franky_sim_client import MAX_CUTOFF, shape  # noqa: E402  (libfranka's arithmetic)
 
 HOLD = 100  # the valid Move after recovery: hold the first q read, then finish at rest
 
@@ -40,6 +47,8 @@ def move(fr, robot, case):
             control = robot.start_joint_position_control(fr.ControllerMode.JointImpedance)
         elif kind == "velocity":
             control = robot.start_joint_velocity_control(fr.ControllerMode.JointImpedance)
+        elif kind == "torque":
+            control = robot.start_torque_control()
         else:
             control = robot.start_cartesian_velocity_control(fr.ControllerMode.JointImpedance)
         q0 = axis = None
@@ -56,6 +65,12 @@ def move(fr, robot, case):
                 dq = np.zeros(7)
                 dq[joint] = x
                 command = fr.JointVelocities(dq.tolist())
+            elif kind == "torque":
+                tau = np.zeros(7)
+                tau[joint] = x
+                if case.get("limit_rate"):
+                    tau = shape(tau, np.array(state.tau_J_d), MAX_CUTOFF, True)
+                command = fr.Torques(tau.tolist())
             else:
                 command = fr.CartesianVelocities([0.0, 0.0, 0.0, *(x * axis).tolist()])
             command.motion_finished = k == len(values) - 1

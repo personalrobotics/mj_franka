@@ -10,14 +10,14 @@ same seven torques per period and advances the simulation by one physics step.
   receives (`tau_J_d`): its low-pass filter, then its torque rate limiter, against the last
   published torque. A `TorqueControl` reproduces this bitwise. The FR3 profile follows libfranka
   0.21.3, whose torque path is the same ([fr3.md](fr3.md#rate-limiting-libfranka-0213)).
-- **The robot (simulation model).** It applies the published torque, compensates gravity and runs
-  the collision reflex. The arm's response to the torque is a simulation model, and so is every
+- **The robot (simulation model).** It checks the published torque's rate, applies it,
+  compensates gravity and runs the collision reflex. The arm's response to the torque is a simulation model, and so is every
   trajectory a torque controller produces here. None has been compared with a Panda (#7).
 
 A torque with a motion generator in the same Move (libfranka's `control(torque_callback,
 motion_callback)`) is a `Motion` or `CartesianMotion` with an external torque
 ([motion.md](motion.md#with-an-external-torque)); it applies the torque with this page's step and
-adds the robot's torque rate check, which `TorqueControl` alone does not run.
+runs the same torque rate check, after the generator's checks.
 
 ## Who supplies what
 
@@ -48,8 +48,29 @@ Each period, in order:
    - then `limitRate(kMaxTorqueRate, ...)` against the same, when `limit_rate` (default on):
      at most 1000 − 10⁻³ N m/s per joint.
 
-   The published torque becomes `tau_J_d`. Before the first period, `tau_J_d` is zero (model).
-3. **Applied (model).** The published torque, clamped per joint to the Panda's torque limits (the
+   The published torque becomes `tau_J_d`. Before the first period, `tau_J_d` is zero (model),
+   or the value given to `start(data, tau_J_d)`: the `tau_J_d` the robot last reported, which
+   libfranka's filter and limiter start from.
+3. **Checked (model, #134).** The robot refuses a published torque that changes faster than the
+   profile's `max_torque_rate` (1000 N m/s) on any joint: |published − `tau_J_d`| / 1 ms. The
+   control faults with libfranka's error name, `controller_torque_discontinuity`, before any
+   physics step: `data` and `tau_J_d` are unchanged. Both torques are commanded torques without
+   gravity; the measured torque plays no part.
+   - **With libfranka's limiter on** (`limit_rate`, the default) the check cannot fire: the
+     limiter keeps every change within 1000 − 10⁻³ N m/s.
+   - **With it off** a torque step of more than 1 N m in one period faults, as on the robot.
+     libfranka 0.21.3's `startTorqueControl` (pylibfranka's `start_torque_control`) has no
+     limiter at all.
+   - **`check_rate=False`** (`TorqueControl(panda, config, check_rate=False)`,
+     `ImpedanceConfig.check_rate`) turns it off. The robot's own controllers use it (the
+     internal Cartesian impedance controller's torque is not checked), and so do the tests that
+     compare libfranka's arithmetic, or #29's reference, on torques stepped past the rate on
+     purpose. `rate_error(tau)` runs the check alone.
+
+   libfranka documents the error ("the torque set by the external controller is
+   discontinuous"), not the robot's threshold; the threshold here is the rate libfranka's limiter
+   keeps to.
+4. **Applied (model).** The published torque, clamped per joint to the Panda's torque limits (the
    model's actuator `forcerange`, 87 N m for joints 1–4 and 12 N m for joints 5–7). A clamp sets
    the period's `saturated` flag. MuJoCo applies exactly this torque for one 1 ms physics step,
    plus its own gravity compensation:
@@ -58,13 +79,13 @@ Each period, in order:
      `qfrc_applied`.
 
    The arm receives the clamped torque to rounding (10⁻⁹ N m, checked).
-4. **The reflex (model).** The Controller's collision reflex, unchanged: the external load
+5. **The reflex (model).** The Controller's collision reflex, unchanged: the external load
    (tau_ext, then the wrench estimate) against its thresholds, 20 N and 20 N m by default. A
    reflex ends the control with status `reflex`. tau_ext leaves out joint-limit forces, at both
    limits: pressing a joint into a limit with nothing touching the arm does not trip it.
    Before [#42](https://github.com/personalrobotics/mj_franka/issues/42) was fixed, an upper
    limit's reaction was counted twice and could trip it falsely.
-5. **The next state.** MuJoCo's position and velocity stages run for the new state (`mj_step1`),
+6. **The next state.** MuJoCo's position and velocity stages run for the new state (`mj_step1`),
    so between periods `data` is current: kinematics, Jacobians and `qfrc_bias` describe the arm
    the next torque will act on.
 
@@ -87,7 +108,7 @@ for k in range(n):
     tau_task = my_controller(model, data) # from data's state: positions, velocities, Jacobians
     row = control.step(data, tau_task + control.coriolis(data))
     if control.status != mj_franka.MotionStatus.RUNNING:
-        break                             # reflex, or a non-finite torque (fault)
+        break                             # reflex, or a refused torque (fault)
 ```
 
 - **Configuration.** `TorqueConfig(limit_rate=False, cutoff_frequency=1000.0)` turns
@@ -121,6 +142,15 @@ Each period returns a row, and `run` returns the rows as arrays:
   - torque pulses beyond the rate limit and beyond the wrist joints' 12 N m;
   - a joint pressed into its lower limit and one into its upper limit, beyond the servo's control
     range, with the reflex's tau_ext within 1e-9 N m and no reflex (#42).
+- **The torque rate check (#134).** `tests/test_torque_step.py` (`rate`) runs it on both arms:
+  a 1.01 N m step with the limiter off faults in its period with the data unchanged; 0.99 N m,
+  a 5 N m step with the limiter on, a ramp past joint 7's torque limit (the commanded torque is
+  checked, not the applied one) and a start from a reported `tau_J_d` all run. Planted defects
+  must show: the check against the applied torque, one period late, and ignoring the reported
+  `tau_J_d`. The check skipped when the limiter is on cannot show, as the limiter keeps every
+  torque inside it. `tests/test_torque_session.py` (`rate`) finds that a `TorqueSession` with the
+  limiter off faults on its stop and its underrun, where the law's torque jumps to the rest
+  target's ([hardware.md](hardware.md#torque-laws-on-a-robot)).
 - **Against #29's reference.** [examples/impedance_press.py](../examples/impedance_press.py)
   writes libfranka's Cartesian impedance example against `TorqueControl`, as a user would.
   `tests/test_torque_step.py` runs it against #29's reference, which applied the same law through

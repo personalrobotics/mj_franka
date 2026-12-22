@@ -24,6 +24,27 @@ in this process, on the same build.
                tripped by the same channel, F_z
   reference    the reference's own checks pass in both cases
   defaults     reported, not judged: d5 with libfranka's defaults (100 Hz filter, rate limiter)
+  rate         (#134, declared on #134 before its first run) the robot's torque rate check on
+               both arms, from the packaged arm at home under zero torque (gravity compensated):
+               S1 joint 1 steps by 1.01 N m in period 100, limiter off: FAULT in that period with
+                  controller_torque_discontinuity, the data and tau_J_d unchanged
+               S2 the same by 0.99 N m: runs all 200 periods
+               S3 a 5 N m step, limiter on: runs all 200 periods; the published torque rises by
+                  libfranka's kMaxTorqueRate x 1 ms (0.999999 N m) in period 100, flag LIMITED
+               S4 joint 7 ramps by 0.9 N m per period to 18 N m, past its 12 N m limit, and holds,
+                  limiter off: runs all 50 periods (the commanded torque is checked, not the
+                  applied one)
+               S5 started from a reported tau_J_d of 3 N m on joint 1 (start(data, tau_J_d)), then
+                  3.5 N m held, limiter off: runs all 50 periods
+               Planted defects, each a TorqueControl with its own check off and a wrong rule in
+               front of it (the right rule in front of it must give the library's traces bitwise):
+               P1 against the last applied (measured) torque: S4 and S5 fail; P2 one period late
+               (the change into period k judged in period k + 1): S1 fails; P4 the reported
+               tau_J_d ignored (checked from zero): S5 fails. P3, the check skipped when the
+               limiter is on, is the right rule on every input: libfranka's limiter keeps each
+               change within 0.999999 N m, so no case can show it; reported, not judged.
+The rate check is off (check_rate=False) in the #29 cases above, whose reference applied its
+torque unchecked; their torque never steps past the rate there, so it would not fire.
 The checkpoint and its replay are the example's own case (bitwise; doc_check runs it). Writes the
 report and exits 1 if any check failed.
 
@@ -54,6 +75,7 @@ import mj_franka
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 import test_impedance_axis as axis  # noqa: E402
+import fci_franky_sim_client as client  # noqa: E402  (libfranka's limiter arithmetic)
 
 spec = importlib.util.spec_from_file_location("impedance_press",
                                               ROOT / "examples" / "impedance_press.py")
@@ -134,6 +156,157 @@ def order_matched(name, home_z):
     return np.array(taus)
 
 
+RAW = mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0)
+LIMITED = mj_franka.TorqueConfig(limit_rate=True, cutoff_frequency=1000.0)
+_INTEGRATION = mujoco.mjtState.mjSTATE_INTEGRATION
+
+
+def world_state(m, d):
+    x = np.empty(mujoco.mj_stateSize(m, _INTEGRATION))
+    mujoco.mj_getState(m, d, x, _INTEGRATION)
+    return x
+
+
+def scenarios():
+    """name: (config, n, torques (n x 7), reported tau_J_d or None)."""
+    out = {}
+    for name, size in (("S1", 1.01), ("S2", 0.99)):
+        t = np.zeros((200, 7))
+        t[100:, 0] = size
+        out[name] = (RAW, t, None)
+    t = np.zeros((200, 7))
+    t[100:, 0] = 5.0
+    out["S3"] = (LIMITED, t, None)
+    t = np.zeros((50, 7))
+    t[:, 6] = np.minimum(0.9 * np.arange(1, 51), 18.0)
+    out["S4"] = (RAW, t, None)
+    t = np.zeros((50, 7))
+    t[:, 0] = 3.5
+    basis = np.zeros(7)
+    basis[0] = 3.0
+    out["S5"] = (RAW, t, basis)
+    return out
+
+
+class Planted:
+    """A TorqueControl with its own rate check off and a rule in front of it, as a wrong check
+    would sit in the plant. The rule sees the torque about to be published (the filter is off
+    where it is used; with the limiter on, libfranka's limiter's output against the plant's
+    tau_J_d, fci_franky_sim_client.shape's arithmetic) and the last ones."""
+
+    def __init__(self, panda, config, rule, basis):
+        self.c = mj_franka.TorqueControl(panda, config, check_rate=False)
+        self.rule, self.config = rule, config
+        self.basis = np.zeros(7) if basis is None else basis
+        self.pub, self.applied = [], []
+        self.status, self.reason = mj_franka.MotionStatus.RUNNING, ""
+
+    def start(self, d):
+        self.c.start(d, self.basis if self.rule != "P4" else None)
+        self.pub = [self.basis if self.rule != "P4" else np.zeros(7)]
+        self.applied = [np.zeros(7)]
+
+    def step(self, d, tau):
+        command = np.asarray(tau, dtype=float)
+        tau = command  # the torque the rule judges: what the plant will publish
+        if self.config.limit_rate:
+            tau = client.shape(command, np.array(self.c.tau_J_d), client.MAX_CUTOFF, True)
+        limit = 1.0  # max_torque_rate x 1 ms, the profiles' 1000 N m/s
+        if self.rule in ("right", "P3", "P4"):
+            skip = self.rule == "P3" and self.config.limit_rate
+            refuse = not skip and np.max(np.abs(tau - self.pub[-1])) > limit
+        elif self.rule == "P1":
+            refuse = np.max(np.abs(tau - self.applied[-1])) > limit
+        else:  # P2: the change into the last period, judged now
+            refuse = len(self.pub) > 1 and np.max(np.abs(self.pub[-1] - self.pub[-2])) > limit
+        if refuse:
+            self.status, self.reason = mj_franka.MotionStatus.FAULT, \
+                "controller_torque_discontinuity"
+            return None
+        r = self.c.step(d, command)
+        self.pub.append(np.array(r.published))
+        self.applied.append(np.array(r.applied))
+        self.status, self.reason = self.c.status, self.c.reason
+        return r
+
+
+def run_scenario(robot, name, rule=None):
+    """One scenario on robot through TorqueControl (rule None) or a planted plant. Returns the
+    outcome, the per-period published and q rows, and whether it is as declared."""
+    m = mj_franka.models.load(robot)
+    panda = mj_franka.Panda(m, mj_franka.models.config(robot))
+    d = mujoco.MjData(m)
+    mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
+    config, taus, basis = scenarios()[name]
+    if rule is None:
+        c = mj_franka.TorqueControl(panda, config)
+        if basis is None:
+            c.start(d)
+        else:
+            c.start(d, basis)
+    else:
+        c = Planted(panda, config, rule, basis)
+        c.start(d)
+    pub, q, flags = [], [], []
+    end, unchanged, tau_J_d_kept = len(taus), None, None
+    for k, tau in enumerate(taus):
+        before, kept = world_state(m, d), np.array(c.tau_J_d if rule is None else c.pub[-1])
+        r = c.step(d, tau)
+        if c.status != mj_franka.MotionStatus.RUNNING:
+            end = k
+            unchanged = bool(np.array_equal(world_state(m, d), before))
+            tau_J_d_kept = bool(np.array_equal(
+                np.array(c.tau_J_d if rule is None else c.pub[-1]), kept))
+            break
+        pub.append(np.array(r.published))
+        q.append(np.array(r.q))
+        flags.append(int(r.flags))
+    out = {"status": c.status.name, "reason": c.reason, "periods": end}
+    if name == "S1":
+        ok = (c.status == mj_franka.MotionStatus.FAULT
+              and c.reason == "controller_torque_discontinuity" and end == 100
+              and unchanged and tau_J_d_kept)
+        out.update(data_unchanged=unchanged, tau_J_d_unchanged=tau_J_d_kept)
+    else:
+        ok = c.status == mj_franka.MotionStatus.RUNNING and end == len(taus)
+    if name == "S3" and ok:
+        rise = float(pub[100][0] - pub[99][0])
+        out.update(rise_Nm=rise, limited=bool(flags[100] & mj_franka.TORQUE_LIMITED))
+        ok = rise == 0.999999 * 1.0 or abs(rise - 0.999999) <= 1e-12
+        ok = ok and out["limited"]
+    return out, ok, (np.array(pub), np.array(q))
+
+
+def rate_cases():
+    """The robot's torque rate check (#134): S1-S5 on both arms, then the planted defects."""
+    out = {}
+    names = list(scenarios())
+    for robot in ("panda", "fr3"):
+        res = {}
+        for name in names:
+            o, ok, rows = run_scenario(robot, name)
+            check(ok, f"rate {robot} {name}: {o}")
+            _, right_ok, right_rows = run_scenario(robot, name, "right")
+            same = (right_ok and len(rows[0]) == len(right_rows[0])
+                    and all(np.array_equal(a, b) for a, b in zip(rows, right_rows)))
+            check(same, f"rate {robot} {name}: the right rule in front of an unchecked plant "
+                  "does not give the library's trace")
+            o["planted_harness_matches"] = bool(same)
+            res[name] = o
+            print(f"rate {robot} {name}: {o}")
+        planted = {}
+        for rule, want in (("P1", {"S4", "S5"}), ("P2", {"S1"}), ("P3", set()),
+                           ("P4", {"S5"})):
+            failed = sorted(n for n in names if not run_scenario(robot, n, rule)[1])
+            planted[rule] = failed
+            check(set(failed) == want, f"rate {robot} planted {rule}: fails {failed}, declared "
+                  f"{sorted(want)}")
+            print(f"rate {robot} planted {rule}: fails {failed} (declared {sorted(want)})")
+        res["planted"] = planted
+        out[robot] = res
+    return out
+
+
 def main():
     report_path = Path(sys.argv[1])
     report = {"kind": "simulation reference", "mujoco": mujoco.__version__,
@@ -201,6 +374,8 @@ def main():
                   f"{out['reference_reflex_s']:.3f}), tripped by {by} (reference "
                   f"{out['reference_tripped_by']}); task torque within {tau_err:.2g} N m")
         report["cases"][name] = out
+
+    report["rate"] = rate_cases()
 
     p = example.Press(m, 150.0, mj_franka.TorqueConfig())
     t = p.run(example.profile(0.05))

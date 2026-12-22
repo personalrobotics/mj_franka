@@ -5,7 +5,7 @@
 // libfranka 0.9.2 (the Panda, protocol v5: tests/build_fci_libfranka092_client.sh) and 0.21.3
 // (the FR3, protocol v10: tests/fr3_hardware/CMakeLists.txt).
 //
-//   fci_combined_client <host> <out.json> panda|fr3
+//   fci_combined_client <host> <out.json> panda|fr3 [basis]
 //
 // The torque callback is libfranka's joint_impedance_control law, K (q_d - q) - D dq plus
 // franka::Model's Coriolis, on the desired joints the robot reports. The Moves, in order, each from
@@ -23,7 +23,13 @@
 // After a Move that throws, automaticErrorRecovery(). Writes, per Move, its name, its outcome
 // ("completed" or the exception), how many times each callback ran, and whether a recovery after
 // it succeeded.
+//
+// With basis (#134), one Move instead: "hold", a joint position generator holding the first
+// state's q_d for 500 periods (the generator finishes) with the same law, its rate limiter on and
+// the default 100 Hz filter, set explicitly (0.9.2's defaults; 0.21.3 defaults to the limiter
+// off), so its limiter starts from the first state's tau_J_d; that tau_J_d is written too.
 #include <franka/exception.h>
+#include <franka/lowpass_filter.h>
 #include <franka/model.h>
 #include <franka/robot.h>
 
@@ -57,13 +63,16 @@ struct Move {
   std::string name, outcome;
   int motion_calls = 0, control_calls = 0;
   std::string recovery = "none";  // after a Move that threw: "recovered" or the exception
+  Vec7 tau_J_d0{};                // the first state's tau_J_d (basis mode)
 };
 
 // One Move: the law, finishing at the last period if law_finishes, and the generator, whose
 // command for period k make(k, first state) gives, finishing at the last period otherwise.
+// limited: the limiter on and the default filter, set explicitly; otherwise libfranka's defaults.
 template <class T>
 Move run(franka::Robot &robot, franka::Model &model, const std::string &name, int n,
-         bool law_finishes, std::function<T(int, const franka::RobotState &)> make) {
+         bool law_finishes, std::function<T(int, const franka::RobotState &)> make,
+         bool limited = false) {
   Move m{name, "completed"};
   franka::RobotState first;
   auto control = [&](const franka::RobotState &s, franka::Duration) -> franka::Torques {
@@ -77,12 +86,15 @@ Move run(franka::Robot &robot, franka::Model &model, const std::string &name, in
   };
   auto motion = [&](const franka::RobotState &s, franka::Duration) -> T {
     const int k = m.motion_calls++;
-    if (k == 0) first = s;
+    if (k == 0) first = s, m.tau_J_d0 = s.tau_J_d;
     T out = make(k, first);
     return !law_finishes && k >= n - 1 ? franka::MotionFinished(out) : out;
   };
   try {
-    robot.control(control, motion);
+    if (limited)
+      robot.control(control, motion, true, franka::kDefaultCutoffFrequency);
+    else
+      robot.control(control, motion);
   } catch (const franka::Exception &e) {
     m.outcome = e.what();
   }
@@ -124,8 +136,9 @@ void recover(franka::Robot &robot, Move &m) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 4) {
-    std::fprintf(stderr, "usage: fci_combined_client <host> <out.json> panda|fr3\n");
+  const bool basis = argc == 5 && std::string(argv[4]) == "basis";
+  if (argc != 4 && !basis) {
+    std::fprintf(stderr, "usage: fci_combined_client <host> <out.json> panda|fr3 [basis]\n");
     return 2;
   }
   std::vector<Move> moves;
@@ -133,34 +146,42 @@ int main(int argc, char **argv) {
     franka::Robot robot(argv[1], franka::RealtimeConfig::kIgnore);  // no realtime kernel here
     franka::Model model = robot.loadModel();
     const int n = kMove + kRest;
-    moves.push_back(run<franka::JointPositions>(
-        robot, model, "position", n, false, [](int k, const franka::RobotState &s0) {
-          const Vec7 a{0.0, 0.1, 0.0, -0.1, 0.0, 0.1, 0.1};
-          Vec7 q;
-          for (int j = 0; j < 7; ++j) q[j] = s0.q_d[j] + s2(k + 1, kMove) * a[j];
-          return franka::JointPositions(q);
-        }));
-    moves.push_back(run<franka::CartesianPose>(
-        robot, model, "cartesian_pose", n, true, [](int k, const franka::RobotState &s0) {
-          std::array<double, 16> t = s0.O_T_EE_c;
-          t[13] += 0.05 * s2(k + 1, kMove);
-          return franka::CartesianPose(t);
-        }));
-    moves.push_back(run<franka::CartesianVelocities>(
-        robot, model, "cartesian_velocity", 1000 + kRest, false,
-        [](int k, const franka::RobotState &) {
-          const double p = pulse(k);
-          return franka::CartesianVelocities(
-              std::array<double, 6>{0.05 * p, 0.0, -0.05 * p, 0.0, 0.0, 0.1 * p});
-        }));
-    moves.push_back(run<franka::JointVelocities>(
-        robot, model, "velocity", 1000 + kRest, true, [](int k, const franka::RobotState &) {
-          const double p = pulse(k);
-          return franka::JointVelocities(Vec7{0.1 * p, 0.0, 0.0, -0.1 * p, 0.0, 0.0, 0.2 * p});
-        }));
-    recover(robot, moves.back());
-    moves.push_back(torque(robot, model, 1000));
-    recover(robot, moves.back());
+    if (basis) {
+      moves.push_back(run<franka::JointPositions>(
+          robot, model, "hold", kRest, false,
+          [](int, const franka::RobotState &s0) { return franka::JointPositions(s0.q_d); },
+          true));
+      recover(robot, moves.back());
+    } else {
+      moves.push_back(run<franka::JointPositions>(
+          robot, model, "position", n, false, [](int k, const franka::RobotState &s0) {
+            const Vec7 a{0.0, 0.1, 0.0, -0.1, 0.0, 0.1, 0.1};
+            Vec7 q;
+            for (int j = 0; j < 7; ++j) q[j] = s0.q_d[j] + s2(k + 1, kMove) * a[j];
+            return franka::JointPositions(q);
+          }));
+      moves.push_back(run<franka::CartesianPose>(
+          robot, model, "cartesian_pose", n, true, [](int k, const franka::RobotState &s0) {
+            std::array<double, 16> t = s0.O_T_EE_c;
+            t[13] += 0.05 * s2(k + 1, kMove);
+            return franka::CartesianPose(t);
+          }));
+      moves.push_back(run<franka::CartesianVelocities>(
+          robot, model, "cartesian_velocity", 1000 + kRest, false,
+          [](int k, const franka::RobotState &) {
+            const double p = pulse(k);
+            return franka::CartesianVelocities(
+                std::array<double, 6>{0.05 * p, 0.0, -0.05 * p, 0.0, 0.0, 0.1 * p});
+          }));
+      moves.push_back(run<franka::JointVelocities>(
+          robot, model, "velocity", 1000 + kRest, true, [](int k, const franka::RobotState &) {
+            const double p = pulse(k);
+            return franka::JointVelocities(Vec7{0.1 * p, 0.0, 0.0, -0.1 * p, 0.0, 0.0, 0.2 * p});
+          }));
+      recover(robot, moves.back());
+      moves.push_back(torque(robot, model, 1000));
+      recover(robot, moves.back());
+    }
   } catch (const franka::Exception &e) {
     moves.push_back({"connect", e.what()});
   }
@@ -175,7 +196,17 @@ int main(int argc, char **argv) {
     out << (i ? ", " : "") << "{\"name\": \"" << moves[i].name << "\", \"outcome\": \""
         << clean(moves[i].outcome) << "\", \"motion_calls\": " << moves[i].motion_calls
         << ", \"control_calls\": " << moves[i].control_calls << ", \"recovery\": \""
-        << clean(moves[i].recovery) << "\"}";
+        << clean(moves[i].recovery) << "\"";
+    if (basis) {
+      out << ", \"tau_J_d0\": [";
+      for (int j = 0; j < 7; ++j) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "%.17g", moves[i].tau_J_d0[j]);
+        out << (j ? ", " : "") << buf;
+      }
+      out << "]";
+    }
+    out << "}";
   }
   out << "]}\n";
   return moves.empty() || moves.front().name == "connect" ? 1 : 0;

@@ -4,7 +4,9 @@ robot protocol v10) in torque control. It imports nothing from mj_franka.
     python tests/fci_franky_sim_client.py <host> <out.npz> <case.json>
 
 For each entry of the case's offsets, one torque motion: a joint impedance law toward the
-motion's first measured q plus the offset, optionally shaped as libfranka's control loop shapes
+motion's first measured q plus the offset, reached over the case's ramp (periods counted from
+the first state that moved, so the torque starts and changes within the robot's torque rate,
+#134; 0: at once), optionally shaped as libfranka's control loop shapes
 torques (its low-pass filter, then its rate limiter, both against the echoed tau_J_d). The law
 reads only the state, never a cycle count or the time, so its output does not depend on which
 state starts the motion.
@@ -38,6 +40,12 @@ def law(q, dq, goal, zero=False):
     if zero:
         return np.zeros(7)
     return K * (goal - q) - D * dq
+
+
+def target(start, offset, counted, ramp):
+    """The goal: start + offset, reached linearly over ramp periods (0: at once)."""
+    f = 1.0 if not ramp else min(1.0, (counted + 1) / ramp)
+    return start + np.asarray(offset, dtype=float) * f
 
 
 def shape(tau, tau_J_d, cutoff, limit_rate):
@@ -76,15 +84,16 @@ def main():
 
     for motion, offset in enumerate(case["offsets"]):
         control = robot.start_torque_control()
-        goal = start = None
+        start = None
         counted = 0
         while counted < case["steps"]:
             state = read(control, motion)
             q, dq = np.array(state.q), np.array(state.dq)
-            if goal is None:
-                start, goal = q, q + np.array(offset)
+            if start is None:
+                start = q
             if counted or case.get("zero", False) or not np.array_equal(q, start):
                 counted += 1
+            goal = target(start, offset, counted, case.get("ramp", 0))
             tau = shape(law(q, dq, goal, case.get("zero", False)), np.array(state.tau_J_d),
                         case["cutoff"], case["limit_rate"])
             rows["sent"].append(tau)

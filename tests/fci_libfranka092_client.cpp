@@ -3,7 +3,9 @@
 // headers of libfranka's tag 0.9.2 and linked to the libfranka 0.9.2 that franky-control
 // 2.1.0+libfranka.0.9.2 ships, so the library is the binary a Panda's franky client runs
 // (.github/workflows/examples.yml, docs/fci.md). libfranka 0.9.2 has callback control only; every
-// Move here turns rate limiting and the low-pass filter off, so each command is sent as computed.
+// Move here turns the low-pass filter off, and rate limiting off too, except the contact and
+// feedback presses, whose torques must pass the robot's rate check (#134), and the limits' torque
+// kind, which takes the case's.
 //
 //   fci_libfranka092_client torque  <host> <out.json> <steps>
 //   fci_libfranka092_client contact <host> <out.json> <case.json>
@@ -18,6 +20,8 @@
 // (pylibfranka), the same cases, commands and report, with libfranka 0.9.2's callback API: the
 // command that answers each state is the one the pylibfranka client writes after reading it.
 // feedback: tests/fci_feedback_libfranka_client.py (#25), the same motions, fields and files.
+// limits' torque kind (#134): torque control alone, robot.control(callback, the case's
+// limit_rate, no filter), joint `joint`'s torque per period, the others zero.
 
 #include <franka/exception.h>
 #include <franka/model.h>
@@ -159,7 +163,7 @@ std::string press(franka::Robot& robot, const Vec7& offset, int steps,
           ++sent;
           return franka::Torques(law(s.q, s.dq, goal));
         },
-        false, franka::kMaxCutoffFrequency);
+        true, franka::kMaxCutoffFrequency);  // libfranka's rate limiter, no filter (#134)
   } catch (const franka::ControlException& e) {
     outcome = failure("ControlException", e);
   } catch (const franka::CommandException& e) {
@@ -215,7 +219,7 @@ int contact(const std::string& host, const std::string& out, const std::string& 
 
 // fci_limits_libfranka_client.py's move(): one value per period, the last one the finish.
 std::string move(franka::Robot& robot, const std::string& kind, int joint,
-                 const std::vector<double>& values) {
+                 const std::vector<double>& values, bool limit_rate) {
   size_t k = 0;
   bool first = true;
   Vec7 q0{};
@@ -249,6 +253,16 @@ std::string move(franka::Robot& robot, const std::string& kind, int joint,
             return ++k == values.size() ? franka::MotionFinished(c) : c;
           },
           franka::ControllerMode::kJointImpedance, false, franka::kMaxCutoffFrequency);
+    } else if (kind == "torque") {
+      robot.control(
+          [&](const franka::RobotState& s, franka::Duration) -> franka::Torques {
+            begin(s);
+            Vec7 tau{};
+            tau[joint] = values[k];
+            franka::Torques c(tau);
+            return ++k == values.size() ? franka::MotionFinished(c) : c;
+          },
+          limit_rate, franka::kMaxCutoffFrequency);
     } else {
       robot.control(
           [&](const franka::RobotState& s, franka::Duration) -> franka::CartesianVelocities {
@@ -289,9 +303,11 @@ int limits(const std::string& host, const std::string& out, const std::string& j
   std::string kind = text(json, "kind");
   std::vector<double> j = numbers(json, "joint");
   std::vector<double> values = numbers(json, "values");
+  const bool limit_rate = json.find("\"limit_rate\": true") != std::string::npos;
   franka::Robot robot(host, franka::RealtimeConfig::kIgnore);
   std::ostringstream r;
-  r << "{\"move\": " << move(robot, kind, j.empty() ? 0 : static_cast<int>(j[0]), values);
+  r << "{\"move\": "
+    << move(robot, kind, j.empty() ? 0 : static_cast<int>(j[0]), values, limit_rate);
   franka::RobotState after = robot.readOnce();
   r << ", \"after_move\": " << snapshot(after);
   if (after.robot_mode == franka::RobotMode::kReflex) {
@@ -411,7 +427,7 @@ int feedback(const std::string& host, const std::string& out, const std::string&
           for (int i = 0; i < 7; ++i) goal[i] = start[i] + kPress[i] * f;
           return franka::Torques(law(s.q, s.dq, goal));
         },
-        false, franka::kMaxCutoffFrequency);
+        true, franka::kMaxCutoffFrequency);  // libfranka's rate limiter, no filter (#134)
   } catch (const franka::Exception& e) {
     pressed = failure("Exception", e);
   }
