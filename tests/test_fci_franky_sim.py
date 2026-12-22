@@ -249,6 +249,7 @@ def run(name, case, realtime=False, defect=contextlib.nullcontext):
 def native(case, motion_steps, shapes=1):
     """The client's law against a native Arm through the transport model."""
     arm = fci.Arm("fr3")
+    arm.check_commands = False  # as the served Arm's (run(), #134)
     echo = np.zeros(7)
     for offset, n in zip(case["offsets"], motion_steps):
         arm.begin()  # the server starts a fresh control at each Move (since #58 PR 5)
