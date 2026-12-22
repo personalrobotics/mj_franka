@@ -31,8 +31,8 @@ state the server publishes.
 | `torque(tau)` | the client's published torque, without gravity (`TorqueControl`, libfranka's filter and limiter off: the client applied them) |
 | `combined(generator, command, elbow, tau)` | a motion generator with an external torque (#97, [below](#a-motion-generator-with-an-external-torque)): the generator's command (`POSITION`, `VELOCITY`, `CARTESIAN_POSE` or `CARTESIAN_VELOCITY`, as the calls above take it) and the client's published torque. The desired state follows from the command, checked, as above; the torque is applied as `torque()` applies it, with no internal controller |
 | `set_collision_behavior(lower_torque, upper_torque, lower_force, upper_force)` | contact flags above lower; the reflex above upper |
-| `set_ee(NE_T_EE)` | libfranka's setEE, column-major 4 × 4 |
-| `set_k(EE_T_K)` | libfranka's setK, column-major 4 × 4: the stiffness frame K, at which the external wrench is published. The contact and reflex thresholds stay at the reflex site (a model; the robot checks them at K) |
+| `set_ee(NE_T_EE)` | libfranka's setEE, column-major 4 × 4. It moves K with EE, and so where the thresholds see the wrench ([Settings](#settings-80)) |
+| `set_k(EE_T_K)` | libfranka's setK, column-major 4 × 4: the stiffness frame K, at which the external wrench is published and at which the contact and reflex thresholds see it (#131, [Settings](#settings-80)). A change of K starts a fresh control at the next step |
 | `set_joint_impedance(K_theta)` | libfranka's setJointImpedance, as a model ([Settings](#settings-80)): each joint's servo stiffness scaled by `K_theta / DEFAULT_K_THETA`, its damping by the square root. From the next step, a fresh control; each segment records its gains |
 | `hold_desired()` | hold as the robot does after a Move (#81): a motion generator's last `q_d`, or after torque control where the arm is |
 | `finish()` | a motion generator's finish, after its finishing command was stepped: refused, as a command is, if the robot could not stop from it ([below](#motion-generator-checks)). Returns the error, or `None` |
@@ -130,7 +130,7 @@ exerts on the robot negative. Whether a real robot's estimates match in magnitud
 | `q`, `dq` | MuJoCo's joint positions and velocities | rad, rad/s |
 | `tau_J` | the applied joint torque plus the model's gravity compensation | N m |
 | `tau_ext_hat_filtered` | the reflex's external joint torque: the constraint torque less joint friction and joint limits. **Not filtered.** Negated: the torque the arm exerts on the environment. | N m |
-| `O_F_ext_hat_K` | the reflex's wrench (`J J^T w = J tau_ext` at the grasp site), moved to K | N, N m; base frame, about K; negated: the wrench the arm exerts on the environment |
+| `O_F_ext_hat_K` | the reflex's wrench (`J J^T w = J tau_ext` at the grasp site, its moment taken about K since #131), moved to K | N, N m; base frame, about K; negated: the wrench the arm exerts on the environment |
 | `K_F_ext_hat_K` | the same wrench, expressed in K | N, N m |
 | `joint_contact`, `cartesian_contact` | 1.0 where the load's magnitude exceeds the lower threshold, this period | |
 | `joint_collision`, `cartesian_collision` | 1.0 where it exceeded the upper threshold at the reflex; kept until `recover()` | |
@@ -408,7 +408,7 @@ reproducibility, and every report from before #81 is unchanged byte for byte. Th
 | Client call | Served as | Refused (the last setting stays) |
 |---|---|---|
 | `setJointImpedance(K_theta)` | **Applied, as a model.** The packaged servo is taken to be the robot under libfranka's `setDefaultBehavior` K_theta (`fci.DEFAULT_K_THETA`: 3000 3000 3000 2500 2500 2000 2000 N m/rad). A client's K_theta scales each joint's stiffness K by K_theta / default and its damping D by the square root, keeping the damping ratio. The default leaves the servo as packaged. The robot's own rule, and the stiffness it holds before any call, are not documented | during a Move (`kCommandNotPossibleRejected`); not 7 finite positive numbers (`kInvalidArgumentRejected`) |
-| `setK(EE_T_K)` | **Applied:** `EE_T_K` published, `O_F_ext_hat_K` and `K_F_ext_hat_K` at K. The contact and reflex thresholds stay at the reflex site, as under `setEE` | during a Move; not 16 finite numbers |
+| `setK(EE_T_K)` | **Applied:** `EE_T_K` published, `O_F_ext_hat_K` and `K_F_ext_hat_K` at K, and the contact and reflex thresholds checked on the wrench at K ([below](#contact-and-reflex-thresholds-at-k-131)) | during a Move; not 16 finite numbers |
 | `setCartesianImpedance(K_x)` | **Applied** (#96): the internal Cartesian impedance controller's stiffness, from the next Move under it ([above](#the-internal-cartesian-impedance-controller)); no effect under the joint impedance controller: **declared, logged** at the first such Move | during a Move; not 6 finite positive numbers |
 | `setGuidingMode` | **Accepted, no effect; declared, logged:** no one guides the simulated arm by hand | never |
 | `setFilters` (protocol v5) | **Accepted by franky-sim, no effect; declared, logged:** the client filters | never |
@@ -441,10 +441,67 @@ byte for byte):
 | A native `JointImpedance` on a servo scaled by hand from the rule, with the logged commands | bitwise | bitwise |
 | NaN, zero and negative K_theta, zero K_x, and K_theta sent during a Move | each a `CommandException` at the client; the trace unchanged, bitwise | the same |
 | `setK` (5 cm along x, 90° about z), the hand resting on a table | `EE_T_K` echoed (7.5e-10); the wrench at K equals the EE wrench moved to K to 2.2e-7 (3.7 N) | exact; 5.6e-17 |
+| The same, since #131 (CI run 50944767675): every row but the load equals DK's, bitwise; the load's torques and force bitwise, its moment DK's moved to K | to 1.1e-17; the wrench at K 2.2e-7 | to 1.1e-17; 2.8e-17 |
+| I6 (#131): K 30 cm along EE's x, m_x lower threshold 0.5 N m, the hand held on the table | the client reads `cartesian_contact` on m_x only (−1.10 N m at K, 0.009 at the site); a native control with the Arm's offset bitwise over 5012 steps | the same (−1.12, −0.012) |
+| I7 (#131): as I6, m_x upper threshold 1.0 N m | the reflex at the client's first step, on m_x; at the site, none | the same |
 | `setCartesianImpedance`, `setGuidingMode` | succeed, recorded; the trace unchanged, bitwise | the same |
 
 On the FR3, a gain's settled position is told apart from the default's when their friction bands do
 not overlap; the bound was ten bands before run 1 (the test records the amendment).
+
+##### Contact and reflex thresholds at K (#131)
+
+The robot compares setCollisionBehavior's Cartesian thresholds with the wrench at the stiffness
+frame K, in the base frame's axes. libfranka 0.21.3's `robot_state.h` derives
+`cartesian_contact` and `cartesian_collision` from "the estimated external wrench", citing
+`O_F_ext_hat_K` as "the underlying wrench estimate". K is `O_T_EE EE_T_K`, and setEE moves EE.
+Only K's origin matters to the thresholds: its orientation turns `K_F_ext_hat_K`, which they do
+not read. The firmware is not public; this is libfranka's documentation.
+
+How the Arm serves it:
+- **The wrench.** The reflex's wrench estimate is taken at the reflex site, as before. Its moment
+  is then moved to K: `m - r × f`, with `r` from the site to K. The force is unchanged.
+- **Setting it.** `set_k` and `set_ee` set K. The Arm writes K's origin, in the reflex site's
+  frame, into the control's `PandaConfig.reflex_offset`. A change of K starts a fresh control at
+  the next step, as `set_load` does. Each segment logs its `reflex_offset`, and `replay` uses it.
+- **The default.** While `NE_T_EE` and `EE_T_K` are both the identity, the offset is zero: the
+  thresholds see the wrench at the reflex site, bitwise as before #131. With the Hand, that site
+  (`grasp`) is 3.6 mm from EE (`F_T_NE`'s origin) along its axis. Until a client sets setK or
+  setEE, the moments the thresholds see therefore differ from `O_F_ext_hat_K`'s by 3.6 mm × f.
+- **The internal Cartesian impedance controller (#96).** Its stiffness frame is the same
+  `EE_T_K`, so stiffness and thresholds share one K.
+- **Torque and combined segments (#97).** They take the same offset as any segment.
+- **Native code.** It sets `reflex_offset` itself ([api.md](api.md)). A native `CartesianConfig.EE_T_K`
+  sets only the controller's stiffness frame.
+
+[tests/test_fci_stiffness_frame.py](../tests/test_fci_stiffness_frame.py) checks this on
+`fci.Arm`, on both robots. Each case presses onto a table until the reflex:
+- **H:** the hand, with setK (K 10, 2 and −5 cm from EE, turned 90° about z).
+- **HE:** the hand, with setEE and then setK.
+- **T:** the mounted pusher, with setEE to its TCP and then setK.
+
+The oracle is a native `TorqueControl` on the profile's own config (the wrench at the site),
+fed the same torques. It computes K from MuJoCo's link7 and the frames, apart from the Arm.
+The results on siddh (run `20261222T012759Z-i131-run4`, two runs giving the same report byte for byte) and in CI, the same on both robots unless noted:
+
+| Check | Panda | FR3 |
+|---|---|---|
+| K's origin, the Arm's against the oracle's | within 4.6e-16 m | within 4.0e-16 m |
+| The wrench the thresholds see, against the site's moved to K | within 4.4e-16 × max(1, \|f\|); joint torques bitwise | within 3.4e-16 |
+| Contact flags, each period, against the prediction at K | equal; first contact at 4353 (H), 5238 (HE), 10523 (T) | equal; 4543, 4543, 10631 |
+| The reflex at K's moment (1.5 N m upper) | at the predicted period: 6735 (H), 7404 (HE), 11768 (T) | 6770, 7441, 11813 |
+| The same press, thresholds at the site | no contact, no reflex | the same |
+| A native `TorqueControl` with the Arm's `reflex_offset`; `replay` | bitwise | bitwise |
+| Planted defects: the site's moment (P1), the shift's sign (P2), the lever in world axes (P3), setEE ignored (P5) | each fails the wrench check, 4.7e-2 to 2.3e-1 × max(1, \|f\|) | the same |
+| The default: offset zero; a checkpoint refuses a 1 mm offset; native bitwise; setK(identity) no restart | each holds | each holds |
+| Joint, torque, combined (#97) and Cartesian impedance (#96) segments | each logs the Arm's offset; the #96 segment's stiffness frame is `EE_T_K`; replay bitwise | the same |
+
+Through franky-sim, the settings test above adds I6 and I7: the table hold with K 30 cm along
+EE's x. Its I4 now checks the load's moment against DK's moved to K, which replaces bitwise
+equality of the load. pylibfranka's `set_K` reaches the thresholds in
+[tests/test_fci_franky_sim_cartesian_impedance.py](../tests/test_fci_franky_sim_cartesian_impedance.py).
+setEE moves the thresholds' wrench to EE in [tests/test_fci_feedback.py](../tests/test_fci_feedback.py),
+with pylibfranka and the libfranka 0.9.2 C++ client.
 
 [tests/test_fci_idle_hold.py](../tests/test_fci_idle_hold.py) checks the hold between Moves on
 both robots. Its results on siddh (run
@@ -523,7 +580,7 @@ The rest follows design section 8:
   self-collision, power and joint limits measured on the arm, and the like set no bits.
 - **Settings without effect:** `setGuidingMode`, `setFilters` and setCollisionBehavior's
   acceleration thresholds ([Settings](#settings-80)).
-- **The rest:** the gripper, and contact and reflex thresholds at K.
+- **The rest:** the gripper.
 
 ### The Panda (#24)
 
