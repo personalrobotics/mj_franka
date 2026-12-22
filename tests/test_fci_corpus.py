@@ -247,6 +247,7 @@ def arm_leg(attachment, calls, needed):
     calls."""
     arm = fci.Arm(fb.ROBOT, model=fb.scene(attachment, TABLE[attachment]),
                   **fb.ATTACH[attachment])
+    arm.check_commands = False  # as the served Arm's (tests/test_fci_feedback.py's serve, #134)
     states = {0: arm.state()} if 0 in needed else {}
     for i, (name, args, kwargs) in enumerate(calls, 1):
         getattr(arm, name)(*args, **kwargs)
@@ -321,8 +322,9 @@ def native_leg(attachment, calls):
                 config.cutoff_frequency, config.limit_rate = 1000.0, False
                 control = mj_franka.Motion(profile(upper, True), config)
             else:
+                # Unchecked, as the served Arm: the client steps past the torque rate (#134).
                 control = mj_franka.TorqueControl(profile(upper, True), mj_franka.TorqueConfig(
-                    limit_rate=False, cutoff_frequency=1000.0))
+                    limit_rate=False, cutoff_frequency=1000.0), check_rate=False)
             control.start(data)
             kind, restart = want, False
         if want == "position":
