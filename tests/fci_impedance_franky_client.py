@@ -17,6 +17,8 @@ operations, run in order; each records "ok" or the exception it raised:
   ["k", EE_T_K]                 setK (16 values, column-major)
   ["hold", ms]                  a JointVelocityMotion of zero velocity for ms: the internal joint
                                 impedance controller holds the joints the Move started at
+  ["hold_contact", ms]          the hold; its end read also records cartesian_contact and
+                                cartesian_collision (#131)
   ["hold_set", ms, K_theta]     the hold, started asynchronously, with setJointImpedance sent
                                 while it runs, then joined
   ["joint", offsets(, factor)]  a JointMotion to the joints read now plus offsets (rad), with
@@ -98,6 +100,13 @@ def main():
             entry["start"] = read()
             entry["result"] = attempt(lambda: robot.move(hold(args[0])))
             entry["end"] = read()
+        elif kind == "hold_contact":
+            entry["start"] = read()
+            entry["result"] = attempt(lambda: robot.move(hold(args[0])))
+            entry["end"] = read()
+            s = robot.state
+            entry["end"]["cartesian_contact"] = numbers(s.cartesian_contact)
+            entry["end"]["cartesian_collision"] = numbers(s.cartesian_collision)
         elif kind == "joint":
             entry["start"] = read()
             target = np.array(entry["start"]["q"]) + np.array(args[0])
