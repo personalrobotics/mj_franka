@@ -1,6 +1,7 @@
 """The motion generator checks through franky-sim, to an unchanged pylibfranka client (#79).
 
     python tests/test_fci_franky_sim_limits.py <report.json> [--robot panda <client>]
+    python tests/test_fci_franky_sim_limits.py <report.json> --torque-rate [--robot panda <client>]
 
 Needs Linux x86-64 and tests/requirements-fci-franky-sim.txt. Each case serves a fresh FR3 (the
 packaged model at home, or at a keyframe "near", joint 7 20 mrad short of its upper limit)
@@ -39,6 +40,20 @@ For each inside case:
 For every case:
   replay     mj_franka.fci.replay(log) is bitwise
   counts     no cycle lost; one reflex abort for a beyond case, none for an inside case
+
+With --torque-rate (#134, declared on #134 before its first run): the robot's torque rate check
+(controller_torque_discontinuity) instead, in torque control alone from home, joint 1's torque
+per period, the others zero. On the FR3 pylibfranka's torque control sends each torque as
+given (it has no limiter); "limited" shapes it first with libfranka 0.21.3's arithmetic
+(tests/fci_franky_sim_client.py's shape) against the state's tau_J_d. On the Panda the libfranka
+0.9.2 client runs robot.control(torque callback, limit_rate, no filter).
+  torque step beyond   100 periods of 0, then 1.01 N m: refused at its first period as a beyond
+                       case is (the same checks), and never applied: the torque segment holds
+                       those 100 periods, the refusal is logged at the next with the 1.01 N m
+                       command, and that period steps the reflex hold
+  torque step inside   100 of 0, 50 of 0.99 N m, 50 of 0 (the last the finish): completed
+  torque step limited  100 of 0, then 5 N m for 200 periods, the limiter on: completed
+Each with replay and counts as above; a separate report.
 
 Writes the report (deterministic: outcomes and errors) and exits 1 on any failure.
 """
@@ -121,6 +136,18 @@ def cases(robot):
     return out
 
 
+def torque_cases():
+    """The --torque-rate cases (#134): name, side, model, keyframe, kind, joint, values,
+    expected error, limit_rate."""
+    error = "controller_torque_discontinuity"
+    return [("torque step", "beyond", None, "home", "torque", 0,
+             np.concatenate([np.zeros(100), np.full(100, 1.01)]), error, False),
+            ("torque step", "inside", None, "home", "torque", 0,
+             np.concatenate([np.zeros(100), np.full(50, 0.99), np.zeros(50)]), error, False),
+            ("torque step limited", "inside", None, "home", "torque", 0,
+             np.concatenate([np.zeros(100), np.full(200, 5.0)]), error, True)]
+
+
 def run(name, model, keyframe, case, robot="fr3", client=None):
     server = fs.Server(robot, HOST, model=model, keyframe=keyframe)
     stop = threading.Event()
@@ -145,16 +172,24 @@ def run(name, model, keyframe, case, robot="fr3", client=None):
 
 
 def main():
-    if len(sys.argv) not in (2, 5) or (len(sys.argv) == 5 and sys.argv[2:4] != ["--robot",
-                                                                               "panda"]):
+    argv = [a for a in sys.argv if a != "--torque-rate"]
+    torque_rate = len(argv) != len(sys.argv)
+    if len(argv) not in (2, 5) or (len(argv) == 5 and argv[2:4] != ["--robot", "panda"]):
         sys.exit(__doc__)
-    robot, client = ("panda", sys.argv[4]) if len(sys.argv) == 5 else ("fr3", None)
+    robot, client = ("panda", argv[4]) if len(argv) == 5 else ("fr3", None)
     report = {"mj_franka": mj_franka.__version__, "cases": {}}
     if robot != "fr3":
         report["robot"] = robot
-    for name, side, model, key, kind, joint, values, expected in cases(robot):
+    if torque_rate:
+        report["torque_rate"] = True
+        todo = torque_cases()
+    else:
+        todo = [(*c, None) for c in cases(robot)]
+    for name, side, model, key, kind, joint, values, expected, limit_rate in todo:
         tag = f"{name} {side}"
         case = {"kind": kind, "joint": joint, "values": [float(x) for x in values]}
+        if limit_rate is not None:
+            case["limit_rate"] = limit_rate
         server, got = run(tag, model, key, case, robot, client)
         outcome = got.get("move", ["missing", 0])[0]
         after = got.get("after_move", {})
@@ -176,6 +211,27 @@ def main():
                   and after.get("last_motion_errors") == [] and arm_error is None,
                   f"{tag} completed: {outcome[:120]!r}; mode {after.get('mode')}, "
                   f"errors {after.get('last_motion_errors')}; Arm {arm_error}")
+        if kind == "torque" and side == "beyond":
+            # Never applied: the torque segment ran the 100 periods of 0, the refusal is logged
+            # at the next with the refused command, and that period stepped the reflex hold.
+            segs = server.arm.log["segments"]
+            seg = next((s for s in segs if s["kind"] == fci.TORQUE and "refused" in s), None)
+            ref = {} if seg is None else seg["refused"]
+            steps = 0 if seg is None else len(seg["rows"]["q"])
+            after_seg = None if seg is None else next(
+                (s for s in segs if s["start_period"] == seg["start_period"] + steps), None)
+            want = np.zeros(7)
+            want[joint] = values[100]
+            check(seg is not None and steps == 100
+                  and ref.get("period") == seg["start_period"] + 100
+                  and np.array_equal(np.asarray(ref.get("command")), want)
+                  and not any(np.array_equal(np.asarray(c)[:7], want)
+                              for c in seg["rows"]["command"])
+                  and after_seg is not None and after_seg["kind"] == fci.REFLEX
+                  and len(after_seg["rows"]["q"]) >= 1,
+                  f"{tag} not applied: {steps} torque steps (want 100), refused at period "
+                  f"{ref.get('period')} with {ref.get('command')}; then "
+                  f"{None if after_seg is None else after_seg['kind']}")
         equal, where = fci.replay(server.arm.log, server.arm.model)
         check(equal, f"{tag} replay: {'bitwise' if equal else where}")
         aborts = server.counts["reflex_aborts"]

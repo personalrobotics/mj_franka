@@ -3,6 +3,7 @@ clients (#97, the protocol's C7): libfranka 0.9.2 to the Panda (robot protocol v
 the FR3 (v10).
 
     python tests/test_fci_franky_sim_combined.py <report.json> --robot panda|fr3 <client>
+    python tests/test_fci_franky_sim_combined.py <report.json> --robot panda|fr3 <client> --basis
 
 <client> is tests/fci_combined_client.cpp built against the robot's libfranka: for the Panda by
 tests/build_fci_libfranka092_client.sh (franky-control 2.1.0+libfranka.0.9.2's library), for the
@@ -47,6 +48,19 @@ replaced it:
             segment of 1000 steps, 1000 law callbacks, replayed bitwise. On the Panda it is
             served as before this change: the existing libfranka 0.9.2 and franky torque reports
             stay byte-identical to main's (the C8 gate, contact-panda and idle-panda included).
+
+With --basis (#134, declared on #134 before its first run): the rate check's first-period basis.
+The server holds the arm between Moves (idle="hold", paced to the wall clock), with a steady
+15 N force down on the hand (xfrc_applied), so the hold's torque, published as tau_J_d, is
+nonzero. The client (basis mode) runs one combined joint position Move holding the first state's
+q_d for 500 periods with the law, libfranka's defaults: its limiter starts from that tau_J_d.
+  hold      the first state's tau_J_d exceeds 2 N m on some joint; the Move's combined segment
+            starts its check from it, as the client read it (bitwise)
+  accepted  the Move completes: no refusal, no reflex abort, no cycle lost; replay bitwise
+  planted   the same with the server passing no basis (the check from zero, main's behaviour
+            before #134): the Move is refused at its first command with
+            controller_torque_discontinuity ("motion aborted by reflex")
+The report records outcomes and booleans only (the hold's length follows the wall clock).
 
 Writes the report (outcomes, counts, SHA-256 of each served segment) and exits 1 on any failure.
 """
@@ -133,12 +147,84 @@ def native(segment, arm):
     return m.run(data, np.ascontiguousarray(cmd), elbows, none, taus)
 
 
+def basis_run(robot, client, planted):
+    """One --basis run; planted: the shim passes no basis. Returns the client's Moves and the
+    server."""
+    server = fs.Server(robot, HOST, idle="hold")
+    server.arm.data.xfrc_applied[server.arm.model.body("hand").id] = [0, 0, -15.0, 0, 0, 0]
+    original = fci.Arm.combined
+    if planted:
+        fci.Arm.combined = lambda self, g, c, e, t, tau_J_d=None: original(self, g, c, e, t)
+    stop = threading.Event()
+    thread = threading.Thread(target=server.serve, kwargs={"realtime": True, "stop": stop})
+    thread.start()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "client.json"
+            proc = subprocess.run([client, HOST, str(out), robot, "basis"], capture_output=True,
+                                  text=True, timeout=600)
+            got = json.loads(out.read_text()) if out.exists() else {"moves": []}
+    finally:
+        stop.set()
+        thread.join()
+        server.close()
+        fci.Arm.combined = original
+    if proc.returncode:
+        print(proc.stdout[-2000:], proc.stderr[-2000:])
+    return got["moves"], server, proc.returncode
+
+
+def basis_main(args):
+    robot = args.robot
+    report = {"robot": robot, "mj_franka": mj_franka.__version__, "mujoco": mujoco.__version__,
+              "basis": {}}
+    for planted in (False, True):
+        name = "planted" if planted else "accepted"
+        moves, server, rc = basis_run(robot, args.client, planted)
+        move = moves[0] if moves else {"outcome": "missing", "tau_J_d0": [0.0] * 7}
+        h = np.array(move.get("tau_J_d0", [0.0] * 7))
+        segments = [s for s in server.arm.log["segments"] if s["kind"] == fci.COMBINED]
+        seg = segments[0] if segments else {}
+        refused = seg.get("refused", {})
+        equal, where = fci.replay(server.arm.log, server.arm.model)
+        big = bool(np.abs(h).max() > 2.0)
+        same = bool(seg and np.array_equal(seg.get("tau_J_d0"), h))
+        check(rc == 0 and big, f"{robot} {name} hold: tau_J_d at the Move's start "
+              f"{np.round(h, 3).tolist()}, above 2 N m on some joint: {big}")
+        if planted:
+            ok = ("motion aborted by reflex" in move["outcome"]
+                  and refused.get("error") == "controller_torque_discontinuity"
+                  and refused.get("period") == seg.get("start_period")
+                  and len(seg["rows"]["q"]) == 0)
+            check(ok, f"{robot} planted (no basis): {move['outcome'][:120]!r}; refused "
+                  f"{refused.get('error')} at the segment's period "
+                  f"{None if not seg else refused.get('period', -1) - seg['start_period']}")
+        else:
+            ok = (move["outcome"] == "completed" and not refused and same
+                  and server.counts["reflex_aborts"] == 0 and server.counts["lost"] == 0
+                  and len(seg.get("rows", {"q": []})["q"]) == 500)
+            check(ok, f"{robot} accepted: {move['outcome'][:120]!r}; refused {refused or None}; "
+                  f"basis as the client read it: {same}; counts {server.counts}")
+        check(equal, f"{robot} {name} replay: {'bitwise' if equal else where}")
+        report["basis"][name] = {"outcome": move["outcome"].split("\n")[0],
+                                 "hold_above_2Nm": big, "basis_as_read": same,
+                                 "refused": refused.get("error"), "as_declared": bool(ok),
+                                 "replay": bool(equal)}
+    report["failures"] = failures
+    Path(args.report).write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+    print(f"{len(failures)} failure(s); report: {args.report}")
+    sys.exit(1 if failures else 0)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("report")
     ap.add_argument("client")
     ap.add_argument("--robot", choices=sorted(MOVES), required=True)
+    ap.add_argument("--basis", action="store_true")
     args = ap.parse_args()
+    if args.basis:
+        return basis_main(args)
     robot = args.robot
     server = fs.Server(robot, HOST)
     stop = threading.Event()
