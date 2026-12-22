@@ -259,9 +259,10 @@ def mat(v):
     return np.asarray(v, dtype=float).reshape(4, 4, order="F")
 
 
-def scene(attachment="hand"):
+def scene(attachment="hand", table=0.0):
     """The table under the hand, as tests/test_fci_franky_sim_contact.py's; on the hand-less
-    arm for the bare flange, and with examples/mounted_tool.py's pusher for the pusher."""
+    arm for the bare flange, and with examples/mounted_tool.py's pusher for the pusher. table
+    raises it (m; tests/test_fci_corpus.py, so the flange and the tool reach it)."""
     spec = mujoco.MjSpec.from_file(str(mj_franka.models.path(ROBOT, attachment == "hand")))
     if attachment == "pusher":
         flange = spec.site("flange")
@@ -273,7 +274,7 @@ def scene(attachment="hand"):
                       contype=2, conaffinity=1)
         body.add_site(name="wrench_ref", pos=tool.WRENCH_POS, size=[0.002] * 3)
     spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
-                            size=[0.2, 0.2, 0.245], pos=[0.55, 0.0, 0.245])
+                            size=[0.2, 0.2, 0.245], pos=[0.55, 0.0, 0.245 + table])
     return spec.compile()
 
 
@@ -505,8 +506,9 @@ def armature_urdf(model):
     return ET.tostring(root, encoding="unicode")
 
 
-def serve(defect=None, attachment="hand", reflex=False):
-    model = scene(attachment)
+def serve(defect=None, attachment="hand", reflex=False, table=0.0, on_serve=None):
+    """on_serve(server, capture), if given, is called before the server starts."""
+    model = scene(attachment, table)
     server = fs.Server(ROBOT, HOST, model=model, **ATTACH[attachment])
     # Its client steps the torque past the robot's rate (1000 N m/s) at a torque Move's first
     # command and its zero finish, which a robot refuses (controller_torque_discontinuity, #134).
@@ -517,6 +519,8 @@ def serve(defect=None, attachment="hand", reflex=False):
         server._server.description = armature_urdf(server.arm.model)
     wire = Wire(ROBOT)
     capture = Capture(server, wire, defect)
+    if on_serve is not None:
+        on_serve(server, capture)
     stop = threading.Event()
     thread = threading.Thread(target=server.serve, kwargs={"realtime": False, "stop": stop})
     thread.start()
@@ -602,8 +606,12 @@ def expected_ee(attachment):
                 I_ee=np.diag(tool.INERTIA).reshape(-1))
 
 
-def compare(name, defect=None, attachment="hand", reflex=False):
-    server, model, wire, capture, client, rc = serve(defect, attachment, reflex)
+def compare(name, defect=None, attachment="hand", reflex=False, table=0.0, on_serve=None,
+            keep=None):
+    """keep, a dict, receives the served run (tests/test_fci_corpus.py)."""
+    server, model, wire, capture, client, rc = serve(defect, attachment, reflex, table, on_serve)
+    if keep is not None:
+        keep.update(server=server, model=model, wire=wire, capture=capture, client=client)
     if client is None:
         check(False, f"{name} client: exits 0 and reports (exit {rc})")
         return {"client": "no report"}
