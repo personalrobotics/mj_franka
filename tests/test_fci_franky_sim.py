@@ -96,7 +96,8 @@ motion's first command (30 N m from rest). Its goal now leaves the first q over 
 (tests/fci_franky_sim_client.py's target), so A, A2, A3, B and C start and run within the
 rate, the commands still unshaped (A) or shaped once (C); their traces changed. The closed-loop
 model ramps the same way and is checked too. N3's second limiter changes only a command past
-the rate, so N3 keeps the unramped law, with the served Arm's checks off.
+the rate, so N3 keeps the unramped law, with the served Arm's checks off; N1's added gravity is
+itself such a step, refused before it moves the arm, so N1's server is unchecked too.
 
 Writes the report (deterministic: steps, hashes, checks; G's step count is not, and is printed)
 and exits 1 on any failure. Wall-clock figures (unstepped states, stale answers, commands per
@@ -221,8 +222,8 @@ def stale_repeat(delivered):
 
 
 def run(name, case, realtime=False, defect=contextlib.nullcontext, checks=True):
-    """checks=False turns the served Arm's checks off: N3 only, whose unramped client steps
-    past the robot's torque rate (#134)."""
+    """checks=False turns the served Arm's checks off: N1 and N3 only, whose torques step past
+    the robot's torque rate (#134)."""
     published = {}
     with defect():
         server = fs.Server("fr3", HOST, on_publish=lambda m, s: published.__setitem__(m, s))
@@ -398,7 +399,9 @@ def main():
           f"{not np.any(g['published'])}, max |applied| {applied:.1e} N m, max |q - q0| "
           f"{drift:.3e} rad")
 
-    n1 = run("N1", zero, defect=stock_gravity)["rows"]
+    # The gravity N1 adds is itself a step past the torque rate, which the served Arm refuses
+    # before it can move the arm: N1's server is unchecked, as N3's (#134).
+    n1 = run("N1", zero, defect=stock_gravity, checks=False)["rows"]
     n1_drift = float(np.max(np.abs(n1["q"] - q0))) if len(n1["q"]) else 0.0
     check(n1_drift > 1e-3, f"detected N1 (pinocchio gravity added too): max |q - q0| "
           f"{n1_drift:.3e} rad over {len(n1['q'])} steps")
