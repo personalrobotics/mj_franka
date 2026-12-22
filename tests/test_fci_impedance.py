@@ -93,10 +93,28 @@ two settled positions whose bands do not overlap are distinct. On the FR3 the bo
 sum of the two bands; the Panda's (10 x 1e-6 rad) is unchanged. No other check or tolerance
 changed.
 
+Amended after the same race failed tests/test_fci_declared.py (CI run 50510584787, #142):
+franky's timed hold counts every state it answers, including the paused states the server
+republishes before a Move's first step; when it answers more than one, the server steps them
+once (docs/fci.md, lockstep), so the hold takes fewer steps and its trace differs from another
+run's with no setting involved. The checks that compared a case's whole trace with D's or DK's now
+compare each hold with a native JointImpedance on the case's fixture, the packaged servo and the
+100 N m / 100 N thresholds, from the hold's own logged start, fed its logged commands (q, dq,
+applied and published torque, load, bitwise):
+  default     D, I1 and DK: equal to it
+  refusals    I3: equal to it (with the rest of the check unchanged)
+  setK        I4: equal to it with the logged reflex_offset; at the reflex site, all but the load
+              equal, and that native load is "DK's" in the load-at-K check (unchanged). The
+              wrench the client reads at K is compared with the one it reads at EE in the same
+              state, after a setK back to the identity at the hold's end (a setK publishes the
+              state in the new frame before its reply), not with DK's at its own end
+  no effect   I5: equal to it
+The report no longer records the traces' SHA-256, which the race also changed. Nothing else
+changed.
+
 Writes the report (deterministic) and exits 1 on any failure.
 """
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -123,6 +141,7 @@ X4 = [k * 4 if j < SPRUNG else k for j, k in enumerate(DEFAULT)]
 X025 = [k * 0.25 if j < SPRUNG else k for j, k in enumerate(DEFAULT)]
 # EE_T_K: K 5 cm along EE's x, turned 90 degrees about EE's z (column-major).
 EE_T_K = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.05, 0.0, 0.0, 1.0]
+IDENTITY = np.eye(4).reshape(-1).tolist()
 EE_T_K_FAR = EE_T_K[:12] + [0.30, 0.0, 0.0, 1.0]  # I6, I7 (#131): K 30 cm along EE's x
 CONTACT_X = [100.0] * 7, [100.0] * 6, [100.0] * 7, [100.0, 100.0, 100.0, 0.5, 100.0, 100.0]
 MOMENT_X = [100.0] * 7, [100.0, 100.0, 100.0, 1.0, 100.0, 100.0]  # I7: 1 N m about x
@@ -139,7 +158,8 @@ CASES = {
            ["impedance", [-1.0] * 7], ["cartesian_impedance", [0.0] * 6],
            ["hold_set", HOLD_MS, X4]],
     "DK": [COLLISION, ["hold", HOLD_MS]],
-    "I4": [COLLISION, ["k", EE_T_K], ["hold", HOLD_MS]],
+    # I4 then sets K back to EE and reads the same state: its wrench at EE (the race amendment).
+    "I4": [COLLISION, ["k", EE_T_K], ["hold", HOLD_MS], ["k", IDENTITY], ["sleep", 0]],
     "I5": [COLLISION, ["cartesian_impedance", K_X], ["guiding", [True] * 6, False],
            ["hold", HOLD_MS]],
     "I6": [["collision", *CONTACT_X], ["k", EE_T_K_FAR], ["hold_contact", HOLD_MS]],
@@ -178,13 +198,6 @@ def rows_of(log):
         for k in out:
             out[k].extend(seg["rows"][k])
     return {k: np.array(v) for k, v in out.items()}
-
-
-def digest(rows):
-    h = hashlib.sha256()
-    for k in ROWS:
-        h.update(np.ascontiguousarray(rows[k]).tobytes())
-    return h.hexdigest()
 
 
 def run(name):
@@ -278,6 +291,36 @@ def native_k(model, segment, offset):
     return bitwise, n, stopped, over, load
 
 
+def default_hold(r, offset=None, fields=("q", "dq", "applied", "published", "load")):
+    """Each hold of r natively: a JointImpedance on the case's fixture with the packaged servo,
+    COLLISION's 100 N m / 100 N thresholds and reflex_offset offset (None: the reflex site),
+    from the hold's logged start, fed its logged commands. Returns (whether every hold's q, dq,
+    applied and published torque and load (fields) equal the server's bitwise, else the first
+    (segment, step, field); the native loads, all holds in order)."""
+    config = mj_franka.models.config(ROBOT)
+    config.reflex_thresholds = [100.0] * 13
+    if offset is not None:
+        config.reflex_offset = [float(x) for x in offset]
+    first, loads = None, []
+    for s, seg in enumerate(r["server"].arm.log["segments"]):
+        if seg["kind"] != fci.JOINT:
+            return (s, "kind", seg["kind"]), np.array(loads)
+        data = mujoco.MjData(r["model"])
+        mujoco.mj_setState(r["model"], data, seg["start"], mujoco.mjtState.mjSTATE_INTEGRATION)
+        control = mj_franka.JointImpedance(mj_franka.Panda(r["model"], config))
+        control.start(data)
+        rows = seg["rows"]
+        for n, command in enumerate(rows["command"]):
+            out = control.step(data, command[:7], command[7:])
+            loads.append(np.array(out.load))
+            for field, value in (("q", out.q), ("dq", out.dq), ("applied", out.tau),
+                                 ("published", out.tau), ("load", out.load)):
+                if field in fields and first is None and not np.array_equal(np.asarray(value),
+                                                        np.asarray(rows[field][n])):
+                    first = (s, n, field)
+    return first, np.array(loads)
+
+
 def settle(r):
     """Each joint's e = q - q_s at the hold's end, from the server's float64 log."""
     seg = r["server"].arm.log["segments"][-1]
@@ -332,7 +375,6 @@ def main():
               "cases": {}}
     runs = {name: run(name) for name in CASES}
     d = runs["D"]
-    d_sha = digest(d["rows"])
     tol_settle = {}
     for name, k_theta in (("D", DEFAULT), ("I1", DEFAULT), ("S4", X4), ("S025", X025)):
         e, tol = predicted(runs[name]["model"], k_theta)
@@ -343,9 +385,11 @@ def main():
         check(np.all(err <= tol), f"{name} settle: e {np.round(got, 6).tolist()} vs predicted "
               f"{np.round(e, 6).tolist()}; worst {err.max():.2e} (tolerance "
               f"{tol.min():.1e}..{tol.max():.1e})")
-        report["cases"][name] = {"e": got.tolist(), "worst": float(err.max()),
-                                 "trace_sha256": digest(runs[name]["rows"])}
-    check(report["cases"]["I1"]["trace_sha256"] == d_sha, "I1 default: the trace equals D's")
+        report["cases"][name] = {"e": got.tolist(), "worst": float(err.max())}
+    for name in ("D", "I1", "DK"):
+        where, _ = default_hold(runs[name])
+        check(where is None, f"{name} default: every hold equals the native default hold "
+              f"{'bitwise' if where is None else where}")
     e_d = settle(d)
     for name, k_theta in (("S4", X4), ("S025", X025)):
         gap = np.abs(settle(runs[name]) - e_d)[:SPRUNG]
@@ -362,16 +406,16 @@ def main():
     refused = [r for r in i3["results"] if r["op"] in ("impedance", "cartesian_impedance")]
     held = next(r for r in i3["results"] if r["op"] == "hold_set")
     raised = [r["result"] for r in refused] + [held.get("set", "")]
-    check(all("CommandException" in x for x in raised) and digest(i3["rows"]) == d_sha
+    where, _ = default_hold(i3)
+    check(all("CommandException" in x for x in raised) and where is None
           and not [s for s in i3["server"].settings if s[0] != "setCollisionBehavior"],
-          f"I3 refusals: {[x[:70] for x in raised]}; trace equals D's "
-          f"{digest(i3['rows']) == d_sha}; recorded {i3['server'].settings}")
+          f"I3 refusals: {[x[:70] for x in raised]}; the native default hold "
+          f"{'bitwise' if where is None else where}; recorded {i3['server'].settings}")
     report["cases"]["I3"] = {"raised": [x.split(":")[0] for x in raised]}
 
     i4 = runs["I4"]
     end_k = next(r for r in i4["results"] if r["op"] == "hold")["end"]
-    dk = runs["DK"]
-    end_d = next(r for r in dk["results"] if r["op"] == "hold")["end"]
+    end_d = next(r for r in i4["results"] if r["op"] == "sleep")["end"]  # K back at EE
     o_t_ee = np.array(end_d["O_T_EE"]).reshape(4, 4).T
     ee_t_k = np.array(EE_T_K).reshape(4, 4).T
     o_t_k = o_t_ee @ ee_t_k
@@ -384,20 +428,24 @@ def main():
     err = max(np.abs(np.array(end_k["O_F_ext_hat_K"]) - want_o).max(),
               np.abs(np.array(end_k["K_F_ext_hat_K"]) - want_k).max())
     echo = np.abs(np.array(end_k["EE_T_K"]) - np.array(EE_T_K)).max()
-    same = all(np.array_equal(i4["rows"][k], dk["rows"][k])
-               for k in ("command", "q", "dq", "applied", "published"))
     seg_k = next(s for s in i4["server"].arm.log["segments"] if s["kind"] == fci.JOINT)
     rots, _ = site_poses(i4["model"], seg_k)
     offset = np.array(seg_k["reflex_offset"])
-    dl, kl = dk["rows"]["load"], i4["rows"]["load"]
-    same &= len(seg_k["rows"]["q"]) == len(kl)  # the hold is the only segment that steps
+    # The served hold with the load at K, and the same hold natively at the reflex site: what DK
+    # would have logged from this start, whatever the number of steps the hold took.
+    where_k, _ = default_hold(i4, offset)
+    where_0, dl = default_hold(i4, fields=("q", "dq", "applied", "published"))
+    kl = i4["rows"]["load"]
+    same = (where_k is None and where_0 is None
+            and len(seg_k["rows"]["q"]) == len(kl) == len(dl))  # the hold is the only segment
     moved = dl[:, 10:13] - np.cross(rots @ offset, dl[:, 7:10])
     scale = np.maximum(1.0, np.linalg.norm(dl[:, 7:10], axis=1))
     load_err = float((np.abs(kl[:, 10:13] - moved).max(axis=1) / scale).max())
     load_same = np.array_equal(kl[:, :10], dl[:, :10])
     check(same and load_same and load_err <= 1e-9 and echo <= tol and err <= tol
           and float(np.abs(force).max()) > 1.0,
-          f"I4 setK: trace equals DK's but the load {same}; the load's torques and force "
+          f"I4 setK: native hold with the offset bitwise, at the site all but the load {same} "
+          f"({where_k}, {where_0}); the load's torques and force "
           f"{load_same}, its moment DK's at K within {load_err:.1e}; EE_T_K echo {echo:.1e}; "
           f"wrench at K vs D's moved {err:.2e} (|f| {np.abs(force).max():.2f} N)")
     report["cases"]["I4"] = {"wrench_K": [round(x, 4) for x in end_k["O_F_ext_hat_K"]]}
@@ -442,10 +490,11 @@ def main():
     names = [s[0] for s in i5["server"].settings]
     ok_results = [r["result"] for r in i5["results"] if r["op"] in ("cartesian_impedance",
                                                                     "guiding")]
-    check(ok_results == ["ok", "ok"] and digest(i5["rows"]) == d_sha
+    where, _ = default_hold(i5)
+    check(ok_results == ["ok", "ok"] and where is None
           and names == ["setCartesianImpedance", "setGuidingMode"],
-          f"I5 no effect: {ok_results}; recorded {names}; trace equals D's "
-          f"{digest(i5['rows']) == d_sha}")
+          f"I5 no effect: {ok_results}; recorded {names}; the native default hold "
+          f"{'bitwise' if where is None else where}")
 
     report["failures"] = failures
     Path(sys.argv[1]).write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
