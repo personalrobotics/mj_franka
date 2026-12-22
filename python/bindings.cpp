@@ -2145,6 +2145,7 @@ NB_MODULE(_core, m) {
       .def_rw("feedforward", &PandaConfig::feedforward)
       .def_rw("reflex", &PandaConfig::reflex)
       .def_rw("reflex_site", &PandaConfig::reflex_site)
+      .def_rw("reflex_offset", &PandaConfig::reflex_offset)
       .def_rw("reflex_thresholds", &PandaConfig::reflex_thresholds)
       .def_rw("limits", &PandaConfig::limits)
       .def_rw("max_velocity", &PandaConfig::max_velocity)

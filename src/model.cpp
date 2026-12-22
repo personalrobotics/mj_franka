@@ -53,6 +53,10 @@ std::uint64_t hash_config(const PandaConfig &c) {
   f.value(c.reflex), f.text(c.reflex_site), f.array(c.reflex_thresholds), f.value(c.limits);
   f.array(c.max_velocity), f.array(c.max_acceleration), f.array(c.max_jerk);
   f.array(c.max_torque), f.value(c.max_torque_rate);
+  // A zero reflex_offset is no offset: hashed only when set, so every config without one keeps
+  // the config_id it had before the field existed (#131).
+  if (c.reflex_offset[0] != 0.0 || c.reflex_offset[1] != 0.0 || c.reflex_offset[2] != 0.0)
+    f.array(c.reflex_offset);
   return f.h;
 }
 }  // namespace
@@ -117,6 +121,8 @@ PandaModel::PandaModel(const mjModel *model, PandaConfig config) : m_(model), c_
           std::to_string(m_->actuator_ctrlrange[2 * a + 1]) + "]");
   }
   if (c_.reflex) reflex_site = id(m_, mjOBJ_SITE, c_.reflex_site, "reflex site");
+  for (double x : c_.reflex_offset)
+    if (!std::isfinite(x)) throw std::invalid_argument("reflex_offset must be finite");
   config_id_ = hash_config(c_);
   nint_ = mj_stateSize(m_, mjSTATE_INTEGRATION);
 }

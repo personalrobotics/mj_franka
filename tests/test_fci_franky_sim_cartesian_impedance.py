@@ -29,6 +29,11 @@ Declared on #96 before the first run (comment 7855246773):
             q_d and dq_d
   replay    mj_franka.fci.replay(log) bitwise
   repeat    the report is the same, byte for byte, on a second run on the same host
+Declared on #131 before its first run:
+  K         every segment's control takes the contact and reflex thresholds' wrench at K: its
+            Panda's reflex_offset puts K where MuJoCo's link7, the flange (0.107 m along its
+            z), F_T_NE and the EE_T_K sent do, within 1e-12 m, at the segment's start. The
+            report is unchanged: it hashes no load
 
 Writes the report (outcomes, steps, SHA-256 of each served segment) and exits 1 on any failure.
 """
@@ -115,6 +120,23 @@ def native(segment):
     return m.run(data, np.ascontiguousarray(cmd), elbows, False)
 
 
+def k_error(server, segment):
+    """How far the segment's reflex_offset puts K from where MuJoCo's link7 does (m)."""
+    model = segment["panda"].model
+    data = mujoco.MjData(model)
+    mujoco.mj_setState(model, data, segment["start"], mujoco.mjtState.mjSTATE_INTEGRATION)
+    mujoco.mj_kinematics(model, data)
+    b = model.body("link7").id
+    rot = data.xmat[b].reshape(3, 3)
+    o_t_f = np.eye(4)
+    o_t_f[:3, :3], o_t_f[:3, 3] = rot, data.xpos[b] + 0.107 * rot[:, 2]
+    o_t_k = o_t_f @ fci._matrix(server.arm.state()["F_T_NE"]) @ EE_T_K
+    sid = model.site("grasp").id
+    want = data.site_xmat[sid].reshape(3, 3).T @ (o_t_k[:3, 3] - data.site_xpos[sid])
+    got = np.array(segment["panda"].config.reflex_offset)
+    return float(np.abs(got - want).max())
+
+
 def serve(robot, client):
     """One client against a fresh arm: the server and what the client wrote."""
     script, _ = CLIENTS[client]
@@ -159,6 +181,10 @@ def run(robot, client):
     check("setCartesianImpedance" in settings and "setK" in settings and segments and in_force,
           f"{name} settings: the server recorded {settings}; every segment under the controller "
           f"has the K_x and EE_T_K sent: {in_force}")
+    errors = [k_error(server, s) for s in segments]
+    check(bool(errors) and max(errors) <= 1e-12,
+          f"{name} K: the thresholds' wrench at K in every segment, within "
+          f"{max(errors, default=float('nan')):.1e} m (#131)")
     kinds = [(s["kind"], s.get("generator")) for s in server.arm.log["segments"]]
     check(kinds == [(fci.CARTESIAN_IMPEDANCE, g) for _, g in moves],
           f"{name} served: segments {kinds}")

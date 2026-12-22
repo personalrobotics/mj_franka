@@ -36,7 +36,8 @@ Legs, for each case:
           filter or limiter) fed the client's torques; the reflex detected by that control,
           after which the robot's reflex hold is a JointImpedance on the unarmed profile at the
           joints where it stopped, until recovery re-arms it. Profiles from models.config with
-          setCollisionBehavior's upper thresholds. Its segments start at the Moves and at the
+          setCollisionBehavior's upper thresholds and, since #131, the reflex's wrench at K = EE
+          once setEE is set (PandaConfig.reflex_offset; a change of K starts a fresh control). Its segments start at the Moves and at the
           recovery; it is not told when the reflex comes.
 
 Criteria, each with its own oracle and reported separately. Declared before the first run:
@@ -274,7 +275,27 @@ def native_leg(attachment, calls):
             config.reflex_site = site
         config.reflex_thresholds = [float(x) for x in upper]
         config.reflex = armed
+        config.reflex_offset = [float(x) for x in offset]
         return mj_franka.Panda(model, config)
+
+    def k_offset(ne_t_ee):
+        """setEE moves K = EE (#131): its origin in the reflex site's frame, from the robot
+        model's kinematics (CartesianMotion.forward) and MuJoCo's site pose at the arm's joints."""
+        if np.array_equal(ne_t_ee, np.eye(4)):
+            return np.zeros(3)
+        config = mj_franka.CartesianConfig(mj_franka.CartesianType.POSE)
+        if not hand:
+            config.F_T_NE = np.eye(4)
+        config.NE_T_EE = np.ascontiguousarray(ne_t_ee)
+        o_t_ee = np.asarray(mj_franka.CartesianMotion(profile(upper, True), config).forward(
+            data.qpos[:7].copy()))
+        scratch = mujoco.MjData(model)
+        scratch.qpos[:] = data.qpos
+        mujoco.mj_kinematics(model, scratch)
+        sid = model.site(site or mj_franka.models.config(robot, hand).reflex_site).id
+        return scratch.site_xmat[sid].reshape(3, 3).T @ (o_t_ee[:3, 3] - scratch.site_xpos[sid])
+
+    offset = np.zeros(3)
 
     upper = list(mj_franka.models.config(robot, hand).reflex_thresholds)
     # The finishing command is the last step before a finish().
@@ -305,8 +326,13 @@ def native_leg(attachment, calls):
         elif name == "recover":
             in_reflex, restart = False, True
             command = ("hold", data.qpos[:7].copy())
-        elif name in ("set_ee", "finish"):
-            pass  # kinematics, and the Arm's finish check: no effect on the physics
+        elif name == "set_ee":
+            # Kinematics, and K for the thresholds (#131): a change of K starts a fresh control.
+            moved = k_offset(fci._matrix(args[0]))
+            if not np.array_equal(moved, offset):
+                offset, restart = moved, True
+        elif name == "finish":
+            pass  # the Arm's finish check: no effect on the physics
         elif name != "step":
             raise ValueError(f"the native leg does not take {name}")
         if name != "step":
