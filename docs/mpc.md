@@ -17,13 +17,28 @@ was executed.
 
 ## Run it
 
+The animation and historical timing results use an earlier robot model. With the 0.4.0rc1
+wheel on macOS arm64, the first Panda decision had six reflex stops, five slides and four
+clear reaches. The default force weight (0.05) selected a slide at +9 cm, 0.5 selected a
+slide at +16 cm, and 5 selected a clear reach at −20 cm. The offsets describe the proposed
+arcs. The controller replans, so a clear first choice can still lead to contact later.
+
+| 0.4 default run | Decisions | Plans executed | Plans with contact | Goal tick |
+|---|---:|---:|---:|---:|
+| Panda | 54 | 53 | 20 | 8717 |
+| FR3 | 62 | 61 | 18 | 9583 |
+
+On the deterministic clock every executed tick matched its scored trace bit for bit.
+The final decision on each arm was still pending when the goal was reached.
+
+
 From a checkout, with the package installed ([README](../README.md#install)):
 
 ```bash
 python examples/mpc_sphere.py                    # headless: one line per decision
 python examples/mpc_sphere.py --out run.json     # also the log (run.json) and traces (run.npz)
 python examples/mpc_sphere.py --stiffness 400    # the same scene with stiffer gains
-python examples/mpc_sphere.py --w-contact 0.5    # contact costs ten times more
+python examples/mpc_sphere.py --w-contact 5      # the first Panda choice clears the sphere in 0.4
 python examples/mpc_sphere.py --realtime         # the planner's time is the host's
 python examples/mpc_sphere.py --robot fr3        # the same scene with the FR3 (docs/fr3.md)
 
@@ -167,7 +182,7 @@ mpc_handoff --realtime                    # also the nominal run on the wall clo
 
 In every run, the executor thread allocated nothing.
 
-The nominal run, as `examples/mpc_sphere.py` prints it: decisions 1–11 each show a reflex stop, a
+In the original Panda run (before 0.4), decisions 1–11 each show a reflex stop, a
 slide and a clear among their candidates, and select a slide 6 cm wide of the sphere. The arm
 reaches the sphere and slides over it; 19 of the 52 switched plans execute ticks in contact. It
 reaches the goal within 10 mm at tick 8654 (8.65 s), 5.15 s after the first handoff. At 400 N/m
@@ -327,7 +342,7 @@ on 15 workers). `SphereMpc` replaced it: on a robot, time does not stop while th
 ## The FR3
 
 `--robot fr3` runs the same scene, candidates, scoring rule and gains with the packaged FR3. None
-of them was retuned for it: the sweep that chose them ran on the Panda (below). The run meets
+of them was retuned for it: the sweep that chose them ran on the Panda. The original FR3 run before 0.4 met
 every exit condition above:
 - it reaches the goal (10.0 mm) at tick 9294, against the Panda's 8654;
 - 59 decisions, 58 switched and none late;

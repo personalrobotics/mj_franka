@@ -6,19 +6,21 @@
   <a href="https://github.com/personalrobotics/mj_franka/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT%20%2B%20Apache--2.0-blue.svg" alt="License: MIT and Apache-2.0"></a>
 </p>
 
-<p align="center"><strong>Simulate many futures. Choose one. Execute it in simulation or on your Franka. Repeat.</strong></p>
+<p align="center"><strong>Fast, repeatable simulation of the Franka Panda and FR3 for planning, control and learning.</strong></p>
 
 <p align="center">
   <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/overview.svg" alt="A planner, policy or MPC branches from one checkpoint, evaluates simulated futures and receives state feedback after executing the selected motion.">
 </p>
 
-Which push will free a part without triggering the collision reflex? If a learned policy
-gives you one path for the hand, which elbow trajectory keeps the forearm clear?
-Can a moving arm reach its goal faster by sliding along an obstacle?
+A planner can try several pushes to free a part. Given a hand path from a learned policy,
+you can try several elbow trajectories to keep the forearm clear. Model predictive control
+(MPC) can weigh a short slide along an obstacle against a longer reach around it.
 
-`mj_franka` lets you try each motion from the same [MuJoCo](https://mujoco.org/) and
-controller state. Run the alternatives in parallel on a **Franka Panda** or **Franka Research 3**
-from Python or C++. Each simulated arm runs its own feedback loop in C++.
+To compare those motions, start each one from **the same scene and controller state**.
+`mj_franka` lets you save that state in [MuJoCo](https://mujoco.org/), simulate alternatives
+in parallel and branch again from any outcome. Each candidate runs its own C++ feedback
+loop, so contact can deflect the arm or trigger a collision reflex. From Python
+or C++, you can compare the resulting motions and replay the one you choose.
 
 <p align="center">
 <picture>
@@ -27,16 +29,22 @@ from Python or C++. Each simulated arm runs its own feedback loop in C++.
 </picture>
 </p>
 
-**One goal, 15 possible reaches.** The Panda keeps moving while model predictive control
-(MPC) evaluates the paths shown above. Each starts where the arm is predicted to be
-100 ms later. At the first decision, five reaches trigger the collision reflex, six slide
-along the sphere and four clear it. The planner picks a slide.
+**One goal, 15 possible reaches.** The animation shows the original sphere demo.
+The solid arm keeps moving as the controller evaluates the translucent paths. At the first
+Panda decision in 0.4, six reaches trigger the collision reflex, five slide and four clear
+the sphere. The controller picks a slide.
+Put more weight on contact force and it picks a clear path instead.
 
-On [one Linux host](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#timing-on-one-host),
-15 CPU workers took a median **36.4 ms** to look **3.5 seconds ahead**. Every executed
-step in the simulated Panda run matched the selected rollout bit for bit, including in contact.
+[Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes)
 
-[Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes) · [Existing clients](https://github.com/personalrobotics/mj_franka#serve-a-libfranka-client)
+## Where to start
+
+| If you want to… | Start here |
+|---|---|
+| Compare actions in a planner or policy | [Branch from a checkpoint](https://github.com/personalrobotics/mj_franka#compare-three-motions) in your process, without a server. |
+| Test an existing [libfranka](https://github.com/frankarobotics/libfranka) or [franky](https://github.com/TimSchneider42/franky) program | [Serve a simulated Panda or FR3](https://github.com/personalrobotics/mj_franka#serve-a-libfranka-client) through [franky-sim](https://github.com/TimSchneider42/franky-sim) on Linux. |
+| Reuse a controller on hardware | [Share a C++ torque law](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md#torque-laws-on-a-robot) between simulation and a libfranka adapter. Hardware testing is offline only. |
+| Match your lab setup | [Mount a tool](https://github.com/personalrobotics/mj_franka#mount-your-own-tool) or [apply measured parameters](https://github.com/personalrobotics/mj_franka#calibrate-your-robot). |
 
 ## Install
 
@@ -52,74 +60,26 @@ You need no robot, server or libfranka installation. The wheels include both arm
 
 CPython 3.10–3.14 · Linux x86-64 (glibc 2.28+) and macOS arm64 (11+) · MuJoCo 3.14.0 and NumPy.
 
-## 1. Propose motions
-
-<p align="center">
-  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/propose-motions.svg" alt="A planner, learned policy or MPC proposes motions using joint or Cartesian commands, Cartesian impedance or torque control.">
-</p>
-
-A planner can try different pushes. A learned policy can sample several action sequences.
-An MPC controller can vary the next reach. You can also keep the same tool trajectory
-and vary the stiffness and damping to see how the arm responds to contact.
-
-Both arms come with a hand or a bare flange for [your own tool](https://github.com/personalrobotics/mj_franka#mount-your-own-tool).
-The [command modes](https://github.com/personalrobotics/mj_franka#command-modes) determine how each candidate drives the arm.
-
-## 2. Simulate many futures
-
-A **checkpoint** saves the state needed to resume a simulation at a control boundary.
-Imagine a Franka pressing against a surface. Joint positions and velocities alone tell
-you neither the last torque the controller commanded nor how the solver resolved contact.
-
-<p align="center">
-  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/simulate-futures.svg" alt="Each Cartesian impedance rollout restores MuJoCo state, solver warm start, last published torque and reflex state. It runs its own 1 kHz feedback loop and returns a final checkpoint, status and optional trace.">
-</p>
-
-The checkpoint includes MuJoCo’s integration state for the whole scene, including the
-solver’s warm start, and the controller’s history. For [Cartesian impedance](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md),
-that history includes the last published torque and the collision reflex state. You supply
-the target poses and gains for each candidate.
-
-Each worker restores the same checkpoint without advancing your scene. A reflex can stop
-one rollout while the others continue. Each **final checkpoint** captures the state where
-that rollout ended. Branch again from there, or restore the original checkpoint and replay
-the same inputs bit for bit on the same build and platform.
-
-## 3. Evaluate and select
-
-You choose the objective. In the [sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md),
-we use the execution status and trajectory trace to reject stops and stalls. We score
-the remaining reaches by their final distance to the goal, mean external force and path length.
-
-<p align="center">
-  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/evaluate-select.svg" alt="At the first decision, five reaches stop, six slide and four clear the sphere. Raising the force weight tenfold changes the winner from a 6 cm slide arc to a 16 cm detour.">
-</p>
-
-With a small penalty on force, the arm slides along the sphere. Increase that penalty
-tenfold and the same set of candidates yields a longer, contact-free detour.
-
-## 4. Execute and observe
-
-<p align="center">
-  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/execute-observe.svg" alt="Timed joint targets share a joint impedance law across MuJoCo and the Panda hardware adapters. State feedback drives control and replanning. Hardware adapters have been tested offline only.">
-</p>
-
-For timed joint targets, [the same C++ controller](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#one-target-sequence-three-paths)
-interpolates the reference and computes joint torques from simulated or measured state.
-Your planner can use the resulting observations to propose the next set of motions.
-
-**Hardware status.** The [hardware adapters](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)
-use [libfranka](https://github.com/frankarobotics/libfranka) (0.9.2 for the Panda, 0.21.3 for the FR3)
-or, on the Panda, [franky](https://github.com/TimSchneider42/franky), for timed joint targets.
-They have been tested offline only. On a physical arm, the
-application must estimate the scene state from observations. Exact replay applies to
-simulation.
-
 ## Compare three motions
 
 How fast can you move joint 4 by 0.3 radians without the controller stopping the motion?
 Try three durations from the same checkpoint. The pool runs all three without advancing
 your scene.
+
+With a pool and candidate targets ready, the decision takes four steps.
+
+```python
+start = mjf.Checkpoint.capture(arm, data, control)
+batch = pool.rollout(start, targets, ticks)
+best = next(i for i, stop in enumerate(batch["stop"]) if stop == mjf.Stop.NONE)
+control.run(data, targets[best, :ticks[best]])
+```
+
+The candidates are ordered by duration. The 100 ms motion exceeds a monitored limit,
+so the first one to finish successfully is the 500 ms motion. In your own planner, handle the case where every motion stops.
+
+<details>
+<summary>Run the complete example and verify the replay bit for bit</summary>
 
 <!-- check: python branch -->
 ```python
@@ -149,7 +109,6 @@ batch = pool.rollout(start, targets, ticks)
 # Candidates are ordered by duration. Pick the shortest one that finished.
 best = next(i for i, stop in enumerate(batch["stop"]) if stop == mjf.Stop.NONE)
 
-start.restore(arm, data, control)
 control.run(data, targets[best, :ticks[best]])
 end = mjf.Checkpoint.capture(arm, data, control)
 predicted = batch["children"][best]
@@ -163,9 +122,11 @@ print(f"Replayed {ticks[best]} ticks. Scene and controller match bit for bit.")
 Replayed 50 ticks. Scene and controller match bit for bit.
 ```
 
-The 100 ms motion exceeds a monitored limit. Both longer motions finish, so we replay
-the 500 ms one. The assertions check the full saved state, including controller history.
-Change `robot` to `"fr3"` to run the same experiment on the original FR3. Both profiles use the `Panda` class.
+The assertions compare the simulated scene and controller history with the selected
+rollout's final checkpoint. Change `robot` to `"fr3"` to try the same code on the FR3.
+Both profiles use the `Panda` class.
+
+</details>
 
 [Move one joint](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#move-one-joint) · [Branch during contact](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#a-contact-checkpoint-and-its-siblings) · [Use your own scene](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md) · [C++ example](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)
 
@@ -178,11 +139,79 @@ compare the arms, vary stiffness or increase the penalty on force.
 python examples/mpc_sphere.py
 python examples/mpc_sphere.py --robot fr3
 python examples/mpc_sphere.py --stiffness 400
-python examples/mpc_sphere.py --w-contact 0.5
+python examples/mpc_sphere.py --w-contact 5
 ```
 
 For the interactive [ssmjviser](https://pypi.org/project/ssmjviser/) viewer, install
 `pip install "mj-franka[viewer]"` on Python 3.11+ and run `python examples/mpc_sphere_view.py`.
+
+## How it works
+
+### 1. Propose motions
+
+<p align="center">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/propose-motions.svg" alt="A planner, learned policy or MPC proposes motions using joint or Cartesian commands, Cartesian impedance or torque control.">
+</p>
+
+In the sphere demo, the controller proposes 15 arcs for the tool. Each starts where the
+moving arm is predicted to be in 100 ms, when the next plan can take over. Each rollout
+runs Cartesian impedance control at 1 kHz for up to 3.5 seconds. You can also hold the target path fixed and vary the
+stiffness and damping to compare how the arm responds to contact.
+
+Use `Pool` for batches of timed joint targets and `ImpedancePool` for Cartesian impedance.
+The [command modes](https://github.com/personalrobotics/mj_franka#command-modes) determine how each candidate drives the arm.
+
+### 2. Simulate many futures
+
+A **checkpoint** saves the state needed to resume a simulation at a control boundary.
+Imagine a Franka pressing against a surface. Joint positions and velocities alone tell
+you neither the last torque the controller commanded nor how the solver resolved contact.
+
+<p align="center">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/simulate-futures.svg" alt="Each Cartesian impedance rollout restores MuJoCo state, solver warm start, last published torque and reflex state. It runs its own 1 kHz feedback loop and returns a final checkpoint, status and optional trace.">
+</p>
+
+The checkpoint includes MuJoCo’s integration state for the whole scene, including the
+solver’s warm start, and the controller’s history. For [Cartesian impedance](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md),
+that history includes the last published torque and the collision reflex state. You supply
+the target poses and gains for each candidate.
+
+Each worker restores the same checkpoint without advancing your scene. A reflex can stop
+one rollout while the others continue. Each **final checkpoint** captures the state where
+that rollout ended. Branch again from there, or restore the original checkpoint and replay
+the same inputs bit for bit on the same build and platform.
+
+### 3. Evaluate and select
+
+You choose the objective. In the [sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md),
+we use the execution status and trajectory trace to reject stops and stalls. We score
+the remaining reaches by their final distance to the goal, mean external force and path length.
+
+<p align="center">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/ff1076545fd463bc7343ecda3651b59bcc315147/docs/figures/evaluate-select.svg" alt="Six stops, five slides and four clear paths. The selected arc changes from a slide at +9 cm to a clear path at −20 cm.">
+</p>
+
+At the first Panda decision, a force weight of `0.05` selects a slide with a +9 cm arc
+offset. Set `--w-contact 5` and the same candidates yield a clear reach with a −20 cm
+offset. MPC scores the paths again at each decision, so later motions can still touch the sphere.
+
+### 4. Execute and observe
+
+<p align="center">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/execute-observe.svg" alt="Timed joint targets share a joint impedance law across MuJoCo and the Panda and FR3 hardware adapters. State feedback drives control and replanning. Hardware adapters have been tested offline only.">
+</p>
+
+For timed joint targets, [the same C++ controller](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#one-target-sequence-three-paths)
+interpolates the reference and computes joint torques from simulated or measured state.
+In the sphere demo, the arm follows the start of the winning trajectory while the planner
+uses the latest observation to choose the next one.
+
+**Hardware status.** The [hardware adapters](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)
+use [libfranka](https://github.com/frankarobotics/libfranka) (0.9.2 for the Panda, 0.21.3 for the FR3)
+or, on the Panda, [franky](https://github.com/TimSchneider42/franky), for timed joint targets.
+They have been tested offline only. On a physical arm, the
+application must estimate the scene state from observations. Exact replay applies to
+simulation.
 
 ## Command modes
 
@@ -199,11 +228,45 @@ The robot’s internal tracking and collision reflexes are simulation models.
 | Seven joint torques | [`TorqueControl`](https://github.com/personalrobotics/mj_franka/blob/main/docs/torque.md) | C++ `TorqueLaw` via libfranka |
 | Tool pose, stiffness and damping | [`CartesianImpedance`](https://github.com/personalrobotics/mj_franka/blob/main/docs/impedance.md) | Same external impedance law via libfranka |
 | A desired joint state each millisecond | [`JointImpedance`](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#the-three-layers): the robot's internal joint impedance controller alone, with no filter or rate limiter | Simulation only. Used by the [FCI server](https://github.com/personalrobotics/mj_franka#serve-a-libfranka-client). |
+| Motion generator with internal Cartesian impedance | [Modeled controller](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#under-the-internal-cartesian-impedance-controller) | Simulation only |
+| Motion generator with an external torque law | [Combined motion](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#with-an-external-torque) | Simulation only |
 
-Motion generators under the robot’s internal Cartesian impedance controller, and with an external
-torque, are simulation models; on a robot they are
-[not offered](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations).
 No adapter has run on a physical robot yet. [What runs where, and how each is checked](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md)
+
+## Serve a libfranka client
+
+<p align="center">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/existing-client.svg" alt="An existing libfranka or franky client sends commands to a local franky-sim FCI server. mj_franka simulates a Panda or FR3 and returns state and contact forces.">
+</p>
+
+Already have a [libfranka](https://github.com/frankarobotics/libfranka) or
+[franky](https://github.com/TimSchneider42/franky) application?
+Point your client at `127.0.0.1` to control a simulated Panda or FR3 through the Franka Control
+Interface (FCI). [franky-sim](https://github.com/TimSchneider42/franky-sim) handles the protocol.
+`mj_franka` simulates the arm and returns contact forces to your program. In the
+[franky test](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md#franky-sim),
+the client presses down until its force reaction stops the motion, then lifts.
+Remove the table and the same client reaches its timeout.
+
+From a source checkout on Linux x86-64, choose the environment that matches your client.
+Use separate virtual environments for the two arms.
+
+```sh
+# Panda, protocol v5 (libfranka 0.9.2)
+pip install mj-franka -r tests/requirements-fci-franky-sim-panda.txt
+python -m mj_franka.fci_franky_sim --robot panda --host 127.0.0.1
+```
+
+```sh
+# Original FR3, protocol v10 (libfranka 0.18–0.21)
+pip install mj-franka -r tests/requirements-fci-franky-sim.txt
+python -m mj_franka.fci_franky_sim --robot fr3 --host 127.0.0.1
+```
+
+The Panda server needs a C compiler on first use. For simulation on a kernel without
+real-time support, set `RealtimeConfig::kIgnore` in the client. See the
+[FCI guide](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md) for protocol versions, feedback and limitations.
+[libfranka-sim](https://github.com/BarisYazici/libfranka-sim) is a separate server.
 
 ## Mount your own tool
 
@@ -223,46 +286,53 @@ checks the frames against Franka's kinematics, gravity compensation, the wrench 
 off-axis contact and bitwise replay from a checkpoint in contact.
 [Models, frames and loads](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#models)
 
-## Serve a libfranka client
+## Calibrate your robot
 
-<p align="center">
-  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/e27afbb41369eaa98eb48fc1a03b8bd435823a32/docs/figures/existing-client.svg" alt="An existing libfranka or franky client sends commands to a local franky-sim FCI server. mj_franka simulates the FR3 and returns state and contact forces.">
-</p>
+If you measure joint friction on your arm, apply it to a fresh model and keep the
+packaged defaults for comparison. The baseline ID ties the measurement to the model
+you started from.
 
-Already have a [libfranka](https://github.com/frankarobotics/libfranka) or
-[franky](https://github.com/TimSchneider42/franky) application?
-Point your client at `127.0.0.1` to control a simulated FR3 through the Franka Control
-Interface (FCI). [franky-sim](https://github.com/TimSchneider42/franky-sim) handles the protocol.
-`mj_franka` simulates the arm and returns contact forces to your program. In the
-[franky test](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md#what-the-shim-was-checked-against),
-the client presses down until its force reaction stops the motion, then lifts.
-Remove the table and the same client reaches its timeout.
+<!-- check: python readme-calibration -->
+```python
+from mj_franka import models
 
-From a source checkout on Linux x86-64, run the optional server.
-
-```sh
-pip install mj-franka -r tests/requirements-fci-franky-sim.txt
-python -m mj_franka.fci_franky_sim --host 127.0.0.1
+calibration = {
+    "schema_version": 1,
+    "robot": "fr3",
+    "base_model": models.baseline_id("fr3"),
+    "joints": {"joint2": {"frictionloss": 0.18}},  # illustrative, in N·m
+}
+model = models.load("fr3", calibration=calibration)
+print(model.joint("joint2").frictionloss[0])
 ```
 
-The optional server supports the original FR3 on Linux x86-64 over robot protocol v10
-(libfranka 0.18–0.21), and the Panda over v5 (libfranka 0.9.2) with `--robot panda`. Torque control, joint position and velocity, and Cartesian pose
-and velocity run in lockstep with the client. The requirements file pins franky-sim.
-On a kernel without real-time support, set `RealtimeConfig::kIgnore` in the client.
+<!-- check: output readme-calibration -->
+```text
+0.18
+```
 
-[libfranka-sim](https://github.com/BarisYazici/libfranka-sim) is a
-separate simulated robot server, independent of mj_franka. [What the server supports and how it was checked](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md) ·
-[Which client and mode on which arm](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md)
+You can also pass a JSON file, or a YAML file with `pip install "mj-franka[calibration]"`.
+Use `models.spec()` for direct MuJoCo edits. The [model guide](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#models)
+shows how to audit the changes and export the compiled model to C++.
+
+## Performance and fidelity
+
+| What we checked | Result |
+|---|---|
+| Replay | On both arms in the [0.4 sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#run-it), every executed step matched the selected trace bit for bit, including during contact. Exact continuation requires the same model, configuration, build and platform. |
+| Planning time | In an [earlier Panda benchmark](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#timing-on-one-host) on a Linux Threadripper PRO 7975WX, 15 CPU workers evaluated 15 reaches with a 3.5 s horizon in a median 36.4 ms per decision. [0.4 benchmark results](https://github.com/personalrobotics/mj_franka/blob/main/docs/benchmark.md#04-against-03-98) cover native rollouts and controller timing. |
+| Franka behavior | We compare commands against pinned libfranka versions. The internal controllers, contact response and reflexes are simulation models. See [known gaps](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md#known-gaps) for Panda dynamics differences and FR3 false self-contacts. |
 
 ## Upgrading from 0.3
 
-0.4 serves the Panda as well as the FR3, models the robot's internal Cartesian impedance
-controller and motion generators with an external torque, adds model calibration, and makes
-the packaged models follow Franka's description: self-collision on, Franka's collision geometry,
-the Franka Hand's drive and the FR3's link inertials. Use `find_package(mj_franka 0.4 CONFIG REQUIRED)`.
+0.4 adds Panda server support, internal Cartesian impedance, combined motions and
+per-robot calibration. It also changes collision geometry, finger dynamics and FR3 link
+inertials. C++ consumers should use `find_package(mj_franka 0.4 CONFIG REQUIRED)`.
+
 - Every packaged model changed, so a checkpoint made on a 0.3 model is refused.
-- `grasp_force` is the total over both fingers. 0.3 gave each finger the full value: to keep a
-  0.3 grasp, double it.
+- `grasp_force` now specifies the total across both fingers. The default 60 N applies
+  30 N per finger. To match a previous per-finger command, double it only if the result
+  fits the packaged hand's 70 N maximum. Higher totals are refused.
 - Arm links now collide with each other and with a mounted tool, except the pairs Franka's
   description excludes.
 - `FrankaRobot(host, robot)` takes the robot's name, `"panda"` or `"fr3"`.
