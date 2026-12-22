@@ -630,3 +630,55 @@ items, 16 workers). Ratios to A, median [95% bootstrap interval]:
 - Data: `results/collision_geometry_siddh.json` (`cost`); method: `bench/collision_geometry.py
   cost`.
 
+
+## 0.4 against 0.3 (#98)
+
+The release's speed check, run once on siddh by `bench/siddh-release-gate.sh`: main at 1400944
+against v0.3.0 (8fa1d30). The protocol and predictions were declared on #98 before the run.
+- **Gates.** These cover the work whose models did not change, with this document's rule: upper
+  bound at most 1.05, outputs equal.
+- **Reported, not gated.** The shipped models, with each change's share. Each is a paired
+  comparison by `bench/version_compare.py`.
+- Raw data:
+  - `results/release_0_4_vs_0_3_siddh.json`: every summary, the provenance and the notes;
+  - `results/release_0_4_core_gate_siddh.json` (G1) and `results/release_0_4_wheel_gate_siddh.json` (G3).
+
+| Gate | Work | 0.4 / 0.3 [95% CI] | Verdict |
+|---|---|---|---|
+| G1 | `core_bench`, reference scene, 30 pairs | 0.9989–1.0020; highest upper bound 1.0048 | pass, outputs equal |
+| G2 | `motion_bench` on 0.3's Panda, 20 pairs | pose 0.9943 [0.9933, 0.9958], velocity 0.9942 [0.9905, 0.9976] | pass |
+| G3 | `core_bench`, release wheel / source build, 30 pairs | 0.9975–1.0008; highest upper bound 1.0080 | pass, outputs equal |
+| G4 | E7 at 1400944 (its own gates) | p99 work 286–317 µs; RTF ≥ 0.99981; success 1.0 | pass, 12 of 12 |
+
+G1 also ran ctest `equivalence`, `alloc` and `branching` at 1400944 first; all passed.
+
+**The shipped models** (`profile_bench`: a press into a table, both arms with the hand, cost per
+physics step, 10 rounds). The variants:
+- 0.3 on 0.3's models (V03);
+- 0.4 on 0.3's models (L);
+- 0.4 on 0.4's models with self-collision off (S);
+- 0.4 as shipped (N).
+
+| Ratio | Panda | FR3 |
+|---|---|---|
+| N / V03, total | 0.73–0.77 | 0.78–0.81 |
+| L / V03, library on 0.3's models | 0.86–0.93 | 0.86–0.94 |
+| S / L, the hand and collision geometry (#112, #114) | 0.80–0.84 | 0.81–0.87 |
+| N / S, self-collision (#110) | 1.01–1.03 | 1.03–1.04 |
+
+- **0.4 as shipped is faster in contact than 0.3.** Most of the gain is the finger boxes of
+  #114, which agrees with that section's 14–17% on the table. Self-collision costs 1–4%, which
+  agrees with #110's.
+- **L is not the library's cost alone.** Since #112, `grasp_force` is the total over both fingers
+  (0.3: per finger). So with the default 60 N, 0.4 presses 0.3's fingers with half 0.3's force,
+  and L's outputs differ from V03's. G2 runs with the same difference, its fingers touching
+  nothing. G1 is not affected: `assembly_m1()` keeps 60 N per finger, and its outputs are equal.
+- **Free motion on each version's own Panda** (`motion_bench`, 20 pairs): pose 1.011, velocity
+  0.982, joint position 1.020.
+- **E7 at 0.3** also passes its gates. 0.4's server work median is 1.06× 0.3's on every
+  workload: about 15 µs of a 1 ms period. Of that, `Arm.step` takes 10–15 µs more on 0.4's
+  shipped models. These are two sequential runs, not interleaved pairs.
+- **How the run went.** The driver as run looked for the wheel under a name pattern that did not
+  match the release wheel, so it was stopped at that wait. G3 then ran from a continuation, with
+  `bench/siddh-wheel-job.sh` unchanged. The committed driver has the pattern corrected. #98 has
+  the details.
