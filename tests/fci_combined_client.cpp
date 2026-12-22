@@ -25,9 +25,11 @@
 // it succeeded.
 //
 // With basis (#134), one Move instead: "hold", a joint position generator holding the first
-// state's q_d for 500 periods (the generator finishes) with the same law, libfranka's defaults,
-// so its limiter starts from the first state's tau_J_d; that tau_J_d is written too.
+// state's q_d for 500 periods (the generator finishes) with the same law, its rate limiter on and
+// the default 100 Hz filter, set explicitly (0.9.2's defaults; 0.21.3 defaults to the limiter
+// off), so its limiter starts from the first state's tau_J_d; that tau_J_d is written too.
 #include <franka/exception.h>
+#include <franka/lowpass_filter.h>
 #include <franka/model.h>
 #include <franka/robot.h>
 
@@ -66,9 +68,11 @@ struct Move {
 
 // One Move: the law, finishing at the last period if law_finishes, and the generator, whose
 // command for period k make(k, first state) gives, finishing at the last period otherwise.
+// limited: the limiter on and the default filter, set explicitly; otherwise libfranka's defaults.
 template <class T>
 Move run(franka::Robot &robot, franka::Model &model, const std::string &name, int n,
-         bool law_finishes, std::function<T(int, const franka::RobotState &)> make) {
+         bool law_finishes, std::function<T(int, const franka::RobotState &)> make,
+         bool limited = false) {
   Move m{name, "completed"};
   franka::RobotState first;
   auto control = [&](const franka::RobotState &s, franka::Duration) -> franka::Torques {
@@ -87,7 +91,10 @@ Move run(franka::Robot &robot, franka::Model &model, const std::string &name, in
     return !law_finishes && k >= n - 1 ? franka::MotionFinished(out) : out;
   };
   try {
-    robot.control(control, motion);
+    if (limited)
+      robot.control(control, motion, true, franka::kDefaultCutoffFrequency);
+    else
+      robot.control(control, motion);
   } catch (const franka::Exception &e) {
     m.outcome = e.what();
   }
@@ -142,7 +149,8 @@ int main(int argc, char **argv) {
     if (basis) {
       moves.push_back(run<franka::JointPositions>(
           robot, model, "hold", kRest, false,
-          [](int, const franka::RobotState &s0) { return franka::JointPositions(s0.q_d); }));
+          [](int, const franka::RobotState &s0) { return franka::JointPositions(s0.q_d); },
+          true));
       recover(robot, moves.back());
     } else {
       moves.push_back(run<franka::JointPositions>(

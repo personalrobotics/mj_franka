@@ -53,7 +53,9 @@ With --basis (#134, declared on #134 before its first run): the rate check's fir
 The server holds the arm between Moves (idle="hold", paced to the wall clock), with a steady
 15 N force down on the hand (xfrc_applied), so the hold's torque, published as tau_J_d, is
 nonzero. The client (basis mode) runs one combined joint position Move holding the first state's
-q_d for 500 periods with the law, libfranka's defaults: its limiter starts from that tau_J_d.
+q_d for 500 periods with the law, its limiter on and the 100 Hz filter: its limiter starts from
+that tau_J_d. (Amended on #134: declared as libfranka's defaults, which are those on 0.9.2, but
+0.21.3's default is the limiter off, so the client sets them explicitly.)
   hold      the first state's tau_J_d exceeds 2 N m on some joint; the Move's combined segment
             starts its check from it, as the client read it (bitwise)
   accepted  the Move completes: no refusal, no reflex abort, no cycle lost; replay bitwise
