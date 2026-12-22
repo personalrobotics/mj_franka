@@ -147,11 +147,6 @@ def digest(rows):
 def run(name, client, args, table=True):
     model = scene(table)
     server = fs.Server(ROBOT, HOST, model=model)
-    # Its client steps the torque past the robot's rate (1000 N m/s) at a torque Move's zero
-    # finish, which a robot refuses (controller_torque_discontinuity, #134). This test checks
-    # contact, the reflex and recovery, so the Arm's checks are off and its traces are main's; the
-    # rate check is tests/test_fci_franky_sim_limits.py --torque-rate.
-    server.arm.check_commands = False
     stop = threading.Event()
     thread = threading.Thread(target=server.serve, kwargs={"realtime": False, "stop": stop})
     thread.start()

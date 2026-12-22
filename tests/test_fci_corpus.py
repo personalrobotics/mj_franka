@@ -248,7 +248,6 @@ def arm_leg(attachment, calls, needed):
     calls."""
     arm = fci.Arm(fb.ROBOT, model=fb.scene(attachment, TABLE[attachment]),
                   **fb.ATTACH[attachment])
-    arm.check_commands = False  # as the served Arm's (tests/test_fci_feedback.py's serve, #134)
     states = {0: arm.state()} if 0 in needed else {}
     for i, (name, args, kwargs) in enumerate(calls, 1):
         getattr(arm, name)(*args, **kwargs)
@@ -319,7 +318,9 @@ def native_leg(attachment, calls):
         elif name == "position":
             command = ("position", np.array(args[0], dtype=float))
         elif name == "torque":
-            command = ("torque", np.array(args[0], dtype=float))
+            # The tau_J_d the client read: the robot's rate check starts from it (#134).
+            basis = args[1] if len(args) > 1 else kwargs.get("tau_J_d")
+            command = ("torque", np.array(args[0], dtype=float), basis)
         elif name == "hold":
             q = args[0] if args else kwargs.get("q")
             command = ("hold", data.qpos[:7].copy() if q is None else np.array(q, dtype=float))
@@ -348,10 +349,12 @@ def native_leg(attachment, calls):
                 config.cutoff_frequency, config.limit_rate = 1000.0, False
                 control = mj_franka.Motion(profile(upper, True), config)
             else:
-                # Unchecked, as the served Arm: the client steps past the torque rate (#134).
                 control = mj_franka.TorqueControl(profile(upper, True), mj_franka.TorqueConfig(
-                    limit_rate=False, cutoff_frequency=1000.0), check_rate=False)
-            control.start(data)
+                    limit_rate=False, cutoff_frequency=1000.0))
+            if want == "torque":
+                control.start(data, command[2])
+            else:
+                control.start(data)
             kind, restart = want, False
         if want == "position":
             p = control.step(data, command[1], i in finishing)

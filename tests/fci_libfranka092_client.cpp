@@ -3,7 +3,9 @@
 // headers of libfranka's tag 0.9.2 and linked to the libfranka 0.9.2 that franky-control
 // 2.1.0+libfranka.0.9.2 ships, so the library is the binary a Panda's franky client runs
 // (.github/workflows/examples.yml, docs/fci.md). libfranka 0.9.2 has callback control only; every
-// Move here turns rate limiting and the low-pass filter off, so each command is sent as computed.
+// Move here turns the low-pass filter off, and rate limiting off too, except the contact and
+// feedback presses, whose torques must pass the robot's rate check (#134), and the limits' torque
+// kind, which takes the case's.
 //
 //   fci_libfranka092_client torque  <host> <out.json> <steps>
 //   fci_libfranka092_client contact <host> <out.json> <case.json>
@@ -161,7 +163,7 @@ std::string press(franka::Robot& robot, const Vec7& offset, int steps,
           ++sent;
           return franka::Torques(law(s.q, s.dq, goal));
         },
-        false, franka::kMaxCutoffFrequency);
+        true, franka::kMaxCutoffFrequency);  // libfranka's rate limiter, no filter (#134)
   } catch (const franka::ControlException& e) {
     outcome = failure("ControlException", e);
   } catch (const franka::CommandException& e) {
@@ -425,7 +427,7 @@ int feedback(const std::string& host, const std::string& out, const std::string&
           for (int i = 0; i < 7; ++i) goal[i] = start[i] + kPress[i] * f;
           return franka::Torques(law(s.q, s.dq, goal));
         },
-        false, franka::kMaxCutoffFrequency);
+        true, franka::kMaxCutoffFrequency);  // libfranka's rate limiter, no filter (#134)
   } catch (const franka::Exception& e) {
     pressed = failure("Exception", e);
   }

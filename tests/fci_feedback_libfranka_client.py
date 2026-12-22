@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fci_franky_sim_client import law  # noqa: E402
+from fci_franky_sim_client import MAX_CUTOFF, law, shape  # noqa: E402
 
 # Every RobotState field pylibfranka 0.21.3 exposes with a numeric value, and its size; time,
 # robot_mode and the error bits are kept apart. The Panda's client writes the same list.
@@ -108,10 +108,14 @@ def press(fr, robot, rec, steps):
                 counted += 1
             offset = np.array(PRESS)
             goal = start + offset * min(1.0, (counted + 1) * 1e-3 * RATE / np.max(np.abs(offset)))
-            control.writeOnce(fr.Torques(law(q, dq, goal).tolist()))
+            # libfranka's rate limiter (no filter), as a robot client must send it (#134):
+            # pylibfranka 0.21.3's start_torque_control applies none, so the client does.
+            tau = shape(law(q, dq, goal), np.array(state.tau_J_d), MAX_CUTOFF, True)
+            control.writeOnce(fr.Torques(tau.tolist()))
         state, _ = control.readOnce()
         rec(state, "press")
-        finish = fr.Torques([0.0] * 7)
+        finish = fr.Torques(shape(np.zeros(7), np.array(state.tau_J_d), MAX_CUTOFF,
+                                  True).tolist())
         finish.motion_finished = True
         control.writeOnce(finish)
         return "completed"

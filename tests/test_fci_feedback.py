@@ -517,11 +517,6 @@ def serve(defect=None, attachment="hand", reflex=False, table=0.0, on_serve=None
     """on_serve(server, capture), if given, is called before the server starts."""
     model = scene(attachment, table)
     server = fs.Server(ROBOT, HOST, model=model, **ATTACH[attachment])
-    # Its client steps the torque past the robot's rate (1000 N m/s) at a torque Move's first
-    # command and its zero finish, which a robot refuses (controller_torque_discontinuity, #134).
-    # This test checks the feedback, so the Arm's checks are off and its traces are main's; the
-    # rate check is tests/test_fci_franky_sim_limits.py --torque-rate.
-    server.arm.check_commands = False
     if defect == "armature":
         server._server.description = armature_urdf(server.arm.model)
     wire = Wire(ROBOT)

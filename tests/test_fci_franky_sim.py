@@ -91,6 +91,13 @@ command arrived after Move 2 had started, was stepped as Move 2's first command,
 ended Move 2 on it. A3 was added with the fix; against the server without it, A3 fails in the
 same way (recorded in the pull request).
 
+#134: the served Arm now runs the robot's torque rate check, which A's law failed at each
+motion's first command (30 N m from rest). Its goal now leaves the first q over RAMP periods
+(tests/fci_franky_sim_client.py's target), so A, A2, A3, B and C start and run within the
+rate, the commands still unshaped (A) or shaped once (C); their traces changed. The closed-loop
+model ramps the same way and is checked too. N3's second limiter changes only a command past
+the rate, so N3 keeps the unramped law, with the served Arm's checks off.
+
 Writes the report (deterministic: steps, hashes, checks; G's step count is not, and is printed)
 and exits 1 on any failure. Wall-clock figures (unstepped states, stale answers, commands per
 second) are printed, not reported.
@@ -120,6 +127,7 @@ HOST = "127.0.0.1"
 CLIENT = Path(__file__).resolve().parent / "fci_franky_sim_client.py"
 OFFSETS = [[0.05, -0.05, 0.05, -0.05, 0.04, 0.06, 0.2],
            [-0.03, 0.04, -0.03, 0.04, -0.03, -0.04, -0.1]]
+RAMP = 100  # periods over which a motion's goal leaves its first q (#134)
 FR3_TAU_MAX = np.array([87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0])
 FIELDS32 = ("q", "dq", "tau_J", "O_T_EE", "tau_ext_hat_filtered", "O_F_ext_hat_K")
 ROWS = ("command", "q", "dq", "applied", "published", "load")
@@ -212,16 +220,13 @@ def stale_repeat(delivered):
         fs._RobotServer = base
 
 
-def run(name, case, realtime=False, defect=contextlib.nullcontext):
+def run(name, case, realtime=False, defect=contextlib.nullcontext, checks=True):
+    """checks=False turns the served Arm's checks off: N3 only, whose unramped client steps
+    past the robot's torque rate (#134)."""
     published = {}
     with defect():
         server = fs.Server("fr3", HOST, on_publish=lambda m, s: published.__setitem__(m, s))
-        # Its client steps the torque past the robot's rate (1000 N m/s) at a motion's first
-        # command and its zero finish (the unshaped law), which a robot refuses
-        # (controller_torque_discontinuity, #134). This test checks the transport, so the Arm's
-        # checks are off and its traces are main's; the rate check is
-        # tests/test_fci_franky_sim_limits.py --torque-rate.
-        server.arm.check_commands = False
+        server.arm.check_commands = checks
         stop = threading.Event()
         thread = threading.Thread(target=server.serve, kwargs={"realtime": realtime,
                                                                "stop": stop})
@@ -249,16 +254,18 @@ def run(name, case, realtime=False, defect=contextlib.nullcontext):
 def native(case, motion_steps, shapes=1):
     """The client's law against a native Arm through the transport model."""
     arm = fci.Arm("fr3")
-    arm.check_commands = False  # as the served Arm's (run(), #134)
     echo = np.zeros(7)
     for offset, n in zip(case["offsets"], motion_steps):
         arm.begin()  # the server starts a fresh control at each Move (since #58 PR 5)
-        goal = None
+        start, counted = None, 0
         for i in range(n):
             s = arm.state()
             q, dq = f32(s["q"]), f32(s["dq"])
-            if goal is None:
-                goal = q + np.array(offset)
+            if start is None:
+                start = q
+            if counted or case.get("zero", False) or not np.array_equal(q, start):
+                counted += 1
+            goal = client.target(start, offset, counted, case.get("ramp", 0))
             tau = client.law(q, dq, goal, case.get("zero", False))
             for _ in range(shapes):
                 tau = client.shape(tau, f32(echo), case["cutoff"], case["limit_rate"])
@@ -352,7 +359,8 @@ def main():
           f"{probe.stdout.strip() or probe.stderr[-300:]}")
 
     model = mj_franka.models.load("fr3")
-    law = {"offsets": OFFSETS, "steps": 1500, "cutoff": 1000.0, "limit_rate": False}
+    law = {"offsets": OFFSETS, "steps": 1500, "cutoff": 1000.0, "limit_rate": False,
+           "ramp": RAMP}
     shaped = {**law, "cutoff": 100.0, "limit_rate": True}
     jitter = {**law, "jitter": 0.002, "seed": 7}
     zero = {"offsets": [[0.0] * 7], "steps": 3000, "cutoff": 1000.0, "limit_rate": False,
@@ -396,7 +404,11 @@ def main():
           f"{n1_drift:.3e} rad over {len(n1['q'])} steps")
     report["cases"]["N1"] = "detected" if n1_drift > 1e-3 else "missed"
     for name, overrides in (("N2", {"cutoff_frequency": 100.0}), ("N3", {"limit_rate": True})):
-        rows = run(name, law, defect=lambda o=overrides: server_torque_config(**o))["rows"]
+        # A second limiter changes only a command past the rate, which a valid client never
+        # sends: N3's client is unramped, and its server unchecked (#134).
+        case, checks = (law, True) if name == "N2" else ({**law, "ramp": 0}, False)
+        rows = run(name, case, defect=lambda o=overrides: server_torque_config(**o),
+                   checks=checks)["rows"]
         differ = int(np.sum(np.any(rows["published"] != rows["command"][:, :7], axis=1)))
         check(differ > 0, f"detected {name} (server shaping {overrides}): published differs "
               f"from the command at {differ} of {len(rows['tag'])} steps")

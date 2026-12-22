@@ -108,8 +108,10 @@ limiter starts from: franky-sim passes the one it published, at the precision th
 (float32 under protocol v10). Holding between Moves (`idle="hold"`), that is the hold's torque,
 not zero. So a client with libfranka's limiter on is never refused. pylibfranka's
 `start_torque_control` has no limiter: its torques are sent as computed, and a step of more than
-1 N m in one period is refused, as the robot refuses it. `check_commands=False` turns this check
-off too.
+1 N m in one period is refused, as the robot refuses it. libfranka 0.21.3's `Robot::control` also
+defaults `limit_rate` to false (0.9.2's to true). The served tests' torque clients apply
+libfranka's limiter or ramp their torques, so every served test runs with this check on.
+`check_commands=False` turns this check off too.
 
 [tests/test_fci_checks.py](../tests/test_fci_checks.py) checks the Arm against native `Motion`
 and `CartesianMotion` on both robots: each check with a command sequence just beyond its limit
