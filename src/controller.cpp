@@ -145,6 +145,17 @@ void Controller::external(const mjData *d, std::array<double, 13> &out) {
   const Eigen::Matrix<double, 6, 1> w = A.partialPivLu().solve(J * t);
   for (int j = 0; j < 7; ++j) out[j] = t[j];
   for (int i = 0; i < 6; ++i) out[7 + i] = w[i];
+  const auto &o = c_.reflex_offset;
+  if (o[0] != 0.0 || o[1] != 0.0 || o[2] != 0.0) {
+    // About K, r = R_site o from the site (world axes): the moment less r x f (#131).
+    const mjtNum *R = d->site_xmat + 9 * p_.reflex_site;
+    double r[3];
+    for (int i = 0; i < 3; ++i) r[i] = R[3 * i] * o[0] + R[3 * i + 1] * o[1] + R[3 * i + 2] * o[2];
+    const double f0 = out[7], f1 = out[8], f2 = out[9];
+    out[10] -= r[1] * f2 - r[2] * f1;
+    out[11] -= r[2] * f0 - r[0] * f2;
+    out[12] -= r[0] * f1 - r[1] * f0;
+  }
 }
 
 }  // namespace mj_franka

@@ -222,6 +222,18 @@ jobs:
           python -I "$GITHUB_WORKSPACE/examples/cartesian_impedance_modes.py" \
             | tee -a "$RUNNER_TEMP/internal-impedance-1.txt"
 
+      - name: Contact flags and the reflex at the stiffness frame K, on fci.Arm, twice (#131)
+        # docs/fci.md, "Settings (#80)": setK and setEE move the thresholds' wrench to K, against
+        # a native oracle on both arms, with planted defects.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          mkdir -p "$RUNNER_TEMP/stiffness-frame" && cd "$RUNNER_TEMP/stiffness-frame"
+          for i in 1 2; do
+            python -I "$GITHUB_WORKSPACE/tests/test_fci_stiffness_frame.py" \
+              "$RUNNER_TEMP/stiffness-frame-report-$i.json" | tee "$RUNNER_TEMP/stiffness-frame-$i.txt"
+          done
+          cmp "$RUNNER_TEMP/stiffness-frame-report-1.json" "$RUNNER_TEMP/stiffness-frame-report-2.json"
+
       - name: Run the Panda and FR3 profiles through the same API (#17)
         # docs/fr3.md: per profile, the quickstart, a split inside sustained contact, 25 siblings in
         # one batch, the selected one replayed bitwise, and restores across profiles refused.
@@ -324,6 +336,7 @@ jobs:
             ${{ runner.temp }}/combined-motion-report.json
             ${{ runner.temp }}/combined-cpp.txt
             ${{ runner.temp }}/internal-impedance-*
+            ${{ runner.temp }}/stiffness-frame-*
             ${{ runner.temp }}/motion-session-report.json
             ${{ runner.temp }}/cartesian-report.json
             ${{ runner.temp }}/cartesian-session-report.json

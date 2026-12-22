@@ -98,10 +98,10 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H | against libfranka 0.9.2 (Panda) and 0.21.3 (FR3) | — | supported | `tests/motion_libfranka/main.cpp` (`examples`); `examples/downstream/torque_law.cpp` (`examples`) | #134 |
 | Python | Panda | H | — | — | supported | `tests/test_torque_step.py::exact` (`examples`) | #134 |
-| `fci.Arm` | Panda, FR3 | H | — | — | supported | `tests/test_fci_core.py::segments` (`examples`) | #131 |
-| franky 2.1.0 | FR3 | H | franky-control 2.1.0 | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | #131 |
+| `fci.Arm` | Panda, FR3 | H, T | — | — | supported | `tests/test_fci_core.py::segments` (`examples`); `tests/test_fci_stiffness_frame.py::reflex` (`examples`) | — |
+| franky 2.1.0 | FR3 | H | franky-control 2.1.0 | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | — |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | franky's v5 build | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | #128 |
-| pylibfranka 0.21.3 | FR3 | H | — | Linux x86-64 | supported | `tests/test_fci_franky_sim.py::closed loop` (`fci-franky-sim`); `tests/test_fci_franky_sim_contact.py::recovery` (`fci-franky-sim`) | #131 |
+| pylibfranka 0.21.3 | FR3 | H | — | Linux x86-64 | supported | `tests/test_fci_franky_sim.py::closed loop` (`fci-franky-sim`); `tests/test_fci_franky_sim_contact.py::recovery` (`fci-franky-sim`) | — |
 | libfranka 0.9.2 C++ | Panda | H | `tests/fci_libfranka092_client.cpp` | as above | supported | `tests/test_fci_franky_sim_panda.py::E5 modes` (`fci-franky-sim`); `tests/test_fci_franky_sim_contact.py::reflex` (`fci-franky-sim`) | #128 |
 | libfranka 0.21.3 C++ | FR3 | H | `tests/fci_combined_client.cpp`, torque Move | the pinned `.deb` | supported | `tests/test_fci_franky_sim_combined.py::torque` (`fr3-libfranka`) | — |
 | `FrankaRobot` `TorqueSession` | Panda | H, T | libfranka 0.9.2 types, offline | `-DMJF_LIBFRANKA=ON`; laws are C++ (`TorqueLaw`) | supported offline, never connected | `tests/test_torque_session.py::lifecycle` (`examples`); `tests/franka_adapters/main.cpp` (`examples`) | #7 |
@@ -116,7 +116,7 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda | H, T | — | the same compiled code, checked through Python | supported | `tests/test_impedance_native.py::same state` (`examples`) | — |
 | Python | Panda | H, T | `CartesianImpedance`, `ImpedancePool` | — | supported | `tests/test_impedance_native.py::closed loop` (`examples`); `tests/test_impedance_native.py::batch` (`examples`); `tests/test_impedance_frame.py::neg90` (`examples`); `examples/cartesian_impedance_modes.py` (`examples`) | — |
-| `fci.Arm` | Panda, FR3 | H | the client's law, sent as torque | — | supported (as torque) | `tests/test_fci_core.py::reflex` (`examples`) | #131 |
+| `fci.Arm` | Panda, FR3 | H | the client's law, sent as torque | — | supported (as torque) | `tests/test_fci_core.py::reflex` (`examples`) | — |
 | franky 2.1.0 | FR3 | H | franky's `CartesianImpedanceMotion` | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | — |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | the same | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | #128 |
 | pylibfranka 0.21.3 | FR3 | — | — | — | untested | — | — |
@@ -167,8 +167,8 @@ PASS
 | C++ | Panda, FR3 | H | — | the same compiled code, checked through Python | supported | `tests/test_joint_impedance.py::free` (`examples`) | — |
 | Python | Panda, FR3 | H | — | — | supported | `tests/test_joint_impedance.py::contact` (`examples`); `tests/test_joint_impedance.py::refusals` (`examples`) | — |
 | `fci.Arm` | Panda, FR3 | H | `track`, `hold`, `set_joint_impedance` | — | supported | `tests/test_fci_core.py::subsequent` (`examples`) | — |
-| franky 2.1.0 | FR3 | H | `setJointImpedance` | Linux x86-64 | supported | `tests/test_fci_impedance.py::native` (`fci-franky-sim`) | — |
-| franky 2.1.0+libfranka.0.9.2 | Panda | H | `setJointImpedance` | Linux x86-64 | supported | `tests/test_fci_impedance.py::native` (`fci-franky-sim`) | #128 |
+| franky 2.1.0 | FR3 | H | `setJointImpedance`; `setK` with contact and the reflex at K (#131) | Linux x86-64 | supported | `tests/test_fci_impedance.py::native` (`fci-franky-sim`); `tests/test_fci_impedance.py::K reflex` (`fci-franky-sim`) | — |
+| franky 2.1.0+libfranka.0.9.2 | Panda | H | the same | Linux x86-64 | supported | `tests/test_fci_impedance.py::native` (`fci-franky-sim`); `tests/test_fci_impedance.py::K reflex` (`fci-franky-sim`) | #128 |
 | pylibfranka, libfranka C++ | — | — | — | — | untested | — | — |
 | `FrankaRobot`, `FrankyRun` | — | — | — | — | not offered: simulation only | — | — |
 
@@ -252,7 +252,6 @@ the bare flange and a mounted tool.
 | FR3 link0–link2 hulls make false self-contacts with the hand and fingers: 2–5% of self-contacts on held-out sets, up to 31 mm. The full per-link decomposition met the gates at 1.2–1.7 times the step cost and was rejected (#114, [design](design/collision_geometry.md)) | shipped as a known gap in 0.4 |
 | franky 2.1.0 plans with the FR3's limits on the Panda and the Panda's on the FR3 (#127); the arm refuses what exceeds its own | open; upstream |
 | The served Panda's model library is compiled on first use and needs a C compiler (#128) | open |
-| Contact and reflex thresholds are checked at the reflex site, not at the stiffness frame K (#131) | open; documented in [fci.md](fci.md#settings-80) |
 | Torque-only mode does not check the torque rate (`controller_torque_discontinuity`) (#134) | open |
 | Panda dynamics outside the declared tolerance against libfranka's model: M worst 6.0% against 5%, C·dq 13% against 10%, ddq p95 85% against 10% (#115, [design](design/official_dynamics.md)). The FR3 is within round-off | open |
 | No Panda `FrankaRobot` (libfranka 0.9.2) end to end against a served Panda; the FR3's runs in `fr3-libfranka` | open |

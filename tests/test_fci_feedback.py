@@ -162,6 +162,13 @@ Run 7 (runs/20261218T011631Z-i25-fb): every check passed on both arms; each arm'
 byte-identical. R: contact flagged, then Reflex (cartesian_reflex) with the collision flags
 and one error bit, Idle after recovery, and the lift completed.
 
+Declared on #131 before its first run, for A, A2, R, F and T (the report adds no field for it;
+its wrench and trace figures move, as the thresholds now see the wrench at EE once setEE is set):
+  K          every segment that starts after setEE takes the contact and reflex thresholds'
+             wrench at K = EE (EE_T_K is the identity): its reflex_offset puts K where MuJoCo's
+             link7, the flange (0.107 m along its z), F_T_NE and NE_T_EE do, within 1e-12 m;
+             every segment before it takes it at the reflex site (a zero offset)
+
 The report holds no message ID or wall-clock value: how many paused states the client reads
 before a motion's first step depends on the wall clock. It holds, per case, the checks, the
 number of steps, the per-field maximum errors at each level, and for A a short trace around
@@ -601,6 +608,26 @@ def expected_ee(attachment):
                 I_ee=np.diag(tool.INERTIA).reshape(-1))
 
 
+def k_errors(server, attachment):
+    """Per segment, how far its reflex_offset puts K from EE (after setEE) or from the reflex
+    site (before it), from MuJoCo's link7 at the segment's start (m)."""
+    site = {"hand": "grasp", "flange": "flange", "pusher": "wrench_ref"}[attachment]
+    f_t_ne = mat(server.arm.state()["F_T_NE"])
+    out = []
+    for seg in server.arm.log["segments"]:
+        model = seg["panda"].model
+        data = mujoco.MjData(model)
+        mujoco.mj_setState(model, data, seg["start"], mujoco.mjtState.mjSTATE_INTEGRATION)
+        mujoco.mj_kinematics(model, data)
+        b, sid = model.body("link7").id, model.site(site).id
+        rot = data.xmat[b].reshape(3, 3)
+        o_t_k = transform(rot, data.xpos[b] + 0.107 * rot[:, 2]) @ f_t_ne @ seg["ne_t_ee"]
+        want = (data.site_xmat[sid].reshape(3, 3).T @ (o_t_k[:3, 3] - data.site_xpos[sid])
+                if not np.array_equal(seg["ne_t_ee"], np.eye(4)) else np.zeros(3))
+        out.append(float(np.abs(np.array(seg["panda"].config.reflex_offset) - want).max()))
+    return out
+
+
 def compare(name, defect=None, attachment="hand", reflex=False, table=0.0, on_serve=None,
             keep=None):
     """keep, a dict, receives the served run (tests/test_fci_corpus.py)."""
@@ -722,6 +749,11 @@ def compare(name, defect=None, attachment="hand", reflex=False, table=0.0, on_se
               f"{fz}")
         check(ee_ok, f"{name} end effector ({attachment}): served as declared, no load; "
               f"errors {ee_err}")
+        errors = k_errors(server, attachment)
+        after = sum(not np.array_equal(x["ne_t_ee"], np.eye(4)) for x in server.arm.log["segments"])
+        check(after > 0 and max(errors) <= 1e-12,
+              f"{name} K: {after} of {len(errors)} segments after setEE; the thresholds' wrench "
+              f"at EE in those, at the site before, within {max(errors):.1e} m (#131)")
         if hand:
             check(gap_q > 1e-4 and gap_tau > 1.0,
                   f"{name} distinct: max |q_d - q| {gap_q:.2e} rad; max |tau_J_d - tau_J| "

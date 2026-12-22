@@ -108,11 +108,14 @@ def _config(robot, hand, reflex_site):
     return config
 
 
-def _panda(model, robot, upper, armed, hand=True, reflex_site=None):
-    """The robot's profile with the reflex thresholds upper (13), armed or not."""
+def _panda(model, robot, upper, armed, hand=True, reflex_site=None, reflex_offset=None):
+    """The robot's profile with the reflex thresholds upper (13), armed or not, and the
+    reflex's wrench about reflex_offset (3, in the reflex site's frame; None: the site, #131)."""
     config = _config(robot, hand, reflex_site)
     config.reflex_thresholds = [float(x) for x in upper]
     config.reflex = bool(armed)
+    if reflex_offset is not None:
+        config.reflex_offset = [float(x) for x in reflex_offset]
     return mj_franka.Panda(model, config)
 
 
@@ -274,6 +277,9 @@ class Arm:
         self._payload = None
         self._gains = None  # setJointImpedance's K_theta; None: the default (#80)
         self._ee_t_k = np.eye(4)  # setK's EE_T_K (#80)
+        # K's origin in the reflex site's frame, where the thresholds see the wrench (#131): zero
+        # (the site itself) while NE_T_EE and EE_T_K are both the identity.
+        self._reflex_offset = np.zeros(3)
         self._k_x = np.array(DEFAULT_K_X)  # setCartesianImpedance's K_x (#96)
         self._internal = False  # the Move runs the internal Cartesian impedance controller (#96)
         self.data = mujoco.MjData(self.model)
@@ -301,6 +307,7 @@ class Arm:
                     "segments": []}
         self._state = None
         self._load, self._applied = np.zeros(13), np.zeros(7)
+        self._lever = self._load_lever = None  # #131: the K lever of the published load
         self._published_load = _public(None)
         self._published = self._last_desired = None
         self._desired = None
@@ -426,6 +433,7 @@ class Arm:
             self._ne_t_ee = _matrix(ne_t_ee)
             self._kinematics()
             self._rest_cartesian(self.data.qpos[:7])
+            self._move_k()
             self._publish()
 
     def set_load(self, m_load, F_x_Cload, I_load):
@@ -469,15 +477,38 @@ class Arm:
 
     def set_k(self, ee_t_k):
         """libfranka's setK: EE_T_K, a column-major 4 x 4, the stiffness frame K in the end
-        effector frame. The external wrench is published at K. The contact and reflex thresholds
-        stay at the reflex site (a model: the robot checks them at K). A transform that is not
-        16 finite numbers raises ValueError, and the last stays."""
+        effector frame. The external wrench is published at K, and the contact and reflex
+        thresholds are checked on it there (#131), from the next step: a change of K starts a
+        fresh control, as set_load does. A transform that is not 16 finite numbers raises
+        ValueError, and the last stays."""
         m = np.asarray(ee_t_k, dtype=float)
         if m.shape not in ((16,), (4, 4)) or not np.all(np.isfinite(m)):
             raise ValueError("setK: EE_T_K must be 16 finite numbers")
         with self._lock:
             self._ee_t_k = _matrix(m.reshape(-1, order="F") if m.shape == (4, 4) else m)
+            self._move_k()
             self._publish()
+
+    def _move_k(self):
+        """Where the thresholds see the wrench (#131): K = O_T_EE EE_T_K, as an offset from the
+        reflex site in its frame, from the robot model's kinematics and MuJoCo's site pose at
+        the arm's joints (both are rigid on link7, so the offset is constant). While NE_T_EE
+        and EE_T_K are both the identity it is zero: the reflex site, as before #131. A change
+        starts a fresh control at the next step. Called with the lock held."""
+        if (np.array_equal(self._ne_t_ee, np.eye(4))
+                and np.array_equal(self._ee_t_k, np.eye(4))):
+            offset = np.zeros(3)
+        else:
+            m = self.model
+            data = mujoco.MjData(m)
+            data.qpos[:] = self.data.qpos
+            mujoco.mj_kinematics(m, data)
+            site = m.site(_config(self.robot, self._hand_model, self._reflex_site).reflex_site).id
+            o_t_k = np.asarray(self._cartesian.forward(data.qpos[:7].copy())) @ self._ee_t_k
+            offset = data.site_xmat[site].reshape(3, 3).T @ (o_t_k[:3, 3] - data.site_xpos[site])
+        if not np.array_equal(offset, self._reflex_offset):
+            self._reflex_offset = offset
+            self._restart = True
 
     def set_cartesian_impedance(self, K_x):
         """libfranka's setCartesianImpedance: the internal Cartesian impedance controller's
@@ -591,6 +622,7 @@ class Arm:
                     segment.setdefault("generator_commands", []).append(
                         (raw, b_raw, np.array(desired[0]), np.array(desired[1])))
             control = segment["control"]
+            self._lever = self._k_lever(segment)
             if kind == CARTESIAN_IMPEDANCE:
                 # The controller's torque on the state the period begins with, toward the new
                 # desired state (its pose: O_T_EE_c, or FK(q_d)), plus Coriolis, as a native
@@ -687,6 +719,7 @@ class Arm:
         self._enter_refusal(error)
         segment = self._segment
         control = segment["control"]
+        self._lever = self._k_lever(segment)
         r = control.step(self.data, segment["held"], np.zeros(7))
         applied = np.array(r.tau)
         self._rest_cartesian(self.data.qpos[:7])
@@ -703,11 +736,21 @@ class Arm:
         self._publish(np.array(r.load), applied, applied, None)
         return self._state
 
+    def _k_lever(self, segment):
+        """r from the reflex site to K, world axes, at the pose the next step's control takes
+        the wrench at (#131); None at the site itself."""
+        offset = segment["reflex_offset"]
+        if not np.any(offset != 0):
+            return None
+        sid = self.model.site(
+            _config(self.robot, self._hand_model, self._reflex_site).reflex_site).id
+        return self.data.site_xmat[sid].reshape(3, 3) @ offset
+
     def _start(self, kind):
         """A new segment: a fresh control started on the arm as it is now."""
         armed = kind != REFLEX
         panda = _panda(self.model, self.robot, self._upper, armed, self._hand_model,
-                       self._reflex_site)
+                       self._reflex_site, self._reflex_offset)
         if kind in _TORQUE_APPLIED:
             control = mj_franka.TorqueControl(
                 panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
@@ -722,6 +765,7 @@ class Arm:
         self._desired = (self.data.qpos[:7].copy(), np.zeros(7), np.zeros(7))
         self._rest_cartesian(self.data.qpos[:7])
         segment["ne_t_ee"] = self._ne_t_ee.copy()
+        segment["reflex_offset"] = self._reflex_offset.copy()  # #131
         segment["payload"] = self._payload
         segment["gains"] = None if self._gains is None else self._gains.copy()
         segment["O_T_EE_c"] = self._cartesian_desired["O_T_EE_c"].copy()
@@ -813,19 +857,25 @@ class Arm:
         if load is not None:
             self._load, self._applied = load, applied
             self._published, self._last_desired = published, desired
+            self._load_lever = self._lever
         load, applied = self._load, self._applied
         # The reflex's load is what the environment exerts on the arm. libfranka 0.21.3's
         # RobotState defines the external estimates with the opposite sign: "forces applied by
-        # the robot to the environment are positive". Its wrench is at the reflex site, in the
-        # base frame; move it to K (setK's EE_T_K, #80), in the base frame and in K.
+        # the robot to the environment are positive". Its wrench is at the reflex site (taken
+        # back there from K, with the lever the step used, when the control took it at K, #131),
+        # in the base frame; move it to K (setK's EE_T_K, #80), in the base frame and in K.
         site = d.site_xpos[m.site(
             _config(self.robot, self._hand_model, self._reflex_site).reflex_site).id]
+        checked = load  # what the thresholds saw: at K when the control took it there
+        if self._load_lever is not None:
+            load = load.copy()
+            load[10:13] = load[10:13] + np.cross(self._load_lever, load[7:10])
         # (Unset, K is EE itself, without a product that could flip a zero's sign.)
         o_t_k = o_t_ee if np.array_equal(self._ee_t_k, np.eye(4)) else o_t_ee @ self._ee_t_k
         force = -load[7:10]
         moment = -load[10:13] + np.cross(site - o_t_k[:3, 3], force)
         rot = o_t_k[:3, :3]
-        lower = np.abs(load) > self._lower
+        lower = np.abs(checked) > self._lower
         c = self._cartesian_desired
         q_d = q if self._last_desired is None else self._last_desired[0]
         self._state = {
@@ -892,7 +942,8 @@ def replay(log, model):
         data = mujoco.MjData(model)
         mujoco.mj_setState(model, data, segment["start"], _STATE)
         panda = _panda(model, log["robot"], segment["upper"], segment["armed"],
-                       log.get("hand", True), log.get("reflex_site"))
+                       log.get("hand", True), log.get("reflex_site"),
+                       segment.get("reflex_offset"))
         torque = segment["kind"] in _TORQUE_APPLIED  # these segments log the torque applied
         if torque:
             control = mj_franka.TorqueControl(

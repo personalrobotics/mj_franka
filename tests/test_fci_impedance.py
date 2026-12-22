@@ -28,6 +28,9 @@ Cases:
         into them at the keyframe; the spring is still there): a steady contact wrench
   I4    DK with setK first (a 5 cm offset along x, rotated 90 degrees about z)
   I5    setCartesianImpedance (libfranka's default K_x) and setGuidingMode, then the hold
+  I6    (#131) DK with a lower (contact) moment threshold about x of 0.5 N m (the rest 100) and
+        setK with K 30 cm along EE's x (I4's rotation), then the hold, reading the contact flags
+  I7    (#131) I6 with the moment threshold about x 1 N m, upper and lower: a reflex
 
 Declared before the first run (#80, comment 7829569547; the disturbance amended before the first
 run, see below):
@@ -46,12 +49,31 @@ run, see below):
   refusals    I3: each invalid setting raises at the client (libfranka's CommandException), as
               does the one sent during the Move; the trace equals D's bitwise; the server
               recorded none of them
-  setK        I4: the trace equals DK's bitwise; the state read echoes EE_T_K; its wrench at K
-              equals DK's wrench at EE moved to K (force rotated into K's axes; moment about K's
-              origin), to 1e-9 (Panda, float64) and 1e-5 (FR3, float32 on the wire)
+  setK        I4: the trace equals DK's bitwise (amended for #131: but the load, below); the
+              state read echoes EE_T_K; its wrench at K equals DK's wrench at EE moved to K
+              (force rotated into K's axes; moment about K's origin), to 1e-9 (Panda, float64)
+              and 1e-5 (FR3, float32 on the wire)
   no effect   I5: both settings succeed and are recorded; the trace equals D's bitwise
   replay      every case: replay(log) bitwise; no cycle lost
   repeat      two runs give the same report byte for byte (the CI compares them)
+
+Declared on #131 before its first run. The contact and reflex thresholds see the wrench at K
+since #131, so I4's logged load (what the thresholds see) is DK's moved to K; its other rows are
+unchanged:
+  setK        I4 (amended): command, q, dq, applied and published torque equal DK's bitwise; the
+              load's joint torques and force too; its moment equals DK's less r x f, r from the
+              grasp site to K at each period's pose, within 1e-9 x max(1, |f|)
+  K offset    I6 and I7: the server's Arm takes the wrench at K: its offset puts K where
+              MuJoCo's link7, the flange (0.107 m), F_T_NE and EE_T_K do, within 1e-12 m; a
+              native JointImpedance with that reflex_offset and the segment's thresholds, fed
+              the logged commands from the segment's start, gives q, dq, applied torque and load
+              bitwise
+  K contact   I6: the hold completes; the client reads cartesian_contact (0, 0, 0, 1, 0, 0) at
+              its end and no collision; the native's last load at K has |m_x| > 0.5 N m, the
+              same native with no offset (the reflex site) |m_x| < 0.5 N m
+  K reflex    I7: the hold ends on the reflex, which the client reads (cartesian_reflex); the
+              native stops on the reflex at the same period with collision on the moment about
+              x only; with no offset it runs every logged command without a reflex
 
 Amended before the first run: the protocol posted named "a known setLoad disturbance". A setLoad
 payload is carried by the plant and compensated with the rest of the arm (#94), so it deflects
@@ -101,8 +123,11 @@ X4 = [k * 4 if j < SPRUNG else k for j, k in enumerate(DEFAULT)]
 X025 = [k * 0.25 if j < SPRUNG else k for j, k in enumerate(DEFAULT)]
 # EE_T_K: K 5 cm along EE's x, turned 90 degrees about EE's z (column-major).
 EE_T_K = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.05, 0.0, 0.0, 1.0]
+EE_T_K_FAR = EE_T_K[:12] + [0.30, 0.0, 0.0, 1.0]  # I6, I7 (#131): K 30 cm along EE's x
+CONTACT_X = [100.0] * 7, [100.0] * 6, [100.0] * 7, [100.0, 100.0, 100.0, 0.5, 100.0, 100.0]
+MOMENT_X = [100.0] * 7, [100.0, 100.0, 100.0, 1.0, 100.0, 100.0]  # I7: 1 N m about x
 TABLE_TOP = 0.513
-TABLED = ("DK", "I4")
+TABLED = ("DK", "I4", "I6", "I7")
 K_X = [3000.0, 3000.0, 3000.0, 300.0, 300.0, 300.0]
 
 CASES = {
@@ -117,6 +142,8 @@ CASES = {
     "I4": [COLLISION, ["k", EE_T_K], ["hold", HOLD_MS]],
     "I5": [COLLISION, ["cartesian_impedance", K_X], ["guiding", [True] * 6, False],
            ["hold", HOLD_MS]],
+    "I6": [["collision", *CONTACT_X], ["k", EE_T_K_FAR], ["hold_contact", HOLD_MS]],
+    "I7": [["collision", *MOMENT_X, *MOMENT_X], ["k", EE_T_K_FAR], ["hold", HOLD_MS]],
 }
 
 ROBOT = "fr3"
@@ -182,15 +209,73 @@ def run(name):
     if proc.returncode:
         print(proc.stdout[-1500:], proc.stderr[-1500:])
     results = (got or {}).get("results", [])
-    holds = [r for r in results if r["op"] in ("hold", "hold_set")]
+    holds = [r for r in results if r["op"] in ("hold", "hold_set", "hold_contact")]
+    reflex = name == "I7"  # its hold ends on the reflex (#131)
     check(proc.returncode == 0 and got is not None and holds
-          and all(r["result"] == "ok" for r in holds) and not got.get("has_errors"),
+          and all((r["result"] == "ok") != reflex for r in holds)
+          and bool(got.get("has_errors")) == reflex,
           f"{name} client: exit {proc.returncode}; holds {[r['result'][:60] for r in holds]}; "
           f"errors {None if got is None else got.get('has_errors')}")
     equal, first = fci.replay(server.arm.log, model)
     check(equal and server.counts["lost"] == 0,
           f"{name} replay: {'bitwise' if equal else first}; {server.counts['lost']} lost")
     return {"server": server, "model": model, "results": results, "rows": rows_of(server.arm.log)}
+
+
+def site_poses(model, segment):
+    """The grasp site's rotation and position each logged period's step started from."""
+    data = mujoco.MjData(model)
+    mujoco.mj_setState(model, data, segment["start"], mujoco.mjtState.mjSTATE_INTEGRATION)
+    sid = model.site("grasp").id
+    rots, pos = [], []
+    for q in [None] + list(segment["rows"]["q"][:-1]):
+        if q is not None:
+            data.qpos[:7] = q
+        mujoco.mj_kinematics(model, data)
+        rots.append(data.site_xmat[sid].reshape(3, 3).copy())
+        pos.append(data.site_xpos[sid].copy())
+    return np.array(rots), np.array(pos)
+
+
+def k_offset(model, segment, f_t_ne, ee_t_k):
+    """K's origin in the grasp site's frame at the segment's start, from MuJoCo's link7, the
+    flange 0.107 m along its z, F_T_NE and EE_T_K (NE_T_EE is the identity here)."""
+    data = mujoco.MjData(model)
+    mujoco.mj_setState(model, data, segment["start"], mujoco.mjtState.mjSTATE_INTEGRATION)
+    mujoco.mj_kinematics(model, data)
+    b = model.body("link7").id
+    rot = data.xmat[b].reshape(3, 3)
+    o_t_f = np.eye(4)
+    o_t_f[:3, :3], o_t_f[:3, 3] = rot, data.xpos[b] + 0.107 * rot[:, 2]
+    o_t_k = o_t_f @ f_t_ne @ ee_t_k
+    sid = model.site("grasp").id
+    return data.site_xmat[sid].reshape(3, 3).T @ (o_t_k[:3, 3] - data.site_xpos[sid])
+
+
+def native_k(model, segment, offset):
+    """A native JointImpedance with reflex_offset = offset and the segment's thresholds, fed the
+    logged commands from the segment's start: (bitwise, steps, stopped on the reflex, the
+    channels over the thresholds then, the last load)."""
+    data = mujoco.MjData(model)
+    mujoco.mj_setState(model, data, segment["start"], mujoco.mjtState.mjSTATE_INTEGRATION)
+    config = mj_franka.models.config(ROBOT)
+    config.reflex_thresholds = [float(x) for x in segment["upper"]]
+    config.reflex_offset = [float(x) for x in offset]
+    control = mj_franka.JointImpedance(mj_franka.Panda(model, config))
+    control.start(data)
+    rows, bitwise, n, load = segment["rows"], True, 0, None
+    for k, command in enumerate(rows["command"]):
+        out = control.step(data, command[:7], command[7:])
+        n, load = n + 1, np.array(out.load)
+        for field, value in (("q", out.q), ("dq", out.dq), ("applied", out.tau),
+                             ("load", out.load)):
+            bitwise &= np.array_equal(np.asarray(value), np.asarray(rows[field][k]))
+        if control.status != mj_franka.MotionStatus.RUNNING:
+            break
+    stopped = control.status == mj_franka.MotionStatus.REFLEX
+    over = (np.nonzero(np.abs(load) > np.array(segment["upper"]))[0].tolist()
+            if stopped else [])
+    return bitwise, n, stopped, over, load
 
 
 def settle(r):
@@ -299,12 +384,59 @@ def main():
     err = max(np.abs(np.array(end_k["O_F_ext_hat_K"]) - want_o).max(),
               np.abs(np.array(end_k["K_F_ext_hat_K"]) - want_k).max())
     echo = np.abs(np.array(end_k["EE_T_K"]) - np.array(EE_T_K)).max()
-    dk_sha = digest(dk["rows"])
-    check(digest(i4["rows"]) == dk_sha and echo <= tol and err <= tol
+    same = all(np.array_equal(i4["rows"][k], dk["rows"][k])
+               for k in ("command", "q", "dq", "applied", "published"))
+    seg_k = next(s for s in i4["server"].arm.log["segments"] if s["kind"] == fci.JOINT)
+    rots, _ = site_poses(i4["model"], seg_k)
+    offset = np.array(seg_k["reflex_offset"])
+    dl, kl = dk["rows"]["load"], i4["rows"]["load"]
+    same &= len(seg_k["rows"]["q"]) == len(kl)  # the hold is the only segment that steps
+    moved = dl[:, 10:13] - np.cross(rots @ offset, dl[:, 7:10])
+    scale = np.maximum(1.0, np.linalg.norm(dl[:, 7:10], axis=1))
+    load_err = float((np.abs(kl[:, 10:13] - moved).max(axis=1) / scale).max())
+    load_same = np.array_equal(kl[:, :10], dl[:, :10])
+    check(same and load_same and load_err <= 1e-9 and echo <= tol and err <= tol
           and float(np.abs(force).max()) > 1.0,
-          f"I4 setK: trace equals DK's {digest(i4['rows']) == dk_sha}; EE_T_K echo {echo:.1e}; "
+          f"I4 setK: trace equals DK's but the load {same}; the load's torques and force "
+          f"{load_same}, its moment DK's at K within {load_err:.1e}; EE_T_K echo {echo:.1e}; "
           f"wrench at K vs D's moved {err:.2e} (|f| {np.abs(force).max():.2f} N)")
     report["cases"]["I4"] = {"wrench_K": [round(x, 4) for x in end_k["O_F_ext_hat_K"]]}
+
+    for name in ("I6", "I7"):
+        r = runs[name]
+        hold = next(x for x in r["results"] if x["op"] in ("hold", "hold_contact"))
+        segs = r["server"].arm.log["segments"]
+        seg = next(x for x in segs if x["kind"] == fci.JOINT)
+        f_t_ne = fci._matrix(r["server"].arm.state()["F_T_NE"])
+        want = k_offset(r["model"], seg, f_t_ne, np.array(EE_T_K_FAR).reshape(4, 4).T)
+        got = np.array(seg["reflex_offset"])
+        off_err = float(np.abs(got - want).max())
+        bitwise, n, stopped, over, load = native_k(r["model"], seg, got)
+        _, n0, stopped0, _, load0 = native_k(r["model"], seg, np.zeros(3))
+        steps = len(seg["rows"]["q"])
+        kinds = [x["kind"] for x in segs]
+        common = (f"offset {np.round(got, 6).tolist()} m, {off_err:.1e} from MuJoCo's; native "
+                  f"with it {'bitwise' if bitwise else 'differs'} over {n} of {steps} steps")
+        if name == "I6":
+            flags = hold["end"].get("cartesian_contact")
+            collision = hold["end"].get("cartesian_collision")
+            check(hold["result"] == "ok" and flags == [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                  and collision == [0.0] * 6 and off_err <= 1e-12 and bitwise and not stopped
+                  and n == steps and abs(load[10]) > 0.5 and abs(load0[10]) < 0.5,
+                  f"I6 K contact: the client read cartesian_contact {flags}, collision "
+                  f"{collision}; {common}; m_x at the end {load[10]:.3f} N m at K, "
+                  f"{load0[10]:.3f} at the site")
+            report["cases"]["I6"] = {"contact": flags, "m_x": [round(load[10], 6),
+                                                              round(load0[10], 6)]}
+        else:
+            check("cartesian_reflex" in hold["result"] and kinds[-1] == fci.REFLEX
+                  and off_err <= 1e-12 and bitwise and stopped and n == steps and over == [10]
+                  and not stopped0 and n0 == steps,
+                  f"I7 K reflex: the client read {hold['result'][:90]!r}; segments {kinds}; "
+                  f"{common}, reflex {stopped} on {over}; at the site: reflex {stopped0} over "
+                  f"{n0} steps")
+            report["cases"]["I7"] = {"reflex_step": n, "collision": over}
+        report["cases"][name]["offset"] = [round(x, 12) for x in got.tolist()]
 
     i5 = runs["I5"]
     names = [s[0] for s in i5["server"].settings]
