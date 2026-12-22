@@ -108,11 +108,12 @@ For timed joint targets, [the same C++ controller](https://github.com/personalro
 interpolates the reference and computes joint torques from simulated or measured state.
 Your planner can use the resulting observations to propose the next set of motions.
 
-**Hardware status.** The [Panda adapters](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)
-use [libfranka](https://github.com/frankarobotics/libfranka) or [franky](https://github.com/TimSchneider42/franky)
-for timed joint targets. They have been tested offline only. On a physical arm, the
+**Hardware status.** The [hardware adapters](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)
+use [libfranka](https://github.com/frankarobotics/libfranka) (0.9.2 for the Panda, 0.21.3 for the FR3)
+or, on the Panda, [franky](https://github.com/TimSchneider42/franky), for timed joint targets.
+They have been tested offline only. On a physical arm, the
 application must estimate the scene state from observations. Exact replay applies to
-simulation. FR3 support currently covers simulation only.
+simulation.
 
 ## Compare three motions
 
@@ -253,15 +254,24 @@ On a kernel without real-time support, set `RealtimeConfig::kIgnore` in the clie
 separate simulated robot server, independent of mj_franka. [What the server supports and how it was checked](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md) ·
 [Which client and mode on which arm](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md)
 
-## Upgrading from 0.2
+## Upgrading from 0.3
 
-0.3 adds models without the hand (a `flange` site for mounting your own tool) and with visual
-geometry, the internal joint impedance controller (`JointImpedance`), and the optional
-[FCI server](https://github.com/personalrobotics/mj_franka#serve-a-libfranka-client).
-Use `find_package(mj_franka 0.3 CONFIG REQUIRED)`. The default models are unchanged, and nothing
-that 0.2 provided was removed or renamed.
-[Models](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#models) ·
-[Release notes](https://github.com/personalrobotics/mj_franka/releases/tag/v0.3.0) · [Compatibility policy](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md)
+0.4 serves the Panda as well as the FR3, models the robot's internal Cartesian impedance
+controller and motion generators with an external torque, adds model calibration, and makes
+the packaged models follow Franka's description: self-collision on, Franka's collision geometry,
+the Franka Hand's drive and the FR3's link inertials. Use `find_package(mj_franka 0.4 CONFIG REQUIRED)`.
+- Every packaged model changed, so a checkpoint made on a 0.3 model is refused.
+- `grasp_force` is the total over both fingers. 0.3 gave each finger the full value: to keep a
+  0.3 grasp, double it.
+- Arm links now collide with each other and with a mounted tool, except the pairs Franka's
+  description excludes.
+- `FrankaRobot(host, robot)` takes the robot's name, `"panda"` or `"fr3"`.
+- `TorqueControl` checks the torque rate as the robot does. With libfranka's limiter off, a
+  step of more than 1 N m in one period faults; `check_rate=False` turns the check off.
+
+[What runs where](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md) ·
+[Known gaps](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md#known-gaps) ·
+[Release notes](https://github.com/personalrobotics/mj_franka/releases/tag/v0.4.0) · [Compatibility policy](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md)
 
 ## License
 
