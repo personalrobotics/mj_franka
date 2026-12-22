@@ -501,5 +501,7 @@ mj_franka::SessionStatus status = robot.run(session);  // refused unless the arm
 | libfranka backend (`FrankaRobot`) | n/a | CI (this program); the `hardware` ctest on the reference scene | libfranka 0.9.2 (compiles and links; never connected) | pending (#7) |
 
 The franky frontend is verified against recorded observations and native simulation; physical
-Panda validation is pending. The simulator-server route through franky-sim (#24–25) is deferred
-prototype work. Nothing on this page needs it.
+Panda validation is pending. `FrankaRobot` with libfranka 0.21.3 targets the FR3 and
+has run end to end only against a served FR3 ([hardware.md](hardware.md#the-fr3-libfranka-0213)). Serving a libfranka or franky client
+through franky-sim is in [fci.md](fci.md); nothing on this page needs it.
+[matrix.md](matrix.md) lists every path, client and test.
