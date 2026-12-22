@@ -701,7 +701,9 @@ Each of three planted defects fails its own criterion and no other, on both arms
 - the feedback cast to the wrong wire type fails feedback;
 - joints 1 and 2's servos at 0.8 times their stiffness and damping fail the tracking references.
 
-The siddh runs are `20261219T160924Z-i98-corpus-run1` to `run4`.
+Results on siddh: run `20261219T160924Z-i98-corpus-run1` set the references, and run
+`20261219T163034Z-i98-corpus-run4` made the final runs and the planted defects. The runs between
+are recorded in the test.
 
 ### What the shim was checked against
 
