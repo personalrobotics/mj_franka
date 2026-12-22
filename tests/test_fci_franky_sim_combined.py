@@ -72,6 +72,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import mujoco
@@ -147,6 +148,9 @@ def native(segment, arm):
     return m.run(data, np.ascontiguousarray(cmd), elbows, none, taus)
 
 
+IDLE_SETTLE = 2000  # idle hold periods before the --basis client connects
+
+
 def basis_run(robot, client, planted):
     """One --basis run; planted: the shim passes no basis. Returns the client's Moves and the
     server."""
@@ -159,6 +163,11 @@ def basis_run(robot, client, planted):
     thread = threading.Thread(target=server.serve, kwargs={"realtime": True, "stop": stop})
     thread.start()
     try:
+        # The hold settles under the force before the client connects (about 2 s of idle
+        # periods; a client connecting at once would read the hold's first few periods).
+        deadline = time.monotonic() + 60
+        while server.counts["idle"] < IDLE_SETTLE and time.monotonic() < deadline:
+            time.sleep(0.01)
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "client.json"
             proc = subprocess.run([client, HOST, str(out), robot, "basis"], capture_output=True,
