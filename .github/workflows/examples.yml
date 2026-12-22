@@ -109,6 +109,15 @@ jobs:
             | tee "$RUNNER_TEMP/doc_check.txt"
           python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
 
+      - name: Check the command and feedback matrix's tests and jobs (#98)
+        # docs/matrix.md: every test it names exists and is run by the job it names; doc_check
+        # runs tests/check_matrix.py through the page's own block.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/empty"
+          python -I "$GITHUB_WORKSPACE/tests/doc_check.py" "$GITHUB_WORKSPACE/docs/matrix.md" \
+            | tee "$RUNNER_TEMP/matrix-check.txt"
+
       - name: Check the franky frontend offline (#26)
         # No robot and no franky: the frontend on franky_offline against native MuJoCo
         # (docs/hardware.md#offline-qualification).

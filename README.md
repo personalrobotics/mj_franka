@@ -190,9 +190,9 @@ For joint, Cartesian and torque commands, we check filtering and rate limiting a
 [0.21.3 for the FR3](https://github.com/personalrobotics/mj_franka/blob/main/docs/fr3.md). MuJoCo simulates the mechanics.
 The robot’s internal tracking and collision reflexes are simulation models.
 
-| What you send | Simulation on either arm | Panda hardware adapter |
+| What you send | Simulation on either arm | Hardware adapter (Panda: libfranka 0.9.2; FR3: 0.21.3) |
 |---|---|---|
-| Timed joint targets | [`Controller`](https://github.com/personalrobotics/mj_franka/blob/main/docs/contract.md) | Joint impedance via libfranka or [franky](https://github.com/TimSchneider42/franky) |
+| Timed joint targets | [`Controller`](https://github.com/personalrobotics/mj_franka/blob/main/docs/contract.md) | Joint impedance via libfranka, or on the Panda via [franky](https://github.com/TimSchneider42/franky) |
 | Joint positions or velocities | [`Motion`](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md) | libfranka joint commands |
 | Tool poses or velocities | [`CartesianMotion`](https://github.com/personalrobotics/mj_franka/blob/main/docs/cartesian.md) | libfranka Cartesian commands |
 | Seven joint torques | [`TorqueControl`](https://github.com/personalrobotics/mj_franka/blob/main/docs/torque.md) | C++ `TorqueLaw` via libfranka |
@@ -202,6 +202,7 @@ The robot’s internal tracking and collision reflexes are simulation models.
 Motion generators under the robot’s internal Cartesian impedance controller, and with an external
 torque, are simulation models; on a robot they are
 [not offered](https://github.com/personalrobotics/mj_franka/blob/main/docs/motion.md#supported-combinations).
+No adapter has run on a physical robot yet. [What runs where, and how each is checked](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md)
 
 ## Mount your own tool
 
@@ -244,12 +245,13 @@ python -m mj_franka.fci_franky_sim --host 127.0.0.1
 ```
 
 The optional server supports the original FR3 on Linux x86-64 over robot protocol v10
-(libfranka 0.18–0.21). Torque control, joint position and velocity, and Cartesian pose
+(libfranka 0.18–0.21), and the Panda over v5 (libfranka 0.9.2) with `--robot panda`. Torque control, joint position and velocity, and Cartesian pose
 and velocity run in lockstep with the client. The requirements file pins franky-sim.
 On a kernel without real-time support, set `RealtimeConfig::kIgnore` in the client.
 
-The Panda is not served. [libfranka-sim](https://github.com/BarisYazici/libfranka-sim) is a
-separate simulated robot server, independent of mj_franka. [What the server supports and how it was checked](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md)
+[libfranka-sim](https://github.com/BarisYazici/libfranka-sim) is a
+separate simulated robot server, independent of mj_franka. [What the server supports and how it was checked](https://github.com/personalrobotics/mj_franka/blob/main/docs/fci.md) ·
+[Which client and mode on which arm](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md)
 
 ## Upgrading from 0.2
 
