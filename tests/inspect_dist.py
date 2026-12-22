@@ -9,8 +9,10 @@ for each supported CPython (3.10-3.14) on Linux x86-64 (manylinux_2_28 or older)
 (11.0 or older); --partial checks whatever is there (a local build of one wheel).
 
 Every artifact: core metadata names mj-franka at pyproject's version, requires exactly
-mujoco==3.14.0 and numpy>=1.24 (nothing franky), carries the license expression and files, and
-no shipped text contains a host path (a macOS or Linux home directory).
+mujoco==3.14.0 and numpy>=1.24 and the two extras (no robot or server package: nothing whose name
+contains franky or libfranka, such as franky-control, franky-sim or pylibfranka), carries the
+license expression and files, and no shipped text contains a host path (a macOS or Linux home
+directory).
 Wheels: the extension, the Panda model with every mesh panda.xml names, its LICENSE and NOTICE;
 no vendored shared library (the extension must load the mujoco wheel's own libmujoco) and no
 mention of the private research repository; the C++ package (docs/cpp.md: every public header, the
@@ -42,6 +44,10 @@ REQUIRES = {"mujoco==3.14.0", "numpy>=1.24",
             'pyyaml<7,>=6; extra == "calibration"',
             'ssmjviser<2,>=1.3.0; python_version >= "3.11" and extra == "viewer"'}
 LICENSE = "MIT AND Apache-2.0"
+# The FCI server and the robot libraries (tests/requirements-fci-franky-sim.txt, docs/hardware.md)
+# stay beside mj-franka, never in its requirements: a requirement whose name contains one of
+# these is refused.
+ROBOT_NAMES = ("franky", "libfranka")
 LICENSE_FILES = {"LICENSE", "python/mj_franka/models/panda/LICENSE",
                  "python/mj_franka/models/panda/NOTICE", "python/mj_franka/models/fr3/LICENSE",
                  "python/mj_franka/models/fr3/NOTICE"}
@@ -77,8 +83,11 @@ def check_metadata(name, text, errors):
     requires = set(meta.get_all("Requires-Dist") or [])
     if requires != REQUIRES:
         errors.append(f"{name}: Requires-Dist {sorted(requires)}, expected {sorted(REQUIRES)}")
-    if any("franky" in r.lower() for r in requires):
-        errors.append(f"{name}: depends on franky")
+    for r in sorted(requires):
+        dist = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", r)
+        dist = re.sub(r"[-_.]+", "-", dist[1]).lower() if dist else r
+        if any(n in dist for n in ROBOT_NAMES):
+            errors.append(f"{name}: depends on {dist}")
     if meta["License-Expression"] != LICENSE:
         errors.append(f"{name}: License-Expression {meta['License-Expression']!r}")
     if set(meta.get_all("License-File") or []) != LICENSE_FILES:
