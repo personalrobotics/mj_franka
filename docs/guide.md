@@ -388,6 +388,8 @@ A libfranka program can also return joint torques every 1 ms: external torque co
 a custom controller uses. `mj_franka.TorqueControl` runs it in simulation:
 - each torque becomes the published torque exactly as libfranka 0.9.2 makes it (its low-pass
   filter, then its torque rate limiter);
+- the robot refuses a torque that changes by more than 1 N m in one period, as the robot does
+  (with libfranka's limiter on, it never does);
 - the robot applies it for one physics step, with gravity compensated, then runs the collision
   reflex. That part is a simulation model.
 

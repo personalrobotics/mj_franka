@@ -301,20 +301,31 @@ class _Robot(BaseRobot):
             self._tracked_state_components["tau_J_d"].set(self._time(), np.zeros(7))
             self.arm.refuse(UNSERVED_V5_VELOCITY, command.dq_c)
             return
+        reported = self._reported_tau_J_d()  # what the client's libfranka limited against
         self._tracked_state_components["tau_J_d"].set(self._time(), tau,
                                                       call_observers=has_new_command)
         generator = None if self.server is None else self.server.combined()
         if generator is None:
-            self.arm.torque(tau)
+            self.arm.torque(tau, reported)
             return
         if generator == fci.POSITION:
-            self.arm.combined(generator, command.q_c, None, tau)
+            self.arm.combined(generator, command.q_c, None, tau, reported)
         elif generator == fci.VELOCITY:
-            self.arm.combined(generator, command.dq_c, None, tau)
+            self.arm.combined(generator, command.dq_c, None, tau, reported)
         else:
             elbow = np.array(command.elbow_c) if command.valid_elbow else None
             self.arm.combined(generator, command.O_T_EE_c if generator == fci.CARTESIAN_POSE
-                              else command.O_dP_EE_c, elbow, tau)
+                              else command.O_dP_EE_c, elbow, tau, reported)
+
+    def _reported_tau_J_d(self):
+        """The tau_J_d of the last state published, as the client read it (float32 under
+        protocol v10): the torque the robot's rate check compares a command with (#134). Zero
+        before any state (franky-sim's tracker keeps its last published value privately)."""
+        value = getattr(self._tracked_state_components["tau_J_d"],
+                        "_TrackedStateComponent__value", None)
+        value = np.zeros(7) if value is None else np.array(value, dtype=float)
+        return value.astype(np.float32).astype(float) if PROTOCOLS[self.arm.robot] >= 10 \
+            else value
 
     def _torque_control(self, torques):
         raise AssertionError("torque_control is replaced; nothing calls this")

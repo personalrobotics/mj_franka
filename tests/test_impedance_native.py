@@ -100,6 +100,11 @@ def scene(home_z):
 def impedance(m, K, D):
     config = mj_franka.ImpedanceConfig()
     config.torque = RAW
+    # #29's reference applied its torque unfiltered and unchecked: the robot's torque rate check
+    # (#134) is off here, so the comparison stays the reference's. Its target steps change the
+    # torque by up to 3.9 N m in a period, which a robot would refuse (tests/test_torque_session.py,
+    # rate).
+    config.check_rate = False
     config.NE_T_EE = axis.TOOL
     config.stiffness, config.damping = K, D
     panda = mj_franka.Panda(m, mj_franka.models.config("panda"))

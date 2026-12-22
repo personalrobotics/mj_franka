@@ -45,6 +45,8 @@ ImpedanceGains compliance_gains(const std::array<double, 3> &translational,
 
 struct ImpedanceConfig {
   TorqueConfig torque;  // libfranka's control() arguments (its defaults: filter and limiter on)
+  // The robot's torque rate check (TorqueControl's check_rate, #134): on, as on the robot.
+  bool check_rate = true;
   // The example's gains: 150 N/m and 10 N m/rad, damping 2 sqrt(k).
   ImpedanceGains gains = compliance_gains({150, 150, 150}, {10, 10, 10});
   // The end effector, as CartesianConfig's: EE = F * F_T_NE * NE_T_EE.

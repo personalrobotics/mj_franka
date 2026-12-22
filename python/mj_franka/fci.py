@@ -13,13 +13,18 @@ This module imports no server. It uses only Motion's and TorqueControl's own pri
   position or velocity command as a native Motion derives it, a Cartesian pose or velocity
   command (and elbow) as a native CartesianMotion derives it, by its inverse kinematics.
 - **Torque segments.** A TorqueControl with libfranka's filter and rate limiter off: the client
-  shaped the torque already.
+  shaped the torque already. With check_commands, the robot's torque rate check
+  (controller_torque_discontinuity, TorqueControl.rate_error, #134) refuses a torque that changes
+  faster than max_torque_rate from the last one, before it is applied, as a refused generator
+  command is refused. The last one is the tau_J_d of the state the command answers, which a
+  server passes (torque(), combined()), as libfranka's limiter starts from it; by default the
+  torque the segment applied last, or zero at its start.
 - **Combined segments** (#97). A motion generator and an external torque in one Move
   (libfranka's control(torque_callback, motion_callback)): each period the generator's command
   gives the desired state, as in a joint segment, and the torque is applied as in a torque
   segment, with no internal controller: a native Motion or CartesianMotion with an external
   torque, its filters off. With check_commands, the torque's rate is checked as the native
-  motion checks it (controller_torque_discontinuity).
+  motion checks it (controller_torque_discontinuity), with the plant's check.
 - **Cartesian impedance segments** (#96). A motion generator under the robot's internal Cartesian
   impedance controller (begin(cartesian_impedance=True)): each period the generator's command
   gives the desired state, as in a joint segment, and the controller's torque (a declared model,
@@ -289,6 +294,7 @@ class Arm:
         self._hand = self._hand_inertia()
         self._collision = np.zeros(13)
         self._command = (JOINT, self.data.qpos[:7].copy(), np.zeros(7))
+        self._basis = None  # the tau_J_d a torque command answered (torque(), combined())
         self._segment = None
         self._restart = True
         self._in_reflex = False
@@ -382,24 +388,31 @@ class Arm:
             self._last_desired = (q, np.zeros(7), np.zeros(7))  # published as the start's
             self._publish()
 
-    def torque(self, tau):
-        """Apply seven joint torques without gravity (N m), as the client published them."""
+    def torque(self, tau, tau_J_d=None):
+        """Apply seven joint torques without gravity (N m), as the client published them.
+        tau_J_d: the torque the state this command answers reported as published, which
+        libfranka's filter and limiter start from, at the precision it was published; the rate
+        check starts from it too (#134). None: the torque this segment applied last, or zero at
+        a segment's start, as a server that publishes zero between Moves."""
         with self._lock:
             self._command = (TORQUE, np.array(tau, dtype=float), None)
+            self._basis = None if tau_J_d is None else np.array(tau_J_d, dtype=float)
 
-    def combined(self, generator, command, elbow, tau):
+    def combined(self, generator, command, elbow, tau, tau_J_d=None):
         """A motion generator's command and an external torque, as the client published them
         in one Move (#97): generator is POSITION, VELOCITY, CARTESIAN_POSE or
         CARTESIAN_VELOCITY, command and elbow as position(), velocity(), cartesian_pose() or
         cartesian_velocity() take them (elbow None for the joint generators), and tau seven
         joint torques without gravity (N m). The desired state follows from the command as in
-        those; the torque is applied as torque() applies it, with no internal controller."""
+        those; the torque is applied as torque() applies it, with no internal controller, and
+        tau_J_d is as torque()'s."""
         if generator not in _GENERATORS:
             raise ValueError(f"generator must be one of {_GENERATORS}, not {generator!r}")
         with self._lock:
             self._command = (COMBINED, (generator, np.array(command, dtype=float),
                                         None if elbow is None else np.array(elbow, dtype=float)),
                              np.array(tau, dtype=float))
+            self._basis = None if tau_J_d is None else np.array(tau_J_d, dtype=float)
 
     def refuse(self, error, command):
         """Refuse a command the server cannot serve (the Panda's joint velocity generator with an
@@ -578,11 +591,10 @@ class Arm:
                     self._rest_cartesian(a)
                 if kind == COMBINED and self.check_commands:
                     # The robot's torque rate check (model), after the generator's, as a native
-                    # motion with an external torque makes it (src/external_torque.hpp).
-                    rate = segment["panda"].config.max_torque_rate
-                    if not np.all(np.abs(tau - segment["control"].tau_J_d) / DT <= rate):
-                        return self._refuse("controller_torque_discontinuity", segment, raw,
-                                            b_raw, tag)
+                    # motion with an external torque makes it: the plant's (#134).
+                    error = segment["control"].rate_error(tau, self._basis)
+                    if error:
+                        return self._refuse(error, segment, raw, b_raw, tag)
                 self._desired = desired
                 segment.setdefault("generator", generator)
                 if kind in (COMBINED, CARTESIAN_IMPEDANCE) and self._record:
@@ -591,6 +603,11 @@ class Arm:
                     segment.setdefault("generator_commands", []).append(
                         (raw, b_raw, np.array(desired[0]), np.array(desired[1])))
             control = segment["control"]
+            if kind == TORQUE and self.check_commands:
+                # The robot's torque rate check (model, #134): the plant's, before it applies it.
+                error = control.rate_error(a, self._basis)
+                if error:
+                    return self._refuse(error, segment, a.copy(), None, tag)
             if kind == CARTESIAN_IMPEDANCE:
                 # The controller's torque on the state the period begins with, toward the new
                 # desired state (its pose: O_T_EE_c, or FK(q_d)), plus Coriolis, as a native
@@ -708,9 +725,13 @@ class Arm:
         armed = kind != REFLEX
         panda = _panda(self.model, self.robot, self._upper, armed, self._hand_model,
                        self._reflex_site)
+        # The robot's torque rate check (#134) is the Arm's, in step(), with check_commands, on a
+        # client's torques against the tau_J_d each answers; never on the internal Cartesian
+        # impedance controller's. The control's own is off.
         if kind in _TORQUE_APPLIED:
             control = mj_franka.TorqueControl(
-                panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
+                panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0),
+                check_rate=False)
         else:
             control = mj_franka.JointImpedance(panda)
         segment = {"kind": kind, "upper": self._upper.copy(), "armed": armed,
@@ -718,7 +739,13 @@ class Arm:
                    "held": self.data.qpos[:7].copy(), "panda": panda, "control": control,
                    "rows": {"command": [], "tag": [], "q": [], "dq": [], "applied": [],
                             "published": [], "load": []}}
-        control.start(self.data)
+        if kind in (TORQUE, COMBINED):
+            # The state's tau_J_d the first command answered (#134): logged for replay.
+            basis = np.zeros(7) if self._basis is None else self._basis.copy()
+            control.start(self.data, basis)
+            segment["tau_J_d0"] = basis
+        else:
+            control.start(self.data)
         self._desired = (self.data.qpos[:7].copy(), np.zeros(7), np.zeros(7))
         self._rest_cartesian(self.data.qpos[:7])
         segment["ne_t_ee"] = self._ne_t_ee.copy()
@@ -896,10 +923,14 @@ def replay(log, model):
         torque = segment["kind"] in _TORQUE_APPLIED  # these segments log the torque applied
         if torque:
             control = mj_franka.TorqueControl(
-                panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
+                panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0),
+                check_rate=False)
         else:
             control = mj_franka.JointImpedance(panda)
-        control.start(data)
+        if segment.get("tau_J_d0") is not None:
+            control.start(data, segment["tau_J_d0"])
+        else:
+            control.start(data)
         for k, command in enumerate(rows["command"]):
             if torque:
                 r = control.step(data, command[:7])

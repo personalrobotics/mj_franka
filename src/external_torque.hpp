@@ -6,8 +6,9 @@
 // ControlLoop::spinControl (0.9.2) or createControlCommand (0.21.3), whose arithmetic is the same,
 // filters and rate-limits it against the last published torque (tau_J_d); the robot (model)
 // checks its rate and applies it for one physics step with the model's gravity compensation and
-// no internal controller, by a TorqueControl whose filter and limiter are off (the torque it
-// receives is applied as it is), then the collision reflex. That TorqueControl is the one the FCI
+// no internal controller, by a TorqueControl whose filter, limiter and own rate check are off (the
+// torque it receives is applied as it is; the motion runs the plant's rate check itself, after
+// the generator's checks), then the collision reflex. That TorqueControl is the one the FCI
 // shim applies a client's published torque with (python/mj_franka/fci.py), so the native and the
 // served paths apply a torque with the same code.
 #pragma once
@@ -41,9 +42,9 @@ class ExternalTorque {
                  bool add_coriolis, const std::array<double, 16> &F_T_NE,
                  const std::array<double, 16> &NE_T_EE)
       : law_(law), torque_(torque), add_coriolis_(add_coriolis), F_T_NE_(F_T_NE),
-        NE_T_EE_(NE_T_EE), plant_(panda, TorqueConfig{false, franka_rate::kMaxCutoffFrequency}),
-        limits_(franka_rate::limits(panda.config())),
-        max_torque_rate_(panda.config().max_torque_rate), width_(law.target_width()) {
+        NE_T_EE_(NE_T_EE),
+        plant_(panda, TorqueConfig{false, franka_rate::kMaxCutoffFrequency}, false),
+        limits_(franka_rate::limits(panda.config())), width_(law.target_width()) {
     if (width_ < 1 || width_ > kMaxTargetWidth)
       throw std::invalid_argument("a law's target width must be 1 to " +
                                   std::to_string(kMaxTargetWidth));
@@ -141,13 +142,10 @@ class ExternalTorque {
     return true;
   }
 
-  // The robot's torque rate check (model, #97 A4): a published torque that changes faster than
-  // the profile's nominal torque rate limit from the last one is refused.
+  // The robot's torque rate check (model, #97 A4): the plant's (TorqueControl::rate_error),
+  // against the last published torque, which the plant holds as this stream does.
   const char *rate_error(const std::array<double, 7> &published) const {
-    for (int j = 0; j < 7; ++j)
-      if (!(std::abs(published[j] - tau_J_d_[j]) / franka_rate::kDeltaT <= max_torque_rate_))
-        return "controller_torque_discontinuity";
-    return nullptr;
+    return plant_.rate_error(published);
   }
 
   // The robot applies the published torque for one physics step (and the reflex), leaving d
@@ -204,7 +202,6 @@ class ExternalTorque {
   std::array<double, 16> F_T_NE_, NE_T_EE_, F_T_EE_{};
   TorqueControl plant_;
   const franka_rate::Limits &limits_;
-  double max_torque_rate_;
   int width_;
 
   std::array<double, 7> tau_J_d_{}, applied_{};

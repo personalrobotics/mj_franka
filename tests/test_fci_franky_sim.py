@@ -216,6 +216,12 @@ def run(name, case, realtime=False, defect=contextlib.nullcontext):
     published = {}
     with defect():
         server = fs.Server("fr3", HOST, on_publish=lambda m, s: published.__setitem__(m, s))
+        # Its client steps the torque past the robot's rate (1000 N m/s) at a motion's first
+        # command and its zero finish (the unshaped law), which a robot refuses
+        # (controller_torque_discontinuity, #134). This test checks the transport, so the Arm's
+        # checks are off and its traces are main's; the rate check is
+        # tests/test_fci_franky_sim_limits.py --torque-rate.
+        server.arm.check_commands = False
         stop = threading.Event()
         thread = threading.Thread(target=server.serve, kwargs={"realtime": realtime,
                                                                "stop": stop})

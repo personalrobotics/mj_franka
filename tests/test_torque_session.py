@@ -40,6 +40,16 @@ tests/franka_adapters).
                 homogeneous transform, n x 7 targets for a 16-wide law; a full queue: False
               - a control with another filter than the session's: ValueError
               - trace drops: trace_steps 100 keeps 100 rows and counts the rest dropped
+  rate        (#134, declared on #134 before its first run) the robot's torque rate check
+              (controller_torque_discontinuity), on as on a robot: with libfranka's filter and
+              limiter off, the stop at 300 and the underrun at 1000 above make the law's torque
+              jump to the rest target's by more than 1 N m in one period, which a robot refuses:
+              each ends FAULT with that reason in that period, the faulted row's q and dq equal
+              the row before's and the data is left as that row left it; with libfranka's
+              defaults the same two end STOPPED.
+The agreement and lifecycle cases above run with the rate check off (check_rate=False): they
+compare with #29's reference, which applied its torque unfiltered and unchecked, and their traces
+are unchanged by #134. Their torque steps past the rate are the rate cases.
 Writes the report and exits 1 if any check failed.
 """
 
@@ -85,7 +95,8 @@ def session_config(torque):
     return c
 
 
-def by_session(m, d, K, D, torque, targets, finish=True, stop_at=-1, configure=None):
+def by_session(m, d, K, D, torque, targets, finish=True, stop_at=-1, configure=None,
+               check_rate=False):
     panda = mj_franka.Panda(m, mj_franka.models.config("panda"))
     law = hardware.CartesianImpedanceLaw(K, D)
     c = session_config(torque)
@@ -96,7 +107,8 @@ def by_session(m, d, K, D, torque, targets, finish=True, stop_at=-1, configure=N
         check(s.submit(targets), "the queue refused the targets")
     if finish:
         s.finish()
-    trace = hardware.run_simulated(s, mj_franka.TorqueControl(panda, torque), d, stop_at)
+    control = mj_franka.TorqueControl(panda, torque, check_rate=check_rate)
+    trace = hardware.run_simulated(s, control, d, stop_at)
     return s, trace, s.drain()
 
 
@@ -106,6 +118,7 @@ def agreement(name, home_z, delta, K, D, torque):
     targets = targets_of(T0, delta)
     config = mj_franka.ImpedanceConfig()
     config.torque = torque
+    config.check_rate = False  # as by_session's: #29's reference applied its torque unchecked
     config.NE_T_EE = axis.TOOL
     config.stiffness, config.damping = K, D
     panda = mj_franka.Panda(m, mj_franka.models.config("panda"))
@@ -258,6 +271,47 @@ def lifecycle(home_z):
     return out
 
 
+def rate(home_z):
+    """The robot's torque rate check on the lifecycle's stop and underrun (#134)."""
+    out = {}
+    m0 = axis.build(None)
+
+    def fresh():
+        d = mujoco.MjData(m0)
+        mujoco.mj_resetDataKeyframe(m0, d, m0.key("home").id)
+        mujoco.mj_forward(m0, d)
+        return d
+
+    T0 = axis.ee_pose(m0, fresh(), m0.body("link7").id)
+    K, D = native.default_gains(150.0)
+    move = np.repeat(T0[None], 1000, axis=0)
+    move[:, 0, 3] += 0.10 * np.sin(np.pi / 2 * np.arange(1, 1001) / 1000) ** 2
+    for name, at, kwargs in (("stop", 300, {"stop_at": 300}), ("underrun", 1000,
+                                                                {"finish": False})):
+        d = fresh()
+        s, b, _ = by_session(m0, d, K, D, native.RAW, move, check_rate=True, **kwargs)
+        n = len(b["requested"])
+        jump = float(np.abs(b["published"][-1] - b["published"][-2]).max()) if n > 1 else 0.0
+        unchanged = bool(n > 1 and np.array_equal(b["q"][-1], b["q"][-2])
+                         and np.array_equal(b["dq"][-1], b["dq"][-2])
+                         and np.array_equal(d.qpos[:7], b["q"][-2])
+                         and np.array_equal(d.qvel[:7], b["dq"][-2]))
+        out[f"{name}_limiter_off"] = {"periods": n, "status": str(s.status), "reason": s.reason,
+                                      "step_Nm": jump, "data_unchanged": unchanged}
+        check(s.status == hardware.Status.FAULT and s.reason == "controller_torque_discontinuity"
+              and n == at + 1 and jump > 1.0 and unchanged,
+              f"rate {name}, limiter off: {s.status} ({s.reason}) after {n} periods (want FAULT "
+              f"in period {at + 1}), step {jump:.6g} N m, data unchanged {unchanged}")
+        s, b, _ = by_session(m0, fresh(), K, D, DEFAULTS, move, check_rate=True, **kwargs)
+        out[f"{name}_defaults"] = {"periods": len(b["requested"]), "status": str(s.status),
+                                   "reason": s.reason}
+        check(s.status == hardware.Status.STOPPED,
+              f"rate {name}, libfranka's defaults: {s.status} ({s.reason}), not stopped")
+    for k, v in out.items():
+        print(f"rate {k}: {v}")
+    return out
+
+
 def main():
     report_path = Path(sys.argv[1])
     report = {"mujoco": mujoco.__version__, "platform": f"{platform.system()} {platform.machine()}",
@@ -277,6 +331,7 @@ def main():
         "d5_defaults": agreement("d5_defaults", home_z, 0.05, *d5, DEFAULTS),
     }
     report["lifecycle"] = lifecycle(home_z)
+    report["rate"] = rate(home_z)
     report["failures"] = FAILURES
     report_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
     print(("PASS" if not FAILURES else f"FAIL: {len(FAILURES)} failed checks") +

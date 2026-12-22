@@ -32,7 +32,7 @@ ImpedanceGains compliance_gains(const std::array<double, 3> &translational,
 }
 
 CartesianImpedance::CartesianImpedance(const PandaModel &panda, ImpedanceConfig config)
-    : panda_(panda), c_(config), torque_(panda, config.torque) {
+    : panda_(panda), c_(config), torque_(panda, config.torque, config.check_rate) {
   if (!franka_rate::is_homogeneous(c_.F_T_NE) || !franka_rate::is_homogeneous(c_.NE_T_EE))
     throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
   F_T_EE_ = pk::to_array(pk::from_array(c_.F_T_NE) * pk::from_array(c_.NE_T_EE));

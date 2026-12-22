@@ -64,10 +64,11 @@ out-of-tree program.
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
   On a robot, `MotionSession` and `CartesianSession` hand the same commands to libfranka
   ([hardware.md](hardware.md)).
-- **`TorqueControl(const PandaModel&, TorqueConfig)`** (Python `TorqueControl(panda,
-  TorqueConfig())`) runs libfranka-style external torque control: seven joint torques per 1 ms
-  period through libfranka's filter and torque rate limiter, then one physics step and the
-  reflex: [torque.md](torque.md).
+- **`TorqueControl(const PandaModel&, TorqueConfig, bool check_rate = true)`** (Python
+  `TorqueControl(panda, TorqueConfig(), check_rate=True)`) runs libfranka-style external torque
+  control: seven joint torques per 1 ms period through libfranka's filter and torque rate
+  limiter, the robot's torque rate check, then one physics step and the reflex:
+  [torque.md](torque.md).
 - **`JointImpedance(const PandaModel&)`** (Python `JointImpedance(panda)`) is the robot's internal
   joint impedance controller alone. Per 1 ms period it tracks a desired state (q_d, dq_d) that the
   caller supplies, for one physics step, then runs the reflex. It applies no filter, rate limiter

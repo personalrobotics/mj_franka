@@ -27,8 +27,8 @@ constexpr int kExtra = 2 + 7;
 
 }  // namespace
 
-TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config)
-    : panda_(panda), c_(config),
+TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config, bool check_rate)
+    : panda_(panda), c_(config), check_rate_(check_rate),
       one_(panda.model(), one_period(panda)),
       controller_(one_) {
   servo_gains(panda, kp_, kv_);
@@ -49,13 +49,28 @@ std::array<double, 7> TorqueControl::coriolis(const mjData *d) const {
   return out;
 }
 
-void TorqueControl::start(mjData *d) {
+const char *TorqueControl::rate_error(const std::array<double, 7> &published) const {
+  return rate_error(published, tau_J_d_);
+}
+
+const char *TorqueControl::rate_error(const std::array<double, 7> &published,
+                                      const std::array<double, 7> &tau_J_d) const {
+  const double max = panda_.config().max_torque_rate;
+  for (int j = 0; j < 7; ++j)
+    if (!(std::abs(published[j] - tau_J_d[j]) / fr::kDeltaT <= max))
+      return "controller_torque_discontinuity";
+  return nullptr;
+}
+
+void TorqueControl::start(mjData *d) { start(d, std::array<double, 7>{}); }
+
+void TorqueControl::start(mjData *d, const std::array<double, 7> &tau_J_d) {
   if (status_ == MotionStatus::kRunning) throw std::logic_error("a control is already running");
   mj_forward(panda_.model(), d);
   std::array<double, 7> q;
   for (int j = 0; j < 7; ++j) q[j] = d->qpos[panda_.qadr[j]];
   controller_.reset(q.data());
-  tau_J_d_.fill(0.0);
+  tau_J_d_ = tau_J_d;
   status_ = MotionStatus::kRunning;
   reason_.clear();
   p_ = TorqueStep{};
@@ -104,6 +119,15 @@ const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
         fr::limits(panda_.config()).torque_rate, p_.published, tau_J_d_);
     if (limited != p_.published) p_.flags |= kTorqueLimited;
     p_.published = limited;
+  }
+  // The robot's rate check (model), on the torque it receives: refused before it is applied.
+  if (check_rate_) {
+    if (const char *error = rate_error(p_.published)) {
+      p_.q = q, p_.dq = dq;
+      p_.applied.fill(0.0);
+      end(MotionStatus::kFault, error);
+      return p_;
+    }
   }
   tau_J_d_ = p_.published;
 
