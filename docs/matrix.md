@@ -238,6 +238,10 @@ the bare flange and a mounted tool.
 | Reflex, recovery, error bits | the `Arm`'s | the same | `tests/test_fci_feedback.py::recovery` (`fci-franky-sim`) |
 | The client's `Model` | franky-sim's FR3 URDF, not the packaged FR3 | the plant's rigid body, links 1 to 7 | `tests/test_fci_feedback.py::model` (`fci-franky-sim`); `tests/test_fci_franky_sim_panda.py::E2 identity, dynamics` (`fci-franky-sim`) |
 | Constant fields | [above](#settings-accepted-with-no-effect-and-constant-feedback-fields) | the same | `tests/test_fci_feedback.py::constant` (`fci-franky-sim`) |
+| Common corpus (#98), H, B, T: native repeatability. Two native runs (`Motion`, `TorqueControl`, `JointImpedance`), native against the served log, and an in-process `Arm` against it | bitwise, every period, through contact, the reflex and recovery | the same | `tests/test_fci_corpus.py::served` (`fci-franky-sim`); `tests/test_fci_corpus.py::Arm` (`fci-franky-sim`) |
+| Common corpus, H, B, T: every state read against the in-process `Arm`, after the wire cast | float32, exact | float64, exact | `tests/test_fci_corpus.py::in process` (`fci-franky-sim`) |
+| Common corpus: contact wrench sign at the table for the Hand, the bare flange and the tool | `O_F_ext_hat_K` z < −1 N at the press's end | the same | `tests/test_fci_corpus.py::sign` (`fci-franky-sim`) |
+| Common corpus, H, B, T: modeled tracking per phase, against declared bounds and regression references (1e-10) | free space, contact, after recovery | the same | `tests/test_fci_corpus.py::free` (`fci-franky-sim`); `tests/test_fci_corpus.py::contact` (`fci-franky-sim`); `tests/test_fci_corpus.py::recovered` (`fci-franky-sim`) |
 
 ## Known gaps
 
@@ -253,5 +257,5 @@ the bare flange and a mounted tool.
 | Panda dynamics outside the declared tolerance against libfranka's model: M worst 6.0% against 5%, C·dq 13% against 10%, ddq p95 85% against 10% (#115, [design](design/official_dynamics.md)). The FR3 is within round-off | open |
 | No Panda `FrankaRobot` (libfranka 0.9.2) end to end against a served Panda; the FR3's runs in `fr3-libfranka` | open |
 | pylibfranka gives no Panda client: it does not exist for libfranka 0.9.x | none possible; the Panda is checked with franky's v5 build and a libfranka 0.9.2 C++ client |
-| Hosted CI runners can differ from each other in the last digit of `tests/test_fci_feedback.py`'s orientation-error and `wrench_max` report figures (CI run 50503285703); the traces are unchanged, and on siddh main and this branch give byte-identical reports (run `20261219T152637Z-i98-feedback`) | byte identity is claimed per host, not across hosted runners; PR 3 of #98 sets the cross-host criterion |
+| Hosted CI runners can differ from each other in the last digit of `tests/test_fci_feedback.py`'s orientation-error and `wrench_max` report figures (CI run 50503285703); the traces are unchanged, and on siddh main and this branch give byte-identical reports (run `20261219T152637Z-i98-feedback`) | byte identity is claimed per host, not across hosted runners; across hosts, `tests/test_fci_corpus.py` compares only its tracking values, with references to 1e-10 |
 | The reference-scene tests (`equivalence`, `branching`, `alloc`, `hardware` ctests; `tests/test_python.py`) run only where the frozen reference scene exists | siddh only; no hosted runner has the private pinned source |

@@ -661,6 +661,51 @@ none to a threshold, are in the test.
   totals are the same; only the fields show it;
 - on the Panda, armature folded into the served model library: the model check fails by 1.4 in mass.
 
+#### The common corpus (#98)
+
+[tests/test_fci_corpus.py](../tests/test_fci_corpus.py) runs the same scenario on both arms with
+the Hand, the bare flange and a mounted tool (`examples/mounted_tool.py`'s pusher). Each
+attachment runs twice: once through contact, and once with low thresholds, so the press ends in
+the reflex, followed by recovery and a lift. The flange and the tool get a raised table so that
+they reach it. Each run then plays out three ways:
+- **served:** to the libfranka client;
+- **Arm:** through a fresh `fci.Arm` given the served Arm's calls, in process;
+- **native:** with `Motion`, `TorqueControl` and `JointImpedance` alone, on one `MjData`.
+
+The test applies three separate criteria. The protocol, declared before the first run, is on #98.
+The test holds the checks, bounds, references and results.
+
+- **Native repeatability.** Two native runs are equal. Native equals the served Arm's log, and so
+  does the in-process Arm. All of these are bitwise, at every period: q, dq, applied and published
+  torque, load, and the desired state. The reflex comes at the same period, though the native
+  leg is not told when.
+- **Protocol-rounded feedback.** Every check of the section above passes. Every state the client
+  read equals the in-process Arm's after the same calls, cast to the wire's type (float32 for the
+  FR3, float64 for the Panda), exactly. With every attachment the robot pushes down on the table at
+  the press's end (`O_F_ext_hat_K` z): the Hand −20.0 N (FR3) and −20.4 N (Panda), the flange
+  −14.9 and −16.7 N, and the tool −18.8 and −19.2 N.
+- **Modeled tracking**, per phase, the model's own (float64), over both arms and attachments:
+
+| Phase | max \|q − target\| | position | orientation | bounds declared before the first run |
+|---|---|---|---|---|
+| free space (the swing; target q_d) | 3.7e-3 – 4.5e-3 rad | 2.7 – 4.0 mm | 4.9e-3 – 5.9e-3 rad | 1e-2 rad, 1e-2 m, 1e-2 rad |
+| contact (the torque press; target the client's goal) | 2.3e-2 – 2.8e-2 rad | 17.7 – 21.3 mm | 2.3e-2 – 4.0e-2 rad | 5e-2 rad, 3e-2 m, 5e-2 rad |
+| after recovery (the lift; target q_d) | 6.4e-3 – 7.1e-3 rad | 4.2 – 5.1 mm | 7.4e-3 – 1.03e-2 rad | 2e-2 rad, 2e-2 m, 2e-2 rad |
+
+Each of the 30 values is also held as a regression reference, to within 1e-10.
+
+Two runs on one host write the same report byte for byte. Across hosts only the tracking values
+are compared, against the references.
+
+Each of three planted defects fails its own criterion and no other, on both arms:
+- every native command one period late fails repeatability;
+- the feedback cast to the wrong wire type fails feedback;
+- joints 1 and 2's servos at 0.8 times their stiffness and damping fail the tracking references.
+
+Results on siddh: run `20261219T160924Z-i98-corpus-run1` set the references, and run
+`20261219T163034Z-i98-corpus-run4` made the final runs and the planted defects. The runs between
+are recorded in the test.
+
 ### What the shim was checked against
 
 [tests/test_fci_franky_sim.py](../tests/test_fci_franky_sim.py) runs the server in-process
