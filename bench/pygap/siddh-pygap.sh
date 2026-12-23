@@ -13,7 +13,12 @@
 #   2. linkage report (no timing): compilers, dynamic sections, exported symbols, PLT slots
 #   3. factorial controls: bench/rollout_compare.py, unchanged, on the frozen instrument's work,
 #      4 units, $PAIRS pairs each (10 by default)
-#   4. sweeps of candidate count and horizon: released wheel, and the timed source build
+#   4. the mjcb_time control (bench/pygap/gap_notime.py): the released Python path, and the
+#      frozen instrument under an embedded import, with the hook mujoco's import sets cleared;
+#      bench/rollout_compare.py on #105's 12 Python units, $PAIRS pairs, against native and,
+#      unchanged, against the released Python path
+#   5. sweeps of candidate count and horizon: released wheel, the timed source build, and the
+#      released wheel with the hook cleared
 # Progress: one line per pair; stall threshold 20 minutes on the log. Completion marker: EXIT= at
 # the log's end (0 done, 1 an operational failure). Outputs: runs/<TS>-pygap/.
 set -uo pipefail
@@ -102,17 +107,22 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
   wrap embed-numpy $EMB MJF_EMBED=numpy -- $BW/embed_bench
   wrap embed-mujoco $EMB MJF_EMBED=numpy,mujoco -- $BW/embed_bench
   wrap embed-all $EMB MJF_EMBED=numpy,mujoco,mj_franka -- $BW/embed_bench
+  wrap embed-mujoco-notime "PYTHONHOME=$BP" "PYTHONPATH=$SP:$PG" MJF_EMBED=numpy,mujoco,gap_notime \
+    -- $BW/embed_bench
   wrap dl MJF_GAP_FROZEN=$BW/libgap_frozen.so -- $BW/dl_bench
   wrap pydl-bare MJF_GAP_FROZEN=$BW/libgap_frozen.so -- $PY040 -I $PG/py_dl.py
   wrap pydl-all MJF_GAP_FROZEN=$BW/libgap_frozen.so MJF_GAP_IMPORTS=numpy,mujoco,mj_franka -- \
     $PY040 -I $PG/py_dl.py
   wrap py040 -- $PY040 -I $WA/bench/py_rollout_bench.py
+  wrap py040-notime -- $PY040 -I $PG/gap_notime.py $WA/bench/py_rollout_bench.py
   wrap src-native -- $BS/embed_bench
   wrap pysrc -- $O/pysrc/bin/python -I $WA/bench/py_rollout_bench.py
   wrap pytimed -- $O/pytimed/bin/python -I $WA/bench/py_rollout_bench.py
   wrap gap-wheel -- $BW/gap_bench
   wrap gap-py040 MJF_GAP_MXCSR=$BW/libgap_mxcsr.so -- $PY040 -I $PG/gap_bench.py
   wrap gap-src -- $BS/gap_bench
+  wrap gap-py040-notime MJF_GAP_MXCSR=$BW/libgap_mxcsr.so -- $PY040 -I $PG/gap_notime.py \
+    $PG/gap_bench.py
   wrap gap-pytimed MJF_GAP_MXCSR=$BW/libgap_mxcsr.so -- $O/pytimed/bin/python -I $PG/gap_bench.py
 
   stage "linkage report"
@@ -144,11 +154,22 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
   CMP="$O/tools/bin/python -I $WA/bench/rollout_compare.py"
   MD=$WA/python/mj_franka/models L=$O/launch
   for f in "embed-none:$NWA" "embed-init:$NWA" "embed-numpy:$NWA" "embed-mujoco:$NWA" \
-      "embed-all:$NWA" "dl:$NWA" "pydl-bare:$NWA" "pydl-all:$NWA" "py040:$NWA" \
+      "embed-all:$NWA" "embed-mujoco-notime:$NWA" "dl:$NWA" "pydl-bare:$NWA" "pydl-all:$NWA" \
+      "py040:$NWA" \
       "pysrc:$L/src-native.sh" "pytimed:$L/pysrc.sh"; do
     b=${f%%:*} a=${f#*:}
     stage "factorial $b against $(basename $a), 4 units, $NP pairs, CPUs 0-15"
     $CMP $O/f-$b $NP 0-15 $MD A=$a B=$L/$b.sh $U || die "factorial $b"
+  done
+
+  U12=""
+  for w in 1 16; do for c in pool-free pool-contact impedance-free impedance-contact \
+      impedance-free-trace impedance-contact-trace; do U12="$U12 $c:panda:$w"; done; done
+  for f in "py040-notime:$NWA" "py040-notime:$L/py040.sh" "py040:$NWA"; do
+    b=${f%%:*} a=${f#*:}
+    stage "mjcb_time control: $b against $(basename $a), 12 units, $NP pairs, CPUs 0-15"
+    $CMP $O/c-$b-vs-$(basename $a .sh) $NP 0-15 $MD A=$a B=$L/$b.sh $U12 || die "control $b"
+    grep -h "gap_notime" $O/c-$b-vs-$(basename $a .sh)/*.err | sed 's/0x[0-9a-f]*/<addr>/' | sort | uniq -c
   done
 
   PTS=""
@@ -163,6 +184,9 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
   stage "sweep: timed source build, native against Python, $NS pairs, CPUs 0-15"
   $SW $O/s-timed $NS 0-15 $MD/panda/panda.xml panda A=$L/gap-src.sh B=$L/gap-pytimed.sh $PTS \
     || die "sweep timed"
+  stage "sweep: released wheel with mjcb_time cleared, native against Python, $NS pairs, CPUs 0-15"
+  $SW $O/s-notime $NS 0-15 $MD/panda/panda.xml panda A=$L/gap-wheel.sh B=$L/gap-py040-notime.sh \
+    $PTS || die "sweep notime"
 
   stage done; sha256sum $O/*/summary.json
   echo EXIT=0

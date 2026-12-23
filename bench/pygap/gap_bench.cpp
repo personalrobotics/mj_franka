@@ -24,6 +24,8 @@
 #include <string>
 #include <vector>
 
+#include <mujoco/mujoco.h>
+
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/pool.hpp"
 #include "probe.hpp"
@@ -143,7 +145,7 @@ int main(int argc, char **argv) {
   ImpedancePool *ipool = pool_case ? nullptr : new ImpedancePool(panda, config, workers);
   Pool *jpool = pool_case ? new Pool(panda, workers) : nullptr;
 
-  std::vector<double> seconds, run_s, wait_s, freq;
+  std::vector<double> seconds, run_s, wait_s, freq, self_run_s, self_wait_s, self_freq;
   std::vector<long> minflt, nvcsw, nivcsw;
   std::set<int> cpus;
   const std::string aff = pygap::affinity();
@@ -151,6 +153,7 @@ int main(int argc, char **argv) {
     rusage u0{}, u1{};
     getrusage(RUSAGE_SELF, &u0);
     const pygap::Threads p0 = pygap::threads();
+    const pygap::Self s0 = pygap::self();
     const auto t = clock::now();
     if (pool_case)
       jpool->rollout(joint_parent, joints.data(), size_t(ticks_max) * 7, ticks.data(), n, children,
@@ -159,6 +162,7 @@ int main(int argc, char **argv) {
       ipool->rollout(ci_parent, targets.data(), size_t(T) * 16, periods.data(), n, children,
                      iresults.data(), nullptr, nullptr, 0);
     const double dt = std::chrono::duration<double>(clock::now() - t).count();
+    const pygap::Self s1 = pygap::self();
     const pygap::Threads p1 = pygap::threads();
     getrusage(RUSAGE_SELF, &u1);
     if (r < warmup) continue;
@@ -169,6 +173,9 @@ int main(int argc, char **argv) {
     nvcsw.push_back(u1.ru_nvcsw - u0.ru_nvcsw);
     nivcsw.push_back(u1.ru_nivcsw - u0.ru_nivcsw);
     freq.push_back(double(pygap::avg_freq_khz(p1.cpus)));
+    self_run_s.push_back((s1.run_ns - s0.run_ns) * 1e-9);
+    self_wait_s.push_back((s1.wait_ns - s0.wait_ns) * 1e-9);
+    self_freq.push_back(double(pygap::avg_freq_khz({s1.cpu})));
     cpus.insert(p1.cpus.begin(), p1.cpus.end());
   }
   const int nthreads = pygap::threads().count;
@@ -202,9 +209,10 @@ int main(int argc, char **argv) {
   std::printf("{\"side\": \"native\", \"kernel\": \"%s\", \"scene\": \"%s\", \"robot\": \"%s\", "
               "\"n\": %d, \"T\": %d, \"workers\": %d, \"reps\": %d, \"warmup\": %d, "
               "\"steps\": %lld, \"early\": %d, \"output_fnv1a\": \"%016" PRIx64 "\", "
-              "\"affinity\": \"%s\", \"threads\": %d, \"mxcsr\": %u",
+              "\"affinity\": \"%s\", \"threads\": %d, \"mxcsr\": %u, \"mjcb_time_set\": %s",
               kernel.c_str(), scene.c_str(), robot.c_str(), n, T, workers, reps, warmup, steps,
-              early, digest.h, aff.c_str(), nthreads, pygap::mxcsr());
+              early, digest.h, aff.c_str(), nthreads, pygap::mxcsr(),
+              mjcb_time ? "true" : "false");
   list("seconds", seconds, "%.9f");
   list("thread_run_s", run_s, "%.9f");
   list("thread_wait_s", wait_s, "%.9f");
@@ -212,6 +220,9 @@ int main(int argc, char **argv) {
   list("nvcsw", nvcsw, "%ld");
   list("nivcsw", nivcsw, "%ld");
   list("avg_freq_khz", freq, "%.0f");
+  list("self_run_s", self_run_s, "%.9f");
+  list("self_wait_s", self_wait_s, "%.9f");
+  list("self_freq_khz", self_freq, "%.0f");
   list("cpus", std::vector<int>(cpus.begin(), cpus.end()), "%d");
   std::printf(", \"libraries\": [");
   const auto libs = pygap::libraries();

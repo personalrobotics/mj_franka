@@ -57,6 +57,25 @@ inline Threads threads() {
   return t;
 }
 
+// The calling thread's own on-CPU and run-queue nanoseconds and its current CPU: at 1 worker a
+// pool runs its candidates here.
+struct Self {
+  long long run_ns = 0, wait_ns = 0;
+  int cpu = -1;
+};
+
+inline Self self() {
+  Self s;
+#ifdef __linux__
+  if (FILE *f = std::fopen("/proc/thread-self/schedstat", "r")) {
+    if (std::fscanf(f, "%lld %lld", &s.run_ns, &s.wait_ns) != 2) s.run_ns = s.wait_ns = 0;
+    std::fclose(f);
+  }
+  s.cpu = sched_getcpu();
+#endif
+  return s;
+}
+
 // The mean of the kernel's average-frequency readout (kHz) over the given CPUs, or 0.
 inline long avg_freq_khz(const std::set<int> &cpus) {
   long sum = 0, n = 0;

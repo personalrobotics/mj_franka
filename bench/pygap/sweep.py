@@ -25,7 +25,8 @@ from pathlib import Path
 import numpy as np
 
 REPS, WARMUP = 10, 3
-PROBES = ("thread_run_s", "thread_wait_s", "minflt", "nvcsw", "nivcsw", "avg_freq_khz")
+PROBES = ("thread_run_s", "thread_wait_s", "minflt", "nvcsw", "nivcsw", "avg_freq_khz",
+          "self_run_s", "self_wait_s", "self_freq_khz")
 
 
 def boot(r):
@@ -90,6 +91,7 @@ def main(out, pairs, cpus, model, robot, a, b, points):
              "cpus": {x: sorted({c for j in r[x] for c in j["cpus"]}) for x in "AB"},
              "threads": {x: sorted({j["threads"] for j in r[x]}) for x in "AB"},
              "mxcsr": {x: sorted({j["mxcsr"] for j in r[x]}) for x in "AB"},
+             "mjcb_time_set": {x: sorted({j["mjcb_time_set"] for j in r[x]}) for x in "AB"},
              "affinity": {x: sorted({j["affinity"] for j in r[x]}) for x in "AB"}}
         phases = [ph for j in r["B"] for ph in j.get("phase_s", [])]
         if phases:

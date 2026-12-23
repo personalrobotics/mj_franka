@@ -60,6 +60,28 @@ def threads():
     return run, wait, count, cpus
 
 
+def self_probe():
+    """The calling thread's own on-CPU and run-queue ns and its last CPU."""
+    try:
+        with open("/proc/thread-self/schedstat") as f:
+            a, b, _ = f.read().split()
+        with open("/proc/thread-self/stat") as f:
+            s = f.read()
+        return int(a), int(b), int(s[s.rindex(")") + 2:].split()[36])
+    except (OSError, ValueError):
+        return 0, 0, -1
+
+
+def mjcb_time_set():
+    """Whether libmujoco's global mjcb_time hook is set (Linux; None elsewhere)."""
+    import mujoco
+    try:
+        lib = ctypes.CDLL(f"libmujoco.so.{mujoco.__version__}")
+    except OSError:
+        return None
+    return bool(ctypes.c_void_p.in_dll(lib, "mjcb_time").value)
+
+
 def avg_freq_khz(cpus):
     v = []
     for c in cpus:
@@ -164,17 +186,20 @@ def main(argv):
         if hasattr(os, "sched_getaffinity") else ""
 
     rec = {k: [] for k in ("seconds", "thread_run_s", "thread_wait_s", "minflt", "nvcsw",
-                           "nivcsw", "avg_freq_khz", "phase_s")}
+                           "nivcsw", "avg_freq_khz", "self_run_s", "self_wait_s",
+                           "self_freq_khz", "phase_s")}
     cpus = set()
     for r in range(warmup + reps):
         u0 = resource.getrusage(resource.RUSAGE_SELF)
         p0 = threads()
+        s0 = self_probe()
         a = time.monotonic_ns()
         if pool_case:
             out = pool.rollout(joint_parent, joints, ticks)
         else:
             out = pool.rollout(ci_parent, targets)
         b = time.monotonic_ns()
+        s1 = self_probe()
         p1 = threads()
         u1 = resource.getrusage(resource.RUSAGE_SELF)
         if r < warmup:
@@ -187,6 +212,9 @@ def main(argv):
         rec["nivcsw"].append(u1.ru_nivcsw - u0.ru_nivcsw)
         rec["avg_freq_khz"].append(avg_freq_khz(p1[3]))
         cpus |= p1[3]
+        rec["self_run_s"].append((s1[0] - s0[0]) * 1e-9)
+        rec["self_wait_s"].append((s1[1] - s0[1]) * 1e-9)
+        rec["self_freq_khz"].append(avg_freq_khz({s1[2]}))
         if timers:
             t0, t1, t2, t3 = (t - offset for t in timers())
             rec["phase_s"].append([(x - y) * 1e-9 for x, y in
@@ -209,7 +237,7 @@ def main(argv):
     res = {"side": "python", "kernel": kernel, "scene": scene, "robot": robot, "n": n, "T": T,
            "workers": workers, "reps": reps, "warmup": warmup, "steps": steps, "early": early,
            "output_fnv1a": f"{digest.h:016x}", "affinity": aff, "threads": threads()[2],
-           "mxcsr": mx, "timers": bool(timers), "clock_offset_ns": offset, **rec, "cpus": sorted(cpus),
+           "mxcsr": mx, "mjcb_time_set": mjcb_time_set(), "timers": bool(timers), "clock_offset_ns": offset, **rec, "cpus": sorted(cpus),
            "numpy": np.__version__, "mujoco": mujoco.__version__,
            "extension": getattr(core, "__file__", ""), "libraries": libraries()}
     print(__import__("json").dumps(res))
