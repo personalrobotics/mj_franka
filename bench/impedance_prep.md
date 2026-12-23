@@ -35,6 +35,20 @@ of the five per-worker break-evens. The branch starts at 2^14, from a local run 
 4 workers, 10k at 8. If siddh's rule gives another value, it is changed in a commit before the
 comparison. The comparison runs only at that commit.
 
+### Amendment before the comparison (2026-12-23)
+
+- **The calibration run** (`20261223T232359Z`) gave a largest per-worker break-even of 16,295, at
+  2 workers. The rule gives 2^14, the constant as committed, so nothing changed.
+- **The one-pair smoke run of the full job** (`20261223T232529Z-smoke`) repeated the calibration
+  and gave 16,540, also at 2 workers. By the rule, that would be 2^15.
+
+The break-even therefore sits at the boundary between two powers of two. Either choice moves the
+threshold only for batches between 2^14 and 2^15 values per worker, by less than one hand-off: 32
+µs at 16 workers.
+
+The constant stays 2^14, as the calibration run set it. The full run's calibration stage is
+reported, including its `constant_is_rule`, but nothing is changed from it.
+
 ## Correctness checks (pass/fail)
 
 The arms are A = #151 at `db830e4` and B = this branch's head. Both are built on siddh the same
