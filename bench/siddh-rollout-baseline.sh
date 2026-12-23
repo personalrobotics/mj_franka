@@ -10,8 +10,10 @@
 #      v0.3.0 worktree's diff is logged); a venv with the released mj-franka 0.4.0 wheel
 #   2. ctest alloc and branching at <commit>
 #   3. B1: <commit> against itself, the 28 native units, 30 pairs
-#   4. B2: the 0.4.0 wheel's Python against <commit>'s native, the 12 Python units, 30 pairs
-#   5. B3 (reported): v0.3.0 against <commit> on 0.3's Panda, the Panda native units, 30 pairs
+#   4. B2: the 0.4.0 wheel's Python against native rollout_bench linked to the same wheel's
+#      archive (bench/wheel), the 12 Python units, 30 pairs
+#   5. B4 (reported): that wheel-linked native against the source build, the 28 units, 30 pairs
+#   6. B3 (reported): v0.3.0 against <commit> on 0.3's Panda, the Panda native units, 30 pairs
 # Progress: one line per pair (B1 about 3 minutes each); stall threshold 20 minutes on the log.
 # Completion marker: EXIT= at the log's end (0 done, 1 an operational failure). Outputs:
 # runs/<TS>-i105-baseline/.
@@ -62,6 +64,16 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
     echo "warnings: $(grep -c warning: $B.log)"; sha256sum $B/tests/rollout_bench
   done
   N=$O/build-$(basename $WC)/tests/rollout_bench N3=$O/build-$(basename $WB)/tests/rollout_bench
+  stage "wheel build: bench/wheel's rollout_bench against the 0.4.0 wheel's archive"
+  $O/py040/bin/python -I -c 'import mj_franka as m; print(m.get_cmake_dir()); print(m.get_library())'
+  sha256sum "$($O/py040/bin/python -I -c 'import mj_franka; print(mj_franka.get_library())')"
+  $CMAKE -S $WC/bench/wheel -B $O/build-wheel -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_PREFIX_PATH="$($O/py040/bin/python -I -c 'import mj_franka; print(mj_franka.get_cmake_dir())')" \
+    -DEIGEN3_INCLUDE_DIR=$E > $O/build-wheel.log 2>&1 \
+    && $CMAKE --build $O/build-wheel --target rollout_bench >> $O/build-wheel.log 2>&1 \
+    || { tail -30 $O/build-wheel.log; die "wheel build"; }
+  NW=$O/build-wheel/rollout_bench
+  for B in $N $NW; do sha256sum $B; ldd $B | grep -E "mujoco|mj_franka"; done
   printf '#!/bin/sh\nexec %s -I %s/bench/py_rollout_bench.py "$@"\n' $O/py040/bin/python $WC > $O/py040.sh
   chmod +x $O/py040.sh; cat $O/py040.sh
   sha256sum $WC/bench/rollout_bench.cpp $WC/bench/py_rollout_bench.py $WC/bench/rollout_compare.py
@@ -84,8 +96,10 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
 
   stage "B1: A/A, native ${C:0:7} against itself, 28 units, 30 pairs, CPUs 0-15"
   $CMP $O/b1-aa $NP 0-15 $WC/python/mj_franka/models A=$N B=$N $NATIVE $CAP || die B1
-  stage "B2: Python (0.4.0 wheel) against native ${C:0:7}, 12 units, 30 pairs, CPUs 0-15"
-  $CMP $O/b2-python $NP 0-15 $WC/python/mj_franka/models A=$N B=$O/py040.sh $PYU || die B2
+  stage "B2: Python (0.4.0 wheel) against native on the same wheel's archive, 12 units, $NP pairs, CPUs 0-15"
+  $CMP $O/b2-python $NP 0-15 $WC/python/mj_franka/models A=$NW B=$O/py040.sh $PYU || die B2
+  stage "B4 (reported): native on the 0.4.0 wheel's archive against the source build ${C:0:7}, 28 units, $NP pairs, CPUs 0-15"
+  $CMP $O/b4-wheel $NP 0-15 $WC/python/mj_franka/models A=$N B=$NW $NATIVE $CAP || die B4
   PANDA=$(echo $NATIVE | tr ' ' '\n' | grep ':panda:' | tr '\n' ' ')
   stage "B3 (reported): v0.3.0 against ${C:0:7} on 0.3's Panda, 16 units, 30 pairs, CPUs 0-15"
   $CMP $O/b3-v03 $NP 0-15 $WB/python/mj_franka/models A=$N3 B=$N $PANDA $CAP || die B3

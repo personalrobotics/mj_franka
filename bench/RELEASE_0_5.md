@@ -54,8 +54,11 @@ These run on one host in one job (`bench/siddh-rollout-baseline.sh`), at this co
 is v0.4.0's.
 - **B1, A/A.** The native build against itself. This gives each unit's half-width, the pair count
   for later comparisons, and the reference digests.
-- **B2, Python against native.** The released 0.4.0 wheel's Python against the native build, with
-  the same digests expected.
+- **B2, Python against native.** The released 0.4.0 wheel's Python against `rollout_bench` linked to
+  the same wheel's archive (`bench/wheel`), so both sides run the same library objects. The same
+  digests are expected.
+- **B4, wheel against source (reported).** That wheel-linked native build against the source build,
+  on the 28 native units. This is #98's G3 for the rollout kernels.
 - **B3, 0.3 against 0.4 (reported).** v0.3.0 against v0.4.0 on the Panda, both on 0.3's packaged
   Panda, where v0.3.0 builds the instrument. Outputs may differ, because #112 changed
   `grasp_force` semantics.
@@ -85,3 +88,15 @@ same model files.
 
 The wall-clock real-time job (#76's protocol, `bench/siddh-mpc-realtime-job.sh`), sanitizers
 (#105, run separately from timing), and the #104 consumers, which have their own checks.
+
+## Amendments
+
+1. **2026-12-23, after the smoke run.** The smoke was 1 pair per stage at c6e233d, siddh run
+   `20261223T075857Z-smoke`. B2 had paired the wheel's Python against the *source* build's native
+   binary. That mixes the binding's cost with any difference between the wheel's library and the
+   source build.
+   - The smoke's single pair showed Python at 1.05–1.25× native.
+   - B2 now pairs against `rollout_bench` linked to the wheel's own archive.
+   - The wheel-against-source comparison is reported separately, as B4.
+   - The predictions are unchanged.
+
