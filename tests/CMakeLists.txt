@@ -79,6 +79,13 @@ target_link_libraries(rollout_bench PRIVATE mj_franka Eigen3::Eigen)
 target_compile_options(rollout_bench PRIVATE -ffp-contract=off)
 mjf_link_mujoco(rollout_bench)
 
+# #105's amended G3 instrument (bench/RELEASE_0_5.md, "G3 amended"): bytes allocated and
+# retained by phase; memory, never timing.
+add_executable(rollout_memory ${PROJECT_SOURCE_DIR}/bench/rollout_memory.cpp)
+target_link_libraries(rollout_memory PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(rollout_memory PRIVATE -ffp-contract=off)
+mjf_link_mujoco(rollout_memory)
+
 # SphereMpc on the wall clock: decision latency, handoff slack, executor tick lateness
 # (docs/mpc.md); timing.
 add_executable(mpc_timing ${PROJECT_SOURCE_DIR}/bench/mpc_timing.cpp)

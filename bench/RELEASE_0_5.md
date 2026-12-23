@@ -214,3 +214,85 @@ medians is 0.981.
 
 **Prediction 3 is missed in part.** The alloc check and the 8 ImpedancePool figures pass. One of the
 4 Pool figures fails, as allowed for above.
+
+## G3 amended: memory measured in bytes (declared 2026-12-23, before running)
+
+Everything above stays as it is: the original G3 protocol, its limit, and #99's failed result. G3
+was measured from peak resident memory. On `pool-free:fr3` that measurement gave a same-binary A/A
+ratio of 1.216, so it could not resolve a 10% change. This amendment adds a second measurement,
+declared before it runs. It is not a re-run of the original, and it does not replace the original
+failure.
+
+**Instrument:** `bench/rollout_memory.cpp`. It runs `bench/rollout_bench.cpp`'s scene, parents,
+paths and 32-candidate batches, written against 0.4's API so it builds against both releases. On
+Linux it replaces glibc's malloc family, which operator new, MuJoCo and every other library go
+through. It counts each allocation by its usable size, in these phases of one process:
+
+| Phase | What it holds |
+|---|---|
+| setup | scene, parents, paths and the caller's buffers: the fixed process overhead |
+| build | constructing the kernel with W workers |
+| first | the first batch: children reshaped, storage grown on first use |
+| steady | 10 more batches |
+| destroy | destroying the kernel |
+
+Per phase it records the allocations and frees, the bytes allocated, the change in live bytes, the
+high-water mark of live bytes, and the resident set from `/proc/self/statm`.
+
+**Figures.** R(W) is the bytes retained by the rollout: the live change over build, first and steady.
+- **Memory per worker** = (R(16) − R(1)) / 15. This is the gated figure.
+- **Per candidate** = first(1) / 32. It is an upper bound, since it includes storage a worker grows
+  on first use.
+- **Steady-state allocations** are the allocations in steady.
+- **The fixed overhead** is the setup's live bytes.
+- **The transient** is first's high-water mark above its start.
+
+These four are reported, not gated. ctest `alloc` remains G3's allocation gate. Thread stacks and
+other mmaps that are not malloc's are not counted. The resident set is reported as a secondary
+diagnostic.
+
+**Protocol.**
+- **Units:** the 12 of the original G3 (Pool and ImpedancePool, free and contact, with and without
+  trace, panda and fr3), at 1 and 16 workers, on CPUs 0–15.
+- **Repeats:** 5 processes per build, unit and worker count.
+- **Determinism:** R must be identical across a build's 5 processes. If it is not, the median is
+  used and the spread is reported.
+- **Gate (limit unchanged):** memory per worker, candidate over 0.4.0, at most 1.10 on every unit.
+
+**Controls,** each through the same gate evaluation:
+- **Identical build:** 0.4.0 built twice, from the same commit, in two build directories. Every
+  unit must pass, with a ratio of exactly 1.
+- **A deliberate regression:** #151 patched so that each `Pool::Worker` retains N extra bytes, with
+  N = 15% of the largest per-worker figure #151 gives over the 12 units. The patch is a sed in the
+  job, logged, never committed. ImpedancePool's workers are Pool workers, so it raises every unit
+  by at least 15%. Every unit must fail.
+- **Below the limit:** the same patch with N = 5% of the smallest figure. Every unit must pass.
+
+The controls validate the instrument. If the identical-build control does not pass on every unit,
+or a regression control is not failed on every unit, the instrument is not used for the
+comparison, and that is recorded here.
+
+**Diagnosis of the original variance,** on identical builds, reported, not gated:
+- The frozen `rollout_bench` (0.4.0's source build) on `pool-free:fr3`, at 1 and 16 workers, 40
+  processes each: peak RSS's spread, default and with `MALLOC_ARENA_MAX=1`.
+- `rollout_memory`'s resident set per phase, 5 processes per worker count, to show which phase the
+  spread comes from.
+
+**Predictions** (scored, not gated):
+1. The identical-build ratios are exactly 1.000, and R is identical across each build's 5
+   processes on every unit.
+2. The 15% control gives ratios in [1.15, 1.16] and fails every unit. The 5% control gives
+   ratios in [1.04, 1.05] and passes every unit.
+3. **#151 against 0.4.0:** memory per worker in [0.99, 1.01] on every unit, so the gate passes.
+   #99 adds a control block to each worker's checkpoints, which is a few hundred bytes against
+   about 15 MB per worker.
+4. **The steady phase:** no allocations on the Pool units, on either build. The ImpedancePool
+   units may allocate in steady at 16 workers: a worker's first-use storage, in a batch where it
+   first gets a candidate. This was seen on a laptop at 7–10 allocations of 48 bytes, the same on
+   both builds.
+5. **The diagnosis:** most of peak RSS's spread at 16 workers comes from build and first, whose
+   pages are touched lazily and per thread. `MALLOC_ARENA_MAX=1` narrows the spread.
+
+**Runs:** `bench/siddh-g3-memory.sh` and `bench/rollout_memory_eval.py` write
+`results/release_0_5_g3_memory.json`. Both results go to #105: the identical-build and regression
+controls, and #151 against 0.4.0.
