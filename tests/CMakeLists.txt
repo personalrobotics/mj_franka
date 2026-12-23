@@ -72,6 +72,13 @@ target_compile_definitions(impedance_bench PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
 mjf_link_mujoco(impedance_bench)
 
+# #105's frozen rollout instrument (bench/RELEASE_0_5.md): Pool and ImpedancePool batches,
+# capture and restore, with output digests; timing.
+add_executable(rollout_bench ${PROJECT_SOURCE_DIR}/bench/rollout_bench.cpp)
+target_link_libraries(rollout_bench PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(rollout_bench PRIVATE -ffp-contract=off)
+mjf_link_mujoco(rollout_bench)
+
 # SphereMpc on the wall clock: decision latency, handoff slack, executor tick lateness
 # (docs/mpc.md); timing.
 add_executable(mpc_timing ${PROJECT_SOURCE_DIR}/bench/mpc_timing.cpp)
