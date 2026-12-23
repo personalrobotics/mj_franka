@@ -100,3 +100,40 @@ The wall-clock real-time job (#76's protocol, `bench/siddh-mpc-realtime-job.sh`)
    - The wheel-against-source comparison is reported separately, as B4.
    - The predictions are unchanged.
 
+
+## Baseline results (2026-12-23)
+
+The baseline is siddh run `20261223T080821Z-i105-baseline`, at instrument commit ae6bb01, on v0.4.0's
+library. The log ends `EXIT=0`. Before timing, ctest `alloc` and `branching` passed. The stage
+summaries are in `results/release_0_5_baseline.json`. The protocol was not changed after the run.
+
+| Stage | Units | Result |
+|---|---|---|
+| B1, A/A | 28 | every digest constant; ratios 0.9967–1.0067; largest half-width 2.01% (`capture-joint`), next 0.72% |
+| B2, Python/native | 12 | every digest equal to native's; 1.080–1.232 (below) |
+| B4, wheel/source (reported) | 28 | outputs equal; every interval within [0.985, 1.015] |
+| B3, v0.3.0/0.4 (reported) | 16 | outputs differ (#112's `grasp_force`), as declared; every interval within [0.991, 1.015] |
+
+**Prediction 1 is missed.** The digests are constant, as predicted. One half-width is above 1%:
+`capture-joint` at 2.01%, whose interval is [0.961, 1.001]. Every other unit is at or below
+0.72%. By the A/A rule, w = 0.0201 gives N = 31, rounded up to **40 pairs** for the gate runs.
+
+**Prediction 2 is missed.** The digests are equal on every unit, as predicted. The cost is not:
+
+| Unit (Panda) | 1 worker | 16 workers |
+|---|---|---|
+| `pool-free` | 1.088 (+15.0 ms) | 1.080 (+1.0 ms) |
+| `pool-contact` | 1.096 (+15.1 ms) | 1.085 (+1.1 ms) |
+| `impedance-free` | 1.091 (+15.7 ms) | 1.194 (+2.5 ms) |
+| `impedance-contact` | 1.117 (+19.1 ms) | 1.201 (+2.8 ms) |
+| `impedance-free-trace` | 1.094 (+17.5 ms) | 1.232 (+3.1 ms) |
+| `impedance-contact-trace` | 1.102 (+17.0 ms) | 1.213 (+3.1 ms) |
+
+These are median ratios, with the added time per batch of 32 candidates × 1000 periods in
+parentheses. Every interval's half-width is at most 0.5%.
+- At 16 workers the added time is 1–3 ms per batch, which is in the range of a per-call cost.
+- At 1 worker it is 15–19 ms, about 10% of the physics. A fixed conversion cost does not explain
+  that. The work itself runs slower in the Python process, for a reason not yet identified.
+
+Neither miss changes the gates. G2 compares each build's Python/native ratio with 0.4.0's, and
+these are 0.4.0's values.
