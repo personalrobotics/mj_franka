@@ -1,6 +1,7 @@
 # The rollout and checkpoint contract (0.5, #99)
 
-Status: **design for review on #99**. Nothing here is implemented yet. Once it is, this page is
+Status: **design, approved on #99 (2026-12-23) with the amendments recorded at the end**. Nothing
+here is implemented yet. Once it is, this page is
 the canonical statement of how a planner branches, evaluates and continues rollouts. `docs/api.md`
 then keeps the per-type reference and links here.
 
@@ -77,14 +78,14 @@ of `config_id`, and do not vary per candidate. A planner that needs other gains 
 
 ```
 [ world: state_size() | controller: 36 | control: control_size | extra: extra_size ]
-identity: model_id, config_id, layout
+identity: model_id, config_id, layout, control_config_id
 ```
 
 - **`layout`** says which control wrote the control block, and so what it holds:
 
   | Layout | Written by | control_size |
   |---|---|---|
-  | `tick` | `Checkpoint::capture` with a `Controller`, `Pool` | 0 |
+  | `tick` | `Checkpoint::capture` with a `Controller`, `Pool` | 1: the status |
   | `torque` | `TorqueControl`, `CartesianImpedance`, `ImpedancePool` | 9 |
   | `joint_impedance` | `JointImpedance` | 2 |
   | `motion` | `Motion` (with an external torque or the internal Cartesian controller) | 134 |
@@ -93,11 +94,26 @@ identity: model_id, config_id, layout
   The external-torque variants are separate layout values (`motion_external` and
   `cartesian_motion_external`), not a size to infer.
 - **`extra` is the caller's only.** It is carried untouched by every control and every kernel, and
-  children inherit the parent's.
-- **Identity checks happen before anything is mutated.** The checks are `check(panda, layout)` and
-  `compatible(panda, layout)`. `restore`, `capture_into` and every kernel run them first. Each
-  names what differs: the model, the configuration, the layout, or a block's size. `restore` into
-  the wrong control is refused by layout, where 0.4 refused it only by size.
+  children inherit the parent's (below).
+- **Configuration compatibility.** `control_config_id` is a hash of the configuration of the
+  control that wrote the checkpoint. It covers every field that changes what the control block
+  means, or how a continuation behaves:
+  - for `torque`, `TorqueConfig` (rate limiter, filter cutoff), `check_rate`, `F_T_NE`, `NE_T_EE`
+    and `stop_force`;
+  - for `motion` and `cartesian_motion`, all of `MotionConfig` or `CartesianConfig`, the same way;
+  - for `tick` and `joint_impedance`, nothing beyond `PandaConfig`, which `config_id` covers
+    (`control_config_id` = 0).
+
+  The one exclusion is what the control lets a caller change between periods: the impedance gains
+  (`set_gains`, ImpedancePool's per-candidate gains). A checkpoint taken under one configuration
+  restores only into a control with the same one. In 0.4 a limiter-on checkpoint restored silently
+  into a limiter-off control, whose filter then started from the other's history.
+- **Identity checks happen before anything is mutated.** The checks are `check(control)` and
+  `compatible(control)`, with the control or kernel the checkpoint is meant for. `restore`,
+  `capture_into` and every kernel run them first. Each names what differs: the model, the
+  `PandaConfig`, the layout, the control's configuration (with the first differing field), or a
+  block's size. `restore` into the wrong control is refused by layout, where 0.4 refused it only by
+  size.
 - **The 1 ms controls' checkpoints** are still tied to their 1 ms `PandaModel`. Its `config_id` is
   that of `one_period(panda)`.
 
@@ -110,6 +126,28 @@ caller saved: `world`, `controller` and `extra`.
   `from_state(panda, layout, world, controller, control=extra_04, extra={})`.
 - **`data()`** keeps returning the whole buffer in the new order. Its first `state_size() + 36`
   scalars are unchanged from 0.4.
+
+## The caller's state: ownership and evolution
+
+`extra` belongs to the caller, from its first capture onward.
+- **The library never reads or changes its meaning.** It copies `extra` into every child, checks
+  only its size, and never resizes it on the caller's behalf.
+- **Within a batch it does not evolve.** No caller code runs inside a 0.5 kernel. A child's `extra`
+  is therefore the parent's, bit for bit. A generator or law whose state advances with the
+  rollout, for example a commanded pose integrated from the targets, writes each chosen child's
+  `extra` after the batch, from the result and its own rule, before branching again. Its rule must
+  be a function of the child's checkpoint and the candidate's inputs, so that a replay of the
+  chosen prefix reproduces it.
+- **A native law's state, run inside the worker loop (#101), is not `extra`.** #101 gives such an
+  extension its own block, with its own size and configuration identity. The rules here apply to
+  it unchanged: the extension owns its block, and the library carries it and checks its identity.
+- **Across versions, the caller versions `extra`.** The library cannot tell two meanings of the same
+  size apart. The documented convention is that the first scalar is the caller's schema tag (an
+  integer it chooses and changes with every change of meaning). The example and the tests follow
+  it. The library itself checks only the size.
+- **Across library versions, the library versions its own blocks.** `controller` and `control`
+  change only with a new `layout`, `config_id` or `control_config_id`, so an old checkpoint is
+  refused, never misread. The release notes list each change and its migration.
 
 ## A batch
 
@@ -140,18 +178,40 @@ caller saved: `world`, `controller` and `extra`.
   - every target and gain finite;
   - gains symmetric where the law needs it.
 - **Partial horizons.** A candidate ends at its horizon or at the first stop, whichever is first.
-  `n = 0` is a valid empty batch. A candidate with `periods = 0` returns its parent as its child,
-  with status `complete` and 0 periods.
+  `n = 0` is a valid empty batch.
+- **Zero-period candidates are identity rollouts.** A candidate with `periods = 0` runs nothing:
+  - its child is its parent, bit for bit, `extra` included;
+  - its result is status `complete`, 0 periods and 0 steps;
+  - no worker state leaks into it.
+
+  It lets a planner keep "stay" in the same batch as its moves.
 
 **Output, `RolloutResult`**, per candidate:
 
 | Field | Meaning |
 |---|---|
-| `status` | `complete` (ran its whole horizon), `reflex`, `limit` (a monitored Panda limit), `judge` (the caller's judge, Pool only), `stop_force` (ImpedancePool's declared stop), `fault` (a command the robot rejects) |
+| `status` | `complete` (ran its whole horizon), `finished` (the candidate's finishing period, at rest: the motion modes of #100), `reflex`, `limit` (a monitored Panda limit), `judge` (the caller's judge, Pool only), `stop_force` (ImpedancePool's declared stop), `fault` (a command the robot rejects) |
 | `reason` | the judge's nonzero code when `status == judge`, else 0 |
 | `periods` | periods executed, including the one that stopped |
 | `steps` | physics steps executed |
 | `stop_step` | the physics step within the last period at which it stopped (1-based); 0 if complete |
+
+**Which children may be branched from.** A kernel accepts a parent only if its control can continue
+the same command. It refuses any other parent before mutating a worker, naming the status:
+
+| Child's status | Its control | As a parent |
+|---|---|---|
+| `complete` | still running | **yes** |
+| `judge` | still running; the caller's rule rejected it | **yes**: the library does not interpret the caller's code, and the application decides |
+| `finished` | ended at rest | **no** for the same command. It may seed a new one: restore, then `start()` (#100) |
+| `stop_force` | halted (`TorqueControl::halt`) | **no** |
+| `reflex` | halted by the robot | **no**. On a robot this needs error recovery; restore, then `start()`, is that recovery |
+| `limit` | halted by the limit monitor | **no** |
+| `fault` | rejected command | **no** |
+
+The status is in the checkpoint's control block (the 1-scalar block of `tick`, and the 1 ms
+controls' own status), so the rule holds for children reloaded from saved arrays too. A `tick`
+checkpoint built by the 0.4-signature `from_state` has no status. It is taken as running, as in 0.4.
 
 **Children.** The caller owns them. They are reshaped on first use and reused without allocating
 from then on. A child carries the parent's `extra`.
@@ -194,7 +254,30 @@ Both kernels return one `RolloutBatch` object with attributes:
 
 `Checkpoint.extra` is the caller's only.
 
-## Compatibility with 0.4 (kept through 0.5, then removed in 0.6)
+## The complete public addition
+
+#99 adds exactly this, and nothing else:
+- **C++:**
+  - `RolloutStatus` and `RolloutResult`;
+  - `bool branchable(RolloutStatus)`;
+  - `Checkpoint::layout()`, `control()` and `control_config_id()`;
+  - `from_state` with a layout and a control block;
+  - `RolloutResult*` overloads of the two kernels' `rollout`;
+  - `period_s()`, `steps_per_period()` and `trace_columns()` on both kernels.
+- **Python:**
+  - `RolloutBatch`;
+  - `branchable(status)`, vectorized;
+  - the status constants;
+  - `Checkpoint.layout` and `Checkpoint.control`;
+  - the same kernel properties.
+
+There is no new kernel, base class, template or registry. The kernels keep their specialized
+loops: the contract is the arguments, results and checks around them.
+
+## Compatibility with 0.4
+
+The deprecated forms are kept through 0.5. Their removal is targeted for 0.6, subject to the
+downstream projects having migrated, and the release notes of 0.5 announce it.
 
 | 0.4 call | 0.5 form | 0.4 call in 0.5 |
 |---|---|---|
@@ -222,19 +305,38 @@ installed wheel. From a parent in contact, each does this:
 
 ```python
 batch = pool.rollout(parent, targets, periods)
-best = int(np.argmin(np.where(batch.status == mj_franka.COMPLETE, cost(batch), np.inf)))
+ok = mj_franka.branchable(batch.status)          # complete or judge, per the table above
+if not ok.any():
+    raise NoCandidate(batch.status)              # every candidate stopped: replan, don't branch
+best = int(np.flatnonzero(ok)[np.argmin(cost(batch)[ok])])
 again = pool.rollout(batch.children[best], targets2, periods2)
 ```
 
 ```cpp
 std::vector<mj_franka::RolloutResult> res(n);
 pool.rollout(parent, targets.data(), T * 7, periods.data(), n, children, res.data());
-const int best = choose(res, children);  // the application's rule
+const int best = choose(res, children);  // the application's rule; -1 if none is branchable
+if (best < 0) return replan(res);        // all rejected: never branch from a stopped child
 pool.rollout(children[best], targets2.data(), T * 7, periods2.data(), n, children2, res.data());
 ```
+
+The examples exercise the all-rejected case as well: a batch whose every candidate meets the
+reflex, which must end in `replan` and never branch.
 
 ## Not in #99
 
 - the further command modes (#100);
 - Pool's trace, scoring, objectives and native extensions (#101);
 - the MPC loop (#102 to #104).
+
+## Amendments from review (2026-12-23)
+
+1. `finished` added to the statuses.
+2. Zero-period candidates are identity rollouts, not refusals.
+3. Removal of the deprecated forms is targeted for 0.6, subject to downstream migration.
+4. Configuration compatibility is tightened by `control_config_id`. Only the gains are excluded.
+5. The ownership and evolution of the caller's state are specified, and a native law's state
+   (#101) gets its own block.
+6. The example handles the all-rejected batch.
+7. Which statuses may be branched from is defined, and the kernels enforce it. `tick` checkpoints
+   gain a 1-scalar status block for it.
