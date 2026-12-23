@@ -174,3 +174,43 @@ Predictions:
    B1, where both sides were the same binary, it gave A/A ratios of 0.94–1.22, so a Pool unit can
    fail 1.10 without any change. Such a failure is reported as a failure, with that reference,
    and investigated. It is not waived.
+
+## Gate results for #99 (2026-12-23)
+
+The run is siddh `20261223T151808Z-i105-g99`, 40 pairs on CPUs 0–15. Its log ends `EXIT=0`. Every
+frozen artifact matched the sha256 the baseline logged. The candidate venv differed from the 0.4.0
+venv only in `mj-franka`. `gates.json` and the reported memory analysis are in
+`results/release_0_5_g99.json`. The gates and limits were not changed after the run.
+
+| Gate | Units | Result |
+|---|---|---|
+| G1, unchanged native work | 28 | **passes**: every output equal; ratios 0.972–1.016; largest upper bound 1.019 |
+| G2, Python overhead | 12 | **passes**: median r_B / r_A 0.980–1.005; every upper bound of d at most −0.044 |
+| G3, alloc | 1 | **passes** (ctest `alloc`, 14.6 s) |
+| G3, memory per worker | 12 | **fails** on `pool-free:fr3`, 1.221 against 1.10; the other 11 are 0.914–1.049 |
+
+**G3 fails.** This is the Pool case declared above. The frozen same-binary A/A ratio on this unit
+was 1.216. Reported after the run, not as a gate: when the 40 pairs are resampled, the ratio's 95%
+interval is [0.90, 1.66]. The other three Pool units' intervals also contain 1.
+- A process's peak resident memory ranges over about 2.7 MB from pair to pair. The per-worker
+  difference is about 170 kB.
+- At 16 workers, the candidate's median peak is 118 kB above the baseline's (0.5%). The ratio comes
+  mostly from the candidate's lower 1-worker median (21 292 against 21 728 kB).
+
+The data do not distinguish this failure from noise. The measurement cannot resolve Pool's memory
+per worker at the 10% limit. Whether to change the instrument or the gate is a decision for a
+later amendment. Nothing here waives this failure.
+
+**Prediction 1 is missed in part.** Every output is equal, and G1 passes. Not every ratio is within
+about 1%:
+- ImpedancePool at 16 workers is 1.010–1.016 on all 8 units, with intervals above 1.
+- Capture is 2.5–2.8% faster on both controls.
+- Every other unit is within [0.9981, 1.0055].
+
+**Prediction 2 is missed on one unit, below the range.** The per-pair median of r_B / r_A is within
+[0.98, 1.02] on 11 units. On `impedance-contact:panda:16` it is 0.980, with interval [0.974, 0.985]:
+the candidate's Python overhead there is lower than 0.4.0's, not higher. The ratio of the two
+medians is 0.981.
+
+**Prediction 3 is missed in part.** The alloc check and the 8 ImpedancePool figures pass. One of the
+4 Pool figures fails, as allowed for above.
