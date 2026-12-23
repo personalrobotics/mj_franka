@@ -89,41 +89,49 @@ identity: model_id, config_id, layout, control_config_id
   | `torque` | `TorqueControl`, `CartesianImpedance`, `ImpedancePool` | 9 |
   | `joint_impedance` | `JointImpedance` | 2 |
   | `motion` | `Motion` (with an external torque or the internal Cartesian controller) | 134 |
-  | `cartesian_motion` | `CartesianMotion` | 100, or 221 with an external torque |
+  | `cartesian_motion` | `CartesianMotion` | 100 |
+  | `cartesian_motion_external` | `CartesianMotion` with an external torque | 221 |
 
-  The external-torque variants are separate layout values (`motion_external` and
-  `cartesian_motion_external`), not a size to infer.
+  The external-torque `CartesianMotion` is a separate layout value, not a size to infer. A
+  `Motion` checkpoints only in the two cases named, with one block size.
 - **`extra` is the caller's only.** It is carried untouched by every control and every kernel, and
   children inherit the parent's (below).
 - **Configuration compatibility.** `control_config_id` is a hash of the configuration of the
-  control that wrote the checkpoint. It covers every field that changes what the control block
-  means, or how a continuation behaves:
-  - for `torque`, `TorqueConfig` (rate limiter, filter cutoff), `check_rate`, `F_T_NE`, `NE_T_EE`
-    and `stop_force`;
-  - for `motion` and `cartesian_motion`, all of `MotionConfig` or `CartesianConfig`, the same way;
+  control whose state the block holds. It covers every field that changes what the block means,
+  or how that control continues from it:
+  - for `torque`, `TorqueControl`'s `TorqueConfig` (rate limiter, filter cutoff) and
+    `check_rate`;
+  - for `motion`, `cartesian_motion` and `cartesian_motion_external`, all of `MotionConfig` or
+    `CartesianConfig`;
   - for `tick` and `joint_impedance`, nothing beyond `PandaConfig`, which `config_id` covers
     (`control_config_id` = 0).
 
-  The one exclusion is what the control lets a caller change between periods: the impedance gains
-  (`set_gains`, ImpedancePool's per-candidate gains). A checkpoint taken under one configuration
-  restores only into a control with the same one. In 0.4 a limiter-on checkpoint restored silently
-  into a limiter-off control, whose filter then started from the other's history.
-- **Identity checks happen before anything is mutated.** The checks are `check(control)` and
-  `compatible(control)`, with the control or kernel the checkpoint is meant for. `restore`,
-  `capture_into` and every kernel run them first. Each names what differs: the model, the
-  `PandaConfig`, the layout, the control's configuration (with the first differing field), or a
-  block's size. `restore` into the wrong control is refused by layout, where 0.4 refused it only by
-  size.
+  A checkpoint taken under one configuration restores only into a control with the same one. In
+  0.4 a limiter-on checkpoint restored silently into a limiter-off control, whose filter then
+  started from the other's history.
+
+  A `torque` checkpoint holds `TorqueControl`'s state only. The law that `CartesianImpedance`
+  runs above it is configuration of the law, like its targets: its gains, its frames `F_T_NE`
+  and `NE_T_EE`, and `stop_force`. That configuration is not in the hash, so `TorqueControl`'s
+  and `CartesianImpedance`'s checkpoints stay interchangeable, as in 0.4. ImpedancePool runs
+  every candidate under its own law configuration, with gains per candidate where given.
+- **Identity checks happen before anything is mutated.** The checks are
+  `check(panda, layout, control_config_id)` and `compatible(...)`. `restore`, `capture_into` and
+  every kernel run them first, with their own layout and configuration. Each names what differs:
+  the model, the `PandaConfig`, the layout, the control's configuration (both ids), or a block's
+  size. `restore` into the wrong control is refused by layout, where 0.4 refused it only by size.
 - **The 1 ms controls' checkpoints** are still tied to their 1 ms `PandaModel`. Its `config_id` is
   that of `one_period(panda)`.
 
 **From 0.4.** 0.4 had no serialized format. A checkpoint crosses versions only as the arrays a
 caller saved: `world`, `controller` and `extra`.
 - **`from_state(panda, world, controller, extra)`, with 0.4's signature,** builds a `tick` checkpoint
-  with `extra` as the caller's. That is what it meant in 0.4, so no 0.4 Pool caller changes.
-- **A 0.4 1 ms checkpoint** stored its control state in `extra`. Restoring it as `tick` into a 1 ms
-  control is refused by layout. The message names the migration,
-  `from_state(panda, layout, world, controller, control=extra_04, extra={})`.
+  with `extra` as the caller's and status `complete`. That is what it meant in 0.4, so no 0.4 Pool
+  caller changes.
+- **A 0.4 1 ms checkpoint** stored its control state in `extra`. Rebuilt with `from_state`, it is a
+  `tick` checkpoint, and restoring it into a 1 ms control is refused by layout. There is no
+  migration for it, so recapture it with 0.5. 0.4 documented no way to save a 1 ms control's
+  checkpoint and reload it.
 - **`data()`** keeps returning the whole buffer in the new order. Its first `state_size() + 36`
   scalars are unchanged from 0.4.
 
@@ -175,8 +183,7 @@ caller saved: `world`, `controller` and `extra`.
   - `n ≥ 0` and the children count;
   - every `periods[i]` in `[0, T]`;
   - array shapes and dtypes, with no silent cast that loses information;
-  - every target and gain finite;
-  - gains symmetric where the law needs it.
+  - every target and gain finite.
 - **Partial horizons.** A candidate ends at its horizon or at the first stop, whichever is first.
   `n = 0` is a valid empty batch.
 - **Zero-period candidates are identity rollouts.** A candidate with `periods = 0` runs nothing:
@@ -190,7 +197,7 @@ caller saved: `world`, `controller` and `extra`.
 
 | Field | Meaning |
 |---|---|
-| `status` | `complete` (ran its whole horizon), `finished` (the candidate's finishing period, at rest: the motion modes of #100), `reflex`, `limit` (a monitored Panda limit), `judge` (the caller's judge, Pool only), `stop_force` (ImpedancePool's declared stop), `fault` (a command the robot rejects) |
+| `status` | `complete` (ran its whole horizon), `finished` (the candidate's finishing period, at rest: the motion modes of #100), `reflex`, `limit` (a monitored Panda limit), `judge` (the caller's judge, Pool only), `stop_force` (ImpedancePool's declared stop, or a motion brought to rest by `stop()`), `fault` (a command the robot rejects) |
 | `reason` | the judge's nonzero code when `status == judge`, else 0 |
 | `periods` | periods executed, including the one that stopped |
 | `steps` | physics steps executed |
@@ -210,8 +217,13 @@ the same command. It refuses any other parent before mutating a worker, naming t
 | `fault` | rejected command | **no** |
 
 The status is in the checkpoint's control block (the 1-scalar block of `tick`, and the 1 ms
-controls' own status), so the rule holds for children reloaded from saved arrays too. A `tick`
-checkpoint built by the 0.4-signature `from_state` has no status. It is taken as running, as in 0.4.
+controls' own status), so the rule holds for children reloaded from saved arrays too.
+- The checkpoint records the control's state, not the caller's verdict. A child the judge
+  rejected records `complete`, because its control still runs; `judge` appears only in its
+  result.
+- Only a kernel knows that it stopped a candidate on a limit. `Checkpoint::capture` records
+  `reflex` if the controller's reflex has stopped the robot, and `complete` otherwise.
+- A `tick` checkpoint built by the 0.4-signature `from_state` records `complete`, as 0.4 took it.
 
 **Children.** The caller owns them. They are reshaped on first use and reused without allocating
 from then on. A child carries the parent's `extra`.
@@ -248,6 +260,11 @@ Both kernels return one `RolloutBatch` object with attributes:
 - `status`, `reason`, `periods`, `steps` and `stop_step`, each an int array;
 - `trace` and `valid`, or None.
 
+`periods` is int32. Another integer dtype is range-checked, then cast. Whole-number floats are
+0.4's form and warn `DeprecationWarning`. `RolloutStatus` holds the status constants
+(`COMPLETE`, ..., `FAULT`). `period_s`, `steps_per_period` and `trace_columns` are properties of
+both kernels.
+
 `Checkpoint` gains:
 - `layout`, a str;
 - `control`, a copy.
@@ -260,14 +277,15 @@ Both kernels return one `RolloutBatch` object with attributes:
 - **C++:**
   - `RolloutStatus` and `RolloutResult`;
   - `bool branchable(RolloutStatus)`;
-  - `Checkpoint::layout()`, `control()` and `control_config_id()`;
-  - `from_state` with a layout and a control block;
-  - `RolloutResult*` overloads of the two kernels' `rollout`;
+  - `Checkpoint::layout()`, `control()`, `control_config_id()` and `status()`, and the
+    `Layout` enum;
+  - `RolloutResult*` overloads of the two kernels' `rollout`, and `Batch::rollout_results`;
+  - `Pool::rollout_result(const RunResult &)`, the mapping of 0.4's result;
   - `period_s()`, `steps_per_period()` and `trace_columns()` on both kernels.
 - **Python:**
   - `RolloutBatch`;
   - `branchable(status)`, vectorized;
-  - the status constants;
+  - the status constants, `RolloutStatus`;
   - `Checkpoint.layout` and `Checkpoint.control`;
   - the same kernel properties.
 
@@ -282,11 +300,11 @@ downstream projects having migrated, and the release notes of 0.5 announce it.
 | 0.4 call | 0.5 form | 0.4 call in 0.5 |
 |---|---|---|
 | C++ `Pool::rollout(parent, targets, stride, ticks, n, children, RunResult*, judge, forward)` | the same arguments with `RolloutResult*` | works; `RunResult` overload marked `[[deprecated]]` |
-| C++ `Pool::rollout(const Batch&)` (raw buffers) | unchanged; `Batch::results` becomes `RolloutResult*`, with a `RunResult*` field kept deprecated | works |
+| C++ `Pool::rollout(const Batch&)` (raw buffers) | unchanged; results in the new `Batch::rollout_results` (`RolloutResult*`) | works; `Batch::results` (`RunResult*`) `[[deprecated]]` |
 | C++ `ImpedancePool::rollout(..., ImpedanceResult*, gains, trace, stride)` | `RolloutResult*` | works; `ImpedanceResult` overload `[[deprecated]]` |
 | C++ `checkpoint.extra()` on a 1 ms control's checkpoint | `checkpoint.control()` | returns the caller's (empty) extra; code that read the control state from `extra()` must move to `control()`; listed in the release notes |
-| C++ `Checkpoint::from_state(panda, world, controller, extra)` | the same, for `tick`; `from_state(panda, layout, world, controller, control, extra)` for others | works, meaning `tick` as in 0.4 |
-| Python `Pool.rollout(parent, targets, ticks, forward)` | `Pool.rollout(parent, targets, periods, forward=)` | works (third argument positional); returns `RolloutBatch`, whose `["stop"]`, `["ticks"]`, `["steps"]`, `["stop_substep"]`, `["children"]` still give 0.4's values with a `DeprecationWarning` |
+| C++ `Checkpoint::from_state(panda, world, controller, extra)` | the same, for `tick` | works, meaning `tick` as in 0.4; a 0.4 1 ms checkpoint's arrays are refused by layout (above) |
+| Python `Pool.rollout(parent, targets, ticks, forward)` | `Pool.rollout(parent, targets, periods, forward=)` | works (third argument positional; the `ticks=` keyword warns `DeprecationWarning`); returns `RolloutBatch`, whose `["stop"]`, `["ticks"]`, `["steps"]`, `["stop_substep"]`, `["children"]` still give 0.4's values with a `DeprecationWarning` |
 | Python `Pool.rollout(world, controller, targets, ticks, forward)` (raw arrays) | unchanged | works |
 | Python `ImpedancePool.rollout(checkpoint, targets, periods (float64), stiffness, damping, trace)` | `rollout(parent, targets, periods (int32), ...)` | `checkpoint=` keyword and whole-number floats work with a `DeprecationWarning`; `["status"]` gives 0.4's MotionStatus values, `["periods"]`, `["trace"]`, `["children"]` as in 0.4 |
 | Python `Checkpoint.extra` on a 1 ms control's checkpoint | `Checkpoint.control` | as in C++ |
@@ -298,9 +316,11 @@ The public examples of 0.3 and 0.4 (`examples/press.py`, `examples/downstream/pr
 `examples/branch_again.py` and `examples/downstream/branch_again.cpp` are built and run from the
 installed wheel. From a parent in contact, each does this:
 1. runs a joint-target batch through `Pool`;
-2. picks the candidate with the least contact force (the application's rule);
+2. picks one child by the application's rule among those that may be branched from (here the
+   deepest press, then the widest sweep);
 3. branches again from that child;
-4. does the same with Cartesian impedance through `ImpedancePool`;
+4. does the same with Cartesian impedance through `ImpedancePool`: the longest slide along x,
+   then along y;
 5. asserts that each parent's bytes are unchanged and that the chosen path replays bitwise.
 
 ```python
@@ -340,3 +360,21 @@ reflex, which must end in `replan` and never branch.
 6. The example handles the all-rejected batch.
 7. Which statuses may be branched from is defined, and the kernels enforce it. `tick` checkpoints
    gain a 1-scalar status block for it.
+
+## Amendments from implementation (2026-12-23)
+
+The implementation (#99's second PR) differs from the design posted for review in these points:
+1. `torque`'s `control_config_id` covers `TorqueControl`'s configuration only (`TorqueConfig`,
+   `check_rate`). The posted design also listed `F_T_NE`, `NE_T_EE` and `stop_force`, which
+   configure `CartesianImpedance`'s law, not the state in the block. Including them would have
+   made `TorqueControl`'s and `CartesianImpedance`'s checkpoints refuse each other.
+2. There is no `from_state` with a layout. No 0.4 1 ms checkpoint can be restored in 0.5: it is
+   refused by layout, and recaptured.
+3. The layouts are `motion`, `cartesian_motion` and `cartesian_motion_external`. There is no
+   `motion_external`, because a `Motion` checkpoints only with an external torque or the internal
+   Cartesian controller, with one block size.
+4. `Batch::results` keeps its type and is deprecated, and the new results go in
+   `Batch::rollout_results`. Changing the field's type would have broken 0.4 callers at compile
+   time.
+5. Gains are checked for finiteness, not symmetry, as in 0.4. No law here needs symmetric gains.
+6. `stop_force` also reports a motion brought to rest by `stop()`.
