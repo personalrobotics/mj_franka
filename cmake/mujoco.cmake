@@ -1,10 +1,10 @@
 # MuJoCo: MUJOCO_INCLUDE_DIR and MUJOCO_LIBRARY, or else the `mujoco` Python wheel of
-# MJF_PYTHON_EXECUTABLE (default: Python_EXECUTABLE, else python3 on PATH), which must be the pinned 3.14.0.
+# MJF_PYTHON_EXECUTABLE (default: Python_EXECUTABLE, else python3 on PATH), which must be the pinned 4.2.0.
 #
 # From an installed mj-franka wheel (MJF_SITE_PACKAGES, set by its config), MuJoCo is only the
-# mujoco 3.14.0 wheel in that site-packages: the library `import mujoco` loads in the same
+# mujoco 4.2.0 wheel in that site-packages: the library `import mujoco` loads in the same
 # environment. Another MuJoCo there would put two runtimes in one process, so it is refused.
-set(_mjf_pinned 3.14.0)
+set(_mjf_pinned 4.2.0)
 if(MJF_SITE_PACKAGES)
   set(_mjf_dir "${MJF_SITE_PACKAGES}/mujoco")
   if(NOT EXISTS "${MJF_SITE_PACKAGES}/mujoco-${_mjf_pinned}.dist-info")
