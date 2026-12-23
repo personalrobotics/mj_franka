@@ -74,7 +74,7 @@ every comparison's outputs are equal. The summaries are in `results/pygap_siddh.
 |---|---|---|
 | interpreter started, or C loader, or bare Python | 0.997–1.015 | 0.987–1.009 |
 | `import numpy` | 1.007–1.009 | 0.994–1.003 |
-| `import mujoco` (embedded, or from Python with ctypes) | 1.092–1.100 | 1.081–1.092 |
+| `import mujoco` (embedded, or from Python with ctypes) | 1.092–1.100 | 1.081–1.093 |
 | the same, with the hook cleared | 1.005–1.007 | 0.997–1.006 |
 | the released Python path (`py040`) | 1.101–1.108 | 1.085 (Pool), 1.183 (ImpedancePool) |
 | the timed source build against the same build untimed | 1.005–1.010 | 1.002–1.003 |
