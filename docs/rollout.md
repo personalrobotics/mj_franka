@@ -437,38 +437,16 @@ static std::span<const char *const> trace_columns();
 
 ### The calling thread (#153)
 
-The calling thread prepares a batch while every worker waits, so its work is serial. In 0.4,
-`ImpedancePool`'s Python binding copied every target to column-major order, then zero-filled and
-NaN-filled the trace, all on the calling thread. That was about 8% of a batch at 16 workers
-(#153). Every kernel, the new ones and `ImpedancePool`, follows this rule instead. The calling
-thread does O(n) work per batch, never O(n · T):
-
-1. **Arrays are read in place, in the caller's layout.** The binding passes a C-contiguous float64
-   array's own pointer: no serial copy, transpose or interleave.
-   - Where the native step takes another layout, the worker converts one period at a time, exactly,
-     into its own stack storage. For example, NumPy's 4 × 4 row-major pose becomes the 16
-     column-major values the step takes.
-   - This is why `JointImpedancePool` takes `q_d` and `dq_d` as two arrays, not one interleaved
-     `n × T × 14` array.
-   - The conversion is internal: the public C++ API keeps column-major transforms
-     (`src/impedance_batch.hpp` is `ImpedancePool`'s).
-2. **Per-period checks run on the workers.** The finiteness and range checks, and a law's
-   `check_target`, run in a read-only pass before any worker state is touched.
-   - At or above a measured number of values, the pass is spread over the pool's workers
-     (`Pool::each`). It touches only the caller's arrays. Below that number, one worker hand-off
-     costs more than the checks it saves, and the pass runs on the calling thread.
-   - Either way, the error thrown is the lowest failing candidate's, with the serial loop's
-     message, and nothing has been mutated.
-   - Per-candidate checks of O(1), such as period counts and gain shapes, may stay serial.
-3. **Each worker writes its candidate's whole trace.** The binding allocates the trace without
-   initializing it. Each candidate's worker writes all T of its rows, NaN past the candidate's end.
-   In the C++ form, rows past the end are left as the caller wrote them, as in 0.4.
-4. **Results are O(n).** Children, results, statuses and the `valid` mask are built per
-   candidate. The mask's O(n · T) bytes are the one exception, and are a byte per period.
-
-The check of the rule is a horizon sweep: the calling thread's time must not grow with T at a
-fixed n. It uses #153's instrument (`bench/pygap`): a native and a Python consumer, timed in the
-same process, with MuJoCo's timer callback left as the `mujoco` package sets it.
+Every new kernel follows "The calling thread" under [A batch](#a-batch), which owns the rule: no
+per-period copy, conversion, check or fill on the calling thread. What #100 adds to it:
+- Where a step takes another layout, the worker converts one period at a time into its own stack
+  storage. This is why `JointImpedancePool` takes `q_d` and `dq_d` as two arrays, not one
+  interleaved `n × T × 14` array.
+- A law's `check_target` runs in the same read-only validation pass as the finiteness and range
+  checks.
+- The check of the rule is a horizon sweep: at a fixed n, the calling thread's time must not grow
+  with T. It uses #153's instrument (`bench/pygap`), with MuJoCo's timer callback left as the
+  `mujoco` package sets it.
 
 ### Tests and evidence, per mode
 
