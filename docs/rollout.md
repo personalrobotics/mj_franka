@@ -490,6 +490,194 @@ Each new end-to-end test writes a report that is run twice and compared with `cm
 No 0.4 call changes. There is no base class, template or registry. Each kernel keeps its own
 specialized loop.
 
+### Alternative: one Python-facing pool over specialized native kernels
+
+The design above gives each control its own kernel class, in C++ and in Python. The alternative
+keeps the same specialized native kernels, but has Python expose them through one class.
+
+- **Native, unchanged.** Each control keeps its own kernel, with its own loop. There is no generic
+  C++ class and no virtual step in the hot loop. C++ users see the same specialized kernels as in
+  design 1.
+- **Python, one class.** `mj_franka.RolloutPool(panda, mode, config, workers, pin=True)`, where
+  `mode` is a `RolloutMode` value: `TICK`, `JOINT_POSITION`, `JOINT_VELOCITY`, `CARTESIAN_POSE`,
+  `CARTESIAN_VELOCITY`, `TORQUE`, `JOINT_IMPEDANCE`, `CARTESIAN_IMPEDANCE`, and the #96 and #97
+  combined forms.
+  - The constructor builds the mode's native kernel, once, and checks `config` against the mode:
+    a `MotionConfig` for the joint modes, a `CartesianConfig` for the Cartesian ones, and so on.
+  - `rollout(parent, targets, periods=None, *, gains=None, law_targets=None, finish=None,
+    elbows=None, trace=False)` dispatches once per batch to that kernel. It returns the same
+    `RolloutBatch`.
+- **A schema per mode.** Each mode declares the inputs it accepts: target shape and units, and
+  which of `gains`, `law_targets`, `finish` and `elbows` apply. `pool.inputs` returns this.
+  - An argument the mode does not take is refused by name, for example "gains apply only to
+    CARTESIAN_IMPEDANCE". It is never ignored.
+  - So is a shape that differs from the schema.
+- **Per-mode properties.** `trace_columns`, `period_s` and `steps_per_period` come from the mode's
+  kernel.
+- **A parent of the wrong mode** is refused by the checkpoint's layout and configuration identity,
+  exactly as in design 1. For example, a `tick` parent given to a `TORQUE` pool is refused, naming
+  both layouts. The mode adds no check of its own beyond the schema.
+- **0.4's classes.** `Pool` and `ImpedancePool` stay as they are, with their #99 forms. The
+  equivalent `RolloutPool` modes are `TICK` and `CARTESIAN_IMPEDANCE`.
+
+### The same planner, every mode
+
+One downstream planning application, a minimal sampling planner, written once for each design:
+- sample candidates around a nominal command sequence;
+- roll them out from a parent;
+- score each child;
+- keep the best, and branch again from its child.
+
+The only thing that changes between modes is how the switch is written. This is **proposed API**:
+none of it runs yet.
+
+Each mode is given by its nominal command, the noise scale of its samples, and a score of the child
+state. These are the same for both designs.
+
+```python
+import numpy as np
+import mj_franka
+
+T, N = 200, 32                      # periods per candidate, candidates per batch
+rng = np.random.default_rng(0)
+
+def perturb(nominal, scale):        # nominal: T x ..., one command per period
+    return nominal[None] + scale * rng.standard_normal((N, *nominal.shape))
+
+def pose_noise(nominal, scale):     # 4 x 4 poses: perturb the translation only
+    out = np.repeat(nominal[None], N, 0).copy()
+    out[:, :, :3, 3] += scale * rng.standard_normal((N, T, 3))
+    return out
+
+# per mode: (nominal commands, sampler, noise scale); `home`, `pose0` and friends come from the
+# application's own scene
+MODES = {
+    "tick":                (q_path[: T // 10], perturb, 0.01),   # 10 ms ticks: T / 10 rows
+    "joint_position":      (q_path, perturb, 0.005),
+    "joint_velocity":      (np.zeros((T, 7)), perturb, 0.05),
+    "cartesian_pose":      (pose_path, pose_noise, 0.002),
+    "cartesian_velocity":  (np.zeros((T, 6)), perturb, 0.01),
+    "torque":              (np.zeros((T, 7)), perturb, 0.5),
+    "joint_impedance":     ((q_path, np.zeros((T, 7))), None, 0.005),  # q_d and dq_d
+    "cartesian_impedance": (pose_path, pose_noise, 0.002),
+    # #96: joint and Cartesian motion under the internal Cartesian impedance controller
+    "joint_position_internal_ci": (q_path, perturb, 0.005),
+    "cartesian_pose_internal_ci": (pose_path, pose_noise, 0.002),
+    # #97: joint and Cartesian motion with an external torque law
+    "joint_position_external":    (q_path, perturb, 0.005),
+    "cartesian_pose_external":    (pose_path, pose_noise, 0.002),
+}
+```
+
+**Design 1: one class per kernel.** The switch picks the kernel class, its configuration, and the
+keyword its targets go in:
+
+```python
+KERNELS = {  # mode -> (kernel factory, the keyword arguments of a batch)
+    "tick":               (lambda: mj_franka.Pool(panda, workers=16), "targets"),
+    "joint_position":     (lambda: mj_franka.MotionPool(panda, joint_position_cfg, 16), "commands"),
+    "joint_velocity":     (lambda: mj_franka.MotionPool(panda, joint_velocity_cfg, 16), "commands"),
+    "cartesian_pose":     (lambda: mj_franka.CartesianMotionPool(panda, pose_cfg, 16), "commands"),
+    "cartesian_velocity": (lambda: mj_franka.CartesianMotionPool(panda, twist_cfg, 16), "commands"),
+    "torque":             (lambda: mj_franka.TorquePool(panda, torque_cfg, 16), "commands"),
+    "joint_impedance":    (lambda: mj_franka.JointImpedancePool(panda, 16), ("q_d", "dq_d")),
+    "cartesian_impedance": (lambda: mj_franka.ImpedancePool(panda, impedance_cfg, 16), "targets"),
+    "joint_position_internal_ci": (lambda: mj_franka.MotionPool(panda, internal_ci_cfg, 16), "commands"),
+    "cartesian_pose_internal_ci": (lambda: mj_franka.CartesianMotionPool(panda, pose_ci_cfg, 16), "commands"),
+    "joint_position_external": (lambda: mj_franka.MotionPool(panda, external_cfg, laws=law), "commands"),
+    "cartesian_pose_external": (lambda: mj_franka.CartesianMotionPool(panda, pose_ext_cfg, laws=law), "commands"),
+}
+
+def plan(mode, parent, generations=5):
+    make, key = KERNELS[mode]
+    kernel = make()
+    nominal, sample, scale = MODES[mode]
+    for _ in range(generations):
+        if isinstance(key, tuple):  # JointImpedancePool: q_d and dq_d
+            batch = kernel.rollout(parent, q_d=perturb(nominal[0], scale),
+                                   dq_d=np.repeat(nominal[1][None], N, 0))
+        else:
+            batch = kernel.rollout(parent, **{key: sample(nominal, scale)})
+        best = int(np.argmax([score(c) for c in batch.children]))
+        parent = batch.children[best]           # branch again from the chosen child
+    return parent
+```
+
+**Design 2: one Python-facing pool.** The switch is a mode value. The per-mode configuration is
+still the application's:
+
+```python
+CONFIGS = {"tick": tick_cfg, "joint_position": joint_position_cfg, ...}  # one per mode, as above
+
+def plan(mode, parent, generations=5):
+    pool = mj_franka.RolloutPool(panda, mj_franka.RolloutMode[mode.upper()], CONFIGS[mode],
+                                 workers=16, laws=law if mode.endswith("_external") else None)
+    nominal, sample, scale = MODES[mode]
+    for _ in range(generations):
+        if mode == "joint_impedance":            # its targets are two arrays, as the schema says
+            targets = (perturb(nominal[0], scale), np.repeat(nominal[1][None], N, 0))
+        else:
+            targets = sample(nominal, scale)
+        batch = pool.rollout(parent, targets)
+        best = int(np.argmax([score(c) for c in batch.children]))
+        parent = batch.children[best]
+    return parent
+```
+
+In both, switching mode for the whole application is one string:
+`for mode in MODES: plan(mode, parent_for(mode))`.
+- `parent_for` captures a running checkpoint of the mode's own layout. A planner that changes mode
+  mid-plan restores the child into the next mode's standalone control, calls `start()`, and
+  captures, as the branching rule says.
+- `score` reads only the child's world state, so it is the same for every mode.
+
+In C++, both designs are design 1. A C++ planner is the same loop over one kernel type. The switch is a template parameter or a `std::variant` of kernels:
+
+```cpp
+template <class Kernel>
+Checkpoint plan(Kernel &kernel, Checkpoint parent, Sampler &sample, int generations) {
+  std::vector<Checkpoint> children(N);
+  std::vector<RolloutResult> results(N);
+  std::vector<int> periods(N, T);
+  for (int g = 0; g < generations; ++g) {
+    const std::vector<double> &commands = sample();      // N x T x width, the kernel's layout
+    kernel.rollout(parent, commands.data(), size_t(T) * sample.width(), periods.data(), N,
+                   children, results.data());
+    parent = children[best(children, results)];
+  }
+  return parent;
+}
+```
+
+### The two designs compared
+
+| | Design 1: one class per kernel | Design 2: one Python pool over the same kernels |
+|---|---|---|
+| **Type safety, C++** | static: each kernel's `rollout` takes its own pointers; a wrong target width is a wrong stride the type cannot catch, which the validation pass refuses | the same: C++ sees only the specialized kernels |
+| **Type safety, Python** | per-class signatures: an argument a kernel does not take is a `TypeError` from the binding, and help() shows exactly what applies | runtime schema checks: a mode's foreign argument is refused by name, and help() shows the union of every mode's arguments; `pool.inputs` gives the mode's own |
+| **Type safety, configuration** | the constructor's type is the configuration's type | the constructor checks that `config` matches `mode` at run time |
+| **Performance, hot loop** | each kernel's own loop | the same loops; Python dispatches once per batch, so per-period cost is equal by construction |
+| **Performance, calling thread** | the rule in [A batch](#a-batch) | the same rule, plus one schema check per batch: O(1) per argument |
+| **Performance, to show** | #105's protocol and gates, unchanged, for `Pool` and `ImpedancePool`; each new kernel against its standalone control | the same, plus `RolloutPool` against the class it wraps, per mode, on identical work, with the same protocol: its ratio must be within #105's G1 limit |
+| **Public names** | four new classes in C++ and Python | four new C++ classes; in Python one class, one enum and the schema, with the four classes kept internal or also public |
+| **Documentation** | one page section per kernel, with its own arguments | one page for the pool, with a table of modes and their inputs; the C++ kernels still need their own sections |
+| **Deprecation surface** | none new: `Pool` and `ImpedancePool` stay | two Python spellings of `TICK` and `CARTESIAN_IMPEDANCE` (the 0.4 classes and the pool), unless 0.6 deprecates one |
+| **Discoverability** | a user finds the kernel by the control it batches, as for the standalone controls | a user finds every mode in one enum |
+| **Error messages** | the binding's argument errors, plus the contract's `ValueError`s | the same contract errors, plus the schema's, which name the mode |
+| **Extensibility, #101** | scoring and laws are added per kernel, where each kernel's state is known | the schema gains `score=` and law entries once, but each still has to be implemented in every native kernel |
+| **Planner code** | a table of factories and target keywords | a mode value; one branch where a mode's targets are two arrays |
+| **Migration from 0.4** | none: 0.4's classes are design 1's | none required; the 0.4 classes stay, and the pool is an addition |
+
+**Recommendation: design 1.**
+- It is the smaller public interface in C++, where both designs are the same.
+- In Python it keeps one class per control, as the standalone controls are, with signatures that
+  show exactly what applies.
+- It adds no second spelling of 0.4's two kernels.
+- The planner's switch costs one table in the application.
+
+Design 2's benefit is a single Python entry point. If a planner that switches modes at run time
+proves common, the pool can be added later, over the design 1 kernels, without changing them.
+
 ### Open decisions
 
 | # | Decision | Recommended default |
@@ -502,6 +690,7 @@ specialized loop.
 | D6 | A `start` option, to branch a new command from a finished child | none. Restore into a standalone control, `start()`, capture, then branch |
 | D7 | Trace columns for the new kernels | `ImpedancePool`'s 25; per-mode columns with #101 |
 | D8 | The order of the work | `TorquePool` and `JointImpedancePool` first (the smallest controls), then `MotionPool` with its new layout, then `CartesianMotionPool`, then the laws. One PR per kernel, each with its tests and its matrix rows |
+| D9 | Design 1 (one class per kernel, in C++ and Python) or design 2 (the same native kernels, one Python `RolloutPool` with a mode and a schema) | design 1; design 2 can be added later over the same kernels without changing them |
 
 ### Not in #100
 
