@@ -137,3 +137,40 @@ parentheses. Every interval's half-width is at most 0.5%.
 
 Neither miss changes the gates. G2 compares each build's Python/native ratio with 0.4.0's, and
 these are 0.4.0's values.
+
+## Gate run for #99 (declared 2026-12-23, before running)
+
+The candidate is PR #151's head, db830e4. The job is `bench/siddh-rollout-candidate.sh`, and
+`bench/rollout_gates.py` runs G2 and evaluates G1–G3. The gates and limits above are unchanged.
+- **Baseline (A).** The frozen run's own binaries, read and not rebuilt: its native source build,
+  its 0.4.0 wheel venv and its wheel-linked native build. Each is checked against the sha256 that
+  run logged before it is used.
+- **Candidate (B).**
+  - Native: db830e4 with the instrument copied in, built with the same flags, MuJoCo and Eigen.
+  - Python: #151's CI-built manylinux cp312 wheel, built the same way as the released 0.4.0
+    wheel. It is installed with the 0.4.0 venv's other packages pinned to the same versions.
+  - G2's native side is the instrument linked to that wheel's archive, as in B2.
+- **Pairs.** 40, from the baseline's A/A rule. CPUs 0–15.
+- **G2 in practice.** The four arms run in each pair: NA PA NB PB, reversed on odd pairs.
+  - The ratios are r_A = PA/NA and r_B = PB/NB.
+  - The paired difference is d = r_B − 1.05 r_A, and the gate passes when the upper bound of its
+    median's interval is at most 0.
+  - r_B / r_A is reported alongside.
+- **G3's memory figure in practice.** Memory per worker is formed from each build's median peak
+  resident memory over G1's pairs, at 16 and at 1 worker.
+
+**Before running.** The 0.4 instrument builds against db830e4 with only the expected deprecation
+warnings. On macOS, the native digests of all 16 cases and the Python digests of two cases equal
+v0.4.0's.
+
+Predictions:
+1. **G1 passes.** Every output is equal, and every ratio is within about 1%. The kernels' loops
+   are unchanged, and the 0.4 forms add one result conversion per candidate.
+2. **G2 passes.** r_B / r_A is within [0.98, 1.02] on every unit. The candidate's added Python
+   work per call is a few small arrays, a valid mask and the legacy dict. That is microseconds
+   against a batch of at least 10 ms.
+3. **G3's alloc passes. Its memory figure passes on the 8 ImpedancePool figures.** On the 4 Pool
+   figures, the figure (about 170 kB per worker) is at the measurement's resolution. On the frozen
+   B1, where both sides were the same binary, it gave A/A ratios of 0.94–1.22, so a Pool unit can
+   fail 1.10 without any change. Such a failure is reported as a failure, with that reference,
+   and investigated. It is not waived.
