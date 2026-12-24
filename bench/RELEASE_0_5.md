@@ -691,3 +691,52 @@ The fix is #167. It builds each candidate's rows with two `memset`s and leaves e
 - A gated series that still fails is a missed prediction and a failed Q2. It is reported as such.
 - No pairs are added, and no further run happens without a new amendment.
 - The Python side's per-point scatter in the full run was about ±0.1–0.2 ms. That puts a failure from noise within reach of a series near the gate, and it would still count as a failure.
+
+### Amendment 6 to #100's qualification (2026-12-24, after the re-run, before its Q2 run)
+
+**What the re-run found.** The re-run (siddh `20261224T171923Z`, candidate ce079f3) passed Q0, Q1 and G2 and failed Q2 on two Python series with trace:
+- `joint_impedance-trace` at 1.01 ns;
+- `pose-trace` at 1.07 ns.
+
+The two series that failed the full run passed. Three of amendment 5's predictions missed:
+- the gate;
+- traced minus untraced Python c, with a median of 0.457 ns against at most 0.3;
+- the native repeat, with a largest difference of 0.576 ns against at most 0.5.
+
+Both runs and their predictions stand as reported.
+
+**Why more pairs.** The 95% bootstrap intervals on c from both runs' saved process outputs are wide. With the method declared below, the median width over the gated series is:
+- Python: 1.84 ns in the full run and 2.74 ns in the re-run;
+- native: 0.62 and 0.53 ns.
+
+At 5 pairs the gate cannot resolve its own 1 ns threshold on the Python side. Which series failed changed between runs, which is what noise of that size predicts.
+
+The traced Python series also carry a systematic cost of about 0.46 ns per candidate-period, left after #167. It is recorded as a follow-up performance issue and is not optimized here.
+
+**The Q2 run.**
+- **Candidate unchanged:** ce079f3's library, Python package and CI wheel (sha256 c677de84…).
+  - The job runs from the `qualify-100` commit that holds this amendment.
+  - Its difference from ce079f3 outside `bench/` is empty. The launcher checks this before starting.
+- **Stages:** `ONLY="setup digests q2"` and `Q2_PAIRS=20` in `bench/siddh-qualify-100.sh`.
+- **Unchanged from Q2 as declared:** points, workloads, the estimator, the 1 ns gate, which series are gated, and the planted float32 controls with their bounds.
+- **What changes:** the number of pairs, from 5 to 20.
+- **Added and reported, not gated:**
+  - each series' 95% percentile bootstrap interval on c (`sweep.py`: 10,000 resamples of the pair indices, seed 0; one draw serves a series' three horizons, each refit);
+  - the gated series whose interval's upper end is above 1 ns.
+- **Acceptance statistic:** unchanged. Q2 passes if the point estimate c ≤ 1 ns on every gated series and every control fails.
+- **Timing conditions:**
+  - the run starts only on a quiet host, with siddh's 1-minute load below 2 for 10 minutes;
+  - a smoke run (`SMOKE=1`, the same stages) goes first and must end `EXIT=0`.
+
+**Predictions** (scored by `bench/q100_score.py`):
+1. Q2 passes. This is likely, not certain: given the 0.46 ns systematic cost and the noise at 20 pairs, we estimate about a one-in-five chance that some series crosses 1 ns.
+2. The median over the 11 series of traced minus untraced Python c is in [0.2, 0.7] ns. The residual persists.
+3. The median interval width over the gated series is at most 1.4 ns for Python and at most 0.4 ns for native, about half of what 5 pairs gave.
+4. Every native gated c is at most 0.7 ns.
+5. The float32 controls fail as before: at least 4 ns for `TorquePool` and at least 8 ns for `CartesianMotionPool` pose.
+
+**Rules for the result:**
+- This is the last Q2 run.
+- If it passes, Q2 is satisfied, and #100 closes once its other acceptance criteria are met.
+- If any gated series is above 1 ns, Q2 fails. The failure is reported, and the next step is discussed. There are no further runs, pairs or threshold changes without that discussion.
+- An interval's upper end above 1 ns is reported. It does not fail the gate, and it does not rescue a failing point estimate.
