@@ -201,7 +201,7 @@ from pathlib import Path
 whl, src = zipfile.ZipFile(sys.argv[1]), Path(sys.argv[2])
 checked, differ = 0, []
 for n in whl.namelist():
-    if not n.startswith("mj_franka/"):
+    if not n.startswith("mj_franka/") or n.endswith("/"):  # a directory entry
         continue
     rel = n[len("mj_franka/"):]
     if rel.startswith("cpp/include/"):
