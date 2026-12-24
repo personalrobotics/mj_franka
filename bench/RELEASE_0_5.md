@@ -717,7 +717,7 @@ The traced Python series also carry a systematic cost of about 0.46 ns per candi
 - **Candidate unchanged:** ce079f3's library, Python package and CI wheel (sha256 c677de84…).
   - The job runs from the `qualify-100` commit that holds this amendment.
   - Its difference from ce079f3 outside `bench/` is empty. The launcher checks this before starting.
-- **Stages:** `ONLY="setup digests q2"`, `Q2_PAIRS=20` and `Q2_FIT_ONLY=1` in `bench/siddh-qualify-100.sh` (see the correction below).
+- **Stages:** `ONLY="setup digests q2"` (`setup digests q0 q1 q2` after the second correction), `Q2_PAIRS=20` and `Q2_FIT_ONLY=1` in `bench/siddh-qualify-100.sh` (see the correction below).
 - **Unchanged from Q2 as declared:** points, workloads, the estimator, the 1 ns gate, which series are gated, and the planted float32 controls with their bounds.
 - **What changes:** the number of pairs, from 5 to 20.
 - **Added and reported, not gated:**
@@ -749,6 +749,8 @@ The traced Python series also carry a systematic cost of about 0.46 ns per candi
 - **The wait after the smoke** needs the 1-minute load below 2 for 3 minutes, not 10. The smoke is then the only recent load. The wait before the smoke is unchanged.
 
 Everything else in amendment 6 stands, including its predictions and rules.
+
+**Second correction (2026-12-24, 23:10 UTC, after the smoke, before the run).** The smoke `20261224T230740Z-a6smoke` ended `EXIT=2` after 62 s, with nothing timed. The job refuses any timing stage unless Q0 and Q1 passed in the same run, and amendment 6's stages left both out. The stages become `ONLY="setup digests q0 q1 q2"`. Q0 and Q1 run again on the same wheel and gate as declared. The smoke is repeated with these stages before the run.
 
 ## #100's qualification results (2026-12-24)
 
