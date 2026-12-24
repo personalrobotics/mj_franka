@@ -108,6 +108,14 @@ void zero_history(JointImpedance &ji, const mjData *d, std::vector<double> &cont
 }
 #endif
 
+// A trace row's load: the step row's, or zero for a period that rejected its command before its
+// physics step (stepped false), whose step row has none of its own.
+template <class Step>
+const std::array<double, 13> &load_of(const Step &s, bool stepped) {
+  static constexpr std::array<double, 13> kNone{};
+  return stepped ? s.load : kNone;
+}
+
 // The worker's restore of the parent (with a planted defect in a test build).
 template <class Control>
 void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
@@ -141,7 +149,10 @@ void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
 }
 
 // The batch on the workers, after its checks: candidate i restores the parent, then step(ctl, d,
-// i, k) runs its period k (returning the control's step row) while the control runs.
+// i, k) runs its period k (returning the control's step row) while the control runs. A period
+// steps physics once (steps_per_period 1), unless the control rejects its command first (a
+// fault): it then counts in periods, not in steps, and a stop there has stop_step 0
+// (docs/rollout.md, "Steps and stop_step").
 template <class Control, class Step>
 void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjModel *m,
                const std::vector<char> &arm, const std::array<double, 16> &F_T_EE,
@@ -165,8 +176,13 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
     Control &c = *ctl[w];
     restore_worker(c, d, parent);
     int k = 0;
+    long long steps = 0;
+    bool stepped = false;  // whether the last period ran its physics step
     for (; k < periods[i] && c.status() == MotionStatus::kRunning; ++k) {
+      const double t0 = d->time;
       const auto &s = step(c, d, i, k);
+      stepped = d->time != t0;
+      steps += stepped;
       if (row) {
         row[0] = s.time;
         std::copy(s.q.begin(), s.q.end(), row + 1);
@@ -177,7 +193,8 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
           contact = arm[m->geom_bodyid[d->contact[j].geom[0]]] ||
                     arm[m->geom_bodyid[d->contact[j].geom[1]]];
         row[11] = contact ? 1.0 : 0.0;
-        std::copy(s.load.begin(), s.load.end(), row + 12);
+        const std::array<double, 13> &load = load_of(s, stepped);
+        std::copy(load.begin(), load.end(), row + 12);
         row += kWidth;
       }
     }
@@ -188,8 +205,8 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
       RolloutResult r;
       r.status = rollout_status(st);
       r.periods = k;
-      r.steps = k;
-      r.stop_step = st == MotionStatus::kRunning ? 0 : 1;
+      r.steps = steps;
+      r.stop_step = st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
       results[i] = r;
     }
   });

@@ -31,7 +31,8 @@ struct RolloutResult {
   int periods = 0;         // command periods executed, including the one that stopped
   long long steps = 0;     // physics steps executed
   int stop_step = 0;       // the physics step of the last period at which it stopped (1-based);
-                           // 0 if it did not stop
+                           // 0 if it did not stop, or stopped before that period's first physics
+                           // step (a rejected command: status kFault)
 };
 
 }  // namespace mj_franka
