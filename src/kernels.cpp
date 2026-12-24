@@ -127,10 +127,11 @@ void zero_history(Motion &m, const mjData *, std::vector<double> &, std::vector<
 }
 #endif
 
-// A trace row's joints and load: the step row's. A Motion's period carries no load: its row
-// holds the reflex's load at the period's physics step, or zero for a period that rejected the
-// command before its physics step (stepped false), and the joints measured after the period (the
-// step row's after a physics step; MotionPeriod keeps its previous q when it has none).
+// A trace row's joints and load: the step row's, or for a period that rejected its command
+// before its physics step (stepped false) zero load, since its step row has none of its own. A
+// Motion's period carries no load: its row holds the reflex's load at the period's physics step,
+// and the joints measured after the period (the step row's after a physics step; MotionPeriod
+// keeps its previous q when it has none).
 template <class Control, class Step>
 const std::array<double, 7> &q_of(const Control &, const Step &s, const mjData *,
                                   std::array<double, 7> &) {
@@ -141,11 +142,13 @@ const std::array<double, 7> &q_of(const Motion &m, const MotionPeriod &, const m
   for (int j = 0; j < 7; ++j) q[j] = d->qpos[m.panda().qadr[j]];
   return q;
 }
+constexpr std::array<double, 13> kNoLoad{};
 template <class Control, class Step>
-const std::array<double, 13> &load_of(const Control &, const Step &s, bool) { return s.load; }
+const std::array<double, 13> &load_of(const Control &, const Step &s, bool stepped) {
+  return stepped ? s.load : kNoLoad;
+}
 const std::array<double, 13> &load_of(const Motion &m, const MotionPeriod &, bool stepped) {
-  static constexpr std::array<double, 13> kNone{};
-  return stepped ? detail::KernelAccess::load(m) : kNone;
+  return stepped ? detail::KernelAccess::load(m) : kNoLoad;
 }
 
 // The worker's restore of the parent (with a planted defect in a test build).
@@ -183,7 +186,10 @@ void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
 }
 
 // The batch on the workers, after its checks: candidate i restores the parent, then step(ctl, d,
-// i, k) runs its period k (returning the control's step row) while the control runs.
+// i, k) runs its period k (returning the control's step row) while the control runs. A period
+// steps physics once (steps_per_period 1), unless the control rejects its command first (a
+// fault): it then counts in periods, not in steps, and a stop there has stop_step 0
+// (docs/rollout.md, "Steps and stop_step").
 template <class Control, class Step>
 void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjModel *m,
                const std::vector<char> &arm, const std::array<double, 16> &F_T_EE,
@@ -207,9 +213,13 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
     Control &c = *ctl[w];
     restore_worker(c, d, parent);
     int k = 0;
+    long long steps = 0;
+    bool stepped = false;  // whether the last period ran its physics step
     for (; k < periods[i] && c.status() == MotionStatus::kRunning; ++k) {
       const double t0 = d->time;
       const auto &s = step(c, d, i, k);
+      stepped = d->time != t0;
+      steps += stepped;
       if (row) {
         row[0] = s.time;
         std::array<double, 7> measured;
@@ -222,7 +232,7 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
           contact = arm[m->geom_bodyid[d->contact[j].geom[0]]] ||
                     arm[m->geom_bodyid[d->contact[j].geom[1]]];
         row[11] = contact ? 1.0 : 0.0;
-        const std::array<double, 13> &load = load_of(c, s, d->time != t0);
+        const std::array<double, 13> &load = load_of(c, s, stepped);
         std::copy(load.begin(), load.end(), row + 12);
         row += kWidth;
       }
@@ -234,8 +244,8 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
       RolloutResult r;
       r.status = rollout_status(st);
       r.periods = k;
-      r.steps = k;
-      r.stop_step = st == MotionStatus::kRunning ? 0 : 1;
+      r.steps = steps;
+      r.stop_step = st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
       results[i] = r;
     }
   });

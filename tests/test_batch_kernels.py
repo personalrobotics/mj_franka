@@ -32,12 +32,18 @@ Checks, for each arm and kernel:
   standalone   every candidate of one batch (4 workers, trace) equals the standalone control
                restored from the same parent and stepped with the same commands, bitwise: every
                trace row (t, q, the end effector's position, the arm-contact flag, the reflex's
-               load), status, periods, steps, stop_step and child; rows past a candidate's end are
-               NaN and invalid. Predicted: free, changing, smooth and lift complete; press
+               load), status, periods, steps, stop_step and child; steps counted from the
+               standalone mjData's time and the child's simulated time the parent's plus steps
+               timesteps; rows past a candidate's end are NaN and invalid. Predicted: free, changing, smooth and lift complete; press
                complete with the arm in contact in at least 5% of its periods (the hand rests on
                the table, intermittently); reflex ends in the reflex; fault ends in a fault at
                period 51 and early at period 1 (TorquePool); early ends in the reflex within 5
                periods (JointImpedancePool)
+  stops        reflex stops at its last period's physics step (steps = periods, stop_step 1);
+               TorquePool's early rejects its first torque before any physics step (1 period,
+               0 steps, stop_step 0, its one row valid with the parent's time and zero load, the
+               child's world the parent's) and fault its torque at period 51 (50 steps,
+               stop_step 0, row 51 valid with row 50's time and zero load, NaN after)
   restored     press interrupted at periods 1, 150 and 450, its child the parent of a batch that
                runs the rest: the trace rows and the final child equal the uninterrupted run's
   aba          A (press), B (lift), A on a one-worker pool, in one batch and in three: every A
@@ -425,7 +431,7 @@ class Mot:
             out.append(load)
         return out[len(out) - len(periods):]
 
-    def standalone(self, parent, cmd, n):
+    def standalone(self, parent, cmd, n, accounting=False):
         arm = self.arm
         d, ctl = mujoco.MjData(arm.model), self.control()
         ctl.restore(d, parent)
@@ -445,23 +451,44 @@ class Mot:
         child = ctl.capture(d)
         if ctl.status == mj_franka.MotionStatus.RUNNING:
             self.history[key(child)] = self.history[key(parent)] + periods
+        if accounting:
+            stepped = bool(periods[-1][3]) if periods else False
+            return rows, ctl.status, child, sum(bool(p[3]) for p in periods), stepped
         return rows, ctl.status, child
 
 
-def standalone(kernel, parent, cmd, n):
-    """The standalone control from parent through the first n commands: (rows, status, child)."""
+def standalone(kernel, parent, cmd, n, accounting=False):
+    """The standalone control from parent through the first n commands: (rows, status, child),
+    and with accounting also (steps, stepped): the physics steps run, counted from mjData's time
+    (a period that rejects its command runs none), and whether the last period ran one. A
+    rejecting period's row has zero load (docs/rollout.md, "Steps and stop_step")."""
     if isinstance(kernel, Mot):
-        return kernel.standalone(parent, cmd, n)
+        return kernel.standalone(parent, cmd, n, accounting)
     arm = kernel.arm
     d, ctl = mujoco.MjData(arm.model), kernel.control()
     ctl.restore(d, parent)
-    rows = []
+    rows, steps, stepped = [], 0, False
     for k in range(n):
         if ctl.status != mj_franka.MotionStatus.RUNNING:
             break
+        t0 = d.time
         s = kernel.step(ctl, d, cmd, k, n)
-        rows.append(arm.row(d, s))
-    return np.array(rows).reshape(-1, 25), ctl.status, ctl.capture(d)
+        stepped = d.time != t0
+        steps += stepped
+        row = arm.row(d, s)
+        if not stepped:
+            row[12:] = [0.0] * 13
+        rows.append(row)
+    out = np.array(rows).reshape(-1, 25), ctl.status, ctl.capture(d)
+    return out + (steps, stepped) if accounting else out
+
+
+def advanced(parent, steps, dt):
+    """The parent's simulated time after steps physics steps, as MuJoCo advances it."""
+    t = parent.world[0]
+    for _ in range(steps):
+        t += dt
+    return t
 
 
 ROLLOUT_OF = {mj_franka.MotionStatus.RUNNING: RS.COMPLETE, mj_franka.MotionStatus.REFLEX: RS.REFLEX,
@@ -469,11 +496,14 @@ ROLLOUT_OF = {mj_franka.MotionStatus.RUNNING: RS.COMPLETE, mj_franka.MotionStatu
 
 
 def equals_standalone(kernel, batch, i, parent, cmd, periods):
-    rows, st, child = standalone(kernel, parent, kernel.take(cmd, i), int(periods))
+    rows, st, child, steps, stepped = standalone(kernel, parent, kernel.take(cmd, i), int(periods),
+                                                 accounting=True)
     n = len(rows)
     rs = ROLLOUT_OF[st]
-    return bool(n == batch.periods[i] and batch.steps[i] == n and batch.status[i] == rs
-                and batch.stop_step[i] == (0 if rs == RS.COMPLETE else 1)
+    return bool(n == batch.periods[i] and batch.steps[i] == steps and batch.status[i] == rs
+                and batch.stop_step[i] == (0 if rs == RS.COMPLETE else int(stepped))
+                and batch.children[i].world[0] == advanced(parent, steps,
+                                                           kernel.arm.model.opt.timestep)
                 and np.array_equal(batch.trace[i, :n], rows)
                 and np.isnan(batch.trace[i, n:]).all()
                 and batch.valid[i, :n].all() and not batch.valid[i, n:].any()
@@ -564,6 +594,37 @@ def kernel_checks(arm, other, kernel, raw):
                   f"{o['status']} at {o['periods']}")
             outcomes[name] = o
     press, lift, reflex = (contact_names.index(n) for n in ("press", "lift", "reflex"))
+
+    # stops: the step accounting of a stop at a physics step, and of a fault before the first
+    # physics step and after several periods (docs/rollout.md, "Steps and stop_step")
+    dt = arm.model.opt.timestep
+    nr = int(bc.periods[reflex])
+    ok = bool(bc.status[reflex] == RS.REFLEX and bc.steps[reflex] == nr
+              and bc.stop_step[reflex] == 1 and bc.valid[reflex, :nr].all()
+              and not bc.valid[reflex, nr:].any()
+              and bc.children[reflex].world[0] == advanced(con_p, nr, dt))
+    check("stops", f"{sec}: reflex stops at its last period's physics step", ok,
+          f"periods {nr}, steps {int(bc.steps[reflex])}, stop_step {int(bc.stop_step[reflex])}")
+    if raw:
+        fault, early = raw_names.index("fault"), raw_names.index("early")
+        ok = bool(br.status[early] == RS.FAULT and br.periods[early] == 1
+                  and br.steps[early] == 0 and br.stop_step[early] == 0
+                  and br.valid[early, 0] and not br.valid[early, 1:].any()
+                  and np.isnan(br.trace[early, 1:]).all() and not br.trace[early, 0, 12:].any()
+                  and br.trace[early, 0, 0] == raw_p.world[0]
+                  and np.array_equal(br.children[early].world, raw_p.world))
+        check("stops", f"{sec}: early's fault rejects its first torque before any physics step",
+              ok, f"periods {int(br.periods[early])}, steps {int(br.steps[early])}, "
+              f"stop_step {int(br.stop_step[early])}")
+        ok = bool(br.status[fault] == RS.FAULT and br.periods[fault] == 51
+                  and br.steps[fault] == 50 and br.stop_step[fault] == 0
+                  and br.valid[fault, :51].all() and not br.valid[fault, 51:].any()
+                  and np.isnan(br.trace[fault, 51:]).all() and not br.trace[fault, 50, 12:].any()
+                  and br.trace[fault, 50, 0] == br.trace[fault, 49, 0]
+                  and br.children[fault].world[0] == advanced(raw_p, 50, dt))
+        check("stops", f"{sec}: fault rejects its torque at period 51, after 50 physics steps",
+              ok, f"periods {int(br.periods[fault])}, steps {int(br.steps[fault])}, "
+              f"stop_step {int(br.stop_step[fault])}")
 
     # restored: press interrupted at k, continued from its child
     ok = True

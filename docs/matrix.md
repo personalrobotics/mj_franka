@@ -108,7 +108,7 @@ PASS
 | `FrankaRobot` `TorqueSession` | Panda | H, T | libfranka 0.9.2 types, offline | `-DMJF_LIBFRANKA=ON`; laws are C++ (`TorqueLaw`) | supported offline, never connected | `tests/test_torque_session.py::lifecycle` (`examples`); `tests/franka_adapters/main.cpp` (`examples`) | #7 |
 | `FrankaRobot` `TorqueSession` | FR3 | H | libfranka 0.21.3 against the served FR3 | the pinned `.deb` | supported | `tests/fr3_hardware/e2e.py::shaping` (`fr3-libfranka`) | #18 |
 | `FrankyRun` | Panda | H | franky 2.1.0+libfranka.0.9.2 | — | not offered beyond `Session` (timed targets, above) | — | — |
-| Batch: `TorquePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
+| Batch: `TorquePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
 
 ## External Cartesian impedance (`CartesianImpedance`, `CartesianImpedanceLaw`)
 
@@ -174,7 +174,7 @@ PASS
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | the same | Linux x86-64 | supported | `tests/test_fci_impedance.py::native` (`fci-franky-sim`); `tests/test_fci_impedance.py::K reflex` (`fci-franky-sim`) | #128 |
 | pylibfranka, libfranka C++ | — | — | — | — | untested | — | — |
 | `FrankaRobot`, `FrankyRun` | — | — | — | — | not offered: simulation only | — | — |
-| Batch: `JointImpedancePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
+| Batch: `JointImpedancePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
 
 ## MPC (`SphereMpc`)
 

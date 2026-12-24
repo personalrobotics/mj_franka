@@ -179,7 +179,9 @@ class TorquePool {
   // branched from (running), there are enough children, every periods[i] is >= 0 and every torque
   // to be run is finite; the pool is then unchanged. A candidate of 0 periods is an identity
   // rollout: its child is the parent, bit for bit. Status: complete, reflex, or fault (a torque
-  // the robot's rate check refuses); stop_step 1 if it stopped, else 0.
+  // the robot's rate check refuses, before its physics step: that period counts in periods, not
+  // in steps, with stop_step 0, and its trace row's load is zero); stop_step 1 if it stopped at
+  // a physics step (the reflex), else 0.
   void rollout(const Checkpoint &parent, const double *torques, size_t torques_stride,
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, double *trace = nullptr,

@@ -202,8 +202,8 @@ caller saved: `world`, `controller` and `extra`.
 | `status` | `complete` (ran its whole horizon), `finished` (the candidate's finishing period, at rest: the motion modes of #100), `reflex`, `limit` (a monitored Panda limit), `judge` (the caller's judge, Pool only), `stop_force` (ImpedancePool's declared stop, or a motion brought to rest by `stop()`), `fault` (a command the robot rejects) |
 | `reason` | the judge's nonzero code when `status == judge`, else 0 |
 | `periods` | periods executed, including the one that stopped |
-| `steps` | physics steps executed |
-| `stop_step` | the physics step within the last period at which it stopped (1-based); 0 if complete |
+| `steps` | physics steps executed (a period that rejects its command before its physics step executes none) |
+| `stop_step` | the physics step within the last period at which it stopped (1-based); 0 if complete, or if it stopped before that period's first physics step (`status` is then `fault`) |
 
 **Which children may be branched from.** A kernel accepts a parent only if its control can continue
 the same command. It refuses any other parent before mutating a worker, naming the status:
@@ -414,7 +414,8 @@ on the Panda and the FR3, from C++ and from Python.
   - `reflex` is `reflex`;
   - `fault` is `fault`, whatever the rejected command.
 
-  `stop_step` is 1 when a 1 ms candidate stopped, else 0.
+  `stop_step` is 1 when a 1 ms candidate stopped at its last period's physics step, else 0
+  (see "Steps and `stop_step`" under the amendments).
 
 ### The kernels
 
@@ -865,6 +866,19 @@ Taken on review of the design (D10 on 2026-12-24, after the evaluation above):
   control's own configuration, and adds no enum and no dispatch.
 
 ### Amendments from implementation (#100)
+
+**Steps and `stop_step`** (every kernel of #100, from the review of #160). A period runs its
+physics step unless the control rejects its command first (a fault: `TorqueControl`'s rate check
+or a nonfinite published torque, a motion's libfranka check). Such a period counts in `periods`,
+as the one that stopped, but not in `steps`, and its `stop_step` is 0: no physics step of that
+period ran, and `status` (`fault`) tells it from `complete`. This is Pool's `stop_step`, the
+physics steps the last tick ran (`RunResult::stop_substep`), for a period that ran none; Pool's
+ticks never stop before stepping. So `steps` is the physics steps executed, and the child's
+simulated time is the parent's plus `steps` timesteps. The stopping period's trace row stays valid
+(`valid[i, k]` for `k < periods`): t and q are the state the command was rejected at (no step
+since the previous row), the end effector's position follows q, and the load is zero, since no
+physics step measured one (TorqueControl's step row keeps its previous load). Rows from the next
+period on are NaN and invalid.
 
 `TorquePool` and `JointImpedancePool` (D8's first PR) differ from the design above in these points:
 1. **No `finish`.** Neither takes a `finish` array. Their standalone controls have no finishing
