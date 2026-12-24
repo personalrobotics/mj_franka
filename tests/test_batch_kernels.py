@@ -1,0 +1,596 @@
+"""TorquePool and JointImpedancePool (docs/rollout.md, "Every command mode", #100), from an installed
+wheel, on the Panda and the FR3.
+
+    python tests/test_batch_kernels.py <report.json>
+
+Each arm stands at its home keyframe above a table whose top is 1 cm below the hand's end
+effector frame (contact solref 0.05 s, so that the hand can rest on it). For each kernel there are
+two parents, captured from the standalone control driven toward joint targets: a free one (100
+periods of a wave on joint 1) and a contact one (joint 2 forward until the hand meets the table,
+then held 100 periods). TorquePool runs libfranka's defaults (filter and rate limiter on) with the
+rate check on; its fault candidates run a second pool and parent with the filter and limiter off.
+Candidates are T = 600 periods of commands toward joint targets from the parent's held target:
+free 0.2 rad along joint 1; changing waves on joints 1 and 7; press 0.001 rad deeper on joint 2;
+lift 0.1 rad up on joint 2; reflex 0.4 rad deeper on joint 2 in 50 periods; smooth a small wave on
+joint 1; early (JointImpedancePool) 1.5 rad deeper at once. TorquePool's commands are the torques
+of libfranka's joint impedance example's gains (with Coriolis) recorded once on the standalone
+control, replayed open loop; fault is smooth with a 2 N m jump on joint 2 from period 50, early
+the same jump from period 0. JointImpedancePool's q_d are the targets and dq_d their differences.
+Checks, for each arm and kernel:
+  standalone   every candidate of one batch (4 workers, trace) equals the standalone control
+               restored from the same parent and stepped with the same commands, bitwise: every
+               trace row (t, q, the end effector's position, the arm-contact flag, the reflex's
+               load), status, periods, steps, stop_step and child; rows past a candidate's end are
+               NaN and invalid. Predicted: free, changing, smooth and lift complete; press
+               complete with the arm in contact in at least 5% of its periods (the hand rests on
+               the table, intermittently); reflex ends in the reflex; fault ends in a fault at
+               period 51 and early at period 1 (TorquePool); early ends in the reflex within 5
+               periods (JointImpedancePool)
+  restored     press interrupted at periods 1, 150 and 450, its child the parent of a batch that
+               runs the rest: the trace rows and the final child equal the uninterrupted run's
+  aba          A (press), B (lift), A on a one-worker pool, in one batch and in three: every A
+               equals A on a fresh pool
+  permuted     the contact batch reversed and shuffled (seeded): each candidate's outcome unchanged
+  workers      1, 4 and 16 workers: bitwise the same
+  generation   a batch from press's child equals the standalone control continued from that child
+  prefix       press's and reflex's first k periods (k = 1, 200, and reflex's last), run
+               standalone, reproduce the trace rows, the child of a batch with periods = k, and
+               the stop decision
+  early exit   a neighbor that ends in its first periods (TorquePool: early's fault at period 1;
+               JointImpedancePool: early's reflex) leaves every other candidate's outcome unchanged
+  identity     zero-period candidates mixed with moves: child equal to the parent, complete,
+               0 periods and steps, stop_step 0, no valid row
+  refusals     each refused with ValueError (TypeError for a wrong kind of argument) naming the
+               cause, before any worker is touched: a parent of another model (the table 1 cm
+               further along x); of another layout
+               (tick, and the other kernel's); of another control configuration (TorquePool: rate
+               limiter off against on, and the rate check off against on); a parent that may not be
+               branched from (a reflex child; TorquePool also a fault child); a nonfinite command
+               (TorquePool: torque; JointImpedancePool: q_d and dq_d); periods negative, above T or
+               of the wrong length; commands of the wrong shape (JointImpedancePool: dq_d's shape
+               not q_d's), or of a non-numeric dtype; missing arrays; nonfinite values in two
+               items of a batch of 16 x 4096 periods, which the workers check: the lower item is
+               named, with its period. Then n = 0 and T = 0 are valid (identity), and the next
+               valid batch equals a fresh kernel's bitwise
+Writes the report (digests and pass flags, no timings) and exits 1 if any check failed. Running it
+twice gives the same report.
+"""
+
+import hashlib
+import json
+import sys
+
+import mujoco
+import numpy as np
+
+import mj_franka
+
+FAILURES = []
+REPORT = {}
+T = 600
+SOLREF = [0.05, 1.0]  # the table's contact: soft enough that the hand rests on it
+RS = mj_franka.RolloutStatus
+
+
+def check(section, name, ok, detail=""):
+    REPORT.setdefault(section, {})[name] = {"ok": bool(ok), "detail": detail}
+    print(f"{section:24} {'ok  ' if ok else 'FAIL'} {name}{': ' + detail if detail else ''}")
+    if not ok:
+        FAILURES.append(f"{section}: {name}")
+
+
+def digest(*arrays):
+    h = hashlib.sha256()
+    for a in arrays:
+        h.update(np.ascontiguousarray(a).tobytes())
+    return h.hexdigest()[:16]
+
+
+def cp_digest(children):
+    return digest(*[np.concatenate([c.world, c.controller, c.control]) for c in children])
+
+
+# ---------------- the scene and its arm ----------------
+
+class Arm:
+    def __init__(self, robot, table_dx=0.0):
+        self.robot = robot
+        path = str(mj_franka.models.path(robot))
+        bare = mujoco.MjModel.from_xml_path(path)
+        d = mujoco.MjData(bare)
+        mujoco.mj_resetDataKeyframe(bare, d, bare.key("home").id)
+        mujoco.mj_forward(bare, d)
+        ee = mj_franka.CartesianImpedance(mj_franka.Panda(bare, mj_franka.models.config(robot)))
+        x, y, z = ee.forward(d.qpos[:7].copy())[:3, 3]
+        top = z - 0.01
+        spec = mujoco.MjSpec.from_file(path)
+        spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                size=[0.2, 0.2, top / 2], pos=[x + table_dx, y, top / 2],
+                                solref=SOLREF)
+        self.model = spec.compile()
+        self.panda = mj_franka.Panda(self.model, mj_franka.models.config(robot))
+        self.ee = mj_franka.CartesianImpedance(self.panda)
+        m = self.model
+        link1 = m.body("link1").id
+        self.arm = np.zeros(m.nbody, bool)
+        for b in range(1, m.nbody):
+            a = b
+            while a > 0 and a != link1:
+                a = m.body_parentid[a]
+            self.arm[b] = a == link1
+        self.table = m.geom("table").id
+
+    def home(self):
+        d = mujoco.MjData(self.model)
+        mujoco.mj_resetDataKeyframe(self.model, d, self.model.key("home").id)
+        mujoco.mj_forward(self.model, d)
+        return d
+
+    def contact(self, d):
+        m = self.model
+        return any(self.arm[m.geom_bodyid[c.geom1]] or self.arm[m.geom_bodyid[c.geom2]]
+                   for c in d.contact[:d.ncon])
+
+    def on_table(self, d):
+        return any(self.table in (c.geom1, c.geom2) for c in d.contact[:d.ncon])
+
+    def row(self, d, s):
+        return [s.time, *s.q, *self.ee.forward(np.array(s.q))[:3, 3],
+                1.0 if self.contact(d) else 0.0, *s.load]
+
+
+# ---------------- the kernels, uniformly ----------------
+
+PD_K = np.array([600.0, 600, 600, 600, 250, 150, 50])  # libfranka's joint impedance example's
+PD_D = np.array([50.0, 50, 50, 20, 20, 20, 10])
+
+
+def ramp(n):
+    return np.minimum(1.0, np.arange(T, dtype=float) / n)
+
+
+def joint_targets(qt, kind):
+    """T joint targets from the parent's held target qt: the candidate's intent."""
+    k = np.arange(T, dtype=float)
+    q = np.repeat(qt[None], T, 0)
+    if kind == "free":
+        q[:, 0] += 0.2 * (1 - np.cos(np.pi * k / T)) / 2
+    elif kind == "changing":
+        for j, f, a in ((0, 1, 0.1), (6, 2, 0.2), (6, 5, 0.05)):
+            q[:, j] += a * np.sin(2 * np.pi * f * k / T)
+    elif kind == "press":
+        q[:, 1] += 0.001 * ramp(100)
+    elif kind == "lift":
+        q[:, 1] -= 0.1 * ramp(100)
+    elif kind == "reflex":
+        q[:, 1] += 0.4 * ramp(50)
+    elif kind == "early":
+        q[:, 1] += 1.5
+    elif kind in ("smooth", "fault"):
+        q[:, 0] += 0.05 * np.sin(2 * np.pi * k / T)
+    return q
+
+
+def lead_to(arm, ctl, step, contact):
+    """Drive a started control from home to a parent: free, a wave on joint 1 for 100 periods;
+    contact, joint 2 forward until the hand meets the table, then held 100 periods. step(qt) runs
+    one period toward joint target qt. Returns the held target."""
+    d = arm.home()
+    ctl.start(d)
+    q0 = d.qpos[:7].copy()
+    qt = q0.copy()
+    held = None
+    for k in range(4000):
+        if contact:
+            if held is None and arm.on_table(d):
+                held = k
+            if held is None:
+                qt[1] += 0.00002
+            elif k - held >= 100:
+                break
+        else:
+            if k >= 100:
+                break
+            qt[0] = q0[0] + 0.05 * np.sin(np.pi * k / 100)
+        step(d, qt)
+    assert ctl.status == mj_franka.MotionStatus.RUNNING, ctl.reason
+    return d, qt.copy()
+
+
+class Torque:
+    """TorquePool's candidates: the torques a joint PD law (with Coriolis) requests when run on the
+    standalone control from the parent toward each joint target, recorded once, then replayed
+    open loop. fault adds a 2 N m jump on joint 2 from period 50 (early: from period 0)."""
+    name = "TorquePool"
+
+    def __init__(self, arm, config=None, check_rate=True):
+        self.arm = arm
+        self.config = config or mj_franka.TorqueConfig()
+        self.check_rate = check_rate
+
+    def control(self):
+        return mj_franka.TorqueControl(self.arm.panda, self.config, self.check_rate)
+
+    def pool(self, workers):
+        return mj_franka.TorquePool(self.arm.panda, self.config, workers,
+                                    check_rate=self.check_rate)
+
+    def step(self, ctl, d, cmd, k):
+        return ctl.step(d, cmd[k])
+
+    def rollout(self, pool, parent, cmd, periods=None, trace=True):
+        return pool.rollout(parent, cmd, periods, trace=trace)
+
+    def take(self, cmd, idx):
+        return cmd[idx]
+
+    def tail(self, cmd, k):
+        return np.ascontiguousarray(cmd[:, k:])
+
+    @staticmethod
+    def pd(ctl, d, qt):
+        return PD_K * (qt - d.qpos[:7]) - PD_D * d.qvel[:7] + ctl.coriolis(d)
+
+    def parent(self, contact):
+        ctl = self.control()
+        d, qt = lead_to(self.arm, ctl, lambda d, q: ctl.step(d, self.pd(ctl, d, q)), contact)
+        return ctl.capture(d), qt
+
+    def commands(self, parent, qt, kinds):
+        out = np.zeros((len(kinds), T, 7))
+        for i, kind in enumerate(kinds):
+            q = joint_targets(qt, kind)
+            d, ctl = mujoco.MjData(self.arm.model), self.control()
+            ctl.restore(d, parent)
+            for k in range(T):
+                out[i, k] = self.pd(ctl, d, q[k])
+                if ctl.status == mj_franka.MotionStatus.RUNNING:
+                    ctl.step(d, out[i, k])
+            if kind == "fault":
+                out[i, 50:, 1] += 2.0
+            elif kind == "early":
+                out[i, :, 1] += 2.0
+        return out
+
+
+class JointImp:
+    """JointImpedancePool's candidates: q_d the joint targets, dq_d their differences per period."""
+    name = "JointImpedancePool"
+
+    def __init__(self, arm):
+        self.arm = arm
+
+    def control(self):
+        return mj_franka.JointImpedance(self.arm.panda)
+
+    def pool(self, workers):
+        return mj_franka.JointImpedancePool(self.arm.panda, workers)
+
+    def step(self, ctl, d, cmd, k):
+        return ctl.step(d, cmd[0][k], cmd[1][k])
+
+    def rollout(self, pool, parent, cmd, periods=None, trace=True):
+        return pool.rollout(parent, q_d=cmd[0], dq_d=cmd[1], periods=periods, trace=trace)
+
+    def take(self, cmd, idx):
+        return (cmd[0][idx], cmd[1][idx])
+
+    def tail(self, cmd, k):
+        return (np.ascontiguousarray(cmd[0][:, k:]), np.ascontiguousarray(cmd[1][:, k:]))
+
+    def parent(self, contact):
+        ctl, zero = self.control(), np.zeros(7)
+        d, qt = lead_to(self.arm, ctl, lambda d, q: ctl.step(d, q, zero), contact)
+        return ctl.capture(d), qt
+
+    def commands(self, parent, qt, kinds):
+        q = np.stack([joint_targets(qt, kind) for kind in kinds])
+        dq = np.zeros_like(q)
+        dq[:, 1:] = (q[:, 1:] - q[:, :-1]) / 0.001
+        return (q, dq)
+
+
+def standalone(kernel, parent, cmd, n):
+    """The standalone control from parent through the first n commands: (rows, status, child)."""
+    arm = kernel.arm
+    d, ctl = mujoco.MjData(arm.model), kernel.control()
+    ctl.restore(d, parent)
+    rows = []
+    for k in range(n):
+        if ctl.status != mj_franka.MotionStatus.RUNNING:
+            break
+        s = kernel.step(ctl, d, cmd, k)
+        rows.append(arm.row(d, s))
+    return np.array(rows).reshape(-1, 25), ctl.status, ctl.capture(d)
+
+
+ROLLOUT_OF = {mj_franka.MotionStatus.RUNNING: RS.COMPLETE, mj_franka.MotionStatus.REFLEX: RS.REFLEX,
+              mj_franka.MotionStatus.FAULT: RS.FAULT}
+
+
+def equals_standalone(kernel, batch, i, parent, cmd, periods):
+    rows, st, child = standalone(kernel, parent, kernel.take(cmd, i), int(periods))
+    n = len(rows)
+    rs = ROLLOUT_OF[st]
+    return bool(n == batch.periods[i] and batch.steps[i] == n and batch.status[i] == rs
+                and batch.stop_step[i] == (0 if rs == RS.COMPLETE else 1)
+                and np.array_equal(batch.trace[i, :n], rows)
+                and np.isnan(batch.trace[i, n:]).all()
+                and batch.valid[i, :n].all() and not batch.valid[i, n:].any()
+                and batch.children[i] == child)
+
+
+def same_batch(a, b, idx=None):
+    idx = range(len(a.children)) if idx is None else idx
+    fields = ["status", "reason", "periods", "steps", "stop_step"]
+    ok = True
+    for i, j in (idx.items() if isinstance(idx, dict) else ((i, i) for i in idx)):
+        ok = ok and all(getattr(a, f)[i] == getattr(b, f)[j] for f in fields)
+        ok = ok and a.children[i] == b.children[j]
+        if a.trace is not None or b.trace is not None:
+            ok = ok and np.array_equal(a.trace[i], b.trace[j], equal_nan=True)
+            ok = ok and np.array_equal(a.valid[i], b.valid[j])
+    return bool(ok)
+
+
+def refused(call, *needles, kind=ValueError):
+    try:
+        call()
+    except kind as e:
+        msg = str(e)
+        return all(n in msg for n in needles), msg
+    except Exception as e:  # noqa: BLE001 (the wrong exception is a finding, reported)
+        return False, f"{type(e).__name__}: {e}"
+    return False, "not refused"
+
+
+def outcome(batch, i):
+    n = int(batch.periods[i])
+    return {"status": RS(int(batch.status[i])).name.lower(), "periods": n,
+            "contact": round(float(batch.trace[i, :n, 11].mean()), 3) if n else 0.0,
+            "trace": digest(batch.trace[i]), "child": cp_digest([batch.children[i]])}
+
+
+def predicted(name, o):
+    """The declared outcome of each candidate (module docstring)."""
+    st, n = o["status"], o["periods"]
+    if name in ("free", "changing", "lift", "smooth"):
+        return st == "complete" and n == T
+    if name == "press":
+        return st == "complete" and n == T and o["contact"] >= 0.05
+    if name == "reflex":
+        return st == "reflex"
+    if name == "fault":
+        return st == "fault" and n == 51
+    if name == "early":
+        return (st == "fault" and n == 1) if o["kernel"] == "TorquePool" else (st == "reflex"
+                                                                             and n <= 5)
+    return False
+
+
+def kernel_checks(arm, other, kernel, raw):
+    sec = f"{arm.robot} {kernel.name}"
+    outcomes = REPORT.setdefault("outcomes", {}).setdefault(sec, {})
+    free_names = ["free", "changing"]
+    contact_names = ["press", "lift", "reflex"] + ([] if raw else ["early"])
+    free_p, free_qt = kernel.parent(False)
+    con_p, con_qt = kernel.parent(True)
+    cmd_f = kernel.commands(free_p, free_qt, free_names)
+    cmd_c = kernel.commands(con_p, con_qt, contact_names)
+    pool4 = kernel.pool(4)
+    bf = kernel.rollout(pool4, free_p, cmd_f)
+    bc = kernel.rollout(pool4, con_p, cmd_c)
+    groups = [(free_names, free_p, cmd_f, bf), (contact_names, con_p, cmd_c, bc)]
+    if raw:
+        raw_names = ["smooth", "fault", "early"]
+        raw_p, raw_qt = raw.parent(False)
+        cmd_r = raw.commands(raw_p, raw_qt, raw_names)
+        raw_pool = raw.pool(4)
+        br = raw.rollout(raw_pool, raw_p, cmd_r)
+    for names, parent, cmd, b in groups:
+        for i, name in enumerate(names):
+            o = outcome(b, i)
+            o["kernel"] = kernel.name
+            ok = equals_standalone(kernel, b, i, parent, cmd, T)
+            check("standalone", f"{sec}: {name}", ok and predicted(name, o),
+                  f"{o['status']} at {o['periods']}, contact {o['contact']}")
+            outcomes[name] = o
+    if raw:
+        for i, name in enumerate(raw_names):
+            o = outcome(br, i)
+            o["kernel"] = kernel.name
+            ok = equals_standalone(raw, br, i, raw_p, cmd_r, T)
+            check("standalone", f"{sec}: {name} (filter and limiter off)", ok and predicted(name, o),
+                  f"{o['status']} at {o['periods']}")
+            outcomes[name] = o
+    press, lift, reflex = (contact_names.index(n) for n in ("press", "lift", "reflex"))
+
+    # restored: press interrupted at k, continued from its child
+    ok = True
+    one = kernel.take(cmd_c, [press])
+    for k in (1, 150, 450):
+        head = kernel.rollout(pool4, con_p, one, np.array([k], np.int32))
+        rest = kernel.rollout(pool4, head.children[0], kernel.tail(one, k))
+        ok = ok and bool(np.array_equal(head.trace[0, :k], bc.trace[press, :k])
+                         and np.array_equal(rest.trace[0], bc.trace[press, k:])
+                         and rest.children[0] == bc.children[press]
+                         and rest.status[0] == bc.status[press] and rest.periods[0] == T - k)
+    check("restored", f"{sec}: press split at 1, 150, 450 equals the uninterrupted run", ok)
+
+    # aba: A, B, A on one worker
+    pool1 = kernel.pool(1)
+    aba = kernel.rollout(pool1, con_p, kernel.take(cmd_c, [press, lift, press]))
+    a1 = kernel.rollout(pool1, con_p, kernel.take(cmd_c, [press]))
+    kernel.rollout(pool1, con_p, kernel.take(cmd_c, [lift]))
+    a2 = kernel.rollout(pool1, con_p, kernel.take(cmd_c, [press]))
+    fresh = kernel.rollout(kernel.pool(1), con_p, kernel.take(cmd_c, [press]))
+    ok = (same_batch(aba, fresh, {0: 0}) and same_batch(aba, fresh, {2: 0})
+          and same_batch(a1, fresh) and same_batch(a2, fresh)
+          and not aba.children[0] == aba.children[1])
+    check("aba", f"{sec}: press, lift, press on one worker, in one batch and in three", ok)
+
+    # permuted
+    n = len(contact_names)
+    rng = np.random.default_rng(0)
+    ok = True
+    for order in (list(range(n))[::-1], list(rng.permutation(n))):
+        bp = kernel.rollout(pool4, con_p, kernel.take(cmd_c, order))
+        ok = ok and same_batch(bc, bp, {int(o): j for j, o in enumerate(order)})
+    check("permuted", f"{sec}: the contact batch reversed and shuffled", ok)
+
+    # workers
+    ok = True
+    for w in (1, 16):
+        pw = kernel.pool(w)
+        ok = ok and same_batch(kernel.rollout(pw, con_p, cmd_c), bc)
+        ok = ok and same_batch(kernel.rollout(pw, free_p, cmd_f), bf)
+    check("workers", f"{sec}: 1, 4 and 16 workers", ok)
+
+    # generation: a batch from press's child
+    child = bc.children[press]
+    gen_names = ["press", "lift"]
+    cmd_g = kernel.commands(child, con_qt, gen_names)
+    bg = kernel.rollout(pool4, child, cmd_g)
+    ok = all(equals_standalone(kernel, bg, i, child, cmd_g, T) for i in range(len(gen_names)))
+    check("generation", f"{sec}: from press's child, press and lift equal the standalone "
+          "continuation", ok, ", ".join(outcome(bg, i)["status"] for i in range(len(gen_names))))
+
+    # prefix replay
+    ok = True
+    for c, ks in ((press, (1, 200)), (reflex, (1, int(bc.periods[reflex])))):
+        for k in ks:
+            rows, st, sc = standalone(kernel, con_p, kernel.take(cmd_c, c), k)
+            bk = kernel.rollout(pool4, con_p, kernel.take(cmd_c, [c]), np.array([k], np.int32))
+            stop = RS.COMPLETE if k < bc.periods[c] else RS(int(bc.status[c]))
+            ok = ok and bool(len(rows) == min(k, bc.periods[c])
+                             and np.array_equal(rows, bc.trace[c, :len(rows)])
+                             and bk.children[0] == sc and ROLLOUT_OF[st] == stop
+                             and bk.status[0] == stop)
+    check("prefix", f"{sec}: press's first 1 and 200 periods, reflex's first 1 and all", ok)
+
+    # early exit
+    if raw:
+        alone = raw.rollout(raw_pool, raw_p, raw.take(cmd_r, [0, 1]))
+        mixed = raw.rollout(raw_pool, raw_p, raw.take(cmd_r, [2, 0, 2, 1]))
+        ok = same_batch(alone, mixed, {0: 1, 1: 3}) and mixed.periods[0] == 1
+    else:
+        early = contact_names.index("early")
+        keep = [i for i in range(n) if i != early]
+        alone = kernel.rollout(pool4, con_p, kernel.take(cmd_c, keep))
+        ok = same_batch(alone, bc, {j: i for j, i in enumerate(keep)}) and bc.periods[early] <= 5
+    check("early exit", f"{sec}: a neighbor ending in its first periods changes no other outcome", ok)
+
+    # identity
+    periods = np.array([0, T] * (n // 2) + [0] * (n % 2), np.int32)
+    bi = kernel.rollout(pool4, con_p, cmd_c, periods)
+    zero = [i for i in range(n) if periods[i] == 0]
+    ok = all(bi.children[i] == con_p and bi.status[i] == RS.COMPLETE and bi.periods[i] == 0
+             and bi.steps[i] == 0 and bi.stop_step[i] == 0 and not bi.valid[i].any()
+             and np.isnan(bi.trace[i]).all() for i in zero)
+    ok = ok and all(same_batch(bi, bc, {i: i}) for i in range(n) if periods[i] == T)
+    check("identity", f"{sec}: zero-period candidates among moves", ok)
+
+    # refusals
+    tick = mj_franka.Checkpoint.capture(arm.panda, arm.home(), mj_franka.Controller(arm.panda))
+    other_kernel = type(kernel)(other)
+    other_p, _ = other_kernel.parent(False)
+    other_layout = (JointImp(arm) if isinstance(kernel, Torque) else Torque(arm)).parent(False)[0]
+    layout = "torque" if isinstance(kernel, Torque) else "joint_impedance"
+    roll = lambda parent, cmd, periods=None: kernel.rollout(pool4, parent, cmd, periods)  # noqa
+    cases = {
+        "another model": (lambda: roll(other_p, cmd_c), ["another model"]),
+        "tick layout": (lambda: roll(tick, cmd_c), ["tick", layout]),
+        "the other kernel's layout": (lambda: roll(other_layout, cmd_c), [other_layout.layout, layout]),
+        "reflex parent": (lambda: roll(bc.children[reflex], cmd_c), ["reflex", "cannot be branched from"]),
+        "negative periods": (lambda: roll(con_p, cmd_c, np.array([1, -1] + [1] * (n - 2), np.int32)),
+                             ["[0, T]"]),
+        "periods above T": (lambda: roll(con_p, cmd_c, np.array([1, T + 1] + [1] * (n - 2), np.int32)),
+                            ["[0, T]"]),
+        "periods length": (lambda: roll(con_p, cmd_c, np.array([1], np.int32)), ["one entry per item"]),
+    }
+    if isinstance(kernel, Torque):
+        bad = cmd_c.copy()
+        bad[1, 5, 3] = np.nan
+        big = np.repeat(cmd_c[:1, -1:], 16, 0).repeat(4096, 1).copy()
+        big[9, 4000, 1], big[3, 4095, 0] = np.nan, np.inf
+        noisy = Torque(arm, mj_franka.TorqueConfig(limit_rate=False))
+        unchecked = Torque(arm, check_rate=False)
+        cases.update({
+            "nonfinite torque": (lambda: roll(con_p, bad), ["item 1's torque at period 5", "not finite"]),
+            "another configuration (rate limiter off)":
+                (lambda: noisy.rollout(noisy.pool(1), con_p, cmd_c), ["control configuration"]),
+            "another configuration (rate check off)":
+                (lambda: unchecked.rollout(unchecked.pool(1), con_p, cmd_c), ["control configuration"]),
+            "fault parent": (lambda: raw.rollout(raw_pool, br.children[1], cmd_r),
+                             ["fault", "cannot be branched from"]),
+            "commands shape": (lambda: roll(con_p, cmd_c[..., :6]), ["commands"]),
+            "nonfinite torques, checked on the workers":
+                (lambda: roll(con_p, big), ["item 3's torque at period 4095", "not finite"]),
+        })
+        type_cases = {
+            "commands of a non-numeric dtype": lambda: roll(con_p, cmd_c.astype(complex)),
+            "no commands": lambda: pool4.rollout(con_p, None),
+        }
+        empty_n, empty_T = np.zeros((0, T, 7)), np.zeros((n, 0, 7))
+    else:
+        q, dq = cmd_c
+        bq, bdq = q.copy(), dq.copy()
+        bq[1, 5, 3] = np.inf
+        bdq[2, 7, 0] = np.nan
+        bigq = np.repeat(q[:1, -1:], 16, 0).repeat(4096, 1).copy()
+        bigdq = np.zeros_like(bigq)
+        bigq[9, 4000, 1], bigdq[3, 4095, 0] = np.nan, np.inf
+        cases.update({
+            "nonfinite q_d": (lambda: roll(con_p, (bq, dq)), ["item 1's q_d at period 5", "not finite"]),
+            "nonfinite dq_d": (lambda: roll(con_p, (q, bdq)), ["item 2's dq_d at period 7", "not finite"]),
+            "q_d shape": (lambda: roll(con_p, (q[..., :6], dq)), ["q_d"]),
+            "dq_d shape": (lambda: roll(con_p, (q, dq[:, :-1])), ["dq_d"]),
+            "nonfinite desired states, checked on the workers":
+                (lambda: roll(con_p, (bigq, bigdq)), ["item 3's dq_d at period 4095", "not finite"]),
+        })
+        type_cases = {
+            "q_d of a non-numeric dtype": lambda: roll(con_p, (q.astype(complex), dq)),
+            "no dq_d": lambda: pool4.rollout(con_p, q_d=q),
+        }
+        empty_n = (np.zeros((0, T, 7)), np.zeros((0, T, 7)))
+        empty_T = (np.zeros((n, 0, 7)), np.zeros((n, 0, 7)))
+    for name, (call, needles) in cases.items():
+        ok, msg = refused(call, *needles)
+        check("refusals", f"{sec}: {name}", ok, msg)
+    for name, call in type_cases.items():
+        ok, msg = refused(call, kind=TypeError)
+        check("refusals", f"{sec}: {name}", ok, "TypeError" if ok else msg)
+    b0 = kernel.rollout(pool4, con_p, empty_n)
+    bT = kernel.rollout(pool4, con_p, empty_T)
+    ok = (len(b0) == 0 and len(bT) == n and all(c == con_p for c in bT.children)
+          and not bT.periods.any() and bT.trace.shape == (n, 0, 25))
+    check("refusals", f"{sec}: n = 0 and T = 0 are valid identity batches", ok)
+    after = kernel.rollout(pool4, con_p, cmd_c)
+    check("refusals", f"{sec}: the next valid batch equals a fresh kernel's",
+          same_batch(after, kernel.rollout(kernel.pool(4), con_p, cmd_c)) and same_batch(after, bc))
+
+
+def main():
+    for robot in ("panda", "fr3"):
+        arm, other = Arm(robot), Arm(robot, table_dx=0.01)
+        raw = Torque(arm, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
+        pool = mj_franka.TorquePool(arm.panda, mj_franka.TorqueConfig(), 2)
+        jpool = mj_franka.JointImpedancePool(arm.panda, 2)
+        check("shape", f"{robot}: period, steps and trace columns are ImpedancePool's",
+              all(p.period_s == 0.001 and p.steps_per_period == 1 and p.trace_columns ==
+                  mj_franka.ImpedancePool(arm.panda, mj_franka.ImpedanceConfig(), 1).trace_columns
+                  for p in (pool, jpool)) and pool.check_rate and pool.workers == 2)
+        kernel_checks(arm, other, Torque(arm), raw)
+        kernel_checks(arm, other, JointImp(arm), None)
+
+    REPORT["failures"] = FAILURES
+    REPORT["mujoco"] = mujoco.__version__
+    with open(sys.argv[1], "w") as f:
+        json.dump(REPORT, f, indent=1, sort_keys=True)
+        f.write("\n")
+    print("FAIL" if FAILURES else "all checks passed")
+    return 1 if FAILURES else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
