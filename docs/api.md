@@ -562,6 +562,18 @@ batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, p
 - `RolloutResult` and `RolloutBatch`;
 - 0.4's forms, which work in 0.5 with a deprecation warning. Their removal is targeted for 0.6.
 
+In Python, **`mj_franka.make_pool(control, workers, pin=True)`** returns the kernel for a
+configured standalone control: `Pool` for a `Controller`, `MotionPool` for a `Motion`,
+`CartesianMotionPool` for a `CartesianMotion`, `TorquePool` for a `TorqueControl`,
+`JointImpedancePool` for a `JointImpedance` and `ImpedancePool` for a `CartesianImpedance`. It
+builds the kernel from the control's read-only `panda`, `config` and (with an external torque)
+`law`. It reads configuration, not state: the batch's state is its parent checkpoint. Any other
+type is a `TypeError`. The kernel's own `ValueError` refuses a law it cannot batch
+([rollout.md](rollout.md), D10). C++ has no factory: construct the kernel. The configuration is
+read once, at the call, so a later `set_gains` changes no batch of an existing pool; the pool keeps
+the Panda alive, not the control. [examples/make_pool_branching.py](../examples/make_pool_branching.py)
+branches across two command modes with it.
+
 - **Exact resume.** Restoring a checkpoint and continuing is bitwise the uninterrupted run, on
   any worker, in any order, as often as wanted. `tests/branching` checks this and writes a
   deterministic artifact.
