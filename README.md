@@ -159,6 +159,9 @@ runs Cartesian impedance control at 1 kHz for up to 3.5 seconds. You can also ho
 stiffness and damping to compare how the arm responds to contact.
 
 Use `Pool` for batches of timed joint targets and `ImpedancePool` for Cartesian impedance.
+For any control, `mj_franka.make_pool(control, workers=8)` builds its batch kernel:
+[examples/make_pool_branching.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/make_pool_branching.py)
+branches across two command modes with it.
 The [command modes](https://github.com/personalrobotics/mj_franka#command-modes) determine how each candidate drives the arm.
 
 ### 2. Simulate many futures

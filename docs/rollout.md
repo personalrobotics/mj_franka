@@ -571,6 +571,14 @@ pool = mj_franka.make_pool(controller, workers=16, pin=True)
 
 D10 takes it.
 
+`examples/make_pool_branching.py` runs it from the installed wheel, in CI on both OSes. From a
+joint position motion's parent in contact, it runs a batch through `make_pool(motion)`, rejects
+the children that are not complete or finished (a press deep enough for the reflex), and picks
+one by its own rule. It switches that child to joint impedance ("Switching modes from a child"),
+runs a batch through `make_pool(joint_impedance)`, picks again, and branches again from the
+chosen child. A batch whose candidates are all rejected leaves nothing to branch from. No batch
+changes its parent's bytes.
+
 **Considered and not taken:** one Python `RolloutPool(panda, mode, config, workers)` with a
 `RolloutMode` enum and a per-mode schema.
 - It adds a second spelling for each mode, the enum, beside the control that already names the
@@ -1028,9 +1036,8 @@ and replace amendments 8 and 16's refusals:
 
 `make_pool` (D10, #100's last PR) differs from the design above in these points:
 31. **Python only**, as the design's table says ("`make_pool` is Python only"; "In C++ there is no
-    factory"). Its checks are therefore Python's: `tests/test_batch_kernels.py` for the four
-    kernels, those with laws included, on both arms, and `tests/test_rollout_contract.py` for
-    `Pool` and `ImpedancePool`, on the Panda. That report gains its `make_pool` entries.
+    factory"). Its checks are therefore Python's, in `tests/test_batch_kernels.py`, for all six
+    kernels (the four, with and without laws, and `Pool` and `ImpedancePool`) on both arms.
 32. **The signature** is `make_pool(controller, workers, pin=True)`. `workers` is required, as it
     is for every kernel; the examples above pass it by keyword.
 33. **The lookup is by exact type.** A subclass of a control defined in Python is refused with
@@ -1042,6 +1049,16 @@ and replace amendments 8 and 16's refusals:
 35. **An unbatchable law is the kernel's refusal**, not a second check in `make_pool`. The native
     laws declare no state (D4), so the reachable case is a law defined in Python, which the
     kernel's constructor refuses with `ValueError` before any worker is built (amendment 27).
+36. **Configuration is read once, at `make_pool`.** The pool keeps its own copy of the control's
+    configuration and, with an external torque, a copy of its law per worker (amendment 22). So
+    `CartesianImpedance.set_gains` (and `CartesianImpedanceLaw.set_gains` on a motion's law)
+    before `make_pool` gives the pool of a directly built kernel with those gains, and after it
+    changes no batch of that pool: call `make_pool` again. The other controls have no
+    configuration setter, and `config` returns a copy, so assigning to its fields changes
+    neither the control nor a pool. `tests/test_batch_kernels.py` checks both orders.
+37. **Lifetimes.** The pool keeps the control's Panda alive, and the Panda its model; it holds no
+    reference to the control. A pool whose control, Panda and model have gone out of scope
+    (`del`, `gc.collect()`) runs batches bitwise as before. A law's copies belong to the pool.
 
 ### Not in #100
 
