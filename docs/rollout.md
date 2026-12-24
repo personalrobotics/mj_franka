@@ -1005,9 +1005,12 @@ and replace amendments 8 and 16's refusals:
 27. **Ownership is checked, and so is its planted defect.** `tests/batch_kernels.cpp` runs 16
     candidates on 4 workers, each worker's law one that faults when called from a thread other
     than its first caller's; the planted `kShareLaw` (every worker's motion on law 0) must fail
-    that check. This relies on at least two of the pool's threads taking candidates, which the
-    dynamic schedule makes effectively certain but does not guarantee. A shared native law would
-    not be caught by a bitwise check, because it keeps no state: sharing is refused by pointer.
+    that check. So that neither run passes on a schedule in which one thread took every
+    candidate, the test holds each pool thread at its first law call until all 4 have made one:
+    every worker then runs a candidate, whatever the schedule, and either run fails if the gate
+    did not see all 4 (or, without the plant, if any worker's law went unused). Pool's schedule is
+    unchanged. A shared native law would not be caught by a bitwise check, because it keeps no
+    state: sharing is refused by pointer.
 28. **The C++ check's report** gains entries (the two law kernels per arm and the D4 block); the
     entries it had are unchanged.
 

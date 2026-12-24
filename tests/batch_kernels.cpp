@@ -42,9 +42,11 @@
 //                 batch order and the artifact repeats
 //   laws          with an external torque: 16 candidates on 4 workers, each worker's law one that
 //                 faults when called from a second thread, equal the standalone motion; with the
-//                 planted kShareLaw (every worker's motion on law 0) the check fails; a law that
-//                 declares no state but keeps some fails A, B, A (the declaration is trusted, not
-//                 verified)
+//                 planted kShareLaw (every worker's motion on law 0) the check fails. A gate holds
+//                 each pool thread at its first law call until all 4 have made one, so every
+//                 worker runs a candidate in both runs, and either run fails if they do not; a law
+//                 that declares no state but keeps some fails A, B, A (the declaration is
+//                 trusted, not verified)
 //   D4            per arm, for both kernels: a law declaring state (12) or leaving it undeclared
 //                 (-1) is refused at construction, before any worker, naming its position and
 //                 #101; laws declaring 0 are accepted, and both native laws declare 0; a law given
@@ -56,7 +58,9 @@
 // expectation fails.
 #include <mujoco/mujoco.h>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
@@ -64,6 +68,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -193,11 +198,48 @@ struct UndeclaredLaw final : TorqueLaw {
 // JointImpedanceLaw's torque, from the one thread that called it first: called from another
 // thread (two workers sharing it), its torque is NaN, which faults the motion. Declares no state:
 // its owner changes no torque of an unshared law.
+// While armed (need > 0), the gate holds each thread at its first OwnerLaw call until need
+// distinct threads have made one, so that every one of a pool's need threads takes a candidate
+// whatever the schedule. A thread still waiting after 30 s sets timed_out and goes on; the check
+// then fails.
+struct Gate {
+  std::mutex m;
+  std::vector<std::thread::id> seen;
+  int need = 0;
+  std::atomic<bool> timed_out{false};
+  void arm(int n) {
+    seen.clear();
+    timed_out = false;
+    need = n;
+  }
+  int arrived() {
+    std::lock_guard<std::mutex> hold(m);
+    return int(seen.size());
+  }
+  void enter() {
+    if (need == 0) return;
+    const std::thread::id me = std::this_thread::get_id();
+    {
+      std::lock_guard<std::mutex> hold(m);
+      if (std::find(seen.begin(), seen.end(), me) != seen.end()) return;
+      seen.push_back(me);
+    }
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (arrived() < need) {
+      if (std::chrono::steady_clock::now() > until) {
+        timed_out = true;
+        return;
+      }
+      std::this_thread::yield();
+    }
+  }
+} gate;
 struct OwnerLaw final : TorqueLaw {
   JointImpedanceLaw law;
   std::atomic<std::thread::id> owner{};
   int target_width() const override { return 7; }
   void torque(const TorqueObservation &o, const double *target, double *tau) noexcept override {
+    gate.enter();
     std::thread::id none{};
     const std::thread::id me = std::this_thread::get_id();
     owner.compare_exchange_strong(none, me);
@@ -917,7 +959,10 @@ int main(int argc, char **argv) {
         // worker: the declaration is trusted, not verified.
         std::vector<std::vector<double>> cands;
         for (int i = 0; i < 16; ++i) cands.push_back(i % 3 == 0 ? press : i % 3 == 1 ? lift : free);
-        const auto owner_batch = [&](bool plant) {
+        // Each run passes only if all 4 pool threads ran a candidate (the gate saw 4 and did not
+        // time out); without the plant every law must have an owner, each worker having used
+        // its own.
+        const auto owner_batch = [&](bool plant, bool &spread) {
           mp.reset(), cp.reset();  // before their laws
           laws.clear(), law_ptrs.clear();
           for (int i = 0; i < 4; ++i) {
@@ -927,12 +972,20 @@ int main(int argc, char **argv) {
           test_plants::defect = plant ? test_plants::kShareLaw : 0;
           k.make_on(law_ptrs);
           test_plants::defect = 0;
+          gate.arm(4);
           const Run r = batch(k, cands);
+          spread = gate.arrived() == 4 && !gate.timed_out;
+          gate.need = 0;
+          if (!plant)
+            for (auto &l : laws)
+              spread = spread && static_cast<OwnerLaw &>(*l).owner.load() != std::thread::id{};
           bool all = true;
           for (int i = 0; i < 16; ++i) all = all && equals_standalone(k, r, i, cands[i]);
           return all;
         };
-        const bool owned = owner_batch(false), shared_caught = !owner_batch(true);
+        bool own_spread = false, shared_spread = false;
+        const bool owned = owner_batch(false, own_spread) && own_spread;
+        const bool shared_caught = !owner_batch(true, shared_spread) && shared_spread;
         mp.reset(), cp.reset();
         laws.clear(), law_ptrs.clear();
         laws.push_back(std::make_unique<HiddenStateLaw>());
@@ -945,10 +998,14 @@ int main(int argc, char **argv) {
               same_rows(aba.trace.data(), aba.trace.data() + 2 * T * W, T));
         const bool ok = owned && shared_caught && hidden_caught;
         failures += !ok;
-        std::printf("%-6s %-19s laws: own laws %s, a shared law %s, hidden state %s\n", robot.name,
-                    k.name.c_str(), owned ? "ok" : "FAIL", shared_caught ? "caught" : "MISSED",
+        std::printf("%-6s %-19s laws: own laws %s (every worker %s), a shared law %s (every worker "
+                    "%s), hidden state %s\n",
+                    robot.name, k.name.c_str(), owned ? "ok" : "FAIL",
+                    own_spread ? "ran" : "did NOT run", shared_caught ? "caught" : "MISSED",
+                    shared_spread ? "ran" : "did NOT run",
                     hidden_caught ? "fails A, B, A (as expected)" : "MISSED");
         json << ", \"laws\": {\"own_laws\": " << (owned ? "true" : "false")
+             << ", \"every_worker_ran\": " << (own_spread && shared_spread ? "true" : "false")
              << ", \"shared_law_caught\": " << (shared_caught ? "true" : "false")
              << ", \"hidden_state_fails_aba\": " << (hidden_caught ? "true" : "false") << "}";
       }
