@@ -180,6 +180,15 @@ PASS
 | `FrankaRobot`, `FrankyRun` | — | — | — | — | not offered: simulation only | — | — |
 | Batch: `JointImpedancePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
 
+## A batch kernel from its control (`make_pool`, #100)
+
+[rollout.md](rollout.md#a-factory-over-the-kernels-make_pool-evaluated-d9-and-d10): `make_pool(control, workers)` returns the batch kernel for a configured standalone control, built from the control's own Panda, configuration and law.
+
+| Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
+|---|---|---|---|---|---|---|---|
+| Python | Panda, FR3 | H | `Controller`, `Motion`, `CartesianMotion`, `TorqueControl`, `JointImpedance`, `CartesianImpedance` | — | supported | `tests/test_batch_kernels.py::make_pool` (`examples`); `tests/test_rollout_contract.py::make_pool` (`examples`) | — |
+| C++ | — | — | — | — | not offered: the kernels are the API | — | — |
+
 ## MPC (`SphereMpc`)
 
 [mpc.md](mpc.md): planning while the arm moves, in native simulation.
@@ -212,6 +221,7 @@ server aborts the Move with no step), and each has a test.
 | Invalid settings: `setJointImpedance` with NaN, zeros or −1; `setCartesianImpedance` with zeros; any of them during a Move | served | `CommandException`; the last setting stays | `tests/test_fci_impedance.py::refusals` (`fci-franky-sim`) |
 | An invalid `setLoad`, or one during a Move | `fci.Arm`, served | `ValueError`; served: `CommandException` | `tests/test_payload.py::E9 refusals` (`examples`); `tests/test_fci_franky_sim_load.py::invalid` (`fci-franky-sim`) |
 | A batch's law that declares state, or leaves it undeclared (`TorqueLaw::state_size()` other than 0, D4, until #101); a law given twice, a null law, or a law defined in Python; laws without `external_torque`, or `external_torque` without laws; a law target nonfinite, missing or rejected by the law's `check_target` ([docs/rollout.md](rollout.md)) | `MotionPool`, `CartesianMotionPool` | `std::invalid_argument` / `ValueError`: at construction before any worker, or before any worker is touched | `tests/batch_kernels.cpp::D4` (siddh only); `tests/test_batch_kernels.py::refusals` (`examples`) |
+| A control `make_pool` does not know (any type but the six controls) | `make_pool` | `TypeError`, naming the type and the supported controls, before any pool is built | `tests/test_batch_kernels.py::make_pool` (`examples`) |
 | A checkpoint from another model, profile or control, or of another layout ([docs/rollout.md](rollout.md)) | `Controller`, `Motion`, `JointImpedance`, `TorqueControl` | `ValueError` | `tests/test_profiles.py::refused` (`examples`); `tests/test_self_collision.py::identity` (`examples`); `tests/test_joint_impedance.py::restore` (`examples`); `tests/test_rollout_contract.py::layouts` (`examples`); `tests/test_batch_kernels.py::checkpoint` (`examples`) |
 | A batch's parent of another model, layout or control configuration, or one that may not be branched from; periods outside [0, T]; malformed or nonfinite targets, commands, elbows or gains ([docs/rollout.md](rollout.md)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool`, `MotionPool`, `CartesianMotionPool` | `std::invalid_argument` / `ValueError`, before any worker is touched | `tests/test_rollout_contract.py::refusals` (`examples`); `tests/test_batch_kernels.py::refusals` (`examples`) |
 

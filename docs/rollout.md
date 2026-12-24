@@ -368,9 +368,10 @@ reflex, which must end in `replan` and never branch.
 Status: **design, for review on #100**, with the decisions of 2026-12-24 recorded below.
 Implemented: `TorquePool` and `JointImpedancePool` (D8's first PR), `MotionPool` with the
 layout `motion_joint_impedance` (D8's second), `CartesianMotionPool` (D8's third), and both
-motion kernels with an external torque (#97) with D4's check (D8's fourth), with the amendments
-under [Amendments from implementation (#100)](#amendments-from-implementation-100). The rest of
-this section (`make_pool`, D10) is not implemented yet. It extends the
+motion kernels with an external torque (#97) with D4's check (D8's fourth), and `make_pool`
+(D10, the last PR), with the amendments under
+[Amendments from implementation (#100)](#amendments-from-implementation-100). The mode switch,
+the horizon sweep and the timing in "Tests and evidence" are not run yet. It extends the
 contract above to every native command mode that #98's matrix ([matrix.md](matrix.md)) supports.
 Everything above applies unchanged: the checkpoint and its identity, validation before any worker
 is touched, identity rollouts, `RolloutResult`, the branching rule, ordering and determinism.
@@ -1024,6 +1025,23 @@ and replace amendments 8 and 16's refusals:
     entries it had are unchanged.
 30. **No allocation in a worker**, as amendment 21: each worker's motion with its law is prepared
     at construction with a capture and restore of its own state, which do not call the law.
+
+`make_pool` (D10, #100's last PR) differs from the design above in these points:
+31. **Python only**, as the design's table says ("`make_pool` is Python only"; "In C++ there is no
+    factory"). Its checks are therefore Python's: `tests/test_batch_kernels.py` for the four
+    kernels, those with laws included, on both arms, and `tests/test_rollout_contract.py` for
+    `Pool` and `ImpedancePool`, on the Panda. That report gains its `make_pool` entries.
+32. **The signature** is `make_pool(controller, workers, pin=True)`. `workers` is required, as it
+    is for every kernel; the examples above pass it by keyword.
+33. **The lookup is by exact type.** A subclass of a control defined in Python is refused with
+    `TypeError`, like any other type, since its kernel would not run the subclass's code.
+34. **`panda` is a property of all six controls**, `law` of `Motion` and `CartesianMotion` (None
+    without an external torque). Each returns the object the control was built with, which the
+    control's keep-alive holds. `Controller` and `JointImpedance` have no configuration a kernel
+    takes, so their pools read only `panda`. `TorqueControl`'s pool also reads its `check_rate`.
+35. **An unbatchable law is the kernel's refusal**, not a second check in `make_pool`. The native
+    laws declare no state (D4), so the reachable case is a law defined in Python, which the
+    kernel's constructor refuses with `ValueError` before any worker is built (amendment 27).
 
 ### Not in #100
 
