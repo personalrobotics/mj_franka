@@ -255,6 +255,40 @@ struct PyMotion {
   int width = 0;  // the law's target width
 };
 
+// Uninitialized trace rows for n candidates of T periods, or none.
+std::optional<nb::ndarray<nb::numpy, double>> trace_rows(bool trace, int n, int T, size_t width) {
+  if (!trace) return std::nullopt;
+  return uninitialized<double>({size_t(n), size_t(T), width});
+}
+
+struct PyMotionPool {
+  PyMotionPool(Panda &p, MotionConfig c, int workers, bool pin) : pool(p.panda, c, workers, pin) {}
+  MotionPool pool;
+  std::vector<Checkpoint> children;
+};
+
+// A batch's finish flags: None, or n booleans (a bool array as given, else NumPy's copy).
+struct FinishFlags {
+  nb::ndarray<const bool, nb::c_contig, nb::device::cpu> a;
+  nb::object held;
+  const bool *data() const { return a.is_valid() ? a.data() : nullptr; }
+};
+FinishFlags finish_flags(nb::handle obj, size_t n) {
+  FinishFlags f;
+  if (obj.is_none()) return f;
+  if (!nb::try_cast(obj, f.a, false)) {
+    nb::module_ np = nb::module_::import_("numpy");
+    nb::object arr = np.attr("asarray")(obj);
+    if (nb::cast<std::string>(arr.attr("dtype").attr("kind")) != "b")
+      throw nb::type_error("finish must be booleans (one per item)");
+    f.held = np.attr("ascontiguousarray")(arr);
+    f.a = nb::cast<nb::ndarray<const bool, nb::c_contig, nb::device::cpu>>(f.held);
+  }
+  if (f.a.ndim() != 1 || f.a.shape(0) != n)
+    throw nb::value_error("finish must have one entry per item");
+  return f;
+}
+
 // A motion's finish: a MotionFinish, or a bool (True: the generator's).
 MotionFinish finish_of(nb::handle f) {
   if (nb::isinstance<MotionFinish>(f)) return nb::cast<MotionFinish>(f);
@@ -472,17 +506,66 @@ void bind_motion(nb::module_ &m) {
           [](const PyMotion &p, nb::object data) {
             return p.motion.capture(address_of<const mjData>(data, "MjData"));
           },
-          "data"_a, "With an external torque: the motion's and data's whole state, a Checkpoint.")
+          "data"_a,
+          "The motion's and data's whole state, a Checkpoint: layout motion_joint_impedance "
+          "under the internal joint impedance controller, else motion.")
       .def(
           "restore",
           [](PyMotion &p, nb::object data, const Checkpoint &cp) {
             p.motion.restore(address_of<mjData>(data, "MjData"), cp);
           },
           "data"_a, "checkpoint"_a,
-          "Restore a capture() of this motion: continuing is bitwise the same; data is current.")
+          "Restore a capture() of this motion: continuing is bitwise the same; data is current. "
+          "ValueError for another motion's checkpoint (layout, model or configuration).")
       .def_prop_ro("status", [](const PyMotion &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyMotion &p) { return p.motion.reason(); })
       .def_prop_ro("last", [](const PyMotion &p) { return p.motion.last(); });
+
+  nb::class_<PyMotionPool>(m, "MotionPool")
+      .def(nb::init<Panda &, MotionConfig, int, bool>(), "panda"_a, "config"_a, "workers"_a,
+           "pin"_a = true, nb::keep_alive<1, 2>(),
+           "Batches of Motion rollouts from one checkpoint on a worker pool (docs/rollout.md): "
+           "joint position or velocity under the internal joint impedance or Cartesian "
+           "impedance controller. config as Motion's; not with an external torque (#97).")
+      .def_prop_ro("workers", [](const PyMotionPool &p) { return p.pool.workers(); })
+      .def_prop_ro("config", [](const PyMotionPool &p) { return p.pool.config(); })
+      .def_prop_ro("period_s", [](const PyMotionPool &p) { return p.pool.period_s(); })
+      .def_prop_ro("steps_per_period",
+                   [](const PyMotionPool &p) { return p.pool.steps_per_period(); })
+      .def_prop_ro("trace_columns",
+                   [](const PyMotionPool &) { return names(MotionPool::trace_columns()); })
+      .def(
+          "rollout",
+          [](PyMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
+             nb::object finish, bool trace) {
+            check_shape(commands, {-1, -1, 7}, "commands");
+            const int n = static_cast<int>(commands.shape(0));
+            const int T = static_cast<int>(commands.shape(1));
+            const std::vector<int> per = periods_of(periods, n, T, "periods");
+            const FinishFlags fin = finish_flags(finish, n);
+            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            std::vector<RolloutResult> results(n);
+            auto rows = trace_rows(trace, n, T, MotionPool::trace_columns().size());
+            {
+              nb::gil_scoped_release release;
+              detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
+                                            per.data(), n,
+                                            std::span<Checkpoint>(p.children.data(), n),
+                                            results.data(), fin.data(),
+                                            rows ? rows->data() : nullptr, T);
+            }
+            return batch_of(p.children, results, rows, T);
+          },
+          "parent"_a, "commands"_a, "periods"_a = nb::none(), "finish"_a = nb::none(),
+          "trace"_a = false,
+          "Candidate i steps commands[i] (n x T x 7 joint positions or velocities, by the "
+          "config's type; its first periods[i] rows, int32) from parent, through the motion's "
+          "filter, rate limiter, checks and internal controller. finish (n booleans) makes "
+          "candidate i's last period its finishing one: finished at rest, else fault. Returns a "
+          "RolloutBatch (docs/rollout.md); with trace, its trace (n x T x len(trace_columns)) "
+          "and valid (n x T). ValueError, before any worker is touched, for a parent of another "
+          "model, configuration or layout, a parent that cannot be branched from, or a "
+          "malformed or nonfinite input. Releases the GIL.");
 }
 
 // ---- Cartesian motion generators (docs/cartesian.md) ----
@@ -886,12 +969,6 @@ struct PyJointImpedancePool {
   JointImpedancePool pool;
   std::vector<Checkpoint> children;
 };
-
-// Uninitialized trace rows for n candidates of T periods, or none.
-std::optional<nb::ndarray<nb::numpy, double>> trace_rows(bool trace, int n, int T, size_t width) {
-  if (!trace) return std::nullopt;
-  return uninitialized<double>({size_t(n), size_t(T), width});
-}
 
 nb::dict torque_trace_dict(const std::vector<TorqueStep> &t) {
   using P = TorqueStep;

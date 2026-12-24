@@ -1,10 +1,11 @@
-// TorquePool's and JointImpedancePool's batches in the Python binding's form: the commands read in
-// place as NumPy gives them (n x T x 7, which is already the C++ layout), and trace rows past each
-// candidate's end set to NaN by its worker, so the calling thread does no per-period work
-// (docs/rollout.md, "The calling thread"). Internal to the library; not installed.
+// TorquePool's, JointImpedancePool's and MotionPool's batches in the Python binding's form: the
+// commands read in place as NumPy gives them (n x T x 7, which is already the C++ layout), and
+// trace rows past each candidate's end set to NaN by its worker, so the calling thread does no
+// per-period work (docs/rollout.md, "The calling thread"). Internal to the library; not installed.
 #pragma once
 
 #include "mj_franka/joint_impedance.hpp"
+#include "mj_franka/motion.hpp"
 #include "mj_franka/torque.hpp"
 
 namespace mj_franka::detail {
@@ -27,6 +28,16 @@ struct KernelAccess {
     pool.run(parent, q_d, q_d_stride, dq_d, dq_d_stride, periods, n, children, results, trace,
              size_t(trace_rows) * JointImpedancePool::trace_columns().size(), trace_rows);
   }
+  // As MotionPool::rollout (no law targets), with the trace as above.
+  static void rollout(MotionPool &pool, const Checkpoint &parent, const double *commands,
+                      size_t commands_stride, const int *periods, int n,
+                      std::span<Checkpoint> children, RolloutResult *results, const bool *finish,
+                      double *trace, int trace_rows) {
+    pool.run(parent, commands, commands_stride, periods, n, children, results, finish, trace,
+             size_t(trace_rows) * MotionPool::trace_columns().size(), trace_rows);
+  }
+  // A motion's reflex load at its last period's physics step (MotionPeriod carries none).
+  static const std::array<double, 13> &load(const Motion &m);
 };
 
 }  // namespace mj_franka::detail
