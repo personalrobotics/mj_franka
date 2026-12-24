@@ -118,8 +118,9 @@ Checks, for each arm and kernel:
                external_torque, external_torque without laws, and a Python subclass of a native law
   make_pool    for every kernel above, on its contact parent (and its filter-off variant's, on
                the free parent), and for Pool (a tick Controller pressing joint 2 onto the table)
-               and ImpedancePool (CartesianImpedance lowering its target 2 cm onto it), on both
-               arms: make_pool on the configured standalone control returns the kernel class, and
+               and ImpedancePool (CartesianImpedance lowering its target 2 cm onto it over 3 s,
+               its peak reflex use under half the threshold), on both arms: make_pool on the
+               configured standalone control returns the kernel class, and
                its batch equals the directly constructed kernel's, bitwise. Gains are read at
                make_pool: CartesianImpedance.set_gains (and CartesianImpedanceLaw.set_gains on a
                CartesianMotion's law) before it gives the pool of a direct kernel with those
@@ -1312,18 +1313,22 @@ def presses(q, depths, ticks=60):
 
 
 def impedance_parent(arm, ci):
-    """ImpedancePool's parent: ci lowering its target 2 cm over 1000 periods (a cosine ramp) onto
+    """ImpedancePool's parent: ci lowering its target 2 cm over 3000 periods (a cosine ramp) onto
     the table 1 cm below the end effector, then holding it 1000 periods. Returns it and that
-    target."""
+    target, and the peak reflex use over the run. The slow descent keeps the hand's impact on the table far from the reflex: its peak
+    reflex use is 0.36 (Panda) and 0.14 (FR3). Over 1000 periods the impact peaks at 0.70 and
+    0.68, and a 1.3 cm descent trips the reflex on one arm or the other. Each of these loads is the
+    fingers' contact with the table; no run makes a self-contact (not #146's FR3 hulls)."""
     d = arm.home()
     ci.start(d)
     pose = ci.forward(d.qpos[:7].copy())
-    for k in range(2000):
+    peak = 0.0
+    for k in range(4000):
         target = pose.copy()
-        target[2, 3] -= 0.02 * (1 - np.cos(np.pi * min(1.0, (k + 1) / 1000))) / 2
-        ci.step(d, target)
+        target[2, 3] -= 0.02 * (1 - np.cos(np.pi * min(1.0, (k + 1) / 3000))) / 2
+        peak = max(peak, ci.step(d, target).torque.reflex_use)
     assert arm.on_table(d)
-    return ci.capture(d), target
+    return ci.capture(d), target, peak
 
 
 def slides(pose, moves, periods=400):
@@ -1354,7 +1359,9 @@ def tick_and_impedance_make_pool(arm):
                                                                     want))
     config = mj_franka.ImpedanceConfig()
     ci = mj_franka.CartesianImpedance(arm.panda, config)
-    cp, pose = impedance_parent(arm, ci)
+    cp, pose, peak = impedance_parent(arm, ci)
+    check("make_pool", f"{sec} ImpedancePool: the parent's descent stays under half the reflex's "
+          "threshold", peak < 0.5, f"peak reflex use {peak:.3f}")
     ctargets = slides(pose, [(0, 0, 0), (0.01, 0, 0), (0, 0.01, 0), (0, 0, -0.005)])
     direct = mj_franka.ImpedancePool(arm.panda, config, 4)
     want = direct.rollout(cp, ctargets, trace=True)
