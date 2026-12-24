@@ -570,6 +570,13 @@ void bind_motion(nb::module_ &m) {
 
 // ---- Cartesian motion generators (docs/cartesian.md) ----
 
+struct PyCartesianMotionPool {
+  PyCartesianMotionPool(Panda &p, CartesianConfig c, int workers, bool pin)
+      : pool(p.panda, c, workers, pin) {}
+  CartesianMotionPool pool;
+  std::vector<Checkpoint> children;
+};
+
 struct PyCartesian {
   PyCartesian(Panda &p, CartesianConfig c) : motion(p.panda, c) {}
   PyCartesian(Panda &p, CartesianConfig c, TorqueLaw &law)
@@ -793,7 +800,9 @@ void bind_cartesian(nb::module_ &m) {
           [](const PyCartesian &p, nb::object data) {
             return p.motion.capture(address_of<const mjData>(data, "MjData"));
           },
-          "data"_a, "The motion's and data's whole state, as a Checkpoint.")
+          "data"_a,
+          "The motion's and data's whole state, a Checkpoint: layout cartesian_motion under the "
+          "internal joint impedance controller, else cartesian_motion_external.")
       .def(
           "restore",
           [](PyCartesian &p, nb::object data, const Checkpoint &cp) {
@@ -813,6 +822,59 @@ void bind_cartesian(nb::module_ &m) {
       .def_prop_ro("status", [](const PyCartesian &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyCartesian &p) { return p.motion.reason(); })
       .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
+
+  nb::class_<PyCartesianMotionPool>(m, "CartesianMotionPool")
+      .def(nb::init<Panda &, CartesianConfig, int, bool>(), "panda"_a, "config"_a, "workers"_a,
+           "pin"_a = true, nb::keep_alive<1, 2>(),
+           "Batches of CartesianMotion rollouts from one checkpoint on a worker pool "
+           "(docs/rollout.md): poses or twists, with or without the elbow, under the internal "
+           "joint impedance or Cartesian impedance controller. config as CartesianMotion's; not "
+           "with an external torque (#97).")
+      .def_prop_ro("workers", [](const PyCartesianMotionPool &p) { return p.pool.workers(); })
+      .def_prop_ro("config", [](const PyCartesianMotionPool &p) { return p.pool.config(); })
+      .def_prop_ro("period_s", [](const PyCartesianMotionPool &p) { return p.pool.period_s(); })
+      .def_prop_ro("steps_per_period",
+                   [](const PyCartesianMotionPool &p) { return p.pool.steps_per_period(); })
+      .def_prop_ro("trace_columns", [](const PyCartesianMotionPool &) {
+        return names(CartesianMotionPool::trace_columns());
+      })
+      .def(
+          "rollout",
+          [](PyCartesianMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
+             std::optional<In> elbows, nb::object finish, bool trace) {
+            const bool pose = p.pool.config().type == CartesianType::kPose;
+            if (pose)
+              check_shape(commands, {-1, -1, 4, 4}, "commands (n x T x 4 x 4 poses)");
+            else
+              check_shape(commands, {-1, -1, 6}, "commands (n x T x 6 twists)");
+            const int n = static_cast<int>(commands.shape(0));
+            const int T = static_cast<int>(commands.shape(1));
+            if (elbows) check_shape(*elbows, {n, T, 2}, "elbows (n x T x 2)");
+            const std::vector<int> per = periods_of(periods, n, T, "periods");
+            const FinishFlags fin = finish_flags(finish, n);
+            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            std::vector<RolloutResult> results(n);
+            auto rows = trace_rows(trace, n, T, CartesianMotionPool::trace_columns().size());
+            {
+              nb::gil_scoped_release release;
+              detail::KernelAccess::rollout(
+                  p.pool, parent, commands.data(), size_t(pose ? 16 : 6) * T,
+                  elbows ? elbows->data() : nullptr, 2 * size_t(T), per.data(), n,
+                  std::span<Checkpoint>(p.children.data(), n), results.data(), fin.data(),
+                  rows ? rows->data() : nullptr, T);
+            }
+            return batch_of(p.children, results, rows, T);
+          },
+          "parent"_a, "commands"_a, "periods"_a = nb::none(), "elbows"_a = nb::none(),
+          "finish"_a = nb::none(), "trace"_a = false,
+          "Candidate i steps commands[i] (n x T x 4 x 4 poses, row-major, or n x T x 6 twists, "
+          "by the config's type; its first periods[i] rows, int32) and, if given, elbows[i] "
+          "(n x T x 2) from parent, through the motion's filter, rate limiter, checks, inverse "
+          "kinematics and internal controller. finish as MotionPool's. Returns a RolloutBatch "
+          "(docs/rollout.md); with trace, its trace (n x T x len(trace_columns)) and valid "
+          "(n x T). ValueError, before any worker is touched, for a parent of another model, "
+          "configuration or layout, a parent that cannot be branched from, or a malformed or "
+          "nonfinite input. Releases the GIL.");
 
   // Private, for the FCI shim (python/mj_franka/fci.py): the internal Cartesian impedance
   // controller's task and null-space torque (7, without Coriolis), as a native Motion or

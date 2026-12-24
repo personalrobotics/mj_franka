@@ -97,6 +97,8 @@ CartesianDesired cartesian_desired(bool pose, const std::array<double, 16> &publ
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  // Every reason is a literal shorter than this: a batch kernel's worker then never allocates.
+  reason_.reserve(128);
   if (c_.controller == InternalController::kCartesianImpedance)
     internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (c_.external_torque)
@@ -118,6 +120,7 @@ CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config, TorqueLaw &law)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  reason_.reserve(128);
   if (c_.controller == InternalController::kCartesianImpedance)
     internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (!c_.external_torque)
@@ -456,6 +459,12 @@ MotionStatus CartesianMotion::run(mjData *d, const double *commands, int n, cons
 }
 
 Checkpoint CartesianMotion::capture(const mjData *d) const {
+  Checkpoint out;
+  capture_into(d, out);
+  return out;
+}
+
+void CartesianMotion::capture_into(const mjData *d, Checkpoint &out) const {
   std::array<double, kExtra> x{};
   double *o = x.data();
   *o++ = static_cast<double>(status_);
@@ -479,10 +488,9 @@ Checkpoint CartesianMotion::capture(const mjData *d) const {
   o = std::copy(last_command_.begin(), last_command_.end(), o);
   std::copy(last_elbow_.begin(), last_elbow_.end(), o);
   if (!external_) {
-    Checkpoint out;
     detail::CheckpointAccess::capture(out, one_, Layout::kCartesianMotion, cartesian_config_id(c_),
                                       d, controller_, x);
-    return out;
+    return;
   }
   // With an external torque: also the last published command and elbow (kExternalExtra).
   std::array<double, kExtra + kExternalExtra> y{};
@@ -490,8 +498,8 @@ Checkpoint CartesianMotion::capture(const mjData *d) const {
   o = std::copy(last_published_.begin(), last_published_.end(), o);
   o = std::copy(last_elbow_published_.begin(), last_elbow_published_.end(), o);
   *o = last_had_elbow_ ? 1.0 : 0.0;
-  return external_->capture(one_, Layout::kCartesianMotionExternal, cartesian_config_id(c_), d,
-                           y.data(), static_cast<int>(y.size()));
+  external_->capture_into(one_, Layout::kCartesianMotionExternal, cartesian_config_id(c_), d,
+                          y.data(), static_cast<int>(y.size()), out);
 }
 
 void CartesianMotion::restore(mjData *d, const Checkpoint &checkpoint) {

@@ -19,6 +19,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -139,6 +141,8 @@ class CartesianMotion {
   // impedance controller, also the torque stream's state (as Motion::capture), and restore leaves
   // d current.
   Checkpoint capture(const mjData *d) const;
+  // The same into out, reusing its buffer when it has the shape already (no allocation).
+  void capture_into(const mjData *d, Checkpoint &out) const;
   void restore(mjData *d, const Checkpoint &checkpoint);
 
   // O_T_EE of joints q under this motion's end effector (the robot model's kinematics).
@@ -157,6 +161,8 @@ class CartesianMotion {
   double delbow_c() const { return delbow_c_; }
 
  private:
+  friend struct detail::CheckpointAccess;
+  friend struct detail::KernelAccess;
   void end(MotionStatus status, const char *reason);
   // A fault found before the period's physics step: the period records the arm as measured.
   const CartesianPeriod &fault(const mjData *d, const char *reason);
@@ -203,6 +209,55 @@ class CartesianMotion {
   std::unique_ptr<TorqueLaw> internal_law_;  // as Motion's
   std::unique_ptr<ExternalTorque> external_;
   bool internal_ = false;
+};
+
+// CartesianMotion's batch kernel (docs/rollout.md, #100), as MotionPool is Motion's: one
+// CartesianMotion per worker, each candidate restored from the parent and stepped through
+// CartesianMotion::step. It runs a pose or twist motion, with or without the elbow, under the
+// internal joint impedance controller (layout cartesian_motion) or the internal Cartesian
+// impedance controller (layout cartesian_motion_external). Not yet with an external torque (#97):
+// the constructor throws std::invalid_argument for it, as CartesianMotion's does without a law.
+class CartesianMotionPool {
+ public:
+  // workers and pin as Pool's; config as CartesianMotion's, which validates it.
+  CartesianMotionPool(const PandaModel &panda, CartesianConfig config, int workers,
+                      bool pin = true);
+
+  int workers() const { return pool_.workers(); }
+  const CartesianConfig &config() const { return c_; }
+
+  // Item i restores parent (a CartesianMotion checkpoint of this model and configuration,
+  // running) and steps periods[i] commands from commands + i * commands_stride (per period a pose,
+  // 16 values column-major, or a twist, 6, as CartesianMotion::step takes them) and, with elbows,
+  // the elbows from elbows + i * elbows_stride (2 per period; null: no elbow), until they end or
+  // the motion does. finish, law_targets, children, results, trace and the contract as
+  // MotionPool's (motion.hpp).
+  void rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
+               const double *elbows, size_t elbows_stride, const int *periods, int n,
+               std::span<Checkpoint> children, RolloutResult *results = nullptr,
+               const double *law_targets = nullptr, size_t law_stride = 0,
+               const bool *finish = nullptr, double *trace = nullptr, size_t trace_stride = 0);
+
+  // The command period: 1 ms, one physics step.
+  double period_s() const { return panda_.model()->opt.timestep; }
+  int steps_per_period() const { return 1; }
+  // The trace's columns: ImpedancePool's 25, the end effector the configuration's.
+  static std::span<const char *const> trace_columns();
+
+ private:
+  friend struct detail::KernelAccess;
+  // row_major: poses are 4 x 4 row-major (NumPy's), transposed by the worker per period.
+  void run(const Checkpoint &parent, const double *commands, size_t commands_stride,
+           bool row_major, const double *elbows, size_t elbows_stride, const int *periods, int n,
+           std::span<Checkpoint> children, RolloutResult *results, const bool *finish,
+           double *trace, size_t trace_stride, int trace_rows);
+
+  const PandaModel &panda_;
+  CartesianConfig c_;
+  Pool pool_;
+  std::vector<std::unique_ptr<CartesianMotion>> ctl_;  // one per worker
+  std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)
+  std::array<double, 16> F_T_EE_{};
 };
 
 }  // namespace mj_franka

@@ -42,8 +42,8 @@ Checks, for each arm and kernel:
   stops        reflex stops at its last period's physics step (steps = periods, stop_step 1);
                TorquePool's and MotionPool's early rejects its first command before any physics
                step (1 period, 0 steps, stop_step 0, its one row valid with the parent's time and
-               zero load, the child's world the parent's) and fault its command at period 51 (50 steps,
-               stop_step 0, row 51 valid with row 50's time and zero load, NaN after)
+               zero load, the child's world the parent's) and fault its command at period 51
+               (50 steps, stop_step 0, row 51 valid with row 50's time and zero load, NaN after)
   restored     press interrupted at periods 1, 150 and 450, its child the parent of a batch that
                runs the rest: the trace rows and the final child equal the uninterrupted run's
   aba          A (press), B (lift), A on a one-worker pool, in one batch and in three: every A
@@ -456,13 +456,198 @@ class Mot:
             return rows, ctl.status, child, sum(bool(p[3]) for p in periods), stepped
         return rows, ctl.status, child
 
+def smooth(k, n):
+    """0 to 1 over n periods (k may be an array), velocity and acceleration zero at both ends."""
+    u = np.clip(np.asarray(k, dtype=float) / n, 0.0, 1.0)
+    return u - np.sin(2 * np.pi * u) / (2 * np.pi)
+
+
+class Cart:
+    """CartesianMotionPool's candidates: commands (n x T x 4 x 4 row-major poses, or n x T x 6
+    twists), elbows (n x T x 2, or None) and finish flags (n), as a triple. The standalone oracle
+    steps CartesianMotion one period at a time through run(); the load columns are replayed as
+    Mot's."""
+
+    def __init__(self, arm, label, velocity=False, cartesian=False, raw=False, elbow=False):
+        self.arm, self.velocity, self.cartesian, self.raw, self.elbow = (arm, velocity, cartesian,
+                                                                         raw, elbow)
+        self.label, self.name = label, f"CartesianMotionPool ({label})"
+        c = mj_franka.CartesianConfig(mj_franka.CartesianType.VELOCITY if velocity
+                                      else mj_franka.CartesianType.POSE)
+        if cartesian:
+            c.controller = mj_franka.InternalController.CARTESIAN_IMPEDANCE
+        if raw:
+            c.limit_rate, c.cutoff_frequency = False, 1000.0
+        self.config = c
+        self.layout = "cartesian_motion_external" if cartesian else "cartesian_motion"
+        self.what = "twist" if velocity else "pose"
+        self.history = {}
+        self.loads = Mot.loads.__get__(self)
+
+    def variant(self, arm=None, **kw):
+        args = dict(velocity=self.velocity, cartesian=self.cartesian, raw=self.raw,
+                    elbow=self.elbow)
+        args.update(kw)
+        return Cart(arm or self.arm, self.label, **args)
+
+    def control(self):
+        return mj_franka.CartesianMotion(self.arm.panda, self.config)
+
+    def pool(self, workers):
+        return mj_franka.CartesianMotionPool(self.arm.panda, self.config, workers)
+
+    def rollout(self, pool, parent, cmd, periods=None, trace=True):
+        return pool.rollout(parent, cmd[0], periods, elbows=cmd[1], finish=cmd[2], trace=trace)
+
+    def take(self, cmd, idx):
+        return (cmd[0][idx], None if cmd[1] is None else cmd[1][idx], cmd[2][idx])
+
+    def tail(self, cmd, k):
+        return (np.ascontiguousarray(cmd[0][:, k:]),
+                None if cmd[1] is None else np.ascontiguousarray(cmd[1][:, k:]), cmd[2])
+
+    def period(self, ctl, d, c, e, finished):
+        """One period through run(): the period's arrays, and whether it stepped the physics."""
+        t0 = d.time
+        r = ctl.run(d, c[None], None if e is None else e[None], finished)
+        return r, d.time != t0
+
+    def entry(self, r, stepped):
+        tau = r["tau_published"][0] if self.cartesian else np.zeros(7)
+        return (r["q_d"][0], r["dq_d"][0], tau, stepped)
+
+    def elbow_at_start(self, d):
+        """The elbow start() gives (q3, the sign of q4), read from a scratch period."""
+        m = self.arm.model
+        d2 = mujoco.MjData(m)
+        mujoco.mj_setState(m, d2, self.state(d), mujoco.mjtState.mjSTATE_INTEGRATION)
+        mujoco.mj_forward(m, d2)
+        ctl = self.control()
+        ctl.start(d2)
+        P = ctl.forward(d2.qpos[:7].copy())
+        r = ctl.run(d2, (P if not self.velocity else np.zeros(6))[None], None, False)
+        return r["elbow_c"][0].copy()
+
+    def state(self, d):
+        m = self.arm.model
+        x = np.zeros(mujoco.mj_stateSize(m, mujoco.mjtState.mjSTATE_INTEGRATION))
+        mujoco.mj_getState(m, d, x, mujoco.mjtState.mjSTATE_INTEGRATION)
+        return x
+
+    def parent(self, contact):
+        """Lead from home, every profile with continuous acceleration (the robot's joint checks
+        reject less): contact, the end effector down at up to 0.01 m/s (a cosine ramp over 300
+        periods) until the hand meets the table, then the same ramp down over 100 periods and held
+        (at least 100 periods, until on the table); free, 2 mm along y and back (smooth) over 200
+        periods, then held 20 (none for the raw kernel). Returns the checkpoint and the held pose
+        and elbow."""
+        arm, ctl = self.arm, self.control()
+        d = arm.home()
+        elbow = self.elbow_at_start(d) if self.elbow else None
+        ctl.start(d)
+        P0 = ctl.forward(d.qpos[:7].copy())
+        P, prev = P0.copy(), P0.copy()
+        hist, held = [], None
+        wave = 0.0 if self.raw else 0.002
+        for k in range(4000):
+            if contact:
+                if held is None and arm.on_table(d):
+                    held = k
+                if held is None:
+                    v = 0.01 * (1 - np.cos(np.pi * min(1.0, k / 300))) / 2
+                else:
+                    v = 0.01 * (1 + np.cos(np.pi * min(1.0, (k - held) / 100))) / 2
+                    if k - held >= 100 and arm.on_table(d):
+                        break
+                P[2, 3] -= v * 0.001
+            else:
+                if k >= 220:
+                    break
+                P[1, 3] = P0[1, 3] + wave * (smooth(k, 100) - smooth(k - 100, 100))
+            c = P.copy() if not self.velocity else np.r_[(P[:3, 3] - prev[:3, 3]) / 0.001, 0, 0, 0]
+            prev = P.copy()
+            r, stepped = self.period(ctl, d, c, elbow, False)
+            hist.append(self.entry(r, stepped))
+        assert ctl.status == mj_franka.MotionStatus.RUNNING, ctl.reason
+        cp = ctl.capture(d)
+        self.history[key(cp)] = hist
+        return cp, (P.copy(), elbow)
+
+    def commands(self, parent, held, kinds):
+        P, elbow = held
+        k = np.arange(T, dtype=float)
+        cmds = np.zeros((len(kinds), T, 6 if self.velocity else 4 * 4)).reshape(
+            (len(kinds), T) + ((6,) if self.velocity else (4, 4)))
+        elbows = None if elbow is None else np.repeat(elbow[None, None], len(kinds), 0).repeat(T, 1)
+        h = T // 4
+        for i, kind in enumerate(kinds):
+            # The end effector's offset from the held pose (m), with continuous acceleration.
+            off = np.zeros((T, 3))
+            if kind == "free":
+                off[:, 1] = 0.05 * smooth(k, T)
+            elif kind == "changing":
+                off[:, 0] = 0.02 * (smooth(k, 2 * h) - smooth(k - 2 * h, 2 * h))
+                off[:, 1] = 0.01 * (smooth(k, h) - 2 * smooth(k - h, 2 * h) + smooth(k - 3 * h, h))
+                if elbows is not None:
+                    elbows[i, :, 0] += 0.05 * (smooth(k, 2 * h) - smooth(k - 2 * h, 2 * h))
+            elif kind == "press":
+                off[:, 2] = -0.001 * smooth(k, 100)
+            elif kind == "lift":
+                off[:, 2] = 0.03 * smooth(k, 400)
+            elif kind == "reflex":  # down at up to 0.1 m/s (a cosine ramp over 100), and on
+                vz = -0.1 * (1 - np.cos(np.pi * np.minimum(1.0, k / 100))) / 2
+                off[:, 2] = np.cumsum(vz) * 0.001
+            elif kind in ("smooth", "fault", "early"):
+                off[:, 1] = 0.02 * smooth(k, T)
+            if self.velocity:
+                v = np.zeros((T, 6))
+                v[1:, :3] = (off[1:] - off[:-1]) / 0.001
+                if kind == "fault":
+                    v[50:, 2] += 0.2
+                elif kind == "early":
+                    v[:, 2] += 0.2
+                cmds[i] = v
+            else:
+                if kind == "fault":
+                    off[50:, 2] += 0.005
+                elif kind == "early":
+                    off[:, 2] += 0.005
+                cmds[i] = np.repeat(P[None], T, 0)
+                cmds[i, :, :3, 3] += off
+        return (cmds, elbows, np.zeros(len(kinds), bool))
+
+    def standalone(self, parent, cmd, n, accounting=False):
+        arm = self.arm
+        d, ctl = mujoco.MjData(arm.model), self.control()
+        ctl.restore(d, parent)
+        rows, periods = [], []
+        for k in range(n):
+            if ctl.status != mj_franka.MotionStatus.RUNNING:
+                break
+            e = None if cmd[1] is None else cmd[1][k]
+            r, stepped = self.period(ctl, d, cmd[0][k], e, bool(cmd[2]) and k == n - 1)
+            periods.append(self.entry(r, stepped))
+            q = d.qpos[:7].copy()
+            rows.append([r["time"][0], *q, *arm.ee.forward(q)[:3, 3],
+                         1.0 if arm.contact(d) else 0.0, *np.zeros(13)])
+        rows = np.array(rows).reshape(-1, 25)
+        if len(periods):
+            rows[:, 12:] = self.loads(parent, periods)
+        child = ctl.capture(d)
+        if ctl.status == mj_franka.MotionStatus.RUNNING:
+            self.history[key(child)] = self.history[key(parent)] + periods
+        if accounting:
+            stepped = bool(periods[-1][3]) if periods else False
+            return rows, ctl.status, child, sum(bool(p[3]) for p in periods), stepped
+        return rows, ctl.status, child
+
 
 def standalone(kernel, parent, cmd, n, accounting=False):
     """The standalone control from parent through the first n commands: (rows, status, child),
     and with accounting also (steps, stepped): the physics steps run, counted from mjData's time
     (a period that rejects its command runs none), and whether the last period ran one. A
     rejecting period's row has zero load (docs/rollout.md, "Steps and stop_step")."""
-    if isinstance(kernel, Mot):
+    if isinstance(kernel, (Mot, Cart)):
         return kernel.standalone(parent, cmd, n, accounting)
     arm = kernel.arm
     d, ctl = mujoco.MjData(arm.model), kernel.control()
@@ -715,10 +900,12 @@ def kernel_checks(arm, other, kernel, raw):
     # refusals
     tick = mj_franka.Checkpoint.capture(arm.panda, arm.home(), mj_franka.Controller(arm.panda))
     motion = isinstance(kernel, Mot)
-    other_kernel = kernel.variant(other) if motion else type(kernel)(other)
+    cart = isinstance(kernel, Cart)
+    other_kernel = kernel.variant(other) if motion or cart else type(kernel)(other)
     other_p, _ = other_kernel.parent(False)
     other_layout = (JointImp(arm) if isinstance(kernel, Torque) else Torque(arm)).parent(False)[0]
-    layout = kernel.layout if motion else "torque" if isinstance(kernel, Torque) else "joint_impedance"
+    layout = (kernel.layout if motion or cart
+              else "torque" if isinstance(kernel, Torque) else "joint_impedance")
     roll = lambda parent, cmd, periods=None: kernel.rollout(pool4, parent, cmd, periods)  # noqa
     cases = {
         "another model": (lambda: roll(other_p, cmd_c), ["another model"]),
@@ -755,6 +942,47 @@ def kernel_checks(arm, other, kernel, raw):
             "no commands": lambda: pool4.rollout(con_p, None),
         }
         empty_n, empty_T = np.zeros((0, T, 7)), np.zeros((n, 0, 7))
+    elif cart:
+        c, e, f = cmd_c
+        tail = c.shape[2:]
+        bad = c.copy()
+        bad[1, 5].flat[3] = np.nan
+        big = np.repeat(c[:1, -1:], 16, 0).repeat(4096, 1).copy()
+        big[9, 4000].flat[1], big[3, 4095].flat[0] = np.nan, np.inf
+        big_e = None if e is None else np.repeat(e[:1, -1:], 16, 0).repeat(4096, 1).copy()
+        f16 = np.zeros(16, bool)
+        unlimited = kernel.variant(raw=True)
+        w = kernel.what
+        cases.update({
+            f"nonfinite {w}": (lambda: roll(con_p, (bad, e, f)), [f"item 1's {w} at period 5",
+                                                                 "not finite"]),
+            "another configuration (rate limiter off)":
+                (lambda: unlimited.rollout(unlimited.pool(1), con_p, cmd_c), ["control configuration"]),
+            "fault parent": (lambda: raw.rollout(raw_pool, br.children[1], cmd_r),
+                             ["fault", "cannot be branched from"]),
+            "commands shape": (lambda: roll(con_p, (c[..., :-1], e, f)), ["commands"]),
+            "finish length": (lambda: roll(con_p, (c, e, f[:-1])), ["finish", "one entry per item"]),
+            f"nonfinite {w}s, checked on the workers":
+                (lambda: roll(con_p, (big, big_e, f16)), [f"item 3's {w} at period 4095",
+                                                          "not finite"]),
+        })
+        if e is not None:
+            bad_e = e.copy()
+            bad_e[2, 7, 1] = np.nan
+            cases.update({
+                "nonfinite elbow": (lambda: roll(con_p, (c, bad_e, f)), ["item 2's elbow at period 7",
+                                                                        "not finite"]),
+                "elbows shape": (lambda: roll(con_p, (c, e[:, :-1], f)), ["elbows"]),
+            })
+        type_cases = {
+            "commands of a non-numeric dtype": lambda: roll(con_p, (c.astype(complex), e, f)),
+            "finish not booleans": lambda: roll(con_p, (c, e, f.astype(float))),
+            "no commands": lambda: pool4.rollout(con_p, None),
+        }
+        empty_n = (np.zeros((0, T) + tail), None if e is None else np.zeros((0, T, 2)),
+                   np.zeros(0, bool))
+        empty_T = (np.zeros((n, 0) + tail), None if e is None else np.zeros((n, 0, 2)),
+                   np.zeros(n, bool))
     elif motion:
         c, f = cmd_c
         bad = c.copy()
@@ -820,6 +1048,68 @@ def kernel_checks(arm, other, kernel, raw):
           same_batch(after, kernel.rollout(kernel.pool(4), con_p, cmd_c)) and same_batch(after, bc))
     if motion:
         motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick)
+    if cart:
+        cart_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick)
+
+
+def cart_checks(arm, kernel, sec, outcomes, pool4, free_p, free_held, con_p, cmd_c, tick):
+    """CartesianMotionPool's finishing candidates, and CartesianMotion's own checkpoints."""
+    names = ["rest", "changing"]
+    cmd = kernel.commands(free_p, free_held, names)
+    cmd = (cmd[0], cmd[1], np.ones(len(names), bool))
+    b = kernel.rollout(pool4, free_p, cmd)
+    want = {"rest": ("finished", T, "finished"), "changing": ("fault", T, "finished_while_moving")}
+    for i, name in enumerate(names):
+        o = outcome(b, i)
+        o["kernel"] = kernel.name
+        ok = equals_standalone(kernel, b, i, free_p, cmd, T)
+        d, ctl = mujoco.MjData(arm.model), kernel.control()
+        ctl.restore(d, free_p)
+        e = None if cmd[1] is None else cmd[1][i]
+        ctl.run(d, cmd[0][i], e, True)
+        st, n, reason = want[name]
+        check("finish", f"{sec}: {name} with finish", ok and o["status"] == st and o["periods"] == n
+              and ctl.reason.endswith(reason), f"{o['status']} at {o['periods']}, {ctl.reason}")
+        outcomes[f"{name} with finish"] = o
+    ok, msg = refused(lambda: kernel.rollout(pool4, b.children[0], cmd_c),
+                      "finished", "cannot be branched from")
+    check("refusals", f"{sec}: finished parent", ok, msg)
+
+    # checkpoint: CartesianMotion alone, captured at 150 of a 300-period press and continued
+    c, e = cmd_c[0][0, :300], None if cmd_c[1] is None else cmd_c[1][0, :300]
+    d, ctl = mujoco.MjData(arm.model), kernel.control()
+    ctl.restore(d, con_p)
+    whole = ctl.run(d, c, e, False)
+    end = ctl.capture(d)
+    d, ctl = mujoco.MjData(arm.model), kernel.control()
+    ctl.restore(d, con_p)
+    ctl.run(d, c[:150], None if e is None else e[:150], False)
+    mid = ctl.capture(d)
+    d2, ctl2 = mujoco.MjData(arm.model), kernel.control()
+    ctl2.restore(d2, mid)
+    rest = ctl2.run(d2, np.ascontiguousarray(c[150:]),
+                    None if e is None else np.ascontiguousarray(e[150:]), False)
+    ok = sorted(whole) == sorted(rest) and all(
+        np.array_equal(np.asarray(whole[f])[150:], np.asarray(rest[f])) for f in whole)
+    ok = ok and ctl2.capture(d2) == end and mid.layout == kernel.layout
+    check("checkpoint", f"{sec}: captured at 150 of 300, restored into a new motion, continues "
+          f"bitwise (every period array); layout {mid.layout}", ok)
+    other_motion = kernel.variant(cartesian=not kernel.cartesian)
+    unlimited = kernel.variant(raw=True)
+    ji = JointImp(arm).parent(False)[0]
+    om = other_motion.control().capture(arm.home())
+    cases = {
+        "a tick (0.4) checkpoint": (tick, kernel.control(),
+                                    ["a tick checkpoint", f"not a {kernel.layout} one"]),
+        "a joint_impedance checkpoint": (ji, kernel.control(),
+                                         ["a joint_impedance checkpoint", f"not a {kernel.layout} one"]),
+        f"the other controller's ({om.layout})": (om, kernel.control(),
+                                                 [f"a {om.layout} checkpoint", f"not a {kernel.layout}"]),
+        "another configuration": (mid, unlimited.control(), ["another", "configuration"]),
+    }
+    for name, (cp, target, needles) in cases.items():
+        ok, msg = refused(lambda: target.restore(mujoco.MjData(arm.model), cp), *needles)
+        check("checkpoint", f"{sec}: refuses {name}", ok, msg)
 
 
 def motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick):
@@ -911,6 +1201,18 @@ def main():
             a, o = (low, low_other) if cartesian else (arm, other)
             k = Mot(a, label, velocity, cartesian)
             kernel_checks(a, o, k, k.variant(raw=True))
+        cpool = mj_franka.CartesianMotionPool(arm.panda, mj_franka.CartesianConfig(), 2)
+        check("shape", f"{robot}: CartesianMotionPool's period, steps and trace columns are "
+              "ImpedancePool's", cpool.period_s == 0.001 and cpool.steps_per_period == 1
+              and cpool.workers == 2 and cpool.trace_columns == pool.trace_columns)
+        for label, velocity, cartesian, elbow in (
+                ("pose", False, False, False), ("pose with the elbow", False, False, True),
+                ("twist", True, False, False), ("twist with the elbow", True, False, True),
+                ("pose, internal Cartesian", False, True, False),
+                ("twist, internal Cartesian", True, True, False)):
+            # Every Cartesian kernel's scene has the table 2 cm below: a moving hand tilts.
+            k = Cart(low, label, velocity, cartesian, elbow=elbow)
+            kernel_checks(low, low_other, k, k.variant(raw=True))
 
     REPORT["failures"] = FAILURES
     REPORT["mujoco"] = mujoco.__version__
