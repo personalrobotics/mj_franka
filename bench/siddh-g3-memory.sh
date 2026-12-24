@@ -110,7 +110,7 @@ print(int(0.15*max(pw))+1, int(0.05*min(pw)), max(pw), min(pw))")
   for x in B15:$N15 B05:$N05; do
     IFS=: read arm n <<< "$x"
     worktree $arm $B; W=$WTR
-    sed -i 's|^  if (!data) throw std::runtime_error("mj_makeData failed");$|&\n  static_cast<void>(new char['$n']());  // G3 control: a deliberate per-worker regression|' \
+    sed -i 's|^  if (!data) throw std::runtime_error("mj_makeData failed");$|&\n  { char *g3 = new char['$n']();  // G3 control: a deliberate per-worker regression, kept\n    __asm__ __volatile__("" : : "r"(g3) : "memory"); }|' \
       $W/src/pool.cpp
     grep -q "G3 control" $W/src/pool.cpp || die "the $arm patch did not apply"
     build $arm $W
