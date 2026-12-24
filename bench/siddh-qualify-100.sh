@@ -9,7 +9,7 @@
 # figures, and one deliberately killed process (Q3c's first loop process, SIGKILL). That run stops
 # at Q3c with a failure artifact and EXIT=1. RESUME=1 with the same arguments then resumes it.
 # ONLY="<stage> ..." runs only the stages named and records the rest as not run (amendment 5's
-# re-run: setup digests q0 q1 q2 q3a_g2).
+# re-run: setup digests q0 q1 q2 q3a_g2). Q2_PAIRS=<k> sets Q2's pairs (default 5; amendment 6: 20).
 #
 # The candidate commit holds this script and every instrument; its wheel is the CI-built
 # manylinux cp312 wheel, whose Python sources, headers and models must equal the commit's. The
@@ -24,7 +24,7 @@
 #   q0        tests/test_batch_kernels.py, tests/test_rollout_contract.py and make_pool's example
 #             from the wheel, and ctest on B, each twice and compared with cmp (gated)
 #   q1        the mode switch, from q0's reports (gated)
-#   q2        bench/pygap/sweep.py: 23 series x 5 T x 2 sides + 12 control processes, 5 pairs
+#   q2        bench/pygap/sweep.py: 23 series x 5 T x 2 sides + 12 control processes, Q2_PAIRS pairs
 #   q3a_g1    G1: frozen native A against BF, 28 units, 40 pairs
 #   q3a_g2    G2: NA PA NB PB, 12 units, 40 pairs
 #   q3a_g3    G3 amended: arms A, A2, B, B15, B05, 12 units x 2 workers x 5 repeats, diagnosis
@@ -45,7 +45,7 @@ C=$1 WHL=$2 TS=$3 SMOKE=${SMOKE:-0} RESUME=${RESUME:-0} ONLY=${ONLY:-}
 # make_pool's example (#165), run by Q0:
 EXAMPLE=examples/make_pool_branching.py
 BTS=20261223T080821Z G3TS=20261224T041535Z G3T=71d1dc0
-if [ "$SMOKE" = 1 ]; then NP2=1 NP3A=1 NP3=1 NK=1 ND=2 RUNS=1; else NP2=5 NP3A=40 NP3=10 NK=5 ND=40 RUNS=2; fi
+if [ "$SMOKE" = 1 ]; then NP2=1 NP3A=1 NP3=1 NK=1 ND=2 RUNS=1; else NP2=${Q2_PAIRS:-5} NP3A=40 NP3=10 NK=5 ND=40 RUNS=2; fi
 export PATH=$HOME/.local/bin:$PATH
 M=$HOME/code/mj_franka R=$M/runs O=$M/runs/$TS-qualify-100 E=$M/.cache/eigen-3.4.0
 BO=$R/$BTS-i105-baseline BLOG=$R/$BTS-i105-baseline.log G3LOG=$R/$G3TS-g3-memory.log
@@ -111,7 +111,7 @@ finish() {  # finish <stage> <summary> <process outputs found> <expected>
   stage "complete $1: $3 of $4 process outputs; summary $h $2"; CUR=none; collect
 }
 {
-  stage "start: candidate $C, wheel $WHL, TS $TS, smoke $SMOKE, resume $RESUME, only ${ONLY:-all}, host $(hostname)"
+  stage "start: candidate $C, wheel $WHL, TS $TS, smoke $SMOKE, resume $RESUME, only ${ONLY:-all}, Q2 pairs $NP2, host $(hostname)"
   date -u +%FT%TZ; sha256sum "$0" "$WHL"
   ASMPY=$(cd $M/.cache/mj_assembly && uv run --frozen python -c 'import sys;print(sys.executable)')
   echo "c++ $(c++ --version | head -1); uv $(uv --version); kernel $(uname -r); glibc $(ldd --version | head -1)"

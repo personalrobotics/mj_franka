@@ -18,8 +18,10 @@ threads') at the fit horizons (1000, 2000 and 4000 periods; Pool: 100, 200 and 4
 the median over pairs of a process's median repetition, are fit by least squares to t = a + c n T.
 c is per candidate-period (Pool: per candidate-tick, and per 1 ms period as c / 10). Gate: c <= 1
 ns on every series but Pool's and the control's, on both sides; the control (series with -f32)
-must exceed 1 ns on every series, or Q2 is void. Writes OUT/summary.json atomically; exit 1 on an
-operational failure (a failed gate is a result).
+must exceed 1 ns on every series, or Q2 is void. Beside each c, its 95% percentile bootstrap
+interval over pairs (amendment 6): 10,000 resamples of the pair indices, seed 0, one draw shared by
+a series' three horizons, each refit. The interval is reported, not gated. Writes OUT/summary.json
+atomically; exit 1 on an operational failure (a failed gate is a result).
 """
 
 import json
@@ -69,6 +71,17 @@ def fit(rows):
             "max_abs_residual_s": float(np.max(np.abs(X @ coef - t)))}
 
 
+def c_ci(cols, nT):
+    """95% percentile bootstrap interval of the fit's c: cols[k] holds horizon k's per-pair values
+    (pair order), nT[k] its n T. One resample of the pair indices serves every horizon."""
+    X = np.array([[1.0, x] for x in nT])
+    w = np.linalg.pinv(X)[1]
+    rng, P = random.Random(0), len(cols[0])
+    b = sorted(float(w @ [statistics.median(col[i] for i in idx) for col in cols])
+               for idx in (rng.choices(range(P), k=P) for _ in range(10000)))
+    return [b[249], b[9749]]
+
+
 def q2(res, points):
     """#100's Q2 fits and gate from the summary's points."""
     out = {"field": "self_run_s", "gate_s": GATE_S, "fits": {}}
@@ -77,15 +90,18 @@ def q2(res, points):
         for name in series:
             kernel = name.replace("-trace", "").replace("-f32", "")
             want = FIT_T.get(kernel, FIT_T_DEFAULT)
-            rows = []
+            rows, cols = [], []
             for p in points:
                 f = p.split(":")
                 if f[0] != name or int(f[3]) not in want or x not in res["points"][p]["sides"]:
                     continue
                 rows.append((int(f[2]), int(f[3]), res["points"][p]["self_run_s"][x]))
+                cols.append(res["points"][p].get("self_run_s_pairs", {}).get(x))
             if len(rows) != len(want):
                 continue
             v = fit(rows)
+            if all(cols):
+                v["c_ci95_s"] = c_ci(cols, [n * T for n, T, _ in rows])
             v["T"] = list(want)
             if kernel == "pool":
                 v["c_per_tick_s"], v["c_per_period_s"] = v["c_s"], v["c_s"] / 10
@@ -98,6 +114,9 @@ def q2(res, points):
     gated = [v for v in out["fits"].values() if v["role"] == "gated"]
     control = [v for v in out["fits"].values() if v["role"] == "control"]
     out["gated_pass"] = bool(gated) and all(v["pass"] for v in gated)
+    out["gated_ci_upper_above_gate"] = sorted(  # reported, not gated (amendment 6)
+        k for k, v in out["fits"].items() if v["role"] == "gated" and "c_ci95_s" in v
+        and v["c_ci95_s"][1] > GATE_S)
     out["control_fails_q2"] = bool(control) and all(v["pass"] for v in control)
     out["verdict"] = ("void" if not out["control_fails_q2"]
                       else "pass" if out["gated_pass"] else "fail")
@@ -141,6 +160,7 @@ def main(out, pairs, cpus, model, robot, a, b, points):
                                                     for j in r["B"])},
                 "self_run_s": {"B": statistics.median(statistics.median(j["self_run_s"])
                                                       for j in r["B"])},
+                "self_run_s_pairs": {"B": [statistics.median(j["self_run_s"]) for j in r["B"]]},
                 "probes": {"B": {q: statistics.median(statistics.median(j[q]) for j in r["B"])
                                  for q in PROBES}}}
             print(f"{p} (B only): self_run_s {res['points'][p]['self_run_s']['B']:.6f}",
@@ -157,6 +177,8 @@ def main(out, pairs, cpus, model, robot, a, b, points):
         v = {"sides": "AB", "digest": dig,
              "self_run_s": {x: statistics.median(statistics.median(j["self_run_s"]) for j in r[x])
                             for x in "AB"},
+             "self_run_s_pairs": {x: [statistics.median(j["self_run_s"]) for j in r[x]]
+                                  for x in "AB"},
              "median_ratio_B_over_A": m, "ci95": ci, "outputs_equal": dig["A"] == dig["B"],
              "median_s": {x: statistics.median(med[x]) for x in "AB"},
              "added_s": statistics.median(bb - aa for aa, bb in zip(med["A"], med["B"])),
@@ -180,6 +202,8 @@ def main(out, pairs, cpus, model, robot, a, b, points):
     for key, v in sorted(res["q2"]["fits"].items()):
         extra = (f" ({v['c_per_period_s'] * 1e9:.3f} ns per 1 ms period)"
                  if "c_per_period_s" in v else "")
+        if "c_ci95_s" in v:
+            extra += f" [{v['c_ci95_s'][0] * 1e9:.3f}, {v['c_ci95_s'][1] * 1e9:.3f}]"
         print(f"fit {key}: c {v['c_s'] * 1e9:.3f} ns{extra}, a {v['a_s'] * 1e3:.3f} ms, "
               f"{v['role']}{'' if 'pass' not in v else ' pass' if v['pass'] else ' FAIL'}",
               flush=True)

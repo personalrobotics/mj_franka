@@ -1,9 +1,10 @@
-"""Scores #100's qualification predictions (bench/RELEASE_0_5.md, "Predictions" and amendment 5)
-from the collected results.
+"""Scores #100's qualification predictions (bench/RELEASE_0_5.md, "Predictions" and amendments 5
+and 6) from the collected results.
 
-  q100_score.py FULL.json [RERUN.json]
+  q100_score.py FULL.json [RERUN.json [A6.json]]
 
-FULL is the full run's release_0_5_q100.json, RERUN the amendment 5 re-run's. Prints one line per
+FULL is the full run's release_0_5_q100.json, RERUN the amendment 5 re-run's, A6 amendment 6's
+Q2 run's. Prints one line per
 prediction, with its declared bound, the measured values and hit or miss, then the gate verdicts.
 Exit 0 whatever is scored (a missed prediction is a result); 1 if a stage a prediction needs is
 missing.
@@ -120,16 +121,54 @@ def rerun(r, f_full):
     line("3. G2 passes, every unit's outputs equal", "all", f"failing: {bad or 'none'}", not bad)
 
 
+def a6(r):
+    print("== amendment 6 Q2 predictions (20 pairs)")
+    q = stage(r, "q2")["q2"]
+    f = q["fits"]
+    gated = {k: v for k, v in f.items() if v["role"] == "gated"}
+    over = sorted(k for k, v in gated.items() if v["c_s"] > 1e-9)
+    line("1. Q2 passes: c on every gated series", "<= 1 ns",
+         f"max {max(v['c_s'] for v in gated.values()) * NS:.3f} ns; above 1 ns: {over or 'none'}",
+         not over and q["verdict"] == "pass")
+    d = [f[f"{s}-trace:B"]["c_s"] * NS - f[f"{s}:B"]["c_s"] * NS
+         for s in sorted({k[:-len("-trace:B")] for k in f
+                          if k.endswith("-trace:B") and "-f32" not in k})]
+    m = statistics.median(d)
+    line("2. median over the series of traced minus untraced Python c", "in [0.2, 0.7] ns",
+         f"{m:.3f} ns over {len(d)} series", 0.2 <= m <= 0.7)
+    for side, hi in (("B", 1.4), ("A", 0.4)):
+        w = [(v["c_ci95_s"][1] - v["c_ci95_s"][0]) * NS for k, v in gated.items()
+             if k.endswith(":" + side)]
+        line(f"3. median 95% interval width, side {side}", f"<= {hi} ns",
+             f"{statistics.median(w):.3f} ns (max {max(w):.3f})", statistics.median(w) <= hi)
+    nat = {k: v["c_s"] * NS for k, v in gated.items() if k.endswith(":A")}
+    line("4. every native gated c", "<= 0.7 ns", f"max {max(nat.values()):.3f} ns",
+         all(c <= 0.7 for c in nat.values()))
+    for k in sorted(k for k, v in f.items() if v["role"] == "control"):
+        lo = 4 if k.startswith("torque") else 8
+        c = f[k]["c_s"] * NS
+        line(f"5. control {k}", f">= {lo} ns", f"{c:.3f} ns", c >= lo)
+    print("reported: gated series whose interval's upper end is above 1 ns:",
+          q.get("gated_ci_upper_above_gate"))
+    for k, v in sorted(gated.items()):
+        print(f"  {k:28s} c {v['c_s'] * NS:7.3f} ns  95% [{v['c_ci95_s'][0] * NS:7.3f}, "
+              f"{v['c_ci95_s'][1] * NS:7.3f}]")
+
+
 def main(argv):
-    if len(argv) not in (2, 3):
+    if len(argv) not in (2, 3, 4):
         sys.exit(__doc__)
     r = json.load(open(argv[1]))
     full(r)
     print("gates:", r["verdicts"], "complete", r["complete"])
-    if len(argv) == 3:
+    if len(argv) >= 3:
         rr = json.load(open(argv[2]))
         rerun(rr, fits(r))
         print("gates:", rr["verdicts"], "complete", rr["complete"])
+    if len(argv) == 4:
+        r6 = json.load(open(argv[3]))
+        a6(r6)
+        print("gates:", r6["verdicts"], "complete", r6["complete"])
 
 
 if __name__ == "__main__":
