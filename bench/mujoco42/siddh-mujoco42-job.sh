@@ -17,7 +17,7 @@ M=$HOME/code/mj_franka R=$M/runs O=$M/runs/$TS-i154 LOG=$M/runs/$TS-i154.log
 WA=$HOME/code/mj_franka-wt-154-a WB=$HOME/code/mj_franka-wt-154-b WS=$HOME/code/mj_franka-wt-154-study
 P=$HOME/code/mj_pusht-i154 E=$M/.cache/eigen-3.4.0 X=$WS/bench/mujoco42
 [ -e "$O" ] && { echo "$O exists; runs are never overwritten"; exit 1; }
-mkdir -p "$O"
+mkdir -p "$O" && cd "$O"  # MuJoCo writes MUJOCO_LOG.TXT into the working directory
 stage() { echo "== $(date -u +%T) $*; load $(cut -d' ' -f1-3 /proc/loadavg)"; }
 die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
 {
