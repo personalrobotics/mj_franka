@@ -172,9 +172,13 @@ def make_pool(controller, workers, pin=True):
         JointImpedance      -> JointImpedancePool(panda, workers, pin)
         CartesianImpedance  -> ImpedancePool(panda, config, workers, pin)
 
-    Reads configuration, not state: a batch's state comes from its parent checkpoint. Raises
-    TypeError for any other type, and the kernel's ValueError for a configuration it cannot
-    batch (a law with state, D4, or one defined in Python)."""
+    Reads configuration, not state: a batch's state comes from its parent checkpoint. The
+    configuration is read once, here: the pool keeps its own copy of the control's configuration
+    (CartesianImpedance's gains as set_gains last set them) and of its law, so a later set_gains
+    on the control or its law changes no batch of this pool; call make_pool again for a pool with
+    the new gains. The pool keeps the control's Panda (and its model) alive, not the control.
+    Raises TypeError for any other type, and the kernel's ValueError for a configuration it
+    cannot batch (a law with state, D4, or one defined in Python)."""
     make = _POOLS.get(type(controller))
     if make is None:
         raise TypeError(

@@ -26,10 +26,15 @@ The checks below were declared before the first run.
               CartesianImpedance alike, "joint_impedance" for JointImpedance. A torque checkpoint
               restored as a tick one, and a tick one into TorqueControl, are refused naming both
               layouts. from_state with 0.4's arguments builds a tick checkpoint that Pool accepts.
-  make_pool   make_pool(Controller(panda)) is a Pool and make_pool(CartesianImpedance(panda,
-              config)) an ImpedancePool, each with the batch above of the directly constructed
-              kernel, bitwise; a CartesianImpedance with the rate limiter off gives a pool that
-              refuses the limiter-on parent, as raw_pool does (docs/rollout.md, D10).
+  stops       ImpedancePool with libfranka's rate limiter off, from a parent of that configuration
+              pressed onto the table (the row before a rejection has a load), on 1 and 4 workers: a 20 cm target jump at period 1 (rejected before its physics
+              step), one at period 11 (after 10 that stepped), and a candidate without a jump.
+              The rejected candidates end FAULT with periods counting the rejecting period, steps
+              only the physics steps executed (0 and 10) and stop_step 0; the other is COMPLETE
+              with steps = periods. Each child's world time is the parent's plus steps timesteps,
+              and each child is bitwise a standalone CartesianImpedance's at the same point. The
+              rejecting period's trace row is valid, with the previous row's time (the parent's
+              for period 1) and zero load; rows after it are NaN and invalid.
   0.4 forms   each works and warns DeprecationWarning, with 0.4's values, which agree with the new
               form's: Pool.rollout(ticks=) and RolloutBatch["stop", "ticks", "steps",
               "stop_substep", "children"]; ImpedancePool.rollout(checkpoint=), float periods and
@@ -270,6 +275,48 @@ def main():
           all(iafter.status[i] == mj_franka.RolloutStatus.COMPLETE and iafter.periods[i] == 0
               and iafter.steps[i] == 0 and not iafter.valid[i].any() for i in (0, 2)))
 
+    # ---------------- stops ----------------
+    # A command rejected before its physics step counts in periods, not in steps (#100).
+    rparent0, rbase = torque_parent(model, panda, raw)
+    press = slides(rbase, [(0, 0, -0.03)], 4000)[:, :2500]  # on the table: the load is nonzero
+    rparent = mj_franka.ImpedancePool(panda, raw, 1).rollout(rparent0, press).children[0]
+    SP = 40
+    jumps = np.repeat(press[:, -1:], 3, 0).repeat(SP, 1).copy()
+    jumps[0, 0:, 2, 3] += 0.2   # rejected at period 1
+    jumps[1, 10:, 2, 3] += 0.2  # rejected at period 11
+    dt = model.opt.timestep
+    for w in (1, 4):
+        b = mj_franka.ImpedancePool(panda, raw, w).rollout(rparent, jumps, trace=True)
+        expect = [(mj_franka.RolloutStatus.FAULT, 1, 0, 0), (mj_franka.RolloutStatus.FAULT, 11, 10, 0),
+                  (mj_franka.RolloutStatus.COMPLETE, SP, SP, 0)]
+        for i, (st, p, n, z) in enumerate(expect):
+            got = (b.status[i], int(b.periods[i]), int(b.steps[i]), int(b.stop_step[i]))
+            check("stops", f"{w} workers, item {i}: status, periods, steps, stop_step",
+                  got == (st, p, n, z), str(got))
+            t = rparent.world[0]
+            for _ in range(n):
+                t += dt
+            check("stops", f"{w} workers, item {i}: world time is the parent's plus steps",
+                  b.children[i].world[0] == t, f"{b.children[i].world[0]!r} vs {t!r}")
+            ci, d = mj_franka.CartesianImpedance(panda, raw), mujoco.MjData(model)
+            ci.restore(d, rparent)
+            for k in range(SP):
+                ci.step(d, jumps[i, k])
+                if ci.status != mj_franka.MotionStatus.RUNNING:
+                    break
+            check("stops", f"{w} workers, item {i}: child equals a standalone run's",
+                  b.children[i] == ci.capture(d))
+            v = b.valid[i]
+            check("stops", f"{w} workers, item {i}: rows valid up to periods, NaN after",
+                  v[:p].all() and not v[p:].any() and np.isnan(b.trace[i, p:]).all())
+        check("stops", f"{w} workers: in contact, the row before the rejecting one has a load",
+              b.trace[1, 9, 12:].any() and b.trace[1, 9, 11] == 1.0)
+        for i, p in ((0, 1), (1, 11)):
+            row = b.trace[i, p - 1]
+            before = rparent.world[0] if p == 1 else b.trace[i, p - 2, 0]
+            check("stops", f"{w} workers, item {i}: the rejecting row has the previous time and "
+                  "zero load", row[0] == before and not row[12:].any(), str(row[[0, 12]]))
+
     # ---------------- layouts ----------------
     data = home(model)
     tc = mj_franka.TorqueControl(panda)
@@ -290,21 +337,6 @@ def main():
     migrated = mj_franka.Checkpoint.from_state(panda, parent.world, parent.controller, extra)
     check("layouts", "0.4's from_state builds a tick checkpoint equal to the capture",
           migrated.layout == "tick" and migrated == parent)
-
-    # ---------------- make_pool (D10) ----------------
-    made = mj_franka.make_pool(mj_franka.Controller(panda), workers=4)
-    check("make_pool", "Controller: Pool, and its batch from the parent on the table Pool's",
-          type(made) is mj_franka.Pool and made.workers == 4
-          and same_batch(made.rollout(parent, targets, periods), after))
-    imade = mj_franka.make_pool(mj_franka.CartesianImpedance(panda, impedance_config), workers=4)
-    check("make_pool", "CartesianImpedance: ImpedancePool, and its batch from the pressing parent "
-          "ImpedancePool's", type(imade) is mj_franka.ImpedancePool and imade.workers == 4
-          and same_batch(imade.rollout(torque_cp, ctargets, iperiods, stiffness=K, damping=D,
-                                       trace=True), iafter))
-    rmade = mj_franka.make_pool(mj_franka.CartesianImpedance(panda, raw), workers=1)
-    ok, msg = refused(lambda: rmade.rollout(torque_cp, ctargets), "control configuration")
-    check("make_pool", "CartesianImpedance: the pool takes the control's configuration (a parent "
-          "of another one is refused)", ok, msg)
 
     # ---------------- 0.4 forms ----------------
     ticks = np.array([T, 30, 0, T], np.int32)

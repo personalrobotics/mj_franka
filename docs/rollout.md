@@ -421,7 +421,7 @@ on the Panda and the FR3, from C++ and from Python.
   - `reflex` is `reflex`;
   - `fault` is `fault`, whatever the rejected command.
 
-  `stop_step` is 1 when a 1 ms candidate stopped at its last period's physics step, else 0
+  `stop_step` is 1 when a 1 ms candidate stopped after its last period's physics step, else 0
   (see "Steps and `stop_step`" under the amendments).
 
 ### The kernels
@@ -576,6 +576,14 @@ pool = mj_franka.make_pool(controller, workers=16, pin=True)
 
 D10 takes it.
 
+`examples/make_pool_branching.py` runs it from the installed wheel, in CI on both OSes. From a
+joint position motion's parent in contact, it runs a batch through `make_pool(motion)`, rejects
+the children that are not complete or finished (a press deep enough for the reflex), and picks
+one by its own rule. It switches that child to joint impedance ("Switching modes from a child"),
+runs a batch through `make_pool(joint_impedance)`, picks again, and branches again from the
+chosen child. A batch whose candidates are all rejected leaves nothing to branch from. No batch
+changes its parent's bytes.
+
 **Considered and not taken:** one Python `RolloutPool(panda, mode, config, workers)` with a
 `RolloutMode` enum and a per-mode schema.
 - It adds a second spelling for each mode, the enum, beside the control that already names the
@@ -703,31 +711,32 @@ def rollout_by_key(key):
 def plan(mode, parent):
     make, key = KERNELS[mode]
     nominal, sample, scale = MODES[mode]
-    control, _ = CONTROLS[mode]                 # the mode's standalone control, below
-    restart = lambda child: switch(child, control, model, scratch_data)
+    make_control, _ = CONTROLS[mode]            # builds the mode's standalone control, below
+    restart = lambda child: switch(child, make_control, model, scratch_data)
     return run(make(), rollout_by_key(key), restart, parent, nominal, sample, scale)
 ```
 
 **With `make_pool` (D10).** The switch is the application's standalone control for the mode. It
-builds that control anyway, to capture the parent and to restart a finished child, so there is no
-second configuration table:
+builds controls of that configuration anyway, to capture the parent and to restart a finished
+child, so there is no second configuration table. Each entry builds a fresh control, because a
+control's `start()` runs once (a second one raises "already running"):
 
 ```python
-CONTROLS = {  # mode -> the configured standalone control, and its targets' keyword
-    "tick": (mj_franka.Controller(panda), "targets"),
-    "joint_position": (mj_franka.Motion(panda, joint_position_cfg), "commands"),
-    "torque": (mj_franka.TorqueControl(panda, torque_cfg), "commands"),
-    "joint_impedance": (mj_franka.JointImpedance(panda), ("q_d", "dq_d")),
-    "cartesian_impedance": (mj_franka.CartesianImpedance(panda, impedance_cfg), "targets"),
-    "joint_position_external": (mj_franka.Motion(panda, external_cfg, law), "commands"),
+CONTROLS = {  # mode -> a function building the configured standalone control, and its keyword
+    "tick": (lambda: mj_franka.Controller(panda), "targets"),
+    "joint_position": (lambda: mj_franka.Motion(panda, joint_position_cfg), "commands"),
+    "torque": (lambda: mj_franka.TorqueControl(panda, torque_cfg), "commands"),
+    "joint_impedance": (lambda: mj_franka.JointImpedance(panda), ("q_d", "dq_d")),
+    "cartesian_impedance": (lambda: mj_franka.CartesianImpedance(panda, impedance_cfg), "targets"),
+    "joint_position_external": (lambda: mj_franka.Motion(panda, external_cfg, law), "commands"),
     # ... one entry per mode, as in KERNELS
 }
 
 def plan(mode, parent):
-    control, key = CONTROLS[mode]
+    make_control, key = CONTROLS[mode]
     nominal, sample, scale = MODES[mode]
-    pool = mj_franka.make_pool(control, workers=16)   # the specialized kernel itself
-    restart = lambda child: switch(child, control, model, scratch_data)
+    pool = mj_franka.make_pool(make_control(), workers=16)   # the specialized kernel itself
+    restart = lambda child: switch(child, make_control, model, scratch_data)
     return run(pool, rollout_by_key(key), restart, parent, nominal, sample, scale)
 ```
 
@@ -779,10 +788,11 @@ A child of one layout is never a parent of another: the layout check refuses it.
 changes mode starts a new parent from the child's world state:
 
 ```python
-def switch(child, control, model, data):
-    """A running parent of control's layout, started from child's world state."""
+def switch(child, make_control, model, data):
+    """A running parent of a new control's layout, started from child's world state."""
     mujoco.mj_setState(model, data, child.world, mujoco.mjtState.mjSTATE_INTEGRATION)
     mujoco.mj_forward(model, data)
+    control = make_control()     # a fresh control: start() runs once per control
     control.start(data)          # Controller: control.reset(q measured), as below
     return control.capture(data)
 ```
@@ -808,14 +818,21 @@ def switch(child, control, model, data):
   guarantee is the "mode switch" check in the tests above. The new parent equals a standalone
   control started from a fresh `mjData` given the same world state.
 - **A finished or stopped child** is switched the same way. This is the branching rule's
-  restore, `start()` and capture, with the new mode's control.
+  restore, `start()` and capture, with the new mode's control. `start()` after `restore()` works
+  only for a child whose control has halted (`finished`, `reflex`, `stop_force`, `fault`): a
+  running one is already started.
+- **A `Pool` child stopped by the limit monitor** records `limit`, which `Checkpoint.capture`
+  never records (it records `reflex` or `complete`, as the branching table says). Such a child is
+  never a parent, so it is switched, not continued: `reset(q)` with its measured joints and a new
+  capture. If its world state still exceeds the limit, the new parent's first tick stops on it
+  again.
 
 A planner that changes mode mid-plan:
 
 ```python
 parent, why = plan("cartesian_pose", parent)          # approach in Cartesian pose
-control, _ = CONTROLS["joint_impedance"]
-parent = switch(parent, control, model, scratch_data)  # a joint impedance parent, same world
+make_control, _ = CONTROLS["joint_impedance"]
+parent = switch(parent, make_control, model, scratch_data)  # joint impedance, same world
 parent, why = plan("joint_impedance", parent)          # then hold and comply in joint impedance
 ```
 
@@ -1033,9 +1050,8 @@ and replace amendments 8 and 16's refusals:
 
 `make_pool` (D10, #100's last PR) differs from the design above in these points:
 31. **Python only**, as the design's table says ("`make_pool` is Python only"; "In C++ there is no
-    factory"). Its checks are therefore Python's: `tests/test_batch_kernels.py` for the four
-    kernels, those with laws included, on both arms, and `tests/test_rollout_contract.py` for
-    `Pool` and `ImpedancePool`, on the Panda. That report gains its `make_pool` entries.
+    factory"). Its checks are therefore Python's, in `tests/test_batch_kernels.py`, for all six
+    kernels (the four, with and without laws, and `Pool` and `ImpedancePool`) on both arms.
 32. **The signature** is `make_pool(controller, workers, pin=True)`. `workers` is required, as it
     is for every kernel; the examples above pass it by keyword.
 33. **The lookup is by exact type.** A subclass of a control defined in Python is refused with
@@ -1047,6 +1063,25 @@ and replace amendments 8 and 16's refusals:
 35. **An unbatchable law is the kernel's refusal**, not a second check in `make_pool`. The native
     laws declare no state (D4), so the reachable case is a law defined in Python, which the
     kernel's constructor refuses with `ValueError` before any worker is built (amendment 27).
+36. **Configuration is read once, at `make_pool`.** The pool keeps its own copy of the control's
+    configuration and, with an external torque, a copy of its law per worker (amendment 22). So
+    `CartesianImpedance.set_gains` (and `CartesianImpedanceLaw.set_gains` on a motion's law)
+    before `make_pool` gives the pool of a directly built kernel with those gains, and after it
+    changes no batch of that pool: call `make_pool` again. The other controls have no
+    configuration setter, and `config` returns a copy, so assigning to its fields changes
+    neither the control nor a pool. `tests/test_batch_kernels.py` checks both orders.
+37. **Lifetimes.** The pool keeps the control's Panda alive, and the Panda its model; it holds no
+    reference to the control. A pool whose control, Panda and model have gone out of scope
+    (`del`, `gc.collect()`) runs batches bitwise as before. A law's copies belong to the pool.
+38. **The switch builds a fresh control (2026-12-24, from the mode-switch tests).** The design's
+    `switch(child, control, ...)` and `CONTROLS` reused one control object, whose second
+    `start()` raises "a control is already running" (or "a motion is already running"): the
+    documented switch failed the second time a mode was entered. `switch` now takes a function
+    that builds the configured control and calls it once per switch, and `CONTROLS` holds such
+    functions; `make_pool` is given one control built by it. No API changes. A motion could
+    instead be stopped and stepped until it halts before `start()` again, but that steps the
+    world; `JointImpedance`, `TorqueControl` and `CartesianImpedance` have no such path from
+    Python, so a fresh control is the one switch for every mode.
 
 ### Not in #100
 
@@ -1090,3 +1125,12 @@ The implementation (#99's second PR) differs from the design posted for review i
    time.
 5. Gains are checked for finiteness, not symmetry, as in 0.4. No law here needs symmetric gains.
 6. `stop_force` also reports a motion brought to rest by `stop()`.
+7. **ImpedancePool's steps (2026-12-24, from #100's review).** A period whose torque libfranka's
+   rate check rejects runs no physics step. This is reachable only with the rate limiter off.
+   - Before: `steps` counted it, and `stop_step` was 1.
+   - Now: `steps` counts only executed physics steps, so the child's time is the parent's plus
+     `steps` timesteps, and `stop_step` is 0.
+   - The rejecting period's trace row stays valid, with zero load. Before, it repeated the previous
+     period's load.
+   - `ImpedanceResult` (0.4's form) is unchanged.
+   - Checked by `tests/test_rollout_contract.py`'s stops section.

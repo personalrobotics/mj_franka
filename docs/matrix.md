@@ -186,7 +186,7 @@ PASS
 
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|
-| Python | Panda, FR3 | H | `Controller`, `Motion`, `CartesianMotion`, `TorqueControl`, `JointImpedance`, `CartesianImpedance` | — | supported | `tests/test_batch_kernels.py::make_pool` (`examples`); `tests/test_rollout_contract.py::make_pool` (`examples`) | — |
+| Python | Panda, FR3 | H | `Controller`, `Motion`, `CartesianMotion`, `TorqueControl`, `JointImpedance`, `CartesianImpedance` | — | supported | `tests/test_batch_kernels.py::make_pool` (`examples`); `examples/make_pool_branching.py` (`examples`) | — |
 | C++ | — | — | — | — | not offered: the kernels are the API | — | — |
 
 ## MPC (`SphereMpc`)
