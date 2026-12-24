@@ -255,12 +255,19 @@ class Motion {
 // from the parent and stepped through Motion::step, so that a candidate is bitwise the standalone
 // motion's run. It runs a joint position or velocity motion under the internal joint impedance
 // controller (layout motion_joint_impedance) or the internal Cartesian impedance controller
-// (layout motion). A motion with an external torque (#97) is not batched yet: the constructor
-// throws std::invalid_argument for it, as Motion's does without a law.
+// (layout motion), or with an external torque (#97; layout motion), one law per worker.
 class MotionPool {
  public:
-  // workers and pin as Pool's; config as Motion's, which validates it.
+  // workers and pin as Pool's; config as Motion's, which validates it (with an external torque
+  // it throws std::invalid_argument here: such a motion needs laws).
   MotionPool(const PandaModel &panda, MotionConfig config, int workers, bool pin = true);
+  // With an external torque (config.external_torque set): one worker per law, each worker's
+  // Motion constructed with its own law, which the caller owns and which must outlive the pool.
+  // Before any worker is built it throws std::invalid_argument unless config.external_torque is
+  // set, there is at least one law, no law is null or given twice, every law has law 0's target
+  // width, and every law declares no state (TorqueLaw::state_size() == 0; D4, until #101).
+  MotionPool(const PandaModel &panda, MotionConfig config, std::span<TorqueLaw *const> laws,
+             bool pin = true);
 
   int workers() const { return pool_.workers(); }
   const MotionConfig &config() const { return c_; }
@@ -274,9 +281,12 @@ class MotionPool {
   // The contract (docs/rollout.md): before any worker is touched it throws std::invalid_argument
   // unless the parent is a checkpoint of this model, layout and configuration that may be
   // branched from (running), there are enough children, every periods[i] is >= 0 and every
-  // command to be run is finite; the pool is then unchanged. law_targets must be null: laws are
-  // #97's. A candidate of 0 periods is an identity rollout. Status: complete, finished, reflex or
-  // fault; stop_step 1 if it stopped, else 0.
+  // command to be run is finite; the pool is then unchanged. With laws, law_targets holds item
+  // i's targets from law_targets + i * law_stride (the laws' target_width() values per period),
+  // each finite and accepted by the law's check_target, and finish[i] finishes the generator
+  // (MotionFinish::kGenerator); without laws law_targets must be null. A candidate of 0 periods
+  // is an identity rollout. Status: complete, finished, reflex or fault; steps and stop_step as
+  // docs/rollout.md defines them.
   void rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, const double *law_targets = nullptr,
@@ -293,10 +303,12 @@ class MotionPool {
   friend struct detail::KernelAccess;
   void run(const Checkpoint &parent, const double *commands, size_t commands_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
-           const bool *finish, double *trace, size_t trace_stride, int trace_rows);
+           const double *law_targets, size_t law_stride, const bool *finish, double *trace,
+           size_t trace_stride, int trace_rows);
 
   const PandaModel &panda_;
   MotionConfig c_;
+  std::vector<TorqueLaw *> laws_;  // one per worker, the caller's; empty without laws
   Pool pool_;
   std::vector<std::unique_ptr<Motion>> ctl_;  // one per worker
   std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)

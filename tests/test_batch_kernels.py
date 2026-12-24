@@ -39,6 +39,14 @@ along y; changing along x and y; press 1 mm down; lift 3 cm up; reflex down at u
 smooth 2 cm along y; fault the same with a jump of 5 mm (or 0.2 m/s) down from period 50, early
 from period 0 (filter and limiter off). Its standalone oracle is CartesianMotion run one period
 at a time, with the load columns replayed as MotionPool's.
+With an external torque (#97), each pool is given one native law, of which each worker runs its
+own copy: MotionPool in joint position and velocity, and CartesianMotionPool in pose and in twist
+with the elbow, with JointImpedanceLaw (libfranka's joint impedance example's gains, toward the
+generator's desired joints). Their candidates are the same commands with law targets that differ
+per candidate (a feedforward torque on one joint, reached smoothly), and every check below runs on
+them, the load columns replayed through TorqueControl as under the internal Cartesian controller.
+CartesianMotionPool also runs CartesianImpedanceLaw toward the commanded pose (16 values
+column-major per period): free, changing and smooth.
 Checks, for each arm and kernel:
   standalone   every candidate of one batch (4 workers, trace) equals the standalone control
                restored from the same parent and stepped with the same commands, bitwise: every
@@ -102,6 +110,12 @@ Checks, for each arm and kernel:
   qualify      CartesianMotionPool: the standalone CartesianMotion's fault and early end in a
                fault named as libfranka names the robot's errors (cartesian_motion_generator_*),
                recorded in the report
+  laws         with an external torque: both native laws declare no state (state_size 0); each
+               worker's law is the pool's own copy (new gains on the caller's CartesianImpedanceLaw
+               change no batch of the existing pool, and do change a new pool's); refused: a law
+               target nonfinite (also in a batch the workers check), of the wrong shape, missing,
+               or rejected by the law's check_target; law_targets without laws; laws without
+               external_torque, external_torque without laws, and a Python subclass of a native law
 Writes the report (digests and pass flags, no timings) and exits 1 if any check failed. Running it
 twice gives the same report.
 """
@@ -114,6 +128,7 @@ import mujoco
 import numpy as np
 
 import mj_franka
+import mj_franka.hardware
 
 FAILURES = []
 REPORT = {}
@@ -383,9 +398,18 @@ class Mot:
     def tail(self, cmd, k):
         return (np.ascontiguousarray(cmd[0][:, k:]), cmd[1])
 
+    external = False  # MotLaw: with an external torque
+
     @staticmethod
     def entry(d, t0, s):
         return (np.array(s.q_d), np.array(s.dq_d), np.array(s.tau_published), d.time != t0)
+
+    def lead_step(self, ctl, d, cmd):
+        return ctl.step(d, cmd)
+
+    def advance(self, ctl, d, cmd, k, finished):
+        """Candidate cmd's period k on the standalone motion."""
+        return ctl.step(d, cmd[0][k], finished)
 
     def parent(self, contact):
         ctl, hist, last = self.control(), [], {}
@@ -398,7 +422,7 @@ class Mot:
             cmd = (q - prev) / 0.001 if self.velocity else q
             last["q"] = q.copy()
             t0 = d.time
-            hist.append(self.entry(d, t0, ctl.step(d, cmd)))
+            hist.append(self.entry(d, t0, self.lead_step(ctl, d, cmd)))
 
         d, qt = lead_to(self.arm, ctl, step, contact, wave=0.0 if self.raw else 0.005)
         cp = ctl.capture(d)
@@ -436,7 +460,7 @@ class Mot:
         """The reflex's load at each of periods' physics steps, replayed from home."""
         arm = self.arm
         d = arm.home()
-        if self.cartesian:
+        if self.cartesian or self.external:
             ctl = mj_franka.TorqueControl(
                 arm.panda, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0),
                 False)
@@ -447,7 +471,7 @@ class Mot:
         for j, (q_d, dq_d, tau, stepped) in enumerate(self.history[key(parent)] + periods):
             load = np.zeros(13)
             if stepped:
-                s = ctl.step(d, tau) if self.cartesian else ctl.step(d, q_d, dq_d)
+                s = ctl.step(d, tau) if self.cartesian or self.external else ctl.step(d, q_d, dq_d)
                 load = np.array(s.load)
             out.append(load)
         return out[len(out) - len(periods):]
@@ -461,7 +485,7 @@ class Mot:
             if ctl.status != mj_franka.MotionStatus.RUNNING:
                 break
             t0 = d.time
-            s = ctl.step(d, cmd[0][k], bool(cmd[1]) and k == n - 1)
+            s = self.advance(ctl, d, cmd, k, bool(cmd[1]) and k == n - 1)
             periods.append(self.entry(d, t0, s))
             q = d.qpos[:7].copy()
             rows.append([s.time, *q, *arm.ee.forward(q)[:3, 3],
@@ -527,14 +551,19 @@ class Cart:
         return (np.ascontiguousarray(cmd[0][:, k:]),
                 None if cmd[1] is None else np.ascontiguousarray(cmd[1][:, k:]), cmd[2])
 
-    def period(self, ctl, d, c, e, finished):
+    external = False  # CartLaw: with an external torque
+
+    def law_target(self, cmd, k):
+        return None
+
+    def period(self, ctl, d, c, e, finished, target=None):
         """One period through run(): the period's arrays, and whether it stepped the physics."""
         t0 = d.time
         r = ctl.run(d, c[None], None if e is None else e[None], finished)
         return r, d.time != t0
 
     def entry(self, r, stepped):
-        tau = r["tau_published"][0] if self.cartesian else np.zeros(7)
+        tau = r["tau_published"][0] if self.cartesian or self.external else np.zeros(7)
         return (r["q_d"][0], r["dq_d"][0], tau, stepped)
 
     def elbow_at_start(self, d):
@@ -546,7 +575,7 @@ class Cart:
         ctl = self.control()
         ctl.start(d2)
         P = ctl.forward(d2.qpos[:7].copy())
-        r = ctl.run(d2, (P if not self.velocity else np.zeros(6))[None], None, False)
+        r, _ = self.period(ctl, d2, P if not self.velocity else np.zeros(6), None, False)
         return r["elbow_c"][0].copy()
 
     def state(self, d):
@@ -646,7 +675,8 @@ class Cart:
             if ctl.status != mj_franka.MotionStatus.RUNNING:
                 break
             e = None if cmd[1] is None else cmd[1][k]
-            r, stepped = self.period(ctl, d, cmd[0][k], e, bool(cmd[2]) and k == n - 1)
+            r, stepped = self.period(ctl, d, cmd[0][k], e, bool(cmd[2]) and k == n - 1,
+                                     self.law_target(cmd, k))
             periods.append(self.entry(r, stepped))
             q = d.qpos[:7].copy()
             rows.append([r["time"][0], *q, *arm.ee.forward(q)[:3, 3],
@@ -661,6 +691,130 @@ class Cart:
             stepped = bool(periods[-1][3]) if periods else False
             return rows, ctl.status, child, sum(bool(p[3]) for p in periods), stepped
         return rows, ctl.status, child
+
+
+LAW_FEEDFORWARD = {  # a JointImpedanceLaw target per candidate: (joint, N m), reached smoothly
+    "free": (0, 0.5), "changing": (6, 0.2), "press": (1, 0.2), "lift": (3, 0.3), "reflex": (2, 0.1),
+    "smooth": (4, 0.1), "fault": (4, 0.1), "early": (4, 0.1), "rest": (5, 0.1)}
+
+
+def feedforward(kinds):
+    """JointImpedanceLaw targets (n x T x 7): a different feedforward torque per candidate."""
+    out = np.zeros((len(kinds), T, 7))
+    for i, kind in enumerate(kinds):
+        j, a = LAW_FEEDFORWARD[kind]
+        out[i, :, j] = a * smooth(np.arange(T, dtype=float), 300)
+    return out
+
+
+class MotLaw(Mot):
+    """MotionPool with an external torque (#97): libfranka's joint impedance example law
+    (JointImpedanceLaw) toward the generator's desired joints, one copy per worker. Candidates
+    are Mot's commands, finish flags and the law's targets (feedforward torques, n x T x 7)."""
+    external = True
+
+    def __init__(self, arm, label, velocity=False, raw=False):
+        super().__init__(arm, label, velocity, False, raw)
+        self.config.external_torque = True
+        self.layout = "motion"
+        self.law = mj_franka.hardware.JointImpedanceLaw()
+
+    def variant(self, arm=None, **kw):
+        args = dict(velocity=self.velocity, raw=self.raw)
+        args.update(kw)
+        if args.pop("cartesian", False):  # the other controller: under the internal one
+            return Mot(arm or self.arm, self.label, args["velocity"], True, args["raw"])
+        return MotLaw(arm or self.arm, self.label, **args)
+
+    def control(self):
+        return mj_franka.Motion(self.arm.panda, self.config, self.law)
+
+    def pool(self, workers):
+        return mj_franka.MotionPool(self.arm.panda, self.config, workers, laws=self.law)
+
+    def rollout(self, pool, parent, cmd, periods=None, trace=True):
+        return pool.rollout(parent, cmd[0], periods, finish=cmd[1], trace=trace,
+                            law_targets=cmd[2])
+
+    def take(self, cmd, idx):
+        return (cmd[0][idx], cmd[1][idx], cmd[2][idx])
+
+    def tail(self, cmd, k):
+        return (np.ascontiguousarray(cmd[0][:, k:]), cmd[1], np.ascontiguousarray(cmd[2][:, k:]))
+
+    def lead_step(self, ctl, d, cmd):
+        return ctl.step(d, cmd, False, np.zeros(7))
+
+    def advance(self, ctl, d, cmd, k, finished):
+        return ctl.step(d, cmd[0][k], finished, cmd[2][k])
+
+    def commands(self, parent, qt, kinds):
+        out, fin = super().commands(parent, qt, kinds)
+        return (out, fin, feedforward(kinds))
+
+
+class CartLaw(Cart):
+    """CartesianMotionPool with an external torque (#97): JointImpedanceLaw toward the inverse
+    kinematics' desired joints, or (law "cartesian", poses only) CartesianImpedanceLaw toward the
+    commanded pose, one copy per worker. Candidates are Cart's commands, elbows and finish flags
+    and the law's targets: feedforward torques (n x T x 7), or the commanded poses, 16 values
+    column-major (n x T x 16)."""
+    external = True
+
+    def __init__(self, arm, label, velocity=False, raw=False, elbow=False, law="joint"):
+        super().__init__(arm, label, velocity, False, raw, elbow)
+        self.config.external_torque = True
+        self.layout = "cartesian_motion_external"
+        self.law_kind = law
+        self.law = (mj_franka.hardware.CartesianImpedanceLaw() if law == "cartesian"
+                    else mj_franka.hardware.JointImpedanceLaw())
+
+    def variant(self, arm=None, **kw):
+        args = dict(velocity=self.velocity, raw=self.raw, elbow=self.elbow, law=self.law_kind)
+        args.update(kw)
+        if args.pop("cartesian", False):
+            return Cart(arm or self.arm, self.label, args["velocity"], True, args["raw"],
+                        args["elbow"])
+        return CartLaw(arm or self.arm, self.label, **args)
+
+    def control(self):
+        return mj_franka.CartesianMotion(self.arm.panda, self.config, self.law)
+
+    def pool(self, workers):
+        return mj_franka.CartesianMotionPool(self.arm.panda, self.config, workers, laws=self.law)
+
+    def rollout(self, pool, parent, cmd, periods=None, trace=True):
+        return pool.rollout(parent, cmd[0], periods, elbows=cmd[1], finish=cmd[2], trace=trace,
+                            law_targets=cmd[3])
+
+    def take(self, cmd, idx):
+        return (cmd[0][idx], None if cmd[1] is None else cmd[1][idx], cmd[2][idx], cmd[3][idx])
+
+    def tail(self, cmd, k):
+        return (np.ascontiguousarray(cmd[0][:, k:]),
+                None if cmd[1] is None else np.ascontiguousarray(cmd[1][:, k:]), cmd[2],
+                np.ascontiguousarray(cmd[3][:, k:]))
+
+    def law_target(self, cmd, k):
+        return cmd[3][k]
+
+    def target_of(self, c):
+        """The law's target for command c when none is given: none (zeros), or the pose."""
+        return np.ascontiguousarray(c.T).ravel() if self.law_kind == "cartesian" else np.zeros(7)
+
+    def period(self, ctl, d, c, e, finished, target=None):
+        t0 = d.time
+        t = self.target_of(c) if target is None else target
+        r = ctl.run(d, c[None], None if e is None else e[None], finished, t[None])
+        return r, d.time != t0
+
+    def commands(self, parent, held, kinds):
+        c, e, f = super().commands(parent, held, kinds)
+        if self.law_kind == "cartesian":
+            lt = np.ascontiguousarray(np.swapaxes(c, 2, 3)).reshape(len(kinds), T, 16)
+        else:
+            lt = feedforward(kinds)
+        return (c, e, f, lt)
 
 
 def standalone(kernel, parent, cmd, n, accounting=False):
@@ -920,12 +1074,13 @@ def kernel_checks(arm, other, kernel, raw):
 
     # refusals
     tick = mj_franka.Checkpoint.capture(arm.panda, arm.home(), mj_franka.Controller(arm.panda))
-    motion = isinstance(kernel, Mot)
-    cart = isinstance(kernel, Cart)
-    other_kernel = kernel.variant(other) if motion or cart else type(kernel)(other)
+    law = isinstance(kernel, (MotLaw, CartLaw))
+    motion = isinstance(kernel, Mot) and not law
+    cart = isinstance(kernel, Cart) and not law
+    other_kernel = kernel.variant(other) if motion or cart or law else type(kernel)(other)
     other_p, _ = other_kernel.parent(False)
     other_layout = (JointImp(arm) if isinstance(kernel, Torque) else Torque(arm)).parent(False)[0]
-    layout = (kernel.layout if motion or cart
+    layout = (kernel.layout if motion or cart or law
               else "torque" if isinstance(kernel, Torque) else "joint_impedance")
     roll = lambda parent, cmd, periods=None: kernel.rollout(pool4, parent, cmd, periods)  # noqa
     cases = {
@@ -963,6 +1118,9 @@ def kernel_checks(arm, other, kernel, raw):
             "no commands": lambda: pool4.rollout(con_p, None),
         }
         empty_n, empty_T = np.zeros((0, T, 7)), np.zeros((n, 0, 7))
+    elif law:
+        cases, type_cases, empty_n, empty_T = law_refusals(arm, kernel, cases, roll, pool4, con_p,
+                                                           cmd_c, raw, raw_pool, br, cmd_r, n)
     elif cart:
         c, e, f = cmd_c
         tail = c.shape[2:]
@@ -1069,8 +1227,143 @@ def kernel_checks(arm, other, kernel, raw):
           same_batch(after, kernel.rollout(kernel.pool(4), con_p, cmd_c)) and same_batch(after, bc))
     if motion:
         motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick)
+    if law:
+        law_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, cmd_c)
     if cart:
         cart_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick, raw)
+
+
+def swap(cmd, i, v):
+    """cmd with its element i replaced by v."""
+    return tuple(v if j == i else x for j, x in enumerate(cmd))
+
+
+def law_refusals(arm, kernel, cases, roll, pool4, con_p, cmd_c, raw, raw_pool, br, cmd_r, n):
+    """The refusals of a kernel with laws: its commands' and its law targets'."""
+    c, lt = cmd_c[0], cmd_c[-1]
+    w = kernel.what if isinstance(kernel, Cart) else "command"
+    bad = c.copy()
+    bad[1, 5].flat[3] = np.nan
+    bad_t = lt.copy()
+    bad_t[2, 7, 1] = np.nan
+    big = np.repeat(c[:1, -1:], 16, 0).repeat(4096, 1).copy()
+    big_t = np.repeat(lt[:1, -1:], 16, 0).repeat(4096, 1).copy()
+    big_t[9, 4000, 1], big_t[3, 4095, 0] = np.nan, np.inf
+    big_cmd = tuple(np.repeat(x[:1, -1:], 16, 0).repeat(4096, 1).copy() if x is not None
+                    and x.ndim >= 3 else (np.zeros(16, bool) if x is not None else None)
+                    for x in cmd_c)
+    big_cmd = swap(swap(big_cmd, 0, big), len(cmd_c) - 1, big_t)
+    unlimited = kernel.variant(raw=True)
+    plain = kernel.variant(cartesian=True)  # the same motion without laws
+    no_ext = (mj_franka.MotionConfig() if isinstance(kernel, Mot)
+              else mj_franka.CartesianConfig(kernel.config.type))
+    Pool = mj_franka.MotionPool if isinstance(kernel, Mot) else mj_franka.CartesianMotionPool
+    config_name = "MotionConfig" if isinstance(kernel, Mot) else "CartesianConfig"
+
+    try:
+        class PythonLaw(type(kernel.law)):
+            pass
+        python_law = PythonLaw
+    except TypeError:  # the bindings allow no Python law
+        python_law = None
+
+    cases = dict(cases)
+    cases.update({
+        f"nonfinite {w}": (lambda: roll(con_p, swap(cmd_c, 0, bad)), [f"item 1's {w} at period 5",
+                                                                       "not finite"]),
+        "nonfinite law target": (lambda: roll(con_p, swap(cmd_c, len(cmd_c) - 1, bad_t)),
+                                 ["item 2's law target at period 7", "not finite"]),
+        "law_targets shape": (lambda: roll(con_p, swap(cmd_c, len(cmd_c) - 1, lt[..., :-1])),
+                              ["law_targets"]),
+        "no law targets": (lambda: roll(con_p, swap(cmd_c, len(cmd_c) - 1, None)),
+                           ["needs law targets"]),
+        "law targets without laws": (
+            lambda: plain.pool(1).rollout(con_p, c, law_targets=lt), ["law_targets", "with laws"]),
+        "another configuration (rate limiter off)":
+            (lambda: unlimited.rollout(unlimited.pool(1), con_p, cmd_c), ["control configuration"]),
+        "fault parent": (lambda: raw.rollout(raw_pool, br.children[1], cmd_r),
+                         ["fault", "cannot be branched from"]),
+        "commands shape": (lambda: roll(con_p, swap(cmd_c, 0, c[..., :-1])), ["commands"]),
+        "finish length": (lambda: roll(con_p, swap(cmd_c, len(cmd_c) - 2, cmd_c[-2][:-1])),
+                          ["finish", "one entry per item"]),
+        "nonfinite law targets, checked on the workers":
+            (lambda: roll(con_p, big_cmd), ["item 3's law target at period 4095", "not finite"]),
+        "laws without external_torque":
+            (lambda: Pool(arm.panda, no_ext, 2, laws=kernel.law),
+             [f"laws need {config_name}.external_torque"]),
+        "external_torque without laws": (lambda: Pool(arm.panda, kernel.config, 2),
+                                         ["external torque needs a torque law"]),
+    })
+    if python_law is not None:
+        cases["a law defined in Python (a subclass of a native law)"] = (
+            lambda: Pool(arm.panda, kernel.config, 2, laws=python_law()), ["not one defined in Python"])
+    type_cases = {
+        "commands of a non-numeric dtype": lambda: roll(con_p, swap(cmd_c, 0, c.astype(complex))),
+        "law targets of a non-numeric dtype":
+            lambda: roll(con_p, swap(cmd_c, len(cmd_c) - 1, lt.astype(complex))),
+        "laws not a law": lambda: Pool(arm.panda, kernel.config, 2, laws="a law"),
+        "no commands": lambda: pool4.rollout(con_p, None),
+    }
+    empty = lambda n_, T_: tuple(  # noqa
+        None if x is None else np.zeros((n_,) if x.ndim == 1 else (n_, T_) + x.shape[2:], x.dtype)
+        for x in cmd_c)
+    return cases, type_cases, empty(0, T), empty(n, 0)
+
+
+def law_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, cmd_c):
+    """A kernel with laws: finishing candidates (finish finishes the generator), and its laws'
+    independence: each worker's copy is taken at construction (changing the law afterwards
+    changes no batch), and the declaration D4 reads."""
+    names = ["rest", "changing"]
+    cmd = kernel.commands(free_p, free_qt, names)
+    cmd = swap(cmd, len(cmd) - 2, np.ones(len(names), bool))
+    b = kernel.rollout(pool4, free_p, cmd)
+    want = {"rest": ("finished", T), "changing": ("fault", T)}
+    for i, name in enumerate(names):
+        o = outcome(b, i)
+        o["kernel"] = kernel.name
+        ok = equals_standalone(kernel, b, i, free_p, cmd, T)
+        st, n = want[name]
+        check("finish", f"{sec}: {name} with finish", ok and o["status"] == st and o["periods"] == n,
+              f"{o['status']} at {o['periods']}")
+        outcomes[f"{name} with finish"] = o
+    ok, msg = refused(lambda: kernel.rollout(pool4, b.children[0], cmd_c),
+                      "finished", "cannot be branched from")
+    check("refusals", f"{sec}: finished parent", ok, msg)
+    check("laws", f"{sec}: the law declares no state (state_size 0)", kernel.law.state_size == 0,
+          str(kernel.law.state_size))
+
+
+def cartesian_law_checks(arm):
+    """CartesianMotionPool with CartesianImpedanceLaw toward the commanded pose: free candidates
+    equal the standalone motion on 1, 4 and 16 workers; the pool's copies are its own (new gains
+    on the caller's law change no batch of the pool, but do change a new pool's); a target the
+    law's check_target rejects is refused."""
+    kernel = CartLaw(arm, "pose, CartesianImpedanceLaw", law="cartesian")
+    sec = f"{arm.robot} {kernel.name}"
+    parent, held = kernel.parent(False)
+    names = ["free", "changing", "smooth"]
+    cmd = kernel.commands(parent, held, names)
+    pool4 = kernel.pool(4)
+    b = kernel.rollout(pool4, parent, cmd)
+    for i, name in enumerate(names):
+        o = outcome(b, i)
+        check("standalone", f"{sec}: {name}", equals_standalone(kernel, b, i, parent, cmd, T)
+              and o["status"] == "complete", f"{o['status']} at {o['periods']}")
+    ok = all(same_batch(kernel.rollout(kernel.pool(w), parent, cmd), b) for w in (1, 16))
+    check("workers", f"{sec}: 1, 4 and 16 workers", ok)
+    K, D = kernel.law.stiffness.copy(), kernel.law.damping.copy()
+    kernel.law.set_gains(2 * K, D)
+    same = same_batch(kernel.rollout(pool4, parent, cmd), b)
+    differs = not same_batch(kernel.rollout(kernel.pool(4), parent, cmd), b)
+    kernel.law.set_gains(K, D)
+    check("laws", f"{sec}: each worker's law is the pool's own copy: new gains on the caller's "
+          "law change no batch of the pool, and do change a new pool's", same and differs)
+    bad = cmd[3].copy()
+    bad[2, 7, 0] = 2.0  # a rotation's column no longer a unit vector
+    ok, msg = refused(lambda: kernel.rollout(pool4, parent, swap(cmd, 3, bad)),
+                      "item 2's law target at period 7", "rejected by its law", "homogeneous")
+    check("refusals", f"{sec}: a target the law's check_target rejects", ok, msg)
 
 
 def cart_checks(arm, kernel, sec, outcomes, pool4, free_p, free_held, con_p, cmd_c, tick, raw):
@@ -1261,6 +1554,20 @@ def main():
             # Every Cartesian kernel's scene has the table 2 cm below: a moving hand tilts.
             k = Cart(low, label, velocity, cartesian, elbow=elbow)
             kernel_checks(low, low_other, k, k.variant(raw=True))
+        # With an external torque (#97): libfranka's joint impedance example law, one copy per
+        # worker, and (CartesianMotionPool, free) CartesianImpedanceLaw.
+        check("laws", f"{robot}: JointImpedanceLaw and CartesianImpedanceLaw declare no state",
+              mj_franka.hardware.JointImpedanceLaw().state_size == 0
+              and mj_franka.hardware.CartesianImpedanceLaw().state_size == 0)
+        for label, velocity in (("joint position, JointImpedanceLaw", False),
+                                ("joint velocity, JointImpedanceLaw", True)):
+            k = MotLaw(arm, label, velocity)
+            kernel_checks(arm, other, k, k.variant(raw=True))
+        for label, velocity, elbow in (("pose, JointImpedanceLaw", False, False),
+                                       ("twist with the elbow, JointImpedanceLaw", True, True)):
+            k = CartLaw(low, label, velocity, elbow=elbow)
+            kernel_checks(low, low_other, k, k.variant(raw=True))
+        cartesian_law_checks(low)
 
     REPORT["failures"] = FAILURES
     REPORT["mujoco"] = mujoco.__version__

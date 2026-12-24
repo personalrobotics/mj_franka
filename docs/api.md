@@ -61,16 +61,20 @@ out-of-tree program.
   `control(torque_callback, motion_callback)` does ([motion.md](motion.md#with-an-external-torque)).
   **`MotionPool(panda, config, workers)`** runs batches of joint position or velocity command
   sequences from one motion checkpoint (`motion_joint_impedance` under the joint impedance
-  controller, `motion` under the internal Cartesian one), with an optional finishing period per
-  candidate; not yet with an external torque (#97) ([rollout.md](rollout.md), #100).
+  controller, `motion` under the internal Cartesian one, or with an external torque), with an
+  optional finishing period per candidate. **`MotionPool(panda, config, laws)`** (Python
+  `MotionPool(panda, config, workers, laws=law)`) runs them with an external torque (#97): one law
+  per worker, which the caller owns (Python copies one native law per worker), each declaring no
+  state (`TorqueLaw::state_size()`, D4), with a law target per period ([rollout.md](rollout.md),
+  #100).
 - **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
   `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
   **`CartesianMotionPool(panda, config, workers)`** runs batches of pose or twist command
   sequences, each with optional elbows, from one Cartesian motion checkpoint (`cartesian_motion`
   under the joint impedance controller, `cartesian_motion_external` under the internal Cartesian
-  one), with an optional finishing period per candidate; not yet with an external torque (#97)
-  ([rollout.md](rollout.md), #100).
+  one, or with an external torque), with an optional finishing period per candidate; with laws as
+  `MotionPool`'s ([rollout.md](rollout.md), #100).
   On a robot, `MotionSession` and `CartesianSession` hand the same commands to libfranka
   ([hardware.md](hardware.md)).
 - **`TorqueControl(const PandaModel&, TorqueConfig, bool check_rate = true)`** (Python

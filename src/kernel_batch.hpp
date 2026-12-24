@@ -30,23 +30,26 @@ struct KernelAccess {
     pool.run(parent, q_d, q_d_stride, dq_d, dq_d_stride, periods, n, children, results, trace,
              size_t(trace_rows) * JointImpedancePool::trace_columns().size(), trace_rows);
   }
-  // As MotionPool::rollout (no law targets), with the trace as above.
+  // As MotionPool::rollout, with the trace as above.
   static void rollout(MotionPool &pool, const Checkpoint &parent, const double *commands,
                       size_t commands_stride, const int *periods, int n,
-                      std::span<Checkpoint> children, RolloutResult *results, const bool *finish,
+                      std::span<Checkpoint> children, RolloutResult *results,
+                      const double *law_targets, size_t law_stride, const bool *finish,
                       double *trace, int trace_rows) {
-    pool.run(parent, commands, commands_stride, periods, n, children, results, finish, trace,
-             size_t(trace_rows) * MotionPool::trace_columns().size(), trace_rows);
+    pool.run(parent, commands, commands_stride, periods, n, children, results, law_targets,
+             law_stride, finish, trace, size_t(trace_rows) * MotionPool::trace_columns().size(),
+             trace_rows);
   }
-  // As CartesianMotionPool::rollout (no law targets), with the trace as above, and poses (when
-  // pose) 4 x 4 row-major per period, as NumPy gives them: the worker transposes each period.
+  // As CartesianMotionPool::rollout, with the trace as above, and poses (when pose) 4 x 4
+  // row-major per period, as NumPy gives them: the worker transposes each period. Law targets
+  // are as the law takes them (target_width values per period).
   static void rollout(CartesianMotionPool &pool, const Checkpoint &parent, const double *commands,
                       size_t commands_stride, const double *elbows, size_t elbows_stride,
                       const int *periods, int n, std::span<Checkpoint> children,
-                      RolloutResult *results, const bool *finish, double *trace,
-                      int trace_rows) {
+                      RolloutResult *results, const double *law_targets, size_t law_stride,
+                      const bool *finish, double *trace, int trace_rows) {
     pool.run(parent, commands, commands_stride, true, elbows, elbows_stride, periods, n,
-             children, results, finish, trace,
+             children, results, law_targets, law_stride, finish, trace,
              size_t(trace_rows) * CartesianMotionPool::trace_columns().size(), trace_rows);
   }
   // A motion's reflex load at its last period's physics step (MotionPeriod and CartesianPeriod

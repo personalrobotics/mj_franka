@@ -367,10 +367,10 @@ reflex, which must end in `replan` and never branch.
 
 Status: **design, for review on #100**, with the decisions of 2026-12-24 recorded below.
 Implemented: `TorquePool` and `JointImpedancePool` (D8's first PR), `MotionPool` with the
-layout `motion_joint_impedance` (D8's second; not yet with laws, #97), and `CartesianMotionPool`
-(D8's third; not yet with laws), with the amendments under
-[Amendments from implementation (#100)](#amendments-from-implementation-100). The rest of this
-section is not implemented yet. It extends the
+layout `motion_joint_impedance` (D8's second), `CartesianMotionPool` (D8's third), and both
+motion kernels with an external torque (#97) with D4's check (D8's fourth), with the amendments
+under [Amendments from implementation (#100)](#amendments-from-implementation-100). The rest of
+this section (`make_pool`, D10) is not implemented yet. It extends the
 contract above to every native command mode that #98's matrix ([matrix.md](matrix.md)) supports.
 Everything above applies unchanged: the checkpoint and its identity, validation before any worker
 is touched, identity rollouts, `RolloutResult`, the branching rule, ordering and determinism.
@@ -982,6 +982,48 @@ period on are NaN and invalid.
     one-period model's identity, which allocates. Each kernel now prepares every worker's
     control at construction with a capture and restore of its own state. No checkpoint, step
     or result changes, bitwise.
+
+The external-torque laws and D4 (D8's fourth PR) differ from the design above in these points,
+and replace amendments 8 and 16's refusals:
+22. **Python's constructors.** `MotionPool(panda, config, workers, pin=True, laws=None)` and
+    `CartesianMotionPool(...)` the same: `laws` is one native law (`JointImpedanceLaw` or
+    `CartesianImpedanceLaw`), of which the pool makes `workers` copies at construction; the
+    caller's law is not used afterwards, so changing its gains changes no batch of that pool.
+    `workers` stays required, as without laws.
+23. **Law targets are required with laws.** A batch with laws and no `law_targets` is refused;
+    there is no zero default. C++ takes `target_width()` values per period from `law_targets + i *
+    law_stride`; Python takes `n × T × target_width`, converted as the commands are (amendment 4).
+    `law_targets` without laws is refused. `CartesianImpedanceLaw`'s target is the 16 values of
+    a pose column-major, as the law and the standalone motion take it, not a 4 × 4 array.
+24. **`finish` with laws** finishes the generator: `finish[i]` runs candidate i's last period with
+    `MotionFinish::kGenerator`, as the Python standalone motion's `finished=True` does. A law cannot
+    end a candidate.
+25. **`check_target` in the parallel pass** runs on each item's worker's own law (in the serial
+    pass, law 0's). Every law of a pool must have law 0's `target_width()`; a pool whose laws
+    differ in it is refused at construction. A target that is nonfinite is refused as such before
+    `check_target` sees it.
+26. **More refusals at construction**, each `std::invalid_argument` (`ValueError`) before any
+    worker is built: a null law, the same law at two positions ("each worker needs its own law"),
+    no laws, and laws without `external_torque`. `external_torque` with the constructor that takes
+    a worker count is refused by the motion's own constructor (it needs a law), after the pool's
+    threads exist; nothing is run.
+27. **D4 in Python** is reachable only through the native laws, which declare 0: a law defined in
+    Python, including a subclass of a native law, is refused with `ValueError`, since the pool's
+    copies run natively. `TorqueLaw.state_size` is a read-only property. The refusal of a law
+    declaring state or leaving it undeclared is checked in C++ (`tests/batch_kernels.cpp`).
+28. **Ownership is checked, and so is its planted defect.** `tests/batch_kernels.cpp` runs 16
+    candidates on 4 workers, each worker's law one that faults when called from a thread other
+    than its first caller's; the planted `kShareLaw` (every worker's motion on law 0) must fail
+    that check. So that neither run passes on a schedule in which one thread took every
+    candidate, the test holds each pool thread at its first law call until all 4 have made one:
+    every worker then runs a candidate, whatever the schedule, and either run fails if the gate
+    did not see all 4 (or, without the plant, if any worker's law went unused). Pool's schedule is
+    unchanged. A shared native law would not be caught by a bitwise check, because it keeps no
+    state: sharing is refused by pointer.
+29. **The C++ check's report** gains entries (the two law kernels per arm and the D4 block); the
+    entries it had are unchanged.
+30. **No allocation in a worker**, as amendment 21: each worker's motion with its law is prepared
+    at construction with a capture and restore of its own state, which do not call the law.
 
 ### Not in #100
 

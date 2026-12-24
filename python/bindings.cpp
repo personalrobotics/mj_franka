@@ -261,8 +261,48 @@ std::optional<nb::ndarray<nb::numpy, double>> trace_rows(bool trace, int n, int 
   return uninitialized<double>({size_t(n), size_t(T), width});
 }
 
+// A batch kernel's laws from Python's one law: a copy per worker of a native law, taken as it is
+// (docs/rollout.md: Python takes one native law and gives each worker a copy).
+struct PoolLaws {
+  std::vector<std::unique_ptr<TorqueLaw>> owned;
+  std::vector<TorqueLaw *> laws;  // owned's, for the kernel
+};
+PoolLaws pool_laws(nb::handle law, int workers) {
+  if (!nb::isinstance<TorqueLaw>(law))
+    throw nb::type_error("laws must be a native law (JointImpedanceLaw or CartesianImpedanceLaw)");
+  const bool joint = law.type().is(nb::type<JointImpedanceLaw>());
+  const bool cartesian = law.type().is(nb::type<CartesianImpedanceLaw>());
+  if (!joint && !cartesian)
+    throw nb::value_error(
+        "a batch takes a native law (JointImpedanceLaw or CartesianImpedanceLaw), not one "
+        "defined in Python: its copies run natively");
+  PoolLaws out;
+  for (int w = 0; w < workers; ++w) {
+    if (joint)
+      out.owned.push_back(std::make_unique<JointImpedanceLaw>(nb::cast<const JointImpedanceLaw &>(law)));
+    else
+      out.owned.push_back(
+          std::make_unique<CartesianImpedanceLaw>(nb::cast<const CartesianImpedanceLaw &>(law)));
+    out.laws.push_back(out.owned.back().get());
+  }
+  return out;
+}
+
+// A batch's law targets: None, or n x T x the laws' target width, read in place.
+const double *law_targets_of(const std::optional<In> &t, int n, int T, int width) {
+  if (!t) return nullptr;
+  if (width == 0) throw nb::value_error("law_targets need a pool with laws (an external torque)");
+  check_shape(*t, {n, T, width}, "law_targets (n x T x the law's target_width)");
+  return t->data();
+}
+
 struct PyMotionPool {
   PyMotionPool(Panda &p, MotionConfig c, int workers, bool pin) : pool(p.panda, c, workers, pin) {}
+  PyMotionPool(Panda &p, MotionConfig c, PoolLaws l, bool pin)
+      : laws(std::move(l)), width(laws.laws.empty() ? 0 : laws.laws[0]->target_width()),
+        pool(p.panda, c, std::span<TorqueLaw *const>(laws.laws), pin) {}
+  PoolLaws laws;
+  int width = 0;  // the laws' target width, 0 without laws
   MotionPool pool;
   std::vector<Checkpoint> children;
 };
@@ -522,11 +562,21 @@ void bind_motion(nb::module_ &m) {
       .def_prop_ro("last", [](const PyMotion &p) { return p.motion.last(); });
 
   nb::class_<PyMotionPool>(m, "MotionPool")
-      .def(nb::init<Panda &, MotionConfig, int, bool>(), "panda"_a, "config"_a, "workers"_a,
-           "pin"_a = true, nb::keep_alive<1, 2>(),
-           "Batches of Motion rollouts from one checkpoint on a worker pool (docs/rollout.md): "
-           "joint position or velocity under the internal joint impedance or Cartesian "
-           "impedance controller. config as Motion's; not with an external torque (#97).")
+      .def(
+          "__init__",
+          [](PyMotionPool *self, Panda &p, MotionConfig c, int workers, bool pin, nb::object law) {
+            if (law.is_none()) new (self) PyMotionPool(p, c, workers, pin);
+            else new (self) PyMotionPool(p, c, pool_laws(law, workers), pin);
+          },
+          "panda"_a, "config"_a, "workers"_a, "pin"_a = true, "laws"_a = nb::none(),
+          nb::keep_alive<1, 2>(),
+          "Batches of Motion rollouts from one checkpoint on a worker pool (docs/rollout.md): "
+          "joint position or velocity under the internal joint impedance or Cartesian "
+          "impedance controller, or with an external torque (config.external_torque, #97): then "
+          "laws is one native law (JointImpedanceLaw or CartesianImpedanceLaw), of which each "
+          "worker gets its own copy, taken now. config as Motion's. ValueError for laws without "
+          "external_torque, external_torque without laws, a law that declares state "
+          "(state_size other than 0, until #101) or one defined in Python.")
       .def_prop_ro("workers", [](const PyMotionPool &p) { return p.pool.workers(); })
       .def_prop_ro("config", [](const PyMotionPool &p) { return p.pool.config(); })
       .def_prop_ro("period_s", [](const PyMotionPool &p) { return p.pool.period_s(); })
@@ -537,10 +587,11 @@ void bind_motion(nb::module_ &m) {
       .def(
           "rollout",
           [](PyMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
-             nb::object finish, bool trace) {
+             nb::object finish, bool trace, std::optional<In> law_targets) {
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
+            const double *lt = law_targets_of(law_targets, n, T, p.width);
             const std::vector<int> per = periods_of(periods, n, T, "periods");
             const FinishFlags fin = finish_flags(finish, n);
             if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
@@ -551,17 +602,19 @@ void bind_motion(nb::module_ &m) {
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
                                             per.data(), n,
                                             std::span<Checkpoint>(p.children.data(), n),
-                                            results.data(), fin.data(),
+                                            results.data(), lt, size_t(p.width) * T, fin.data(),
                                             rows ? rows->data() : nullptr, T);
             }
             return batch_of(p.children, results, rows, T);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "finish"_a = nb::none(),
-          "trace"_a = false,
+          "trace"_a = false, "law_targets"_a = nb::none(),
           "Candidate i steps commands[i] (n x T x 7 joint positions or velocities, by the "
           "config's type; its first periods[i] rows, int32) from parent, through the motion's "
           "filter, rate limiter, checks and internal controller. finish (n booleans) makes "
-          "candidate i's last period its finishing one: finished at rest, else fault. Returns a "
+          "candidate i's last period its finishing one: finished at rest, else fault. With laws, "
+          "law_targets (n x T x the law's target_width) are the law's targets per period, each "
+          "checked by the law's check_target, and finish finishes the generator. Returns a "
           "RolloutBatch (docs/rollout.md); with trace, its trace (n x T x len(trace_columns)) "
           "and valid (n x T). ValueError, before any worker is touched, for a parent of another "
           "model, configuration or layout, a parent that cannot be branched from, or a "
@@ -573,6 +626,11 @@ void bind_motion(nb::module_ &m) {
 struct PyCartesianMotionPool {
   PyCartesianMotionPool(Panda &p, CartesianConfig c, int workers, bool pin)
       : pool(p.panda, c, workers, pin) {}
+  PyCartesianMotionPool(Panda &p, CartesianConfig c, PoolLaws l, bool pin)
+      : laws(std::move(l)), width(laws.laws.empty() ? 0 : laws.laws[0]->target_width()),
+        pool(p.panda, c, std::span<TorqueLaw *const>(laws.laws), pin) {}
+  PoolLaws laws;
+  int width = 0;
   CartesianMotionPool pool;
   std::vector<Checkpoint> children;
 };
@@ -824,12 +882,19 @@ void bind_cartesian(nb::module_ &m) {
       .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
 
   nb::class_<PyCartesianMotionPool>(m, "CartesianMotionPool")
-      .def(nb::init<Panda &, CartesianConfig, int, bool>(), "panda"_a, "config"_a, "workers"_a,
-           "pin"_a = true, nb::keep_alive<1, 2>(),
-           "Batches of CartesianMotion rollouts from one checkpoint on a worker pool "
-           "(docs/rollout.md): poses or twists, with or without the elbow, under the internal "
-           "joint impedance or Cartesian impedance controller. config as CartesianMotion's; not "
-           "with an external torque (#97).")
+      .def(
+          "__init__",
+          [](PyCartesianMotionPool *self, Panda &p, CartesianConfig c, int workers, bool pin,
+             nb::object law) {
+            if (law.is_none()) new (self) PyCartesianMotionPool(p, c, workers, pin);
+            else new (self) PyCartesianMotionPool(p, c, pool_laws(law, workers), pin);
+          },
+          "panda"_a, "config"_a, "workers"_a, "pin"_a = true, "laws"_a = nb::none(),
+          nb::keep_alive<1, 2>(),
+          "Batches of CartesianMotion rollouts from one checkpoint on a worker pool "
+          "(docs/rollout.md): poses or twists, with or without the elbow, under the internal "
+          "joint impedance or Cartesian impedance controller, or with an external torque and "
+          "laws as MotionPool's. config as CartesianMotion's.")
       .def_prop_ro("workers", [](const PyCartesianMotionPool &p) { return p.pool.workers(); })
       .def_prop_ro("config", [](const PyCartesianMotionPool &p) { return p.pool.config(); })
       .def_prop_ro("period_s", [](const PyCartesianMotionPool &p) { return p.pool.period_s(); })
@@ -841,7 +906,8 @@ void bind_cartesian(nb::module_ &m) {
       .def(
           "rollout",
           [](PyCartesianMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
-             std::optional<In> elbows, nb::object finish, bool trace) {
+             std::optional<In> elbows, nb::object finish, bool trace,
+             std::optional<In> law_targets) {
             const bool pose = p.pool.config().type == CartesianType::kPose;
             if (pose)
               check_shape(commands, {-1, -1, 4, 4}, "commands (n x T x 4 x 4 poses)");
@@ -850,6 +916,7 @@ void bind_cartesian(nb::module_ &m) {
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
             if (elbows) check_shape(*elbows, {n, T, 2}, "elbows (n x T x 2)");
+            const double *lt = law_targets_of(law_targets, n, T, p.width);
             const std::vector<int> per = periods_of(periods, n, T, "periods");
             const FinishFlags fin = finish_flags(finish, n);
             if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
@@ -860,17 +927,18 @@ void bind_cartesian(nb::module_ &m) {
               detail::KernelAccess::rollout(
                   p.pool, parent, commands.data(), size_t(pose ? 16 : 6) * T,
                   elbows ? elbows->data() : nullptr, 2 * size_t(T), per.data(), n,
-                  std::span<Checkpoint>(p.children.data(), n), results.data(), fin.data(),
-                  rows ? rows->data() : nullptr, T);
+                  std::span<Checkpoint>(p.children.data(), n), results.data(), lt,
+                  size_t(p.width) * T, fin.data(), rows ? rows->data() : nullptr, T);
             }
             return batch_of(p.children, results, rows, T);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "elbows"_a = nb::none(),
-          "finish"_a = nb::none(), "trace"_a = false,
+          "finish"_a = nb::none(), "trace"_a = false, "law_targets"_a = nb::none(),
           "Candidate i steps commands[i] (n x T x 4 x 4 poses, row-major, or n x T x 6 twists, "
           "by the config's type; its first periods[i] rows, int32) and, if given, elbows[i] "
           "(n x T x 2) from parent, through the motion's filter, rate limiter, checks, inverse "
-          "kinematics and internal controller. finish as MotionPool's. Returns a RolloutBatch "
+          "kinematics and internal controller. finish and law_targets (a CartesianImpedanceLaw's: "
+          "16 values column-major, as the law takes them) as MotionPool's. Returns a RolloutBatch "
           "(docs/rollout.md); with trace, its trace (n x T x len(trace_columns)) and valid "
           "(n x T). ValueError, before any worker is touched, for a parent of another model, "
           "configuration or layout, a parent that cannot be branched from, or a malformed or "
@@ -2189,7 +2257,10 @@ nb::dict torque_session_trace_of(const std::vector<TorqueTraceRow> &r, int width
 void bind_torque_session(nb::module_ &h) {
   h.attr("MAX_TARGET_WIDTH") = kMaxTargetWidth;
   nb::class_<TorqueLaw>(h, "TorqueLaw", "A native torque law (C++ only; docs/hardware.md).")
-      .def_prop_ro("target_width", &TorqueLaw::target_width);
+      .def_prop_ro("target_width", &TorqueLaw::target_width)
+      .def_prop_ro("state_size", &TorqueLaw::state_size,
+                   "The doubles of state the law keeps across periods: 0 none, -1 undeclared "
+                   "(docs/rollout.md, D4). A batch kernel takes only a law that declares 0.");
   nb::class_<CartesianImpedanceLaw, TorqueLaw>(h, "CartesianImpedanceLaw")
       .def(
           "__init__",

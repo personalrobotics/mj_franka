@@ -67,6 +67,12 @@ class TorqueLaw {
   // start (its O_T_EE taken under the session's end effector, which the backend sets after start)
   // and the first queued target. By default always accepted.
   virtual std::string check_start(const TorqueObservation &o, const double *first_target) const;
+  // The doubles of state the law keeps from one period to the next (docs/rollout.md, D4): 0 for
+  // a law whose torque depends only on the observation and the target. By default -1,
+  // undeclared. A batch kernel runs only laws that declare 0, since no checkpoint holds a law's
+  // state until #101; it trusts the declaration and cannot verify it. TorqueSession and the
+  // standalone motions do not read it.
+  virtual int state_size() const;
 };
 
 // libfranka 0.9.2's Cartesian impedance example (CartesianImpedance's law, the same function,
@@ -89,6 +95,7 @@ class CartesianImpedanceLaw final : public TorqueLaw {
   void rest_target(const TorqueObservation &o, const double *last, double *out) noexcept override;
   std::string check_target(const double *target) const override;
   std::string check_start(const TorqueObservation &o, const double *first_target) const override;
+  int state_size() const override { return 0; }
 
  private:
   ImpedanceGains gains_;
@@ -114,6 +121,7 @@ class JointImpedanceLaw final : public TorqueLaw {
   int target_width() const override { return 7; }
   void torque(const TorqueObservation &o, const double *target, double *tau) noexcept override;
   void rest_target(const TorqueObservation &o, const double *last, double *out) noexcept override;
+  int state_size() const override { return 0; }
 
  private:
   std::array<double, 7> stiffness_, damping_;
