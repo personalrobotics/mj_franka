@@ -73,6 +73,19 @@ std::array<double, 16> hand_F_T_EE() {
   return pk::to_array(pk::from_array(kFrankaHandF_T_NE) * pk::from_array(kIdentityTransform));
 }
 
+// A new worker's control, before it runs an item: a capture and restore of its own state on a
+// scratch mjData. Its first restore computes what then stays (its one-period model's identity,
+// and under the internal Cartesian controller the torque plant's, and the plant's scratch
+// checkpoint's shape), which on a worker would allocate the first time that worker runs an item,
+// in whichever batch that is. The control's state is the parent's from its next restore on.
+template <class Control>
+std::unique_ptr<Control> prepared(const PandaModel &panda, std::unique_ptr<Control> c) {
+  mjData *d = mj_makeData(panda.model());
+  c->restore(d, c->capture(d));
+  mj_deleteData(d);
+  return c;
+}
+
 void check_branchable(const Checkpoint &parent) {
   const RolloutStatus ps = parent.status();
   if (!branchable(ps))
@@ -281,7 +294,7 @@ TorquePool::TorquePool(const PandaModel &panda, TorqueConfig config, bool check_
     : panda_(panda), c_(config), check_rate_(check_rate), pool_(panda, workers, pin),
       arm_(arm_bodies(panda)), F_T_EE_(hand_F_T_EE()) {
   for (int w = 0; w < workers; ++w)
-    ctl_.push_back(std::make_unique<TorqueControl>(panda, c_, check_rate_));
+    ctl_.push_back(prepared(panda, std::make_unique<TorqueControl>(panda, c_, check_rate_)));
 }
 
 std::span<const char *const> TorquePool::trace_columns() { return kColumns; }
@@ -322,7 +335,8 @@ void TorquePool::run(const Checkpoint &parent, const double *torques, size_t tor
 JointImpedancePool::JointImpedancePool(const PandaModel &panda, int workers, bool pin)
     : panda_(panda), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
       F_T_EE_(hand_F_T_EE()) {
-  for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<JointImpedance>(panda));
+  for (int w = 0; w < workers; ++w)
+    ctl_.push_back(prepared(panda, std::make_unique<JointImpedance>(panda)));
 }
 
 std::span<const char *const> JointImpedancePool::trace_columns() { return kColumns; }
@@ -368,7 +382,8 @@ void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t
 MotionPool::MotionPool(const PandaModel &panda, MotionConfig config, int workers, bool pin)
     : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
       F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
-  for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<Motion>(panda, c_));
+  for (int w = 0; w < workers; ++w)
+    ctl_.push_back(prepared(panda, std::make_unique<Motion>(panda, c_)));
 }
 
 std::span<const char *const> MotionPool::trace_columns() { return kColumns; }
@@ -416,7 +431,8 @@ CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfi
                                          int workers, bool pin)
     : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
       F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
-  for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<CartesianMotion>(panda, c_));
+  for (int w = 0; w < workers; ++w)
+    ctl_.push_back(prepared(panda, std::make_unique<CartesianMotion>(panda, c_)));
 }
 
 std::span<const char *const> CartesianMotionPool::trace_columns() { return kColumns; }
