@@ -1,0 +1,69 @@
+diff --git a/cmake/mujoco.cmake b/cmake/mujoco.cmake
+index b1a6e2b..6085137 100644
+--- a/cmake/mujoco.cmake
++++ b/cmake/mujoco.cmake
+@@ -1,10 +1,10 @@
+ # MuJoCo: MUJOCO_INCLUDE_DIR and MUJOCO_LIBRARY, or else the `mujoco` Python wheel of
+-# MJF_PYTHON_EXECUTABLE (default: Python_EXECUTABLE, else python3 on PATH), which must be the pinned 3.14.0.
++# MJF_PYTHON_EXECUTABLE (default: Python_EXECUTABLE, else python3 on PATH), which must be the pinned 4.2.0.
+ #
+ # From an installed mj-franka wheel (MJF_SITE_PACKAGES, set by its config), MuJoCo is only the
+-# mujoco 3.14.0 wheel in that site-packages: the library `import mujoco` loads in the same
++# mujoco 4.2.0 wheel in that site-packages: the library `import mujoco` loads in the same
+ # environment. Another MuJoCo there would put two runtimes in one process, so it is refused.
+-set(_mjf_pinned 3.14.0)
++set(_mjf_pinned 4.2.0)
+ if(MJF_SITE_PACKAGES)
+   set(_mjf_dir "${MJF_SITE_PACKAGES}/mujoco")
+   if(NOT EXISTS "${MJF_SITE_PACKAGES}/mujoco-${_mjf_pinned}.dist-info")
+diff --git a/pyproject.toml b/pyproject.toml
+index 81871de..f63a931 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,5 +1,5 @@
+ [build-system]
+-requires = ["scikit-build-core==1.1.2", "nanobind==3.1.0", "mujoco==3.14.0"]
++requires = ["scikit-build-core==1.1.2", "nanobind==3.1.0", "mujoco==4.2.0"]
+ build-backend = "scikit_build_core.build"
+ 
+ [project]
+@@ -7,7 +7,7 @@ name = "mj-franka"
+ version = "0.4.0"
+ description = "Fast, repeatable MuJoCo rollouts for the Franka Panda and FR3 in Python and C++"
+ readme = "README.md"
+-requires-python = ">=3.10"
++requires-python = ">=3.11"
+ authors = [{ name = "Siddhartha Srinivasa" }]
+ license = "MIT AND Apache-2.0"  # the code; the packaged robot models (models/<robot>/LICENSE, NOTICE)
+ license-files = ["LICENSE", "python/mj_franka/models/panda/LICENSE", "python/mj_franka/models/panda/NOTICE",
+@@ -20,7 +20,6 @@ classifiers = [
+   "Operating System :: POSIX :: Linux",
+   "Programming Language :: C++",
+   "Programming Language :: Python :: 3",
+-  "Programming Language :: Python :: 3.10",
+   "Programming Language :: Python :: 3.11",
+   "Programming Language :: Python :: 3.12",
+   "Programming Language :: Python :: 3.13",
+@@ -28,7 +27,7 @@ classifiers = [
+   "Topic :: Scientific/Engineering",
+ ]
+ # Exact pin: the extension links this wheel's libmujoco, and bitwise results depend on its build.
+-dependencies = ["mujoco==3.14.0", "numpy>=1.24"]
++dependencies = ["mujoco==4.2.0", "numpy>=1.24"]
+ 
+ [project.optional-dependencies]
+ # The browser viewer for examples/mpc_sphere_view.py (ssmjviser, imported as mj_viser; Python 3.11+).
+@@ -53,11 +52,11 @@ sdist.exclude = ["reference/", "results/", "bench/", "tools/", ".github/", ".cac
+ MJF_PYTHON = "ON"
+ MJF_TESTS = "OFF"
+ 
+-# Release wheels (docs/releasing.md): CPython 3.10-3.14, manylinux_2_28 x86-64 and macOS 11+ arm64.
++# Release wheels (docs/releasing.md): CPython 3.11-3.14, manylinux_2_28 x86-64 and macOS 11+ arm64.
+ # The extension loads the mujoco wheel's own libmujoco by a relative runtime path, so repair must
+ # not vendor a second copy.
+ [tool.cibuildwheel]
+-build = ["cp310-*", "cp311-*", "cp312-*", "cp313-*", "cp314-*"]
++build = ["cp311-*", "cp312-*", "cp313-*", "cp314-*"]
+ skip = ["*-musllinux_*"]  # mujoco publishes no musllinux wheels
+ build-frontend = "build[uv]"
+ test-sources = ["tests", "examples"]
