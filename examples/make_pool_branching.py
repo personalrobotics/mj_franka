@@ -78,11 +78,13 @@ def names(batch):
     return [mj_franka.RolloutStatus(int(s)).name.lower() for s in batch.status]
 
 
-def switch(child, control, model):
-    """A running parent of control's mode, started from child's world state."""
+def switch(child, make_control, model):
+    """A running parent of a new control's mode, started from child's world state. The control
+    is built fresh: a control's start() runs once."""
     data = mujoco.MjData(model)
     mujoco.mj_setState(model, data, child.world, mujoco.mjtState.mjSTATE_INTEGRATION)
     mujoco.mj_forward(model, data)
+    control = make_control()
     control.start(data)
     return control.capture(data)
 
@@ -121,8 +123,10 @@ def main():
                         "child": digest(batch.children[best])}
 
     print("3. switch the chosen child to joint impedance")
-    joint = mj_franka.JointImpedance(panda)
-    parent2 = switch(batch.children[best], joint, model)
+    def joint_impedance():
+        return mj_franka.JointImpedance(panda)
+
+    parent2 = switch(batch.children[best], joint_impedance, model)
     before2 = snapshot(parent2)
     check(parent2.layout == "joint_impedance", "the new parent is a joint impedance checkpoint")
     check(np.array_equal(parent2.world[1:8], batch.children[best].world[1:8]),
@@ -131,7 +135,7 @@ def main():
     print("4. make_pool(joint_impedance): desired states, choose, branch again")
     q2 = parent2.world[1:8].copy()  # world = [time, qpos, ...]
     lifts = [-0.02, -0.05, 0.4]  # rad on joint 2: lifts, then too deep
-    jpool = mj_franka.make_pool(joint, workers=4)
+    jpool = mj_franka.make_pool(joint_impedance(), workers=4)
     q_d = joint_moves(q2, lifts)
     dq_d = np.diff(q_d, axis=1, prepend=q_d[:, :1]) / 0.001
     batch2 = jpool.rollout(parent2, q_d, dq_d)
