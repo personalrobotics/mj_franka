@@ -603,3 +603,41 @@ loosened, and MuJoCo stays 3.14.0 with its timer callback as the `mujoco` packag
   - Q3b: 40 units, 10 pairs;
   - Q3c: 20 units, 10 pairs;
   - Q4: 10 modes and ImpedancePool, 2 worker counts, 5 repeats.
+
+### Amendment 3 to #100's qualification (2026-12-24, after the instruments were built, before any run)
+
+Building the instruments showed that six declared points could not be run as written. Each is
+resolved below, and no gate or limit changes.
+1. **"The same paths" for each mode.** #105's paths are Cartesian impedance targets.
+   - **The Cartesian modes cannot take them as commands.** Their sin² profile starts with a step
+     in acceleration, and every `CartesianMotion` candidate faults within 8 periods
+     (`cartesian_motion_generator_joint_velocity_discontinuity`).
+   - **So each mode takes what ImpedancePool did along the same path**
+     (`bench/q100_modes.hpp`, `.py`):
+     - the joint modes take the joints it tracked, or their per-period velocities;
+     - the pose modes take the forward kinematics of those joints;
+     - twist takes those poses' per-period differences: the translation, and the rotation from
+       the skew part of R_k R_(k−1)^T. With translation only, twist faults on the joint velocity
+       limit at period 624;
+     - `TorquePool` takes the torques `CartesianImpedance` requested.
+   - **Outcome:** in free space every candidate completes. In contact, 10 of 32 end early, as in
+     ImpedancePool.
+   - **Digests:** native and Python are equal for every mode and scene, with and without trace,
+     and so are the loop's and the kernel's.
+2. **Pool has no trace** (its trace is #101's). Q2 runs Pool without one, so per pair there are
+   11 series × 2 trace settings, plus Pool: 23 series.
+3. **The measured quantity is the calling thread's on-CPU time,** which #153's instrument
+   records as `self_run_s`. The declared `thread_run_s` is its field for the other threads. Q2
+   fits `self_run_s` and records both.
+4. **The planted control** runs in Python only, since native code takes no float32:
+   - modes: `TorquePool` and `CartesianMotionPool` pose, the two with predictions;
+   - with and without trace;
+   - T in {1000, 2000, 4000}.
+
+   That is 12 processes per pair.
+5. **Pool's horizons in Q2** match the other kernels' simulated time, not their period count:
+   T in {1, 10, 100, 200, 400} ticks, that is 10 ms to 4 s, as 10 to 4000 periods are. Pool is
+   reported, not gated, and its fit uses 100, 200 and 400. Its cost per candidate-period is
+   reported per tick, and per 1 ms period (divided by 10).
+6. **Python's Q2 timing window** releases the previous repetition's result, with its trace,
+   before the probes start, so freeing it is not timed.
