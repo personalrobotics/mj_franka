@@ -122,3 +122,71 @@ bash runs/<TS>-impedance-prep.sh <B commit> <TS>
 Its log is `runs/<TS>-impedance-prep.log` and ends `EXIT=`. Its outputs are under
 `runs/<TS>-impedance-prep/`, with one `summary.json` per comparison and `checks.json` with the gates.
 The job is [siddh-impedance-prep.sh](siddh-impedance-prep.sh).
+
+## Results (2026-12-23)
+
+The run is siddh `20261223T233212Z-impedance-prep`, with B at `9d271e3` and A at `db830e4`. Its log
+ends `EXIT=0`. `results/impedance_prep_siddh.json` holds `checks.json`, the calibration and every
+summary. Nothing was changed after the run.
+
+**Correctness passes:**
+- ctest passes 4 of 4.
+- The contract, branch-again and native impedance reports are byte-identical on A, on B and on B's
+  rerun.
+- The large batch's refusal names item 3 at period 4095 on both arms.
+- Every unit's and sweep point's output digests are equal.
+
+| Gate | Result |
+|---|---|
+| No regression (Python and native, 40 units) | **passes**: worst upper bound 1.0053 |
+| The improvement (Python, ImpedancePool at 16 workers, 8 units) | **passes**: worst upper bound 0.9610 |
+| The residual removed (B, hook cleared, 16 workers, 4 units) | **passes**: worst upper bound 1.0187 |
+| Outputs equal | **passes** |
+
+| Comparison | Median B/A |
+|---|---|
+| Python, ImpedancePool, 16 workers, no trace | 0.900–0.955 |
+| Python, ImpedancePool, 16 workers, trace | 0.889–0.921 |
+| Python, ImpedancePool at 1 worker, and Pool | 0.995–1.004 |
+| Native, ImpedancePool, 16 workers | 0.991–0.997 |
+| Native, 1 worker, and Pool | 0.997–1.002 |
+| Residual, B, hook cleared: Python/native at 16 workers, and at 1 | 0.996–1.013; 0.995–1.014 |
+| Residual, A (#151), hook cleared, 16 workers | 1.103–1.144 |
+| Sweep, 64 × 1000 at 16 workers | 0.934, A − B = 2.05 ms |
+| Sweep, 64 × 1000 at 1 worker | 0.996, A − B = 1.40 ms |
+
+**Predictions:**
+1. **Missed in part.** With trace, 0.889–0.921, inside [0.86, 0.93]. Without trace, 0.900–0.955:
+   both ends fall just outside [0.90, 0.95], at 0.8999 (panda free) and 0.9549 (fr3 contact).
+2. **Held:** 0.995–1.004.
+3. **Held:** 0.991–0.997 at 16 workers; 0.997–1.002 at 1 worker and for Pool.
+4. **Held,** on all three ranges.
+5. **Missed in part.**
+   - At 64 × 1000, A − B is 2.05 ms (at least 1.5 was predicted).
+   - Of the small points at 16 workers, (16, 10) is 0.984 and (16, 100) is 1.011. (1, 10) is 1.72
+     [1.34, 3.89], +233 µs, outside [0.98, 1.02].
+
+   Every repetition at (1, 10) is in one of three modes, about 110, 550 or 960 µs, on both arms.
+   - The fast mode is the same: median 110.7 µs on A, 110.1 on B.
+   - The slow fraction is 0.45 on A and 0.575 on B. At (16, 10) it goes the other way, 0.31 and
+     0.175.
+
+   A batch this small takes the serial checks on both arms (160 values). The miss is the pool's
+   hand-off latency between batches, present on both arms, not the change. That latency is outside
+   #153 and is reported here, not investigated.
+
+**The calibration,** repeated in this run, gave 16,562 at 2 workers. By the rule that would be
+2^15. Per the amendment above, it is reported, and the constant stays 2^14.
+
+| Workers | One hand-off | Break-even per worker, values |
+|---|---|---|
+| 2 | 6.9 µs | 16,562 |
+| 4 | 11.9 µs | 9,483 |
+| 8 | 14.2 µs | 4,870 |
+| 16 | 32.8 µs | 5,232 |
+| 32 | 68.0 µs | 5,250 |
+
+The check costs 0.42 ns per value.
+
+**What remains of #153's gap** is the `mjcb_time` hook. It is left as the `mujoco` package sets it.
+On B, with the hook cleared, Python is within 1.4% of native on every ImpedancePool unit.
