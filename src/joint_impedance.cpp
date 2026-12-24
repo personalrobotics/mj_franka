@@ -5,6 +5,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "checkpoint_access.hpp"
 #include "joint_impedance.hpp"
 
 namespace mj_franka {
@@ -96,14 +97,13 @@ Checkpoint JointImpedance::capture(const mjData *d) const {
 void JointImpedance::capture_into(const mjData *d, Checkpoint &out) const {
   const std::array<double, kExtra> x{static_cast<double>(status_),
                                      static_cast<double>(p_.period)};
-  out.capture_into(one_, d, controller_, x);
+  detail::CheckpointAccess::capture(out, one_, Layout::kJointImpedance, 0, d, controller_, x);
 }
 
 void JointImpedance::restore(mjData *d, const Checkpoint &checkpoint) {
-  if (checkpoint.extra_size() != kExtra)
-    throw std::invalid_argument("not a joint impedance control's checkpoint");
-  checkpoint.restore(one_, d, controller_);
-  const double *x = checkpoint.extra().data();
+  const double *x = detail::CheckpointAccess::restore(checkpoint, one_, Layout::kJointImpedance, 0,
+                                                      kExtra, d, controller_)
+                        .data();
   status_ = static_cast<MotionStatus>(static_cast<int>(x[0]));
   reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
   p_ = JointImpedanceStep{};

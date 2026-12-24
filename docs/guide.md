@@ -179,12 +179,16 @@ The calls that matter:
 ```python
 cp = mj_franka.Checkpoint.capture(panda, data, controller)        # the state at a tick boundary
 pool = mj_franka.Pool(panda, workers=4)
-out = pool.rollout(cp, targets, np.full(8, ticks, np.int32))      # 8 x ticks x 7 targets
-# out["children"][i]: Checkpoint after sibling i; out["stop"], out["ticks"], out["stop_substep"]
+batch = pool.rollout(cp, targets, np.full(8, ticks, np.int32))    # 8 x ticks x 7 targets
+# batch.children[i]: Checkpoint after sibling i; batch.status, .periods, .steps, .stop_step
 cp.restore(panda, data, controller)                               # back to the checkpoint
 controller.run(data, targets[best])                               # replay the selected sibling
 ```
 
+- **0.4's dict keys.** `examples/press.py` is unchanged from 0.4 and reads `out["stop"]`,
+  `out["ticks"]` and `out["stop_substep"]`. These still work in 0.5 and warn
+  `DeprecationWarning`. [rollout.md](rollout.md#compatibility-with-04) maps each one to its
+  attribute.
 - **The batch is one native call.** `Pool.rollout` runs every sibling on the pool's worker
   threads, in C++, and releases Python's GIL for the whole batch. Each sibling restores the
   parent checkpoint and runs its targets independently of the others, so its result does not
@@ -272,8 +276,8 @@ depth 0.036 rad stopped on the reflex in tick 38, physics step 3 of 10 (batch: t
 
 The C++ calls have the same names as the Python ones:
 - `Checkpoint::capture(panda, d, controller)`;
-- `pool.rollout(cp, targets, stride, ticks, n, children, results)`, which can also take a judge
-  that stops a rollout with `Stop::kTask`;
+- `pool.rollout(cp, targets, stride, ticks, n, children, results)`, with `RolloutResult`
+  results, which can also take a judge whose nonzero code stops a rollout with status `judge`;
 - `controller.run(d, targets, n, judge)`;
 - the embedding path, `begin_tick`, `after_step1` and `after_step2`.
 

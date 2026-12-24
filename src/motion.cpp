@@ -343,7 +343,7 @@ Checkpoint Motion::capture(const mjData *d) const {
   o = std::copy(dq_d_.begin(), dq_d_.end(), o);
   o = std::copy(ddq_d_.begin(), ddq_d_.end(), o);
   std::copy(last_published_.begin(), last_published_.end(), o);
-  return external_->capture(one_, d, x.data(), kMotionExtra);
+  return external_->capture(one_, Layout::kMotion, motion_config_id(c_), d, x.data(), kMotionExtra);
 }
 
 void Motion::restore(mjData *d, const Checkpoint &checkpoint) {
@@ -351,7 +351,8 @@ void Motion::restore(mjData *d, const Checkpoint &checkpoint) {
     throw std::invalid_argument(
         "only a motion with an external torque or the internal Cartesian impedance controller "
         "checkpoints");
-  const double *x = external_->restore(one_, d, checkpoint, kMotionExtra);
+  const double *x =
+      external_->restore(one_, Layout::kMotion, motion_config_id(c_), d, checkpoint, kMotionExtra);
   status_ = static_cast<MotionStatus>(static_cast<int>(*x++));
   stopping_ = *x++ != 0.0;
   stop_periods_ = static_cast<int>(*x++);

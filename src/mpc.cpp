@@ -509,9 +509,13 @@ void SphereMpc::planner() {
       r.wall_predicted_ns = since(s.t0);
       const std::vector<double> targets = candidates(r.reference);
       std::copy(targets.begin(), targets.end(), s.candidates.begin());
+      // 0.4's ImpedanceResult form: the MPC loop moves to RolloutResult with #102.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
       s.pool->rollout(s.branch, s.candidates.data(), static_cast<size_t>(H) * 16,
                       s.periods.data(), n, s.children, s.results.data(), nullptr, s.trace.data(),
                       static_cast<size_t>(H) * kImpedanceTraceWidth);
+#pragma GCC diagnostic pop
       r.wall_rolled_ns = since(s.t0);
       // Judge each candidate on its realized states (#38's, tests/mpc_reference.py's judge).
       const std::array<double, 16> P = s.predictor->forward(r.q);

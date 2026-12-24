@@ -66,3 +66,10 @@ target_compile_options(combined_motion PRIVATE -ffp-contract=off)
 target_compile_definitions(combined_motion PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}"
   MJF_FR3_XML="${mj_franka_FR3_XML}")
 mjf_link_mujoco(combined_motion)
+
+# examples/branch_again.py in C++ (docs/rollout.md): branch, choose and branch again with Pool and
+# ImpedancePool behind one contract; offline.
+add_executable(branch_again branch_again.cpp)
+target_link_libraries(branch_again PRIVATE mj_franka::mj_franka)
+target_compile_definitions(branch_again PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(branch_again)

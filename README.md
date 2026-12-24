@@ -71,7 +71,7 @@ With a pool and candidate targets ready, the decision takes four steps.
 ```python
 start = mjf.Checkpoint.capture(arm, data, control)
 batch = pool.rollout(start, targets, ticks)
-best = next(i for i, stop in enumerate(batch["stop"]) if stop == mjf.Stop.NONE)
+best = int(np.flatnonzero(mjf.branchable(batch.status))[0])
 control.run(data, targets[best, :ticks[best]])
 ```
 
@@ -106,12 +106,12 @@ for i, n in enumerate(ticks):
 
 pool = mjf.Pool(arm, workers=3)
 batch = pool.rollout(start, targets, ticks)
-# Candidates are ordered by duration. Pick the shortest one that finished.
-best = next(i for i, stop in enumerate(batch["stop"]) if stop == mjf.Stop.NONE)
+# Candidates are ordered by duration. Pick the shortest one that ran to its end.
+best = int(np.flatnonzero(mjf.branchable(batch.status))[0])
 
 control.run(data, targets[best, :ticks[best]])
 end = mjf.Checkpoint.capture(arm, data, control)
-predicted = batch["children"][best]
+predicted = batch.children[best]
 assert end.world.tobytes() == predicted.world.tobytes()
 assert end.controller.tobytes() == predicted.controller.tobytes()
 print(f"Replayed {ticks[best]} ticks. Scene and controller match bit for bit.")

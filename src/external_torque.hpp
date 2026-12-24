@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "checkpoint_access.hpp"
 #include "franka_rate.hpp"
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/motion.hpp"
@@ -159,11 +160,13 @@ class ExternalTorque {
     return plant_.status() == MotionStatus::kReflex;
   }
 
-  // The checkpoint: the plant's (world, reflex, its own extra), then this stream's state, then
-  // the motion's (more). one must be the motion's one-period model: the plant's identity.
-  Checkpoint capture(const PandaModel &one, const mjData *d, const double *more, int n_more) const {
+  // The checkpoint, of the motion's layout and configuration: the plant's world and reflex, then
+  // its control block: the plant's (status, period, tau_J_d), this stream's state, then the
+  // motion's (more). one must be the motion's one-period model: the plant's identity.
+  Checkpoint capture(const PandaModel &one, Layout layout, std::uint64_t config_id,
+                     const mjData *d, const double *more, int n_more) const {
     const Checkpoint t = plant_.capture(d);
-    std::vector<double> x(t.extra().begin(), t.extra().end());
+    std::vector<double> x(t.control().begin(), t.control().end());
     x.insert(x.end(), tau_J_d_.begin(), tau_J_d_.end());
     x.insert(x.end(), applied_.begin(), applied_.end());
     x.insert(x.end(), load_.begin(), load_.end());
@@ -172,18 +175,21 @@ class ExternalTorque {
     x.push_back(sent_ ? 1.0 : 0.0);
     x.push_back(resting_ ? 1.0 : 0.0);
     x.insert(x.end(), more, more + n_more);
-    return Checkpoint::from_state(one, t.world(), t.controller(), x);
+    return detail::CheckpointAccess::compose(one, layout, config_id, t.world(), t.controller(), x);
   }
 
-  // Restores the plant and this stream from a checkpoint capture() made; returns the motion's
-  // part of the extra block.
-  const double *restore(const PandaModel &one, mjData *d, const Checkpoint &c, int n_more) {
-    if (c.extra_size() != kPlantExtra + kExtra + n_more)
-      throw std::invalid_argument("not this motion's checkpoint");
-    c.check(one);
-    const std::span<const double> e = c.extra();
-    plant_.restore(d, Checkpoint::from_state(one, c.world(), c.controller(),
-                                             e.subspan(0, kPlantExtra)));
+  // Restores the plant and this stream from a checkpoint capture() made, after checking its
+  // identity; returns the motion's part of the control block.
+  const double *restore(const PandaModel &one, Layout layout, std::uint64_t config_id, mjData *d,
+                        const Checkpoint &c, int n_more) {
+    c.check(one, layout, config_id);
+    if (c.control_size() != kPlantExtra + kExtra + n_more)
+      throw std::invalid_argument(std::string("the ") + to_string(layout) +
+                                  " checkpoint's control block has the wrong size");
+    const std::span<const double> e = c.control();
+    plant_.restore(d, detail::CheckpointAccess::compose(
+                          one, Layout::kTorque, detail::CheckpointAccess::config_id(plant_),
+                          c.world(), c.controller(), e.subspan(0, kPlantExtra)));
     const double *x = e.data() + kPlantExtra;
     std::copy(x, x + 7, tau_J_d_.begin()), x += 7;
     std::copy(x, x + 7, applied_.begin()), x += 7;

@@ -128,11 +128,13 @@ class TorqueControl {
   const std::array<double, 7> &tau_J_d() const { return tau_J_d_; }
 
  private:
+  friend struct detail::CheckpointAccess;
   void end(MotionStatus status, const char *reason);
 
   const PandaModel &panda_;
   TorqueConfig c_;
   bool check_rate_;
+  std::uint64_t config_id_;  // control_config_id of its checkpoints (docs/rollout.md)
   PandaModel one_;  // the arm with a one-period tick: the reflex's controller
   Controller controller_;
   std::array<double, 7> kp_{}, kv_{}, ctrl_lo_{}, ctrl_hi_{}, force_lo_{}, force_hi_{};

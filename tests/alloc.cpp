@@ -78,14 +78,14 @@ int main(int argc, char **argv) {
   }
   const int B = static_cast<int>(lens.size());
   std::vector<double> cw(pw.size()), cc(pc.size());
-  std::vector<RunResult> res(B);
+  std::vector<RolloutResult> res(B);
   Batch b;
   b.size = B;
   b.parent_world = pw.data(), b.parent_world_stride = nint;
   b.parent_controller = pc.data(), b.parent_controller_stride = kStateSize;
   b.targets = q.data(), b.targets_stride = T * 7;
   b.ticks = lens.data();
-  b.child_world = cw.data(), b.child_controller = cc.data(), b.results = res.data();
+  b.child_world = cw.data(), b.child_controller = cc.data(), b.rollout_results = res.data();
 
   int failures = 0;
   {  // control: the counters see both kinds of allocation (a new pool makes mjData and threads)
@@ -104,7 +104,7 @@ int main(int argc, char **argv) {
     Pool pool(panda, workers);
     pool.rollout(b, judge);  // warmup
     reflexes = 0;
-    for (const auto &r : res) reflexes += r.stop == Stop::kReflex;
+    for (const auto &r : res) reflexes += r.status == RolloutStatus::kReflex;
     news = mallocs = 0;
     counting = true;
     for (int k = 0; k < 3; ++k) pool.rollout(b, judge);
@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
     }
     const int n = static_cast<int>(A);
     std::vector<Checkpoint> kids(n);
-    std::vector<RunResult> kres(n);
+    std::vector<RolloutResult> kres(n);
     Pool pool(panda, 4);
     auto expansions = [&] {
       for (int e = 0; e < 2; ++e)

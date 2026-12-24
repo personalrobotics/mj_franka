@@ -478,29 +478,35 @@ Checkpoint CartesianMotion::capture(const mjData *d) const {
   o = std::copy(stop_pose_.begin(), stop_pose_.end(), o);
   o = std::copy(last_command_.begin(), last_command_.end(), o);
   std::copy(last_elbow_.begin(), last_elbow_.end(), o);
-  if (!external_) return Checkpoint::capture(one_, d, controller_, x);
+  if (!external_) {
+    Checkpoint out;
+    detail::CheckpointAccess::capture(out, one_, Layout::kCartesianMotion, cartesian_config_id(c_),
+                                      d, controller_, x);
+    return out;
+  }
   // With an external torque: also the last published command and elbow (kExternalExtra).
   std::array<double, kExtra + kExternalExtra> y{};
   o = std::copy(x.begin(), x.end(), y.begin());
   o = std::copy(last_published_.begin(), last_published_.end(), o);
   o = std::copy(last_elbow_published_.begin(), last_elbow_published_.end(), o);
   *o = last_had_elbow_ ? 1.0 : 0.0;
-  return external_->capture(one_, d, y.data(), static_cast<int>(y.size()));
+  return external_->capture(one_, Layout::kCartesianMotionExternal, cartesian_config_id(c_), d,
+                           y.data(), static_cast<int>(y.size()));
 }
 
 void CartesianMotion::restore(mjData *d, const Checkpoint &checkpoint) {
   const double *x;
   if (external_) {
-    x = external_->restore(one_, d, checkpoint, kExtra + kExternalExtra);
+    x = external_->restore(one_, Layout::kCartesianMotionExternal, cartesian_config_id(c_), d,
+                           checkpoint, kExtra + kExternalExtra);
     const double *e = x + kExtra;
     std::copy(e, e + 16, last_published_.begin()), e += 16;
     std::copy(e, e + 2, last_elbow_published_.begin()), e += 2;
     last_had_elbow_ = *e != 0.0;
   } else {
-    if (checkpoint.extra_size() != kExtra)
-      throw std::invalid_argument("not a Cartesian motion's checkpoint");
-    checkpoint.restore(one_, d, controller_);
-    x = checkpoint.extra().data();
+    x = detail::CheckpointAccess::restore(checkpoint, one_, Layout::kCartesianMotion,
+                                          cartesian_config_id(c_), kExtra, d, controller_)
+            .data();
   }
   status_ = static_cast<MotionStatus>(static_cast<int>(*x++));
   stopping_ = *x++ != 0.0;
