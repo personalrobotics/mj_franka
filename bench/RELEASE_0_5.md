@@ -572,3 +572,34 @@ as declared.
   - Q3b: 20 units, 10 pairs;
   - Q3c: 10 units, 10 pairs;
   - Q3d: 20 units plus 2 shared reference cells, 10 pairs.
+
+### Amendment 2 to #100's qualification (2026-12-24, before any instrument or run)
+
+It widens the coverage to #100's acceptance list as stated for its close. Nothing declared is
+loosened, and MuJoCo stays 3.14.0 with its timer callback as the `mujoco` package sets it.
+- **Q0, the correctness suite, from the candidate's wheel on siddh** (new, gated). It runs
+  before any timing.
+  - **Scope:** `tests/test_batch_kernels.py`, `tests/test_rollout_contract.py` and the example of
+    #100's final PR, on both arms. Together they give every mode free and in contact, batch
+    against standalone, uninterrupted against restored, siblings A, B, A, permuted candidates,
+    1, 4 and 16 workers, second generation, prefix replay, early exit, the fault, the reflex,
+    `finish` and the step accounting, refusals, D4 and make_pool.
+  - **Native:** ctest on the candidate's build, `alloc` and `batch_kernels` included.
+  - Each report is run twice and compared with `cmp`.
+  - **Gate:** everything passes and both copies are identical.
+- **Q2, short horizons** (reported). It adds T = 10 and 100 at n = 64 and 16 workers. These
+  points are not in the fit: #153 found their intervals as wide as [0.91, 1.22], from the pool's
+  hand-off latency.
+- **Q3b:** free and contact are restored, at 1 and 16 workers. That is 40 units, 10 pairs.
+- **Q3c:** both arms, contact, 1 worker. That is 20 units, 10 pairs.
+- **Q4, memory per worker of the new kernels** (reported). This is the byte-count instrument of
+  G3 amendment 2 (`bench/rollout_memory.cpp`), extended to the ten new modes on the Panda, in
+  contact, at 1 and 16 workers. Memory per worker is (R(16) − R(1)) / 15, against ImpedancePool's
+  on the same build.
+  - **Prediction:** within [0.9, 1.3] of ImpedancePool's. Every kernel's worker holds one
+    `mjData` and its control, and the motion kernels' controls are of the same size.
+- **Expected counts,** replacing amendment 1's for these stages:
+  - Q2: 5 pairs, with points T in {10, 100, 1000, 2000, 4000};
+  - Q3b: 40 units, 10 pairs;
+  - Q3c: 20 units, 10 pairs;
+  - Q4: 10 modes and ImpedancePool, 2 worker counts, 5 repeats.
