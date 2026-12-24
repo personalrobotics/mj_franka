@@ -14,17 +14,23 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/controller.hpp"
 #include "mj_franka/model.hpp"
+#include "mj_franka/pool.hpp"
 
 namespace mj_franka {
 
 class TorqueLaw;  // torque_law.hpp
 class ExternalTorque;  // internal
+namespace detail {
+struct CheckpointAccess;
+struct KernelAccess;
+}  // namespace detail
 
 // libfranka's default flange-to-nominal-end-effector transform for the Franka Hand: a rotation
 // of -pi/4 about z, then 0.1034 m along z (column-major).
@@ -193,13 +199,16 @@ class Motion {
   MotionStatus run(mjData *d, const double *commands, const double *targets, int n,
                    MotionFinish finish, std::vector<MotionPeriod> *trace = nullptr);
 
-  // With an external torque or under the internal Cartesian impedance controller: the motion's
-  // whole state with d's (the world, the reflex, the published streams and the desired state),
-  // and its restoration, which leaves d current: continuing from a restored checkpoint is bitwise
-  // the same as continuing from the captured state. The law's own state, if it has any, is the
-  // caller's. Throws std::invalid_argument under the joint impedance controller, or for another
-  // motion's checkpoint.
+  // The motion's whole state with d's (the world, the reflex, the internal controller's or the
+  // published streams' state, and the desired state), and its restoration, which leaves d
+  // current: continuing from a restored checkpoint is bitwise the same as continuing from the
+  // captured state. Under the internal joint impedance controller its layout is
+  // motion_joint_impedance, else motion. The law's own state, if it has any, is the caller's.
+  // restore throws std::invalid_argument for another motion's checkpoint (another layout, model
+  // or configuration).
   Checkpoint capture(const mjData *d) const;
+  // The same into out, reusing its buffer when it has the shape already (no allocation).
+  void capture_into(const mjData *d, Checkpoint &out) const;
   void restore(mjData *d, const Checkpoint &checkpoint);
 
   // The robot's desired state: as start() set it, then after the last period.
@@ -212,6 +221,8 @@ class Motion {
   const MotionPeriod &last() const { return p_; }
 
  private:
+  friend struct detail::CheckpointAccess;
+  friend struct detail::KernelAccess;
   void end(MotionStatus status, const char *reason);
   // Steps 1 to 3 for one command (or stop()'s): the published command and the desired state it
   // gives (in q_d, dq_d, ddq_d), or the fault's reason.
@@ -238,6 +249,58 @@ class Motion {
   std::unique_ptr<TorqueLaw> internal_law_;
   std::unique_ptr<ExternalTorque> external_;
   bool internal_ = false;
+};
+
+// Motion's batch kernel (docs/rollout.md, #100): one Motion per worker, each candidate restored
+// from the parent and stepped through Motion::step, so that a candidate is bitwise the standalone
+// motion's run. It runs a joint position or velocity motion under the internal joint impedance
+// controller (layout motion_joint_impedance) or the internal Cartesian impedance controller
+// (layout motion). A motion with an external torque (#97) is not batched yet: the constructor
+// throws std::invalid_argument for it, as Motion's does without a law.
+class MotionPool {
+ public:
+  // workers and pin as Pool's; config as Motion's, which validates it.
+  MotionPool(const PandaModel &panda, MotionConfig config, int workers, bool pin = true);
+
+  int workers() const { return pool_.workers(); }
+  const MotionConfig &config() const { return c_; }
+
+  // Item i restores parent (a Motion checkpoint of this model and configuration, running) and
+  // steps periods[i] commands from commands + i * commands_stride (7 values per period, as
+  // Motion::step takes them) until they end or the motion does. With finish (n values), finish[i]
+  // makes item i's last period its finishing one: it ends finished if at rest, else fault, as
+  // step(..., finished) does. Children, results and trace as TorquePool's (torque.hpp).
+  //
+  // The contract (docs/rollout.md): before any worker is touched it throws std::invalid_argument
+  // unless the parent is a checkpoint of this model, layout and configuration that may be
+  // branched from (running), there are enough children, every periods[i] is >= 0 and every
+  // command to be run is finite; the pool is then unchanged. law_targets must be null: laws are
+  // #97's. A candidate of 0 periods is an identity rollout. Status: complete, finished, reflex or
+  // fault; stop_step 1 if it stopped, else 0.
+  void rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
+               const int *periods, int n, std::span<Checkpoint> children,
+               RolloutResult *results = nullptr, const double *law_targets = nullptr,
+               size_t law_stride = 0, const bool *finish = nullptr, double *trace = nullptr,
+               size_t trace_stride = 0);
+
+  // The command period: 1 ms, one physics step.
+  double period_s() const { return panda_.model()->opt.timestep; }
+  int steps_per_period() const { return 1; }
+  // The trace's columns: ImpedancePool's 25, the end effector config's F_T_NE * NE_T_EE.
+  static std::span<const char *const> trace_columns();
+
+ private:
+  friend struct detail::KernelAccess;
+  void run(const Checkpoint &parent, const double *commands, size_t commands_stride,
+           const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
+           const bool *finish, double *trace, size_t trace_stride, int trace_rows);
+
+  const PandaModel &panda_;
+  MotionConfig c_;
+  Pool pool_;
+  std::vector<std::unique_ptr<Motion>> ctl_;  // one per worker
+  std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)
+  std::array<double, 16> F_T_EE_{};
 };
 
 }  // namespace mj_franka

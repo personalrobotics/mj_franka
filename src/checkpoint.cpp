@@ -60,6 +60,7 @@ const char *to_string(Layout l) {
     case Layout::kMotion: return "motion";
     case Layout::kCartesianMotion: return "cartesian_motion";
     case Layout::kCartesianMotionExternal: return "cartesian_motion_external";
+    case Layout::kMotionJointImpedance: return "motion_joint_impedance";
   }
   return "unknown";
 }
@@ -227,6 +228,22 @@ void CheckpointAccess::capture(Checkpoint &out, const PandaModel &panda, Layout 
   std::copy(extra.begin(), extra.end(), out.extra().begin());
 }
 
+void CheckpointAccess::compose_into(Checkpoint &out, const PandaModel &panda, Layout layout,
+                                    std::uint64_t control_config_id,
+                                    std::span<const double> world,
+                                    std::span<const double> controller,
+                                    std::span<const double> control) {
+  if (static_cast<int>(world.size()) != panda.state_size() ||
+      controller.size() != static_cast<size_t>(kStateSize))
+    throw std::invalid_argument("a checkpoint's world or controller block has the wrong size");
+  if (!out.compatible(panda, layout, control_config_id) ||
+      out.n_control_ != static_cast<int>(control.size()) || out.n_extra_ != 0)
+    out.shape(panda, layout, control_config_id, static_cast<int>(control.size()), 0);
+  std::copy(world.begin(), world.end(), out.buf_.begin());
+  std::copy(controller.begin(), controller.end(), out.buf_.begin() + out.nint_);
+  std::copy(control.begin(), control.end(), out.control_mut().begin());
+}
+
 Checkpoint CheckpointAccess::compose(const PandaModel &panda, Layout layout,
                                      std::uint64_t control_config_id, std::span<const double> world,
                                      std::span<const double> controller,
@@ -269,6 +286,7 @@ void CheckpointAccess::set_status(Checkpoint &c, RolloutStatus s) {
 std::uint64_t CheckpointAccess::config_id(const TorqueControl &t) { return t.config_id_; }
 const PandaModel &CheckpointAccess::one(const TorqueControl &t) { return t.one_; }
 const PandaModel &CheckpointAccess::one(const JointImpedance &j) { return j.one_; }
+const PandaModel &CheckpointAccess::one(const Motion &m) { return m.one_; }
 
 void CheckpointAccess::copy_extra(const Checkpoint &from, Checkpoint &to) {
   std::copy(from.extra().begin(), from.extra().end(), to.extra().begin());

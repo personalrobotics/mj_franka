@@ -30,6 +30,9 @@ const char *to_string(MotionStatus s) {
 
 namespace {
 
+// The capacity Motion reserves for its reason (every reason is a literal of at most 65 chars).
+constexpr size_t kReasonCapacity = 128;
+
 bool at_rest(const std::array<double, 7> &dq, double rest) {
   for (double v : dq)
     if (!(std::abs(v) <= rest)) return false;
@@ -41,6 +44,8 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 Motion::Motion(const PandaModel &panda, MotionConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  // Every reason is a literal shorter than this: a batch kernel's worker then never allocates.
+  reason_.reserve(kReasonCapacity);
   if (c_.controller == InternalController::kCartesianImpedance)
     internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (c_.external_torque)
@@ -61,6 +66,7 @@ Motion::Motion(const PandaModel &panda, MotionConfig config)
 Motion::Motion(const PandaModel &panda, MotionConfig config, TorqueLaw &law)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  reason_.reserve(kReasonCapacity);
   if (c_.controller == InternalController::kCartesianImpedance)
     internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (!c_.external_torque)
@@ -329,10 +335,12 @@ constexpr int kMotionExtra = 4 + 4 * 7;
 }  // namespace
 
 Checkpoint Motion::capture(const mjData *d) const {
-  if (!external_)
-    throw std::invalid_argument(
-        "only a motion with an external torque or the internal Cartesian impedance controller "
-        "checkpoints");
+  Checkpoint out;
+  capture_into(d, out);
+  return out;
+}
+
+void Motion::capture_into(const mjData *d, Checkpoint &out) const {
   std::array<double, kMotionExtra> x{};
   double *o = x.data();
   *o++ = static_cast<double>(status_);
@@ -343,16 +351,25 @@ Checkpoint Motion::capture(const mjData *d) const {
   o = std::copy(dq_d_.begin(), dq_d_.end(), o);
   o = std::copy(ddq_d_.begin(), ddq_d_.end(), o);
   std::copy(last_published_.begin(), last_published_.end(), o);
-  return external_->capture(one_, Layout::kMotion, motion_config_id(c_), d, x.data(), kMotionExtra);
+  if (!external_) {
+    // Under the internal joint impedance controller: d's world, the servo's controller block,
+    // and the motion's part.
+    detail::CheckpointAccess::capture(out, one_, Layout::kMotionJointImpedance,
+                                      motion_config_id(c_), d, controller_, x);
+    return;
+  }
+  external_->capture_into(one_, Layout::kMotion, motion_config_id(c_), d, x.data(), kMotionExtra,
+                          out);
 }
 
 void Motion::restore(mjData *d, const Checkpoint &checkpoint) {
-  if (!external_)
-    throw std::invalid_argument(
-        "only a motion with an external torque or the internal Cartesian impedance controller "
-        "checkpoints");
   const double *x =
-      external_->restore(one_, Layout::kMotion, motion_config_id(c_), d, checkpoint, kMotionExtra);
+      external_
+          ? external_->restore(one_, Layout::kMotion, motion_config_id(c_), d, checkpoint,
+                               kMotionExtra)
+          : detail::CheckpointAccess::restore(checkpoint, one_, Layout::kMotionJointImpedance,
+                                              motion_config_id(c_), kMotionExtra, d, controller_)
+                .data();
   status_ = static_cast<MotionStatus>(static_cast<int>(*x++));
   stopping_ = *x++ != 0.0;
   stop_periods_ = static_cast<int>(*x++);

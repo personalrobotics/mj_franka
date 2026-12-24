@@ -125,6 +125,14 @@ Units: rad, rad/s, rad/s², N·m. Δt = 1 ms.
 Finish or stop it, then `start` the next one, on the same or another `Motion`, from the current
 state. Starting after a reflex is the simulated error recovery.
 
+**Checkpoints.** `capture()` (or `capture_into`, which reuses a checkpoint's buffer) and
+`restore()` save and restore the whole motion with the world: the internal controller's state,
+the desired state, the stop state and the period. Continuing from a restored checkpoint is bitwise
+the same as continuing from the captured state. Under the joint impedance controller the layout
+is `motion_joint_impedance` ([rollout.md](rollout.md)); a checkpoint of another layout, model or
+configuration is refused (`std::invalid_argument`, Python `ValueError`). `MotionPool` runs batches
+from one ([rollout.md](rollout.md), #100).
+
 The period's flags: `MOTION_FILTERED` (the filter ran), `MOTION_LIMITED` (the rate limiter changed
 the command's velocity), `MOTION_STOPPING` (stop's period), `MOTION_LAST`.
 

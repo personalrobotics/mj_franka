@@ -59,6 +59,10 @@ out-of-tree program.
   [motion.md](motion.md). With `MotionConfig.external_torque`, a `TorqueLaw` (constructed with
   it) applies the torque instead of the internal controller, as libfranka's
   `control(torque_callback, motion_callback)` does ([motion.md](motion.md#with-an-external-torque)).
+  **`MotionPool(panda, config, workers)`** runs batches of joint position or velocity command
+  sequences from one motion checkpoint (`motion_joint_impedance` under the joint impedance
+  controller, `motion` under the internal Cartesian one), with an optional finishing period per
+  candidate; not yet with an external torque (#97) ([rollout.md](rollout.md), #100).
 - **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
   `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
@@ -541,7 +545,7 @@ batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, p
 ```
 
 [rollout.md](rollout.md) is the contract every kernel follows (`Pool`, `ImpedancePool`, and
-#100's `TorquePool` and `JointImpedancePool`):
+#100's `TorquePool`, `JointImpedancePool` and `MotionPool`):
 - what a checkpoint holds, block by block, and its `layout`;
 - which children may be branched from (`mj_franka.branchable`);
 - the checks made before any worker is touched;

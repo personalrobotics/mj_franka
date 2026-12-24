@@ -91,9 +91,11 @@ identity: model_id, config_id, layout, control_config_id
   | `motion` | `Motion` (with an external torque or the internal Cartesian controller) | 134 |
   | `cartesian_motion` | `CartesianMotion` | 100 |
   | `cartesian_motion_external` | `CartesianMotion` with an external torque | 221 |
+  | `motion_joint_impedance` | `Motion` under the internal joint impedance controller (#100) | 32 |
 
   The external-torque `CartesianMotion` is a separate layout value, not a size to infer. A
-  `Motion` checkpoints only in the two cases named, with one block size.
+  `Motion` with an external torque or the internal Cartesian controller checkpoints as `motion`,
+  with one block size; under the joint impedance controller, as `motion_joint_impedance` (#100).
 - **`extra` is the caller's only.** It is carried untouched by every control and every kernel, and
   children inherit the parent's (below).
 - **Configuration compatibility.** `control_config_id` is a hash of the configuration of the
@@ -364,7 +366,8 @@ reflex, which must end in `replan` and never branch.
 ## Every command mode (0.5, #100)
 
 Status: **design, for review on #100**, with the decisions of 2026-12-24 recorded below.
-Implemented: `TorquePool` and `JointImpedancePool` (D8's first PR), with the amendments under
+Implemented: `TorquePool` and `JointImpedancePool` (D8's first PR), and `MotionPool` with the
+layout `motion_joint_impedance` (D8's second; not yet with laws, #97), with the amendments under
 [Amendments from implementation (#100)](#amendments-from-implementation-100). The rest of this
 section is not implemented yet. It extends the
 contract above to every native command mode that #98's matrix ([matrix.md](matrix.md)) supports.
@@ -898,6 +901,37 @@ period on are NaN and invalid.
 6. **Planted defects** live in a test build of the library (`MJF_TEST_PLANTS`, for
    `tests/batch_kernels.cpp`), in the kernels' restore of the parent; the library proper compiles
    none of that code.
+
+`MotionPool` (D8's second PR) differs from the design above in these points:
+7. **`finish` is kept.** `Motion::step(..., finished)` is a finishing period to be bitwise equal
+   to, so `finish[i]` makes candidate i's last run period (`periods[i] - 1`) its finishing one. A
+   candidate ends `complete`, `finished`, `reflex` or `fault`. `stop_force` is unreachable: there
+   is no per-candidate `stop()` (D5). In Python `finish` is n booleans; an array of another dtype
+   is a `TypeError`, not converted.
+8. **No laws yet.** The C++ `rollout` keeps the design's `law_targets` and `law_stride`
+   parameters, so that #97's PR does not change the signature; until then a non-null
+   `law_targets` is refused, and a configuration with `external_torque` throws at construction,
+   as `Motion`'s constructor without a law does. There is no constructor with laws and no Python
+   `law_targets` keyword yet.
+9. **The trace's joints and load.** `MotionPeriod` has no load. A row's load is the reflex's load
+   at the period's physics step (the internal joint impedance controller's, or under the internal
+   Cartesian controller the torque plant's), and zero for a period that rejected its command
+   before its physics step (a fault). A row's q is the joints measured after the period: after a
+   physics step these are `MotionPeriod::q` bitwise; a rejecting period has no physics step and
+   `MotionPeriod::q` is then stale. The end effector is the configuration's `F_T_NE · NE_T_EE`
+   (default the Franka Hand's, as amendment 3).
+10. **`motion_joint_impedance`'s control block** is the 32 values `motion`'s ends with (status,
+    stopping, stop periods, period, q_d, dq_d, ddq_d, the last published command), so the status
+    is its first value. Its controller block is the motion's servo `Controller`.
+11. **No allocation in a worker.** `Motion` reserves its reason string's capacity, and the torque
+    plumbing under the internal Cartesian controller reuses its plant's checkpoint in `capture`
+    and `restore`. Checkpoints and steps are unchanged, bitwise.
+12. **Python's `Motion` on the FR3** is qualified by `tests/test_batch_kernels.py`: the standalone
+    Python `Motion` on the FR3, under both internal controllers, in each declared scenario
+    (complete, the reflex, faults with libfranka's names, finishing at rest and while moving), and
+    its checkpoint round trip. There is no pinned FR3 trace like `tests/data/motion_reference.json`;
+    the FR3's published command is checked against libfranka 0.21.3 in C++
+    (`tests/motion_libfranka`).
 
 ### Not in #100
 

@@ -67,6 +67,10 @@ struct CheckpointAccess {
                       std::uint64_t control_config_id, const mjData *d,
                       const Controller &controller, std::span<const double> control,
                       std::span<const double> extra = {});
+  // The same into out, reusing its buffer when it has the shape already (no allocation); no extra.
+  static void compose_into(Checkpoint &out, const PandaModel &panda, Layout layout,
+                           std::uint64_t control_config_id, std::span<const double> world,
+                           std::span<const double> controller, std::span<const double> control);
   // A checkpoint of this layout from raw blocks.
   static Checkpoint compose(const PandaModel &panda, Layout layout, std::uint64_t control_config_id,
                             std::span<const double> world, std::span<const double> controller,
@@ -85,6 +89,8 @@ struct CheckpointAccess {
   static const PandaModel &one(const TorqueControl &t);
   // A joint impedance control's one-period model (its checkpoints' identity).
   static const PandaModel &one(const JointImpedance &j);
+  // A motion's one-period model.
+  static const PandaModel &one(const Motion &m);
 };
 
 }  // namespace detail

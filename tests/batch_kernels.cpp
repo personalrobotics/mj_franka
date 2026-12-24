@@ -1,26 +1,35 @@
-// TorquePool and JointImpedancePool in C++ (docs/rollout.md, "Every command mode", #100), on the
-// Panda and the FR3, with defects planted in a test build of the library:
+// TorquePool, JointImpedancePool and MotionPool in C++ (docs/rollout.md, "Every command mode",
+// #100), on the Panda and the FR3, with defects planted in a test build of the library:
 //
 //   batch_kernels <artifact.json>
 //
 // Built against mj_franka_planted, the library compiled with MJF_TEST_PLANTS, whose kernels can
 // damage a worker's restore of the parent (src/kernels.cpp, test_plants::defect). Each arm stands
 // at its home keyframe above a table 1 cm below the hand's end effector frame; the parent is the
-// standalone control driven until the hand meets the table, then held 100 periods. Candidates are
+// standalone control driven until the hand meets the table, then held 100 periods (MotionPool's:
+// at least 100, until the hand is on the table; its first command is the measured joints, as
+// libfranka 0.21.3 takes a position motion's first command as its reference). Candidates are
 // 600 periods: press (0.001 rad deeper on joint 2), lift (0.1 rad up on joint 2) and free (0.2 rad
 // along joint 1), as torques recorded from libfranka's joint impedance example's gains on the
-// standalone TorqueControl, or as q_d and dq_d.
+// standalone TorqueControl, as q_d and dq_d, or as a joint position motion's commands (MotionPool
+// under the internal joint impedance controller, and under the internal Cartesian impedance
+// controller, each with libfranka's filter and rate limiter). A Motion's period carries no load,
+// so the standalone motion's load columns are a replay from home of every period's desired state
+// (or published torque, under the internal Cartesian controller) through JointImpedance (or the
+// torque plant), as tests/test_batch_kernels.py's oracle; every column is compared.
 //
 //   defect none   every candidate of a 4-worker batch with trace equals the standalone control,
 //                 bitwise (trace rows, status, periods, steps, stop_step, child); 1, 4 and 16
 //                 workers are bitwise the same; A, B, A (press, lift, press) on one worker equals
 //                 the standalone A; press split at period 150 and continued from its child, on
-//                 one worker, equals the uninterrupted run
+//                 one worker, equals the uninterrupted run (MotionPool: rise, joint 2 up 0.1 rad
+//                 over 300 periods, still moving at 150)
 //   planted       a restore that skips the controller block, the control block (all but its
 //                 status) or the worker's mjData warm start must fail the A, B, A check; a restore
 //                 that zeroes the control's history (TorquePool: the last published torque, the
 //                 filter's, limiter's and rate check's reference; JointImpedancePool: the reflex
-//                 controller's history, reset to the parent's joints) must fail the split check.
+//                 controller's history, reset to the parent's joints; MotionPool: the previous
+//                 desired velocity and acceleration) must fail the split check.
 //                 The planted checks run on one worker, so that a defect's leftovers follow the
 //                 batch order and the artifact repeats
 //
@@ -42,6 +51,7 @@
 
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/joint_impedance.hpp"
+#include "mj_franka/motion.hpp"
 #include "mj_franka/torque.hpp"
 
 namespace mj_franka::test_plants {
@@ -127,6 +137,7 @@ std::vector<double> targets(const std::array<double, 7> &qt, const std::string &
     if (kind == "press") q[7 * k + 1] += 0.001 * r;
     if (kind == "lift") q[7 * k + 1] -= 0.1 * r;
     if (kind == "free") q[7 * k + 0] += 0.2 * (1 - std::cos(M_PI * k / T)) / 2;
+    if (kind == "rise") q[7 * k + 1] -= 0.1 * (1 - std::cos(M_PI * std::min(1.0, k / 300.0))) / 2;
   }
   return q;
 }
@@ -151,7 +162,49 @@ struct Kernel {
       standalone;
   std::function<std::vector<double>(const std::string &)> commands;
   Checkpoint parent;
+  int cols = W;  // the trace columns its standalone run gives
+  // MotionPool: the parent is held until the hand is on the table (at least 100 periods), so that
+  // the solver's warm start matters at the candidates' first period; and the split runs rise
+  // (joint 2 up 0.1 rad, smoothly over 300 periods), whose desired velocity is not zero at period
+  // 150 (press's is, exactly, by then).
+  bool motion = false;
 };
+
+// A motion's period, as the load replay needs it: its desired state, published torque, and
+// whether it ran its physics step.
+struct Entry {
+  std::array<double, 7> q_d, dq_d, tau;
+  bool stepped;
+};
+
+// The reflex's load at each physics step of a motion's periods (history then more), replayed
+// from home through the control a motion runs on: JointImpedance under the internal joint
+// impedance controller, else the torque plant (TorqueControl, filter, limiter and rate check off)
+// on the published torques, as tests/test_batch_kernels.py's oracle. Zero for a period without a
+// physics step. Returns more's loads.
+std::vector<std::array<double, 13>> replay_loads(const PandaModel &panda, mjData *d, bool cartesian,
+                                                 const std::vector<Entry> &history,
+                                                 const std::vector<Entry> &more) {
+  const mjModel *m = panda.model();
+  mj_resetDataKeyframe(m, d, mj_name2id(m, mjOBJ_KEY, "home"));
+  mj_forward(m, d);
+  TorqueConfig raw;
+  raw.limit_rate = false, raw.cutoff_frequency = 1000.0;
+  TorqueControl tc(panda, raw, false);
+  JointImpedance ji(panda);
+  if (cartesian) tc.start(d);
+  else ji.start(d);
+  std::vector<std::array<double, 13>> out;
+  for (const std::vector<Entry> *v : {&history, &more})
+    for (const Entry &e : *v) {
+      std::array<double, 13> load{};
+      if (e.stepped)
+        load = cartesian ? tc.step(d, e.tau.data()).load
+                         : ji.step(d, e.q_d.data(), e.dq_d.data()).load;
+      if (v == &more) out.push_back(load);
+    }
+  return out;
+}
 
 struct Run {
   std::vector<Checkpoint> children;
@@ -161,18 +214,20 @@ struct Run {
 
 // A standalone control's status as the contract's (docs/rollout.md): these controls end only so.
 RolloutStatus status_of(MotionStatus s) {
-  return s == MotionStatus::kRunning  ? RolloutStatus::kComplete
-         : s == MotionStatus::kReflex ? RolloutStatus::kReflex
-                                      : RolloutStatus::kFault;
+  return s == MotionStatus::kRunning    ? RolloutStatus::kComplete
+         : s == MotionStatus::kReflex   ? RolloutStatus::kReflex
+         : s == MotionStatus::kFinished ? RolloutStatus::kFinished
+                                        : RolloutStatus::kFault;
 }
 
 bool same(const RolloutResult &a, const RolloutResult &b) {
   return a.status == b.status && a.reason == b.reason && a.periods == b.periods &&
          a.steps == b.steps && a.stop_step == b.stop_step;
 }
-bool same_rows(const double *a, const double *b, int rows) {
+// The first cols columns of rows trace rows.
+bool same_rows(const double *a, const double *b, int rows, int cols = W) {
   for (int i = 0; i < rows * W; ++i)
-    if (!(a[i] == b[i] || (std::isnan(a[i]) && std::isnan(b[i])))) return false;
+    if (i % W < cols && !(a[i] == b[i] || (std::isnan(a[i]) && std::isnan(b[i])))) return false;
   return true;
 }
 
@@ -192,7 +247,7 @@ bool equals_standalone(Kernel &k, const Run &r, int i, const std::vector<double>
   Checkpoint child;
   k.standalone(cmd, rows, res, child);
   return same(res, r.results[i]) && r.children[i] == child &&
-         same_rows(rows.data(), r.trace.data() + size_t(i) * T * W, T);
+         same_rows(rows.data(), r.trace.data() + size_t(i) * T * W, T, k.cols);
 }
 
 }  // namespace
@@ -216,10 +271,12 @@ int main(int argc, char **argv) {
     const PandaModel &panda = *sc.panda;
     const mjModel *m = sc.m;
     json << "  \"" << robot.name << "\": {\n";
-    for (int kind = 0; kind < 2; ++kind) {
+    for (int kind = 0; kind < 4; ++kind) {
       Kernel k;
       std::unique_ptr<TorquePool> tp;
       std::unique_ptr<JointImpedancePool> jp;
+      std::unique_ptr<MotionPool> mp;
+      std::vector<Entry> history;  // a motion parent's periods from home, for the load replay
       std::array<double, 7> qt{};
       const auto row = [&](double *out, double time, const std::array<double, 7> &q,
                            const std::array<double, 13> &load, const mjData *d,
@@ -251,7 +308,7 @@ int main(int argc, char **argv) {
         for (int t = 0; t < 4000; ++t) {
           if (held < 0 && sc.on_table(d)) held = t;
           if (held < 0) qt[1] += 0.00002;
-          else if (t - held >= 100) break;
+          else if (t - held >= 100 && (!k.motion || sc.on_table(d))) break;
           step(d, qt.data());
         }
         if (!running()) throw std::runtime_error("the parent's control stopped");
@@ -300,6 +357,63 @@ int main(int argc, char **argv) {
           mj_deleteData(e);
           return out;
         };
+      } else if (kind >= 2) {
+        // A joint position motion, under the internal joint impedance controller or (kind 3) the
+        // internal Cartesian impedance controller, with libfranka's defaults.
+        k.name = kind == 2 ? "MotionPool" : "MotionPool (internal Cartesian)";
+        k.motion = true;
+        MotionConfig mc;
+        if (kind == 3) mc.controller = InternalController::kCartesianImpedance;
+        Motion ctl(panda, mc);
+        bool first = true;
+        std::array<double, 7> cmd;
+        // The first command is the measured joints: libfranka 0.21.3 takes a position motion's
+        // first command as its reference.
+        lead([&](mjData *d) { ctl.start(d); },
+             [&](mjData *d, const double *q) {
+               for (int j = 0; j < 7; ++j) cmd[j] = first ? d->qpos[j] : q[j];
+               first = false;
+               const double t0 = d->time;
+               const MotionPeriod &s = ctl.step(d, cmd.data());
+               history.push_back({s.q_d, s.dq_d, s.tau_published, d->time != t0});
+             },
+             [&] { return ctl.status() == MotionStatus::kRunning; });
+        k.parent = ctl.capture(d);
+        k.make = [&, mc](int w) { mp = std::make_unique<MotionPool>(panda, mc, w); };
+        k.batch = [&](const auto &cmds, const auto &periods, auto &children, auto &results,
+                      auto &trace) {
+          std::vector<double> flat;
+          for (const auto &c : cmds) flat.insert(flat.end(), c.begin(), c.end());
+          mp->rollout(k.parent, flat.data(), T * 7, periods.data(), int(cmds.size()), children,
+                      results.data(), nullptr, 0, nullptr, trace.data(), T * W);
+        };
+        k.standalone = [&, mc](const std::vector<double> &cmd, std::vector<double> &rows,
+                               RolloutResult &res, Checkpoint &child) {
+          mjData *e = mj_makeData(m);
+          Motion c(panda, mc);
+          c.restore(e, k.parent);
+          int n = 0;
+          std::vector<Entry> periods;
+          std::vector<double> times;
+          for (; n < T && c.status() == MotionStatus::kRunning; ++n) {
+            const double t0 = e->time;
+            const MotionPeriod &s = c.step(e, cmd.data() + 7 * n);
+            periods.push_back({s.q_d, s.dq_d, s.tau_published, e->time != t0});
+            std::array<double, 7> q;
+            for (int j = 0; j < 7; ++j) q[j] = e->qpos[j];
+            row(rows.data() + n * W, s.time, q, {}, e, ee);
+          }
+          // The load columns, independently: the replay's loads at the same physics steps.
+          mjData *r = mj_makeData(m);
+          const auto loads = replay_loads(panda, r, kind == 3, history, periods);
+          mj_deleteData(r);
+          for (int t = 0; t < n; ++t) std::copy(loads[t].begin(), loads[t].end(), rows.data() + t * W + 12);
+          res = RolloutResult{status_of(c.status()), 0, n, n,
+                              c.status() == MotionStatus::kRunning ? 0 : 1};
+          child = c.capture(e);
+          mj_deleteData(e);
+        };
+        k.commands = [&](const std::string &what) { return targets(qt, what); };
       } else {
         k.name = "JointImpedancePool";
         JointImpedance ctl(panda);
@@ -347,18 +461,23 @@ int main(int argc, char **argv) {
 
       const std::vector<double> press = k.commands("press"), lift = k.commands("lift"),
                                 free = k.commands("free");
-      // The split: press for 150 periods, then the rest from its child.
+      // The split: press (MotionPool: rise) for 150 periods, then the rest from its child.
+      const std::vector<double> rise = k.motion ? k.commands("rise") : std::vector<double>{};
+      const std::vector<double> &split_cmd = k.motion ? rise : press;
       const auto split_ok = [&](const Run &whole) {
-        Run head = batch(k, {press}, {150});
+        Run head = batch(k, {split_cmd}, {150});
+        // A defect can end the head early (a motion's damaged desired state faults): no split.
+        if (head.results[0].status != RolloutStatus::kComplete) return false;
         const Checkpoint saved = k.parent;
         k.parent = head.children[0];
-        std::vector<double> rest(press.size());
-        const int width = int(press.size()) / T;  // 7, or 14 for q_d then dq_d
+        std::vector<double> rest(split_cmd.size());
+        const int width = int(split_cmd.size()) / T;  // 7, or 14 for q_d then dq_d
         // Shift each block of T x 7 by 150 periods (the tail padded with the last command).
         for (int b = 0; b < width / 7; ++b)
           for (int t = 0; t < T; ++t)
             for (int j = 0; j < 7; ++j)
-              rest[b * T * 7 + 7 * t + j] = press[b * T * 7 + 7 * std::min(T - 1, t + 150) + j];
+              rest[b * T * 7 + 7 * t + j] =
+                  split_cmd[b * T * 7 + 7 * std::min(T - 1, t + 150) + j];
         Run tail = batch(k, {rest}, {T - 150});
         k.parent = saved;
         return same_rows(head.trace.data(), whole.trace.data(), 150) &&
@@ -372,13 +491,21 @@ int main(int argc, char **argv) {
         test_plants::defect = defect;
         // One worker: a defect's leftovers then follow the batch order, so the outcome is
         // repeatable (on several workers they follow the schedule).
-        k.make(1);
-        const Run aba = batch(k, {press, lift, press});
-        const bool aba_ok = equals_standalone(k, aba, 0, press) &&
-                            equals_standalone(k, aba, 2, press);
-        k.make(1);
-        const Run whole = batch(k, {press});
-        const bool split = split_ok(whole);
+        // A defect may also make a worker throw (a damaged reflex state stops the robot): the
+        // check then fails.
+        bool aba_ok = false, split = false;
+        try {
+          k.make(1);
+          const Run aba = batch(k, {press, lift, press});
+          aba_ok = equals_standalone(k, aba, 0, press) && equals_standalone(k, aba, 2, press);
+        } catch (const std::exception &) {
+        }
+        try {
+          k.make(1);
+          const Run whole = batch(k, {split_cmd});
+          split = split_ok(whole);
+        } catch (const std::exception &) {
+        }
         bool clean = true;
         std::string digest;
         if (defect == 0) {
@@ -414,7 +541,7 @@ int main(int argc, char **argv) {
         json << ", \"expected\": " << (expected ? "true" : "false") << "}";
       }
       test_plants::defect = 0;
-      json << "}" << (kind == 0 ? ",\n" : "\n");
+      json << "}" << (kind < 3 ? ",\n" : "\n");
     }
     json << "  }" << (std::strcmp(robot.name, "fr3") ? ",\n" : ",\n");
   }

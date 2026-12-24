@@ -1,20 +1,28 @@
-// The batch kernels of TorqueControl and JointImpedance (docs/rollout.md, #100), compiled with
-// this library's flags (-ffp-contract=off, no fast-math). Each has ImpedancePool's shape: checks
-// as a read-only pass before any worker is touched, then one candidate per worker at a time,
-// restored from the parent and stepped period by period through the standalone control.
+// The batch kernels of TorqueControl, JointImpedance and Motion (docs/rollout.md, #100), compiled
+// with this library's flags (-ffp-contract=off, no fast-math). Each has ImpedancePool's shape:
+// checks as a read-only pass before any worker is touched, then one candidate per worker at a
+// time, restored from the parent and stepped period by period through the standalone control.
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <string>
 
+#include "cartesian_desired.hpp"
 #include "checkpoint_access.hpp"
+#include "external_torque.hpp"
+#include "kernel_batch.hpp"
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/joint_impedance.hpp"
+#include "mj_franka/motion.hpp"
 #include "mj_franka/torque.hpp"
 #include "panda_kinematics.hpp"
 
 namespace mj_franka {
+
+const std::array<double, 13> &detail::KernelAccess::load(const Motion &m) {
+  return m.external_ ? m.external_->load() : m.controller_.last_tick().load;
+}
 
 #ifdef MJF_TEST_PLANTS
 // Defects planted in a test build only (tests/batch_kernels.cpp): each makes a worker's restore
@@ -106,14 +114,41 @@ void zero_history(JointImpedance &ji, const mjData *d, std::vector<double> &cont
   c.reset(q);
   c.save(controller.data());
 }
+// Where a motion's own part (32 values, its status first) of its control block starts: after
+// the plant's and the torque stream's under the internal Cartesian impedance controller (layout
+// motion), else at 0. Every other control's block starts with its status.
+template <class Control>
+size_t status_index(const Control &, size_t) { return 0; }
+size_t status_index(const Motion &, size_t control_size) { return control_size - 32; }
+void zero_history(Motion &m, const mjData *, std::vector<double> &, std::vector<double> &control) {
+  // The previous desired velocity and acceleration: the limiter's and the differentiation's.
+  const size_t o = status_index(m, control.size()) + 4 + 7;
+  std::fill(control.begin() + o, control.begin() + o + 14, 0.0);
+}
 #endif
 
-// A trace row's load: the step row's, or zero for a period that rejected its command before its
-// physics step (stepped false), whose step row has none of its own.
-template <class Step>
-const std::array<double, 13> &load_of(const Step &s, bool stepped) {
-  static constexpr std::array<double, 13> kNone{};
-  return stepped ? s.load : kNone;
+// A trace row's joints and load: the step row's, or for a period that rejected its command
+// before its physics step (stepped false) zero load, since its step row has none of its own. A
+// Motion's period carries no load: its row holds the reflex's load at the period's physics step,
+// and the joints measured after the period (the step row's after a physics step; MotionPeriod
+// keeps its previous q when it has none).
+template <class Control, class Step>
+const std::array<double, 7> &q_of(const Control &, const Step &s, const mjData *,
+                                  std::array<double, 7> &) {
+  return s.q;
+}
+const std::array<double, 7> &q_of(const Motion &m, const MotionPeriod &, const mjData *d,
+                                  std::array<double, 7> &q) {
+  for (int j = 0; j < 7; ++j) q[j] = d->qpos[m.panda().qadr[j]];
+  return q;
+}
+constexpr std::array<double, 13> kNoLoad{};
+template <class Control, class Step>
+const std::array<double, 13> &load_of(const Control &, const Step &s, bool stepped) {
+  return stepped ? s.load : kNoLoad;
+}
+const std::array<double, 13> &load_of(const Motion &m, const MotionPeriod &, bool stepped) {
+  return stepped ? detail::KernelAccess::load(m) : kNoLoad;
 }
 
 // The worker's restore of the parent (with a planted defect in a test build).
@@ -137,10 +172,12 @@ void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
     case tp::kSkipController:
       controller.assign(before.controller().begin(), before.controller().end());
       break;
-    case tp::kSkipControl:  // all but the status, which would refuse every step
+    case tp::kSkipControl: {  // all but the status, which would refuse every step
+      const size_t k = status_index(ctl, control.size());
       control.assign(before.control().begin(), before.control().end());
-      control[0] = parent.control()[0];
+      control[k] = parent.control()[k];
       break;
+    }
     case tp::kZeroHistory: zero_history(ctl, d, controller, control); break;
   }
   ctl.restore(d, detail::CheckpointAccess::compose(one, parent.layout(), parent.control_config_id(),
@@ -185,15 +222,17 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
       steps += stepped;
       if (row) {
         row[0] = s.time;
-        std::copy(s.q.begin(), s.q.end(), row + 1);
-        const std::array<double, 16> T = pk::to_array(pk::forward(s.q, F));
+        std::array<double, 7> measured;
+        const std::array<double, 7> &q = q_of(c, s, d, measured);
+        std::copy(q.begin(), q.end(), row + 1);
+        const std::array<double, 16> T = pk::to_array(pk::forward(q, F));
         std::copy(T.begin() + 12, T.begin() + 15, row + 8);
         bool contact = false;
         for (int j = 0; j < d->ncon && !contact; ++j)
           contact = arm[m->geom_bodyid[d->contact[j].geom[0]]] ||
                     arm[m->geom_bodyid[d->contact[j].geom[1]]];
         row[11] = contact ? 1.0 : 0.0;
-        const std::array<double, 13> &load = load_of(s, stepped);
+        const std::array<double, 13> &load = load_of(c, s, stepped);
         std::copy(load.begin(), load.end(), row + 12);
         row += kWidth;
       }
@@ -300,6 +339,53 @@ void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t
             [&](JointImpedance &c, mjData *d, int i, int k) -> const JointImpedanceStep & {
               return c.step(d, q_d + i * q_d_stride + 7 * size_t(k),
                             dq_d + i * dq_d_stride + 7 * size_t(k));
+            });
+}
+
+// ---- MotionPool ----
+
+MotionPool::MotionPool(const PandaModel &panda, MotionConfig config, int workers, bool pin)
+    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
+      F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
+  for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<Motion>(panda, c_));
+}
+
+std::span<const char *const> MotionPool::trace_columns() { return kColumns; }
+
+void MotionPool::rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
+                         const int *periods, int n, std::span<Checkpoint> children,
+                         RolloutResult *results, const double *law_targets, size_t,
+                         const bool *finish, double *trace, size_t trace_stride) {
+  if (law_targets)
+    throw std::invalid_argument("law targets need a motion with an external torque (#97)");
+  run(parent, commands, commands_stride, periods, n, children, results, finish, trace,
+      trace_stride, 0);
+}
+
+void MotionPool::run(const Checkpoint &parent, const double *commands, size_t commands_stride,
+                     const int *periods, int n, std::span<Checkpoint> children,
+                     RolloutResult *results, const bool *finish, double *trace,
+                     size_t trace_stride, int trace_rows) {
+  if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
+  const Layout layout = c_.controller == InternalController::kJointImpedance
+                            ? Layout::kMotionJointImpedance
+                            : Layout::kMotion;
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, motion_config_id(c_));
+  check_branchable(parent);
+  if (static_cast<int>(children.size()) < n)
+    throw std::invalid_argument("fewer children than items");
+  if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
+  check_items(pool_, n, periods, 7, [&](int i) {
+    if (periods[i] < 0)
+      throw std::invalid_argument("item " + std::to_string(i) + " has a negative period count");
+    if (periods[i] > 0 && !commands) throw std::invalid_argument("a batch needs commands");
+    if (periods[i] > 0) check_finite(commands + i * commands_stride, periods[i], i, "command");
+  });
+  run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
+            trace, trace_stride, trace ? trace_rows : 0,
+            [&](Motion &c, mjData *d, int i, int k) -> const MotionPeriod & {
+              return c.step(d, commands + i * commands_stride + 7 * size_t(k),
+                            finish && finish[i] && k == periods[i] - 1);
             });
 }
 
