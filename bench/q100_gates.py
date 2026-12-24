@@ -1,9 +1,20 @@
 """#100's combined qualification (bench/RELEASE_0_5.md, its amendments 1-3): Q3d's paired rounds,
 Q4's memory figures and the collected results.
 
+  q100_gates.py q0 OUT.json DIR RUNS NAME [NAME ...]
+  q100_gates.py q1 OUT.json PY_REPORT CPP_REPORT
   q100_gates.py q3d OUT PAIRS CPUS MODELS ROBOT NA=<l> PA=<l> NB=<l> PB=<l> WORKERS MODE [MODE ...]
   q100_gates.py q4 OUT.json RUN_DIR MODE [MODE ...]
   q100_gates.py collect OUT.json STAGES.json
+
+q0: the correctness suite's gate from bench/siddh-qualify-100.sh's records: per NAME, DIR/NAME-<k>.exit
+holds run k's exit status and DIR/NAME.cmp cmp's status on the two runs' reports. Pass: every run
+exits 0 and, with RUNS = 2, every pair of reports is identical (a smoke run's single run is not a
+gate).
+
+q1: the mode switch's sections of tests/test_batch_kernels.py's report and of tests/batch_kernels's
+(ctest), both arms: every check passes, 164 ordered pairs per arm and side, and the planted
+switches (old state kept, start() skipped) present and failing every switch.
 
 q3d: Python against native for each new mode, against ImpedancePool's on the same build. The
 launchers are bench/rollout_compare.py's (NA and NB the same native build, PA and PB the same
@@ -24,7 +35,8 @@ live change over build, first and steady, the median over the repeats), and each
 ImpedancePool's. Reported, not gated (prediction: [0.9, 1.3]).
 
 collect: STAGES.json maps each stage to its summary file and status; writes OUT.json with every
-summary inlined, and "complete" true only if every stage is present and complete.
+summary inlined, "complete" true only if every stage is present and complete, and the verdicts
+read from the summaries present.
 """
 
 import json
@@ -42,6 +54,52 @@ def write(path, obj):
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(obj, indent=1) + "\n")
     tmp.rename(path)
+
+
+def q0(out, d, runs, names):
+    d, runs = Path(d), int(runs)
+    res = {"runs": runs, "exits": {}, "cmp": {}}
+    for n in names:
+        res["exits"][n] = [int((d / f"{n}-{k}.exit").read_text()) for k in range(1, runs + 1)]
+        if runs == 2:
+            res["cmp"][n] = int((d / f"{n}.cmp").read_text())
+    res["pass"] = (runs == 2 and all(x == [0, 0] for x in res["exits"].values())
+                   and all(c == 0 for c in res["cmp"].values()))
+    for n in names:
+        print(f"Q0 {n}: exits {res['exits'][n]}, cmp {res['cmp'].get(n, 'n/a')}", flush=True)
+    print(f"Q0 pass {res['pass']}", flush=True)
+    write(out, res)
+
+
+def q1(out, py_report, cpp_report):
+    p = json.loads(Path(py_report).read_text())
+    c = json.loads(Path(cpp_report).read_text())["mode switch"]
+    res = {"python": {}, "cpp": {}, "pairs": {}, "planted": {}}
+    for sec in ("mode switch: new parent", "mode switch: continuation", "mode switch: planted"):
+        v = p.get(sec, {})
+        res["python"][sec] = {"checks": len(v), "failed": [k for k, x in v.items() if not x["ok"]]}
+    for r in ("panda", "fr3"):
+        v = c.get(r, {})
+        res["cpp"][r] = {"checks": len(v), "failed": [k for k, x in v.items() if not x]}
+        new = p.get("mode switch: new parent", {})
+        res["pairs"][r] = {
+            "python": sum(k.startswith(f"{r}: ") and " -> " in k for k in new),
+            "cpp": sum(k.startswith("mode switch: new parent: ") and " -> " in k for k in v)}
+        planted = p.get("mode switch: planted", {})
+        res["planted"][r] = {
+            "python": sorted(k for k in planted if k.startswith(f"{r}: ") and planted[k]["ok"]),
+            "cpp": sorted(k for k in v if k.startswith("mode switch: planted: ") and v[k])}
+    res["pass"] = (all(not x["failed"] and x["checks"] for x in res["python"].values())
+                   and all(not x["failed"] and x["checks"] for x in res["cpp"].values())
+                   and all(x == {"python": 164, "cpp": 164} for x in res["pairs"].values())
+                   and all(len(x["python"]) == 2 and len(x["cpp"]) == 2
+                           for x in res["planted"].values()))
+    for r in ("panda", "fr3"):
+        print(f"Q1 {r}: pairs {res['pairs'][r]}, planted failing python {len(res['planted'][r]['python'])}"
+              f" cpp {len(res['planted'][r]['cpp'])}, failed checks cpp {len(res['cpp'][r]['failed'])}",
+              flush=True)
+    print(f"Q1 pass {res['pass']}", flush=True)
+    write(out, res)
 
 
 def q3d(out, pairs, cpus, models, robot, launchers, workers, modes):
@@ -145,12 +203,34 @@ def collect(out, stages_json):
             entry["complete"] = False
         res["complete"] = res["complete"] and bool(entry.get("complete"))
         res["stages"][name] = entry
+    d = {k: v.get("data") for k, v in res["stages"].items()}
+    verdicts = {}
+    if d.get("q0"):
+        verdicts["Q0"] = d["q0"]["pass"]
+    if d.get("q1"):
+        verdicts["Q1"] = d["q1"]["pass"]
+    if d.get("q2"):
+        verdicts["Q2"] = d["q2"]["q2"]["verdict"]
+    if d.get("q3a_eval"):
+        verdicts["Q3a G1"] = d["q3a_eval"]["g1_pass"]
+        verdicts["Q3a G2"] = d["q3a_eval"]["g2_pass"]
+        verdicts["Q3a G3 alloc"] = d["q3a_eval"]["g3"]["alloc"]["pass"]
+    if d.get("q3a_g3"):
+        verdicts["Q3a G3 memory controls valid"] = d["q3a_g3"]["controls_valid"]
+        verdicts["Q3a G3 memory"] = d["q3a_g3"]["g3_amended"]["all_pass"]
+    if d.get("q3c"):
+        verdicts["Q3c outputs equal"] = all(v["outputs_equal"] for v in d["q3c"]["units"].values())
+    res["verdicts"] = verdicts
     write(out, res)
 
 
 if __name__ == "__main__":
     a = sys.argv
-    if len(a) >= 13 and a[1] == "q3d":
+    if len(a) >= 6 and a[1] == "q0":
+        q0(a[2], a[3], a[4], a[5:])
+    elif len(a) == 5 and a[1] == "q1":
+        q1(a[2], a[3], a[4])
+    elif len(a) >= 13 and a[1] == "q3d":
         q3d(a[2], a[3], a[4], a[5], a[6], a[7:11], a[11], a[12:])
     elif len(a) >= 5 and a[1] == "q4":
         q4(a[2], a[3], a[4:])
