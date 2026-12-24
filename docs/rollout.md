@@ -1022,6 +1022,8 @@ and replace amendments 8 and 16's refusals:
     state: sharing is refused by pointer.
 29. **The C++ check's report** gains entries (the two law kernels per arm and the D4 block); the
     entries it had are unchanged.
+30. **No allocation in a worker**, as amendment 21: each worker's motion with its law is prepared
+    at construction with a capture and restore of its own state, which do not call the law.
 
 ### Not in #100
 

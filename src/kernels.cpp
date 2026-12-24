@@ -459,7 +459,7 @@ MotionPool::MotionPool(const PandaModel &panda, MotionConfig config,
       pool_(panda, checked_laws(laws, config.external_torque, "MotionConfig"), pin),
       arm_(arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < pool_.workers(); ++w)
-    ctl_.push_back(std::make_unique<Motion>(panda, c_, law_of(laws, w)));
+    ctl_.push_back(prepared(panda, std::make_unique<Motion>(panda, c_, law_of(laws, w))));
 }
 
 std::span<const char *const> MotionPool::trace_columns() { return kColumns; }
@@ -526,7 +526,8 @@ CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfi
       pool_(panda, checked_laws(laws, config.external_torque, "CartesianConfig"), pin),
       arm_(arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < pool_.workers(); ++w)
-    ctl_.push_back(std::make_unique<CartesianMotion>(panda, c_, law_of(laws, w)));
+    ctl_.push_back(
+        prepared(panda, std::make_unique<CartesianMotion>(panda, c_, law_of(laws, w))));
 }
 
 std::span<const char *const> CartesianMotionPool::trace_columns() { return kColumns; }
