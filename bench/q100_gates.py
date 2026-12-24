@@ -39,6 +39,7 @@ summary inlined, "complete" true only if every stage is present and complete, an
 read from the summaries present.
 """
 
+import hashlib
 import json
 import statistics
 import sys
@@ -198,7 +199,10 @@ def collect(out, stages_json):
         entry = dict(v)
         f = v.get("summary")
         if f and Path(f).exists():
-            entry["data"] = json.loads(Path(f).read_text())
+            if f.endswith(".json"):
+                entry["data"] = json.loads(Path(f).read_text())
+            else:  # a stage whose summary is not JSON (setup's binaries.txt): its identity only
+                entry["summary_sha256"] = hashlib.sha256(Path(f).read_bytes()).hexdigest()
         else:
             entry["complete"] = False
         res["complete"] = res["complete"] and bool(entry.get("complete"))
