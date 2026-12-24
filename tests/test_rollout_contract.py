@@ -13,7 +13,10 @@ The checks below were declared before the first run.
               - a nonfinite target in a period to be run;
               - periods negative, above T, non-whole, or of the wrong length;
               - targets of the wrong shape;
-              - nonfinite gains (ImpedancePool).
+              - nonfinite gains (ImpedancePool);
+              - ImpedancePool: nonfinite targets in two items of a batch large enough that its
+                workers check it (16 x 4096 periods, #153): the lower item is named, with its
+                period.
               After all of them, a valid batch on the same kernel equals a fresh kernel's
               bitwise: children, results and trace.
   identity    zero-period candidates mixed with moves in one batch on 4 workers: each one's child
@@ -241,6 +244,11 @@ def main():
                             ["item 3", "gains"]),
     }
     icases["nonfinite target"] = (lambda: ipool.rollout(torque_cp, cbad), ["item 1", "not finite"])
+    big = np.repeat(ctargets[:1, -1:], 16, 0).repeat(4096, 1).copy()
+    big[9, 4000, 1, 3] = np.nan
+    big[3, 4095, 0, 0] = np.inf
+    icases["nonfinite targets, checked on the workers"] = (
+        lambda: ipool.rollout(torque_cp, big), ["item 3's target at period 4095", "not finite"])
     for name, (call, needles) in icases.items():
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", DeprecationWarning)

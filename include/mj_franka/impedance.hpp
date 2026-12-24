@@ -122,6 +122,10 @@ struct ImpedanceResult {
 // reflex's load (13).
 constexpr int kImpedanceTraceWidth = 1 + 7 + 3 + 1 + 13;
 
+namespace detail {
+struct ImpedancePoolAccess;  // the Python binding's batch form (src/impedance_batch.hpp)
+}
+
 class ImpedancePool {
  public:
   // workers and pin as Pool's. Every worker runs the same configuration; a batch may give each
@@ -164,10 +168,18 @@ class ImpedancePool {
   static std::span<const char *const> trace_columns();
 
  private:
+  friend struct detail::ImpedancePoolAccess;
+  // How a batch's arrays are laid out. The C++ form: column-major targets, and trace rows past a
+  // candidate's end left as the caller wrote them. The Python binding's: row-major 4 x 4 targets,
+  // and every row from a candidate's end to trace_rows set to NaN, by its worker.
+  struct Form {
+    bool row_major;
+    int trace_rows;
+  };
   void run(const Checkpoint &parent, const double *targets, size_t targets_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
            ImpedanceResult *legacy, const ImpedanceGains *gains, double *trace,
-           size_t trace_stride);
+           size_t trace_stride, Form form = {false, 0});
 
   const PandaModel &panda_;
   ImpedanceConfig c_;
