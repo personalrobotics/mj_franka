@@ -191,7 +191,9 @@ rest target (`TorqueLaw.rest_target`; zero for `JointImpedanceLaw`) until the jo
 
 **Checkpoints.** `capture()` and `restore()` save and restore the whole motion, both streams and
 the world: continuing from a restored checkpoint is bitwise the same. A law's own state, if it
-has any, is the caller's.
+has any, is the caller's. `MotionPool` and `CartesianMotionPool` run batches from one with one law
+per worker; each law must declare that it keeps no state (`TorqueLaw::state_size()` 0) until #101
+([rollout.md](rollout.md), #100).
 
 **What it is not.** There is no second controller: with zero task torque the arm does not follow
 `q_d`. The example's law damps toward zero velocity, so a moving joint lags `q_d` by about
