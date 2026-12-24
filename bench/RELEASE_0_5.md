@@ -551,3 +551,24 @@ It ends with `EXIT=`. Results go in `results/release_0_5_q100.json`.
 
 A failed gate is reported as a failure, with its data. It is not waived, or rerun with other
 settings, without an amendment here declared before the rerun.
+
+### Amendment 1 to #100's qualification (2026-12-24, before any instrument or run)
+
+The reported comparisons are cut to shorten the run, from about 10–11 hours to about 4.5. Nothing
+gated changes: Q1, Q2's gate and planted control, and Q3a (G1 to G3, 40 pairs, the frozen A) stay
+as declared.
+- **Q2:** 5 pairs, not 10. The gate, 1 ns per candidate-period, is far from the 36 ns defect it
+  targets, and the calling thread's on-CPU time is a direct measurement.
+- **Q3b:** contact only. That is 20 units, 10 pairs.
+- **Q3c:** 10 pairs.
+- **Q3d:** contact only, 10 pairs. ImpedancePool's reference is shared: in each pair and each
+  worker count, ImpedancePool's native and Python processes run once, and every new mode's ratio
+  is formed against them. That is 20 units. The pair order rotates the modes and alternates the
+  reference's place, first or last.
+- **Intervals:** with 10 pairs, a reported interval is about twice as wide as at 40, about ±2%.
+  The predictions keep their ranges.
+- **Expected counts,** replacing the declared ones for these stages:
+  - Q2: 5 pairs;
+  - Q3b: 20 units, 10 pairs;
+  - Q3c: 10 units, 10 pairs;
+  - Q3d: 20 units plus 2 shared reference cells, 10 pairs.
