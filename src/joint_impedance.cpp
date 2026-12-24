@@ -21,6 +21,9 @@ JointImpedance::JointImpedance(const PandaModel &panda)
     : panda_(panda),
       one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  // The reflex's reason is a literal shorter than this: a batch kernel's worker then never
+  // allocates on the reflex.
+  reason_.reserve(128);
   servo_gains(panda, stiffness_, damping_);
 }
 

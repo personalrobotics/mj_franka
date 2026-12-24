@@ -969,40 +969,49 @@ period on are NaN and invalid.
     the reflex, faults named as libfranka names them, finishing at rest and while moving), and
     its checkpoint round trip. There is no pinned FR3 trace; the FR3's published command is
     checked against libfranka 0.21.3 in C++ (`tests/motion_libfranka`).
-20. **The C++ check** (`tests/batch_kernels.cpp`) runs pose motions under both internal
-    controllers and a twist motion with the elbow under the joint impedance controller; Python's
-    covers all six modes. Its load columns are a replay independent of the kernel, as
-    `MotionPool`'s.
+20. **The C++ check** (`tests/batch_kernels.cpp`) runs five Cartesian modes: pose and twist
+    under each internal controller, a twist with start()'s elbow held, and a pose with an elbow
+    that moves (q3 0.03 rad over the horizon), so that it differs from no elbow. Python's covers
+    all six modes. Its load columns are a replay independent of the kernel, as `MotionPool`'s.
+21. **No allocation on the stop paths** (every 1 ms kernel of #100). `tests/alloc.cpp` also runs
+    batches in which candidates fault at their first period and after 50 (`TorquePool`,
+    `MotionPool`, `CartesianMotionPool`), or reflex (`JointImpedancePool`), on 1 and 4 workers.
+    It found two allocations, both now fixed. `TorqueControl` and `JointImpedance` now reserve
+    their reason string's capacity, as `Motion` and `CartesianMotion` do. The other is a worker
+    that runs its first item after the first batch: its control's first restore computed its
+    one-period model's identity, which allocates. Each kernel now prepares every worker's
+    control at construction with a capture and restore of its own state. No checkpoint, step
+    or result changes, bitwise.
 
 The external-torque laws and D4 (D8's fourth PR) differ from the design above in these points,
 and replace amendments 8 and 16's refusals:
-21. **Python's constructors.** `MotionPool(panda, config, workers, pin=True, laws=None)` and
+22. **Python's constructors.** `MotionPool(panda, config, workers, pin=True, laws=None)` and
     `CartesianMotionPool(...)` the same: `laws` is one native law (`JointImpedanceLaw` or
     `CartesianImpedanceLaw`), of which the pool makes `workers` copies at construction; the
     caller's law is not used afterwards, so changing its gains changes no batch of that pool.
     `workers` stays required, as without laws.
-22. **Law targets are required with laws.** A batch with laws and no `law_targets` is refused;
+23. **Law targets are required with laws.** A batch with laws and no `law_targets` is refused;
     there is no zero default. C++ takes `target_width()` values per period from `law_targets + i *
     law_stride`; Python takes `n × T × target_width`, converted as the commands are (amendment 4).
     `law_targets` without laws is refused. `CartesianImpedanceLaw`'s target is the 16 values of
     a pose column-major, as the law and the standalone motion take it, not a 4 × 4 array.
-23. **`finish` with laws** finishes the generator: `finish[i]` runs candidate i's last period with
+24. **`finish` with laws** finishes the generator: `finish[i]` runs candidate i's last period with
     `MotionFinish::kGenerator`, as the Python standalone motion's `finished=True` does. A law cannot
     end a candidate.
-24. **`check_target` in the parallel pass** runs on each item's worker's own law (in the serial
+25. **`check_target` in the parallel pass** runs on each item's worker's own law (in the serial
     pass, law 0's). Every law of a pool must have law 0's `target_width()`; a pool whose laws
     differ in it is refused at construction. A target that is nonfinite is refused as such before
     `check_target` sees it.
-25. **More refusals at construction**, each `std::invalid_argument` (`ValueError`) before any
+26. **More refusals at construction**, each `std::invalid_argument` (`ValueError`) before any
     worker is built: a null law, the same law at two positions ("each worker needs its own law"),
     no laws, and laws without `external_torque`. `external_torque` with the constructor that takes
     a worker count is refused by the motion's own constructor (it needs a law), after the pool's
     threads exist; nothing is run.
-26. **D4 in Python** is reachable only through the native laws, which declare 0: a law defined in
+27. **D4 in Python** is reachable only through the native laws, which declare 0: a law defined in
     Python, including a subclass of a native law, is refused with `ValueError`, since the pool's
     copies run natively. `TorqueLaw.state_size` is a read-only property. The refusal of a law
     declaring state or leaving it undeclared is checked in C++ (`tests/batch_kernels.cpp`).
-27. **Ownership is checked, and so is its planted defect.** `tests/batch_kernels.cpp` runs 16
+28. **Ownership is checked, and so is its planted defect.** `tests/batch_kernels.cpp` runs 16
     candidates on 4 workers, each worker's law one that faults when called from a thread other
     than its first caller's; the planted `kShareLaw` (every worker's motion on law 0) must fail
     that check. So that neither run passes on a schedule in which one thread took every
@@ -1011,7 +1020,7 @@ and replace amendments 8 and 16's refusals:
     did not see all 4 (or, without the plant, if any worker's law went unused). Pool's schedule is
     unchanged. A shared native law would not be caught by a bitwise check, because it keeps no
     state: sharing is refused by pointer.
-28. **The C++ check's report** gains entries (the two law kernels per arm and the D4 block); the
+29. **The C++ check's report** gains entries (the two law kernels per arm and the D4 block); the
     entries it had are unchanged.
 
 ### Not in #100
