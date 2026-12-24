@@ -96,7 +96,7 @@ begin() {  # begin <stage>: 1 if already complete and verified, else start it (0
   echo incomplete > $O/stages/$1.status; mkdir -p $O/$1
   stage "begin $1"; return 0
 }
-count() { find "$1" -name '*.json' ! -name 'summary.json' ! -name '*.tmp' | wc -l | tr -d ' '; }
+count() { find "$1" -name '*.json' ! -name 'summary.json' ! -name '*.tmp' ! -path '*/build-*' | wc -l | tr -d ' '; }
 finish() {  # finish <stage> <summary> <process outputs found> <expected>
   [ -s "$2" ] || die "$1: no summary $2"
   [ "$3" = "$4" ] || die "$1: $3 process outputs, expected exactly $4"

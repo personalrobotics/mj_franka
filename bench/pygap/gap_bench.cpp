@@ -178,11 +178,12 @@ int main(int argc, char **argv) {
   std::set<int> cpus;
   const std::string aff = pygap::affinity();
   for (int r = 0; r < warmup + reps; ++r) {
+    // Reset outside the probes: the fill is the bench's, not the kernel's (amendment 4).
+    if (traced) std::fill(trace.begin(), trace.end(), NAN);
     rusage u0{}, u1{};
     getrusage(RUSAGE_SELF, &u0);
     const pygap::Threads p0 = pygap::threads();
     const pygap::Self s0 = pygap::self();
-    if (traced) std::fill(trace.begin(), trace.end(), NAN);
     const auto t = clock::now();
     if (pool_case)
       jpool->rollout(joint_parent, joints.data(), size_t(ticks_max) * 7, ticks.data(), n, children,
