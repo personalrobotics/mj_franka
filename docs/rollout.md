@@ -469,7 +469,7 @@ runs from the installed wheel, in Python, and in C++ where the C++ consumer is b
 | refusals | Zero-length horizons and `n = 0` (valid); oversized, malformed and wrong-dtype arrays; nonfinite values; a target a law's `check_target` rejects; a parent of another layout, model or configuration; a finished or stopped parent; laws without `external_torque`, or `external_torque` without laws. Each is refused before any worker is touched, and the next valid batch is bitwise a fresh kernel's. Large batches exercise the parallel checks |
 | stateful laws (D4) | A planted law that declares state (`state_size() > 0`) and one that leaves it undeclared (−1) are each refused at kernel construction, naming the law's position and #101. A law declaring 0 is accepted. Both native laws declare 0. A planted law that declares 0 but keeps hidden state must fail the A, B, A check: the declaration is trusted, not verified |
 | mode switch | From a child of one mode, switching to each other mode (below) gives a parent bitwise equal to a standalone control started from a fresh `mjData` set to the same world state. A child is never accepted as a parent of another layout |
-| make_pool (if D10 is taken) | For each supported control, `make_pool` returns the matching kernel class; its batch is bitwise the directly constructed kernel's. An unsupported control is a `TypeError`, a stateful law a `ValueError` |
+| make_pool (D10) | For each supported control, `make_pool` returns the matching kernel class; its batch is bitwise the directly constructed kernel's. An unsupported control is a `TypeError`, a stateful law a `ValueError` |
 | alloc | `tests/alloc.cpp`: after first use, a batch of each kernel, with and without trace, allocates nothing |
 | calling thread | The horizon sweep above |
 | timing | #105's protocol and its gates, unchanged ([bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md)): paired processes, 40 pairs, the bootstrap of the median. `Pool`'s and `ImpedancePool`'s units must still pass G1 to G3 against the frozen baseline. The new kernels have no 0.4 baseline. For each, the same identical work is reported with and without a trace, and against the standalone control in a loop on one worker, with the predictions declared before the run |
@@ -490,7 +490,7 @@ Each new end-to-end test writes a report that is run twice and compared with `cm
   - the four kernels;
   - the layout string `"motion_joint_impedance"`;
   - `Motion.capture` and `restore` under the joint impedance controller;
-  - if D10 is taken, `make_pool` and the read-only `panda` and `law` properties it needs.
+  - `make_pool` and the read-only `panda` and `law` properties it needs (D10).
 
 No 0.4 call changes. There is no base class, template or registry. Each kernel keeps its own
 specialized loop.
@@ -543,7 +543,7 @@ pool = mj_franka.make_pool(controller, workers=16, pin=True)
 - It adds no type and no configuration path.
 - What it returns is the kernel a user would otherwise construct.
 
-Whether to add it is D10, the one decision left open.
+D10 takes it.
 
 **Considered and not taken:** one Python `RolloutPool(panda, mode, config, workers)` with a
 `RolloutMode` enum and a per-mode schema.
@@ -804,7 +804,7 @@ parent, why = plan("joint_impedance", parent)          # then hold and comply in
 
 ### Decisions (2026-12-24)
 
-Taken on review of the design:
+Taken on review of the design (D10 on 2026-12-24, after the evaluation above):
 - **D1, four kernels**, one per control class: `MotionPool`, `CartesianMotionPool`, `TorquePool`
   and `JointImpedancePool`.
 - **D2, the layout** `motion_joint_impedance` for a joint motion under the joint impedance
@@ -837,11 +837,9 @@ Taken on review of the design:
 - **D9, design 1:** the specialized kernels, in C++ and in Python. No `RolloutPool` and no mode
   enum.
 
-### Open decision
-
-| # | Decision | Recommended default |
-|---|---|---|
-| D10 | Add `make_pool(controller, workers=...)` over the kernels | yes, in #100's last PR, after the four kernels. It returns the specialized kernel itself, reads the control's own configuration, and adds no enum and no dispatch |
+- **D10, `make_pool(controller, workers=...)`: taken.** It ships in #100's last PR, after the four
+  kernels, over the specialized kernels kept by D9. It returns the kernel itself, reads the
+  control's own configuration, and adds no enum and no dispatch.
 
 ### Not in #100
 
