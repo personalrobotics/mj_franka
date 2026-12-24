@@ -69,7 +69,7 @@ collect() {
       [ -e $O/stages/$s.done ] && read -r sha sum < $O/stages/$s.done
       [ $first = 1 ] || echo ","; first=0
       printf '"%s": {"status": "%s", "complete": %s, "summary": "%s", "sha256": "%s"}' \
-        $s $st "$([ "$st" = complete ] && echo true || echo false)" "$sum" "$sha"
+        "$s" "$st" "$([ "$st" = complete ] && echo true || echo false)" "$sum" "$sha"
     done; echo; echo "}"; } > $f.tmp && mv $f.tmp $f
   [ -x $S/tools/bin/python ] && $S/tools/bin/python -I $WB/bench/q100_gates.py collect \
     $O/release_0_5_q100.json $f > /dev/null && echo "results: $O/release_0_5_q100.json, complete $(
