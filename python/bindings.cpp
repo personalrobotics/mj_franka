@@ -8,8 +8,10 @@
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/optional.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <dlfcn.h>
 #include <stdexcept>
 #include <string>
@@ -145,6 +147,18 @@ void fill(RolloutBatch &b, const std::vector<RolloutResult> &r) {
   b.steps = nb::cast(steps), b.stop_step = nb::cast(stop_step);
 }
 
+// The trace's valid mask (n x T): candidate i's first periods rows. Two memsets a candidate, not a
+// store a row, so the calling thread does no per-period work (#153).
+nb::ndarray<nb::numpy, bool> valid_rows(const std::vector<RolloutResult> &r, int T) {
+  auto valid = uninitialized<bool>({r.size(), size_t(T)});
+  for (size_t i = 0; i < r.size(); ++i) {
+    bool *row = valid.data() + i * size_t(T);
+    const size_t k = std::min(size_t(r[i].periods), size_t(T));
+    std::memset(row, 1, k), std::memset(row + k, 0, size_t(T) - k);
+  }
+  return valid;
+}
+
 // A 1 ms kernel's batch, with ImpedancePool's trace (rows: n x T x width, every row written by the
 // workers) when given.
 RolloutBatch batch_of(const std::vector<Checkpoint> &children,
@@ -155,9 +169,7 @@ RolloutBatch batch_of(const std::vector<Checkpoint> &children,
   for (int i = 0; i < n; ++i) out.children.append(children[i]);
   fill(out, results);
   if (rows) {
-    auto valid = owned<bool>({size_t(n), size_t(T)});
-    for (int i = 0; i < n; ++i)
-      for (int k = 0; k < results[i].periods; ++k) valid.data()[size_t(i) * T + k] = true;
+    auto valid = valid_rows(results, T);
     out.trace = nb::cast(*rows), out.valid = nb::cast(valid);
   }
   return out;
@@ -1696,9 +1708,7 @@ void bind_impedance(nb::module_ &m) {
             out.legacy["children"] = out.children, out.legacy["status"] = status;
             out.legacy["periods"] = out.periods;
             if (trace) {
-              auto valid = owned<bool>({size_t(n), size_t(T)});
-              for (int i = 0; i < n; ++i)
-                for (int k = 0; k < results[i].periods; ++k) valid.data()[size_t(i) * T + k] = true;
+              auto valid = valid_rows(results, T);
               out.trace = nb::cast(rows), out.valid = nb::cast(valid);
               out.legacy["trace"] = out.trace;
             }
