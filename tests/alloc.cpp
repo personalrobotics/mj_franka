@@ -1,8 +1,10 @@
 // Steady state allocates nothing (issue #2): after a warmup batch, further batches through a pool
 // (one worker, and several) and further ticks through a bare controller make no C++ allocation
 // and no MuJoCo allocation, on free-motion, sustained-contact and reflex-terminated edges. The
-// same for TorquePool and JointImpedancePool (#100) on the packaged Panda, with and without a
-// trace, on candidates of 0, 150 and 300 periods into reused children.
+// same for TorquePool, JointImpedancePool and MotionPool (#100; joint position and velocity under
+// the joint impedance controller, joint position under the internal Cartesian impedance
+// controller, some candidates finishing) on the packaged Panda, with and without a trace, on
+// candidates of 0, 150 and 300 periods into reused children.
 //
 //   alloc <scene_dir> <reference_dir>
 //
@@ -248,6 +250,57 @@ int main(int argc, char **argv) {
                     "batches each: %ld C++ and %ld MuJoCo allocations\n",
                     workers, traced ? "with" : "without", n, news.load(), mallocs.load());
         failures += news != 0 || mallocs != 0;
+      }
+    }
+    // MotionPool: joint position commands q_d (rad) or velocities, from a parent held 50 periods.
+    std::vector<double> dq_c(tau.size());
+    bool finish[n];
+    for (int i = 0; i < n; ++i) {
+      finish[i] = i % 4 == 1;
+      for (int k = 0; k < P; ++k)
+        for (int j = 0; j < 7; ++j)
+          dq_c[(size_t(i) * P + k) * 7 + j] = 0.02 * std::sin(0.005 * k * (i + 1) + j);
+    }
+    const struct {
+      const char *name;
+      MotionType type;
+      InternalController controller;
+    } modes[] = {
+        {"joint position", MotionType::kJointPosition, InternalController::kJointImpedance},
+        {"joint velocity", MotionType::kJointVelocity, InternalController::kJointImpedance},
+        {"joint position, internal Cartesian", MotionType::kJointPosition,
+         InternalController::kCartesianImpedance}};
+    for (const auto &mode : modes) {
+      MotionConfig mc;
+      mc.type = mode.type;
+      mc.controller = mode.controller;
+      Motion mo(pp, mc);
+      mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+      mo.start(d);
+      const double *hold = mode.type == MotionType::kJointPosition ? q0.data() : zero.data();
+      for (int k = 0; k < 50; ++k) mo.step(d, hold);
+      const Checkpoint motion_parent = mo.capture(d);
+      const double *cmd = mode.type == MotionType::kJointPosition ? q_d.data() : dq_c.data();
+      for (int workers : {1, 4}) {
+        MotionPool pool(pp, mc, workers);
+        for (bool traced : {false, true}) {
+          double *t = traced ? trace.data() : nullptr;
+          std::vector<Checkpoint> mkids(n);
+          auto run = [&] {
+            pool.rollout(motion_parent, cmd, size_t(P) * 7, periods.data(), n, mkids, kres.data(),
+                         nullptr, 0, finish, t, size_t(P) * W);
+          };
+          run();  // warmup: shapes the children
+          news = mallocs = 0;
+          counting = true;
+          for (int k = 0; k < 3; ++k) run();
+          counting = false;
+          std::printf("MotionPool (%s), %d worker(s), %s trace: %d candidates x 3 batches: %ld "
+                      "C++ and %ld MuJoCo allocations\n",
+                      mode.name, workers, traced ? "with" : "without", n, news.load(),
+                      mallocs.load());
+          failures += news != 0 || mallocs != 0;
+        }
       }
     }
     mj_deleteData(d);
