@@ -14,8 +14,9 @@
 // standalone TorqueControl, as q_d and dq_d, or as a joint position motion's commands (MotionPool
 // under the internal joint impedance controller, and under the internal Cartesian impedance
 // controller, each with libfranka's filter and rate limiter). A Motion's period carries no load,
-// so MotionPool's rows are compared with the standalone motion's without the load columns
-// (tests/test_batch_kernels.py checks them against a replay).
+// so the standalone motion's load columns are a replay from home of every period's desired state
+// (or published torque, under the internal Cartesian controller) through JointImpedance (or the
+// torque plant), as tests/test_batch_kernels.py's oracle; every column is compared.
 //
 //   defect none   every candidate of a 4-worker batch with trace equals the standalone control,
 //                 bitwise (trace rows, status, periods, steps, stop_step, child); 1, 4 and 16
@@ -169,6 +170,42 @@ struct Kernel {
   bool motion = false;
 };
 
+// A motion's period, as the load replay needs it: its desired state, published torque, and
+// whether it ran its physics step.
+struct Entry {
+  std::array<double, 7> q_d, dq_d, tau;
+  bool stepped;
+};
+
+// The reflex's load at each physics step of a motion's periods (history then more), replayed
+// from home through the control a motion runs on: JointImpedance under the internal joint
+// impedance controller, else the torque plant (TorqueControl, filter, limiter and rate check off)
+// on the published torques, as tests/test_batch_kernels.py's oracle. Zero for a period without a
+// physics step. Returns more's loads.
+std::vector<std::array<double, 13>> replay_loads(const PandaModel &panda, mjData *d, bool cartesian,
+                                                 const std::vector<Entry> &history,
+                                                 const std::vector<Entry> &more) {
+  const mjModel *m = panda.model();
+  mj_resetDataKeyframe(m, d, mj_name2id(m, mjOBJ_KEY, "home"));
+  mj_forward(m, d);
+  TorqueConfig raw;
+  raw.limit_rate = false, raw.cutoff_frequency = 1000.0;
+  TorqueControl tc(panda, raw, false);
+  JointImpedance ji(panda);
+  if (cartesian) tc.start(d);
+  else ji.start(d);
+  std::vector<std::array<double, 13>> out;
+  for (const std::vector<Entry> *v : {&history, &more})
+    for (const Entry &e : *v) {
+      std::array<double, 13> load{};
+      if (e.stepped)
+        load = cartesian ? tc.step(d, e.tau.data()).load
+                         : ji.step(d, e.q_d.data(), e.dq_d.data()).load;
+      if (v == &more) out.push_back(load);
+    }
+  return out;
+}
+
 struct Run {
   std::vector<Checkpoint> children;
   std::vector<RolloutResult> results;
@@ -239,6 +276,7 @@ int main(int argc, char **argv) {
       std::unique_ptr<TorquePool> tp;
       std::unique_ptr<JointImpedancePool> jp;
       std::unique_ptr<MotionPool> mp;
+      std::vector<Entry> history;  // a motion parent's periods from home, for the load replay
       std::array<double, 7> qt{};
       const auto row = [&](double *out, double time, const std::array<double, 7> &q,
                            const std::array<double, 13> &load, const mjData *d,
@@ -323,7 +361,6 @@ int main(int argc, char **argv) {
         // A joint position motion, under the internal joint impedance controller or (kind 3) the
         // internal Cartesian impedance controller, with libfranka's defaults.
         k.name = kind == 2 ? "MotionPool" : "MotionPool (internal Cartesian)";
-        k.cols = 12;
         k.motion = true;
         MotionConfig mc;
         if (kind == 3) mc.controller = InternalController::kCartesianImpedance;
@@ -336,7 +373,9 @@ int main(int argc, char **argv) {
              [&](mjData *d, const double *q) {
                for (int j = 0; j < 7; ++j) cmd[j] = first ? d->qpos[j] : q[j];
                first = false;
-               ctl.step(d, cmd.data());
+               const double t0 = d->time;
+               const MotionPeriod &s = ctl.step(d, cmd.data());
+               history.push_back({s.q_d, s.dq_d, s.tau_published, d->time != t0});
              },
              [&] { return ctl.status() == MotionStatus::kRunning; });
         k.parent = ctl.capture(d);
@@ -354,13 +393,21 @@ int main(int argc, char **argv) {
           Motion c(panda, mc);
           c.restore(e, k.parent);
           int n = 0;
-          static const std::array<double, 13> kNoLoad{};
+          std::vector<Entry> periods;
+          std::vector<double> times;
           for (; n < T && c.status() == MotionStatus::kRunning; ++n) {
+            const double t0 = e->time;
             const MotionPeriod &s = c.step(e, cmd.data() + 7 * n);
+            periods.push_back({s.q_d, s.dq_d, s.tau_published, e->time != t0});
             std::array<double, 7> q;
             for (int j = 0; j < 7; ++j) q[j] = e->qpos[j];
-            row(rows.data() + n * W, s.time, q, kNoLoad, e, ee);
+            row(rows.data() + n * W, s.time, q, {}, e, ee);
           }
+          // The load columns, independently: the replay's loads at the same physics steps.
+          mjData *r = mj_makeData(m);
+          const auto loads = replay_loads(panda, r, kind == 3, history, periods);
+          mj_deleteData(r);
+          for (int t = 0; t < n; ++t) std::copy(loads[t].begin(), loads[t].end(), rows.data() + t * W + 12);
           res = RolloutResult{status_of(c.status()), 0, n, n,
                               c.status() == MotionStatus::kRunning ? 0 : 1};
           child = c.capture(e);

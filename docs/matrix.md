@@ -62,7 +62,7 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H | against libfranka 0.9.2 (Panda) and 0.21.3 (FR3) | — | supported | `tests/motion_libfranka/main.cpp` (`examples`); `examples/downstream/joint_motion.cpp` (`examples`) | — |
 | Python | Panda, FR3 | H | — | — | supported | `tests/test_motion.py::reference` (`examples`); `tests/test_motion.py::refusals` (`examples`); `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::checkpoint` (`examples`) | — |
-| Batch: `MotionPool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::finish` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
+| Batch: `MotionPool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::finish` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
 | `fci.Arm` | Panda, FR3 | H | — | — | supported | `tests/test_fci_checks.py::agree` (`examples`) | — |
 | franky 2.1.0 | FR3 | H | franky-control 2.1.0, libfranka 0.21.3 | Linux x86-64 | supported | `tests/test_fci_franky_sim_cartesian.py::FX` (`fci-franky-sim`) | #127 |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | franky's v5 build | Linux x86-64 | supported | `tests/test_fci_franky_sim_panda.py::E5 modes` (`fci-franky-sim`) | #127, #128 |
@@ -136,7 +136,7 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H, T | — | the same compiled code, checked through Python | supported (a declared model) | `tests/test_cartesian_impedance_internal.py::repeat` (`examples`) | #7 |
 | Python | Panda, FR3 | H, T | `Motion`, `CartesianMotion` | — | supported (a declared model) | `tests/test_cartesian_impedance_internal.py::free motion` (`examples`); `examples/cartesian_impedance_modes.py` (`examples`) | #7 |
-| Batch: `MotionPool` (#100) | Panda, FR3 | H | `Motion` | C++ and Python | supported (a declared model) | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | #7 |
+| Batch: `MotionPool` (#100) | Panda, FR3 | H | `Motion` | C++ and Python | supported (a declared model) | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | #7 |
 | `fci.Arm` | Panda, FR3 | H | `begin(cartesian_impedance=True)` | — | supported | `tests/test_fci_franky_sim_cartesian_impedance.py::native` (`fci-franky-sim`) | — |
 | franky 2.1.0 | FR3 | H | `controller_mode=CartesianImpedance` | Linux x86-64 | supported | `tests/test_fci_franky_sim_cartesian_impedance.py::franky` (`fci-franky-sim`) | — |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | the same | Linux x86-64 | supported | `tests/test_fci_franky_sim_cartesian_impedance.py::franky` (`fci-franky-sim`) | #128 |

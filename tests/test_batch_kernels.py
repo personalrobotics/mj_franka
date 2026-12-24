@@ -40,9 +40,9 @@ Checks, for each arm and kernel:
                period 51 and early at period 1 (TorquePool); early ends in the reflex within 5
                periods (JointImpedancePool)
   stops        reflex stops at its last period's physics step (steps = periods, stop_step 1);
-               TorquePool's early rejects its first torque before any physics step (1 period,
-               0 steps, stop_step 0, its one row valid with the parent's time and zero load, the
-               child's world the parent's) and fault its torque at period 51 (50 steps,
+               TorquePool's and MotionPool's early rejects its first command before any physics
+               step (1 period, 0 steps, stop_step 0, its one row valid with the parent's time and
+               zero load, the child's world the parent's) and fault its command at period 51 (50 steps,
                stop_step 0, row 51 valid with row 50's time and zero load, NaN after)
   restored     press interrupted at periods 1, 150 and 450, its child the parent of a batch that
                runs the rest: the trace rows and the final child equal the uninterrupted run's
@@ -607,13 +607,14 @@ def kernel_checks(arm, other, kernel, raw):
           f"periods {nr}, steps {int(bc.steps[reflex])}, stop_step {int(bc.stop_step[reflex])}")
     if raw:
         fault, early = raw_names.index("fault"), raw_names.index("early")
+        what = "torque" if isinstance(kernel, Torque) else "command"
         ok = bool(br.status[early] == RS.FAULT and br.periods[early] == 1
                   and br.steps[early] == 0 and br.stop_step[early] == 0
                   and br.valid[early, 0] and not br.valid[early, 1:].any()
                   and np.isnan(br.trace[early, 1:]).all() and not br.trace[early, 0, 12:].any()
                   and br.trace[early, 0, 0] == raw_p.world[0]
                   and np.array_equal(br.children[early].world, raw_p.world))
-        check("stops", f"{sec}: early's fault rejects its first torque before any physics step",
+        check("stops", f"{sec}: early's fault rejects its first {what} before any physics step",
               ok, f"periods {int(br.periods[early])}, steps {int(br.steps[early])}, "
               f"stop_step {int(br.stop_step[early])}")
         ok = bool(br.status[fault] == RS.FAULT and br.periods[fault] == 51
@@ -622,7 +623,7 @@ def kernel_checks(arm, other, kernel, raw):
                   and np.isnan(br.trace[fault, 51:]).all() and not br.trace[fault, 50, 12:].any()
                   and br.trace[fault, 50, 0] == br.trace[fault, 49, 0]
                   and br.children[fault].world[0] == advanced(raw_p, 50, dt))
-        check("stops", f"{sec}: fault rejects its torque at period 51, after 50 physics steps",
+        check("stops", f"{sec}: fault rejects its {what} at period 51, after 50 physics steps",
               ok, f"periods {int(br.periods[fault])}, steps {int(br.steps[fault])}, "
               f"stop_step {int(br.stop_step[fault])}")
 
