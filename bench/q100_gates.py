@@ -203,9 +203,10 @@ def collect(out, stages_json):
                 entry["data"] = json.loads(Path(f).read_text())
             else:  # a stage whose summary is not JSON (setup's binaries.txt): its identity only
                 entry["summary_sha256"] = hashlib.sha256(Path(f).read_bytes()).hexdigest()
-        else:
+        elif v.get("status") != "not run":  # a stage ONLY left out is neither (amendment 5)
             entry["complete"] = False
-        res["complete"] = res["complete"] and bool(entry.get("complete"))
+        res["complete"] = res["complete"] and (bool(entry.get("complete"))
+                                               or v.get("status") == "not run")
         res["stages"][name] = entry
     d = {k: v.get("data") for k, v in res["stages"].items()}
     verdicts = {}
@@ -219,6 +220,9 @@ def collect(out, stages_json):
         verdicts["Q3a G1"] = d["q3a_eval"]["g1_pass"]
         verdicts["Q3a G2"] = d["q3a_eval"]["g2_pass"]
         verdicts["Q3a G3 alloc"] = d["q3a_eval"]["g3"]["alloc"]["pass"]
+    elif d.get("q3a_g2"):  # G2 alone, without q3a_eval (amendment 5): its units' pass and outputs
+        verdicts["Q3a G2"] = all(u["pass"] and u["outputs_equal"]
+                                 for u in d["q3a_g2"]["units"].values())
     if d.get("q3a_g3"):
         verdicts["Q3a G3 memory controls valid"] = d["q3a_g3"]["controls_valid"]
         verdicts["Q3a G3 memory"] = d["q3a_g3"]["g3_amended"]["all_pass"]

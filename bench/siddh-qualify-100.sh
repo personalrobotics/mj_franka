@@ -8,6 +8,8 @@
 # SMOKE=1 runs the smoke: 1 pair per comparison, Q0 (and so Q1) once, 1 repeat for the memory
 # figures, and one deliberately killed process (Q3c's first loop process, SIGKILL). That run stops
 # at Q3c with a failure artifact and EXIT=1. RESUME=1 with the same arguments then resumes it.
+# ONLY="<stage> ..." runs only the stages named and records the rest as not run (amendment 5's
+# re-run: setup digests q0 q1 q2 q3a_g2).
 #
 # The candidate commit holds this script and every instrument; its wheel is the CI-built
 # manylinux cp312 wheel, whose Python sources, headers and models must equal the commit's. The
@@ -39,7 +41,7 @@
 # marker: EXIT= at the log's end (0 done; 1 operational failure; 2 stopped at Q0/Q1). Outputs:
 # runs/<TS>-qualify-100/, results in its release_0_5_q100.json (results/release_0_5_q100.json).
 set -uo pipefail
-C=$1 WHL=$2 TS=$3 SMOKE=${SMOKE:-0} RESUME=${RESUME:-0}
+C=$1 WHL=$2 TS=$3 SMOKE=${SMOKE:-0} RESUME=${RESUME:-0} ONLY=${ONLY:-}
 # make_pool's example (#165), run by Q0:
 EXAMPLE=examples/make_pool_branching.py
 BTS=20261223T080821Z G3TS=20261224T041535Z G3T=71d1dc0
@@ -83,6 +85,9 @@ die() {
 }
 begin() {  # begin <stage>: 1 if already complete and verified, else start it (0)
   CUR=$1
+  if [ -n "$ONLY" ] && ! grep -qw -- "$1" <<< "$ONLY"; then
+    echo "not run" > $O/stages/$1.status; stage "not run $1: ONLY=$ONLY"; CUR=none; return 1
+  fi
   if [ -e $O/stages/$1.done ]; then
     local h f; read -r h f < $O/stages/$1.done
     [ "$(sha256sum "$f" | cut -d' ' -f1)" = "$h" ] || die "$1's summary $f changed after it completed"
@@ -106,7 +111,7 @@ finish() {  # finish <stage> <summary> <process outputs found> <expected>
   stage "complete $1: $3 of $4 process outputs; summary $h $2"; CUR=none; collect
 }
 {
-  stage "start: candidate $C, wheel $WHL, TS $TS, smoke $SMOKE, resume $RESUME, host $(hostname)"
+  stage "start: candidate $C, wheel $WHL, TS $TS, smoke $SMOKE, resume $RESUME, only ${ONLY:-all}, host $(hostname)"
   date -u +%FT%TZ; sha256sum "$0" "$WHL"
   ASMPY=$(cd $M/.cache/mj_assembly && uv run --frozen python -c 'import sys;print(sys.executable)')
   echo "c++ $(c++ --version | head -1); uv $(uv --version); kernel $(uname -r); glibc $(ldd --version | head -1)"

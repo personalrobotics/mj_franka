@@ -658,3 +658,36 @@ defects in the instruments. Neither touches a gate, a limit or a prediction.
 The smoke's Python Q2 series were −2.2 to 2.1 ns, on one pair under a load of 3–9 from another
 job. Values below zero show that pair's noise. They are not scored, and the full run decides them.
 The planted float32 control gave 12.5–26.2 ns, so it fails Q2 as it must.
+
+### Amendment 5 to #100's qualification (2026-12-24, during the full run, before the re-run)
+
+**What the full run found.** The full run (siddh `20261224T140417Z`, candidate 666d66b) failed Q2's gate on two Python series with trace:
+- `joint_law-trace` at 1.51 ns;
+- `joint_position-trace` at 1.46 ns.
+
+Every traced Python series ran above its untraced twin, by about 0.5–0.8 ns per candidate-period. The native traced series stayed near 0.2 ns. The cause is the binding's `valid` mask: it was zeroed, then filled one row at a time, on the calling thread. Q2 had allowed it about 0.1 ns. That estimate was wrong on siddh, although on macOS the mask costs about that.
+
+The fix is #167. It builds each candidate's rows with two `memset`s and leaves every output unchanged. The full run's results are reported as measured, Q2's failures included.
+
+**The re-run.** It runs after the full run ends.
+- **Candidate:** `qualify-100` with #167 merged through main, and its CI wheel.
+- **Stages:** `ONLY="setup digests q0 q1 q2 q3a_g2"` in `bench/siddh-qualify-100.sh`. Everything else is as declared: points, pairs (Q2: 5; G2: 40), gates and limits.
+- **Stages not re-run:** #167 changes only the Python extension's result conversion with trace, so the rest of the full run stands for the merged candidate:
+  - G1, G3 and Q3b–Q4 measure native code, or Python without trace (Q3d).
+- **Stages re-run:**
+  - Q0 and Q1, because the wheel changes;
+  - Q2;
+  - G2, whose ImpedancePool units with trace go through the changed path.
+
+**Predictions** (scored):
+1. Q0 and Q1 pass.
+2. Q2 passes: c ≤ 1 ns on every gated series.
+   - The median over the 11 series of the traced minus untraced Python c is at most 0.3 ns.
+   - The native series repeat the full run's to within 0.5 ns each.
+   - The float32 controls fail as before: at least 4 ns for `TorquePool` and 8 ns for `CartesianMotionPool` pose.
+3. G2 passes, and every unit's outputs are equal.
+
+**Rules for the result:**
+- A gated series that still fails is a missed prediction and a failed Q2. It is reported as such.
+- No pairs are added, and no further run happens without a new amendment.
+- The Python side's per-point scatter in the full run was about ±0.1–0.2 ms. That puts a failure from noise within reach of a series near the gate, and it would still count as a failure.
