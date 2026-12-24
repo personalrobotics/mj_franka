@@ -296,3 +296,50 @@ comparison, and that is recorded here.
 **Runs:** `bench/siddh-g3-memory.sh` and `bench/rollout_memory_eval.py` write
 `results/release_0_5_g3_memory.json`. Both results go to #105: the identical-build and regression
 controls, and #151 against 0.4.0.
+
+## G3 amended, run 1 results (2026-12-24)
+
+siddh run `20261224T032906Z-g3-memory`: tools 2966a39, B = db830e4, A = A2 = 0.4.0's source
+commit, 5 processes per build, unit and worker count. The log ends `EXIT=0`. Evaluated by
+`bench/rollout_memory_eval.py` into `results/release_0_5_g3_memory_run1.json`.
+
+**Verdict: the controls are invalid under the declared rule, so this run is not used for the
+comparison.** The identical-build control was declared to give a ratio of exactly 1 on every unit.
+It gave exactly 1 on 7 units and differed by at most 5×10⁻⁷ on the other 5: per worker, A2 − A is
+at most 7.5 bytes in magnitude, against about 14.87 MB. The cause is that R itself differs between
+processes of one build by one or a few 16-byte chunks. R's spread over a build's 5 processes is
+at most 304 bytes (A), 440 (A2), 264 (B), 224 (B15) and 248 (B05). 12–15 of each build's 24 unit
+and worker-count cells are not identical.
+
+| Comparison | Ratios | Pass at 1.10 |
+|---|---|---|
+| Identical build (A2 over A) | 0.99999996–1.0000005 | 12/12, but not exactly 1 on 5 |
+| +15% planted (B15 over B) | 1.1500–1.1501 | 0/12, as required |
+| +5% planted (B05 over B) | 1.0500 | 12/12, as required |
+| #151 over 0.4.0 (B over A) | 1.000000 on every unit; B − A within ±5.4 bytes per worker | 12/12 (not used) |
+
+- **Memory per worker:** 14.867–14.875 MB on both builds.
+- **Per candidate:** 1,248–1,378 bytes, an upper bound. Pool's grows by 16 bytes on #151.
+- **Fixed overhead (setup):** about 29.6 MB of live bytes.
+- **Steady allocations:** 2 on every Pool unit and every free ImpedancePool unit, on both builds
+  (0 in the laptop dry run). Where they come from is not traced. ImpedancePool in contact at 16 workers: 4–13, the same range on both builds.
+- **Peak RSS, frozen `rollout_bench` on `pool-free:fr3`, 40 processes:** at 1 worker 20.2–23.3 MB
+  (default) and 20.2–22.9 MB (`MALLOC_ARENA_MAX=1`); at 16 workers 22.8–25.9 MB and 22.7–24.9 MB.
+  `rollout_memory`'s resident set shows the 16-worker growth in build (about 2.76 MB) and first
+  (about 0.25 MB), with steady at 0.
+
+**Predictions:**
+1. *Missed.* The identical-build ratios are not exactly 1 on 5 units, and R is not identical across
+   processes.
+2. Held: 1.1500–1.1501 and 1.0500.
+3. Held, but the comparison is not used.
+4. *Missed in part.* The Pool units allocate 2 times in steady, not 0, the same on both builds.
+   ImpedancePool in contact allocates at 16 workers on both, as predicted.
+5. Partly held: the spread is in build and first. `MALLOC_ARENA_MAX=1` narrows it only slightly.
+
+**Disclosed:**
+- A laptop dry run, macOS (operator new and MuJoCo's allocator hooks), before this run.
+- The smoke run `20261224T020609Z-smoke` found the planted regression elided by the compiler.
+  2966a39 fixed it before this run.
+- An earlier full run, `20261224T021105Z`, was stopped because it overlapped another job on CPUs
+  0–15. Its log ends `EXIT=aborted`; it produced no result.
