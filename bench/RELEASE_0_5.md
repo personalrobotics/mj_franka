@@ -409,3 +409,145 @@ further.
 2. Held.
 3. Held.
 4. Held: largest spread 304 bytes.
+
+## #100's combined qualification (declared 2026-12-24, before any instrument or run)
+
+This qualifies the four kernels #100 adds, `TorquePool`, `JointImpedancePool`, `MotionPool`
+and `CartesianMotionPool` (laws included), and requalifies `Pool` and `ImpedancePool`. It
+runs once, on one candidate, before #100 closes: the mode-switch check, the horizon sweep and
+the timing, as docs/rollout.md's "Tests and evidence, per mode" requires. The allocation and
+bitwise continuation checks of that table still hold as they are. The gates and limits above
+(G1 to G3, 1.05 and 1.10) are unchanged.
+
+**The candidate** is #100's final head, make_pool included, built as the gate run for #99 was:
+- native from source, with the same flags, MuJoCo and Eigen;
+- Python from the CI-built manylinux cp312 wheel, in the 0.4.0 venv's pinned packages.
+
+If #163 or make_pool change in review after the run, the units their diff touches rerun. The rest
+stand.
+
+**The modes.** Ten new modes: docs/rollout.md's mode table less `Pool` and `ImpedancePool`.
+- `MotionPool`: joint position, joint velocity, and each under the internal Cartesian
+  impedance controller;
+- `CartesianMotionPool`: pose and twist, and each under the internal controller;
+- `TorquePool`;
+- `JointImpedancePool`;
+- one `MotionPool` with a `JointImpedanceLaw`, and one `CartesianMotionPool` with a
+  `CartesianImpedanceLaw` (external torque, #97).
+
+That is 12 counting the four internal-controller variants. Below, the internal-controller
+variants are folded into their kernel's units, except in Q1.
+
+### Q1, mode switch (correctness)
+
+`tests/test_batch_kernels.py` gains the "mode switch" section, with a C++ counterpart where the
+C++ consumer is built. Both arms run it.
+- **Every ordered pair of distinct layouts,** from the 12 modes plus `tick` (Pool) and `torque`
+  (ImpedancePool). Take a child of the first mode's batch from a parent in contact, and switch it
+  to the second mode as docs/rollout.md's "Switching modes from a child" does.
+  - The new parent equals, bitwise, a standalone control of the second mode started from a fresh
+    `mjData` given the child's world state.
+  - A batch from it equals that control's standalone continuation.
+- **No child is accepted as a parent of another layout.** Each such parent is refused before any
+  worker is touched.
+- Children that are finished and stopped are switched too, where the source mode can reach them.
+- **A planted defect must fail:** a switch that keeps the old control's filter state, or skips
+  `start()`.
+- The report is run twice, and the two copies are compared with `cmp`.
+
+### Q2, the calling thread (horizon sweep)
+
+The instrument is #153's, `bench/pygap` at 407a6a3, extended to every kernel. MuJoCo's timer
+callback is left as the `mujoco` package sets it. The calling thread's on-CPU time per call
+(schedstat, `thread_run_s`) is the measured quantity. Above one worker the caller only waits
+(`src/pool.cpp`), so that time is the call's own work.
+- **Points:** for every kernel and mode above, the Panda, free:
+  - n = 64, 16 workers, CPUs 0–15;
+  - T in {1000, 2000, 4000} periods (Pool: ticks);
+  - with and without trace;
+  - Python and native.
+
+  At these sizes every 1 ms mode's checks run on the workers (above 2^14 values per worker).
+- **Fit:** per kernel, mode, side and trace setting, t = a + c n T over the three T, giving the
+  calling thread's cost c per candidate-period.
+- **Pairs:** 10, AB/BA alternated as in `sweep.py`. A is native and B is Python, on the
+  candidate.
+- **Gate (Q2):** c ≤ 1 ns per candidate-period, in Python and native, on every new mode with and
+  without trace, and on ImpedancePool.
+  - The reference is ImpedancePool's 36 ns on 0.4.0 (#153).
+  - What the rule still allows is Python's `valid` mask, one byte per period, about 0.1 ns.
+  - Pool is reported, not gated: it checks 7 values per tick on the calling thread by design
+    ("The calling thread").
+- **Planted control (must fail Q2):** the same Python points with float32 targets. The binding
+  converts these on the calling thread (amendment 4 of #100). Predicted c is at least 4 ns for
+  `TorquePool` and at least 8 ns for `CartesianMotionPool` pose. If the control does not fail,
+  the sweep cannot see the defect it gates, and Q2 is void, not passed.
+
+### Q3, timing
+
+`bench/rollout_bench.cpp` and `bench/py_rollout_bench.py` gain the new modes, each with #105's
+batch: 32 candidates × 1000 periods, the same paths, free and contact. The existing cases are
+unchanged and give the same digests. Trials are #105's: paired processes, 3 warm-up and 10 timed
+repetitions, the median repetition, and a percentile bootstrap of the median paired ratio (10,000
+resamples, seed 0), on CPUs 0–15 of a quiet siddh.
+- **Q3a, Pool and ImpedancePool against the frozen baseline.** The gate run for #99, repeated on
+  this candidate: G1, G2 and G3, 40 pairs, the same frozen A. The G3 memory figure uses the
+  amended byte-count instrument (`bench/rollout_memory.cpp`, amendment 2's tolerance), as it
+  passed for #99.
+- **Q3b, trace against no trace** (reported). Each new mode, on the Panda, free and contact, at 1
+  and 16 workers: 40 units, 20 pairs, B = with trace, A = without.
+- **Q3c, batch against a standalone loop** (reported). Each new mode, on the Panda, contact, at 1
+  worker. A is the native standalone control run per candidate in a loop: restore the parent,
+  step the periods, capture the child. B is the native kernel. The digests must be equal. 10
+  units, 20 pairs.
+- **Q3d, Python against native** (reported). Each new mode, on the Panda, free and contact, at 1
+  and 16 workers, paired as G2 is: NA PA NB PB, with A = ImpedancePool's unit of the same scene
+  and workers and B = the new mode's. The ratio of ratios, (PB/NB) / (PA/NA), compares each new
+  binding's overhead with ImpedancePool's on the same build. #153's `mjcb_time` hook is on both
+  sides and cancels.
+- **Allocation:** ctest `alloc` passes on the candidate's build, with every kernel with and
+  without trace and the fault paths.
+
+### Predictions (scored, not gates)
+
+1. **Q1:** every pair passes and the planted defect fails, on both arms.
+2. **Q2:**
+   - c ≤ 0.3 ns on every gated series;
+   - Pool's c is 2–6 ns (7 values per tick checked serially);
+   - the planted control's c is at least 4 ns.
+3. **Q3a:** G1, G2 and G3 pass. Every ratio is within [0.98, 1.02], and every output is equal.
+   Since #99's gate run, the only changes to these loops are #161's step accounting in
+   ImpedancePool (one time comparison per period) and TorqueControl reserving its reason string
+   at construction.
+4. **Q3b:** the median ratio is in [1.00, 1.03] at 1 worker and [1.00, 1.05] at 16 workers. A
+   trace row is 25 doubles per 1 ms step of about 20 µs.
+5. **Q3c:** the median ratio is in [0.97, 1.02]. The kernel adds one read-only validation pass
+   and reuses its children; the loop allocates nothing either.
+6. **Q3d:** the median ratio of ratios is in [0.98, 1.02] on every unit. Every binding follows the
+   calling-thread rule and does the same per-call work.
+
+### Running it
+
+One job script, `bench/siddh-qualify-100.sh`, runs Q1, Q2 and Q3 in that order. Its log
+`runs/<TS>-qualify-100.log` starts with:
+- the candidate's commit and whether its tree is clean;
+- the frozen artifacts' sha256 values, each checked;
+- the host's load and the package versions.
+
+It ends with `EXIT=`. Results go in `results/release_0_5_q100.json`.
+- **Progress:** one line per pair or test section, with the elapsed time, the completed and
+  total units, and the latest summary written. Each summary is written atomically when its
+  comparison ends, and a partial run is marked incomplete.
+- **Stall threshold:** 20 minutes with no new log line. A watcher checks the process, the log's
+  age and `EXIT=`, and reports.
+- **Smoke run first:** 1 pair per comparison, Q1 once, and one deliberately killed process, to
+  exercise the logging, the failure path and the resume. Only then the full run.
+- **Expected counts,** asserted by the job:
+  - Q2: 10 modes and ImpedancePool and Pool, × 3 T × 2 trace × 2 sides, plus the control, per pair;
+  - Q3a: 28 native and 12 Python units, 40 pairs;
+  - Q3b: 40 units, 20 pairs;
+  - Q3c: 10 units, 20 pairs;
+  - Q3d: 40 units, 20 pairs.
+
+A failed gate is reported as a failure, with its data. It is not waived, or rerun with other
+settings, without an amendment here declared before the rerun.
