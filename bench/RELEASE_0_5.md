@@ -749,3 +749,76 @@ The traced Python series also carry a systematic cost of about 0.46 ns per candi
 - **The wait after the smoke** needs the 1-minute load below 2 for 3 minutes, not 10. The smoke is then the only recent load. The wait before the smoke is unchanged.
 
 Everything else in amendment 6 stands, including its predictions and rules.
+
+## #100's qualification results (2026-12-24)
+
+There were two complete runs on siddh before amendment 6:
+- **The full run,** `20261224T140417Z`, candidate 666d66b.
+  - Its log ends `EXIT=0`, with every stage complete and every process count exact.
+  - The host was quiet throughout: every process was the run's own, except one 21-day-old single-threaded job of another project. That job was also present for the baseline and the #99 gate run. Load was 1.1–3.3 between stages, and up to 9.4 during the run's own 16-worker stages.
+- **Amendment 5's re-run,** `20261224T171923Z`, candidate ce079f3 (#167 merged). It ran Q0, Q1, Q2 and G2.
+  - Its log ends `EXIT=0`, with every stage it ran complete and every process count exact.
+  - Its final collect failed: the status `not run` was written unquoted into `stages.json` (fixed in 7a4c155). Every stage's `.done` checksum verified. The results were collected again into `release_0_5_q100-recollected.json` beside the original, which was left unchanged.
+
+The collected results are:
+- the full run's in `results/release_0_5_q100.json`;
+- the re-run's in `results/release_0_5_q100_rerun.json`.
+
+`bench/q100_score.py` scores the predictions below from them. `bench/pygap/refit.py` recomputes each Q2 fit and its bootstrap interval (amendment 6) from a run's per-process outputs, and checks the fit against the stored summary.
+
+### Gates
+
+| Gate | Full run (666d66b) | Re-run (ce079f3) |
+|---|---|---|
+| Q0: correctness from the wheel, twice, `cmp` | pass | pass |
+| Q1: mode switch, 164 ordered pairs per arm, Python and C++ | pass | pass |
+| Q2: c ≤ 1 ns on every gated series | **fail**: `joint_law-trace` (Python) 1.505 ns, `joint_position-trace` (Python) 1.455 ns | **fail**: `joint_impedance-trace` (Python) 1.011 ns, `pose-trace` (Python) 1.073 ns |
+| Q2's planted control must fail | it fails: 13.5–25.9 ns | it fails: 11.8–27.7 ns |
+| G1 | pass (28 units, outputs equal) | not re-run |
+| G2 | pass (12 units, outputs equal) | pass (12 units, outputs equal; quotients 0.879–1.010) |
+| G3: alloc and amended memory | pass (ratios 0.99999993–1.0000092; controls valid) | not re-run |
+| Q3c: outputs equal | pass (20 units) | not re-run |
+
+Both Q2 failures are results and stay in this record. Q2's verdict for the merged candidate is amendment 6's run.
+
+### Predictions, scored
+
+Full run:
+1. **Q1** (every pair passes, the planted defects fail): **hit**.
+2. **Q2:**
+   - **c ≤ 0.3 ns on every gated series: miss.** 13 of the 44 gated series are above 0.3 ns:
+     - 9 Python series and one native series with trace;
+     - three untraced Python series, at 0.32–0.57 ns.
+
+     The Python side's scatter per point is about ±0.1–0.2 ms over a fit span of 192,000 candidate-periods, which is ±0.5–1 ns of slope. The 0.3 ns bound was tighter than this instrument resolves on Python. With trace, Python also carried the mask's systematic 0.5–0.8 ns.
+   - **Pool's c in [2, 6] ns per candidate-tick:** native 2.29 ns, **hit**; Python 6.76 ns, **miss**. Pool is reported, not gated.
+   - **The control at least 4 ns** (TorquePool) and 8 ns (pose): 13.5, 13.5, 16.0 and 25.9 ns, **hit**.
+3. **Q3a:**
+   - **G1, G2 and G3 pass, every output equal: hit.**
+   - **Every G1 ratio in [0.98, 1.02]: miss** on the fast side. The two capture units are 0.971 (`capture-joint`) and 0.973 (`capture-torque`). Every other unit is in range, and the median is 1.004.
+   - **Every G2 quotient in [0.98, 1.02]: miss** on the fast side. ImpedancePool at 16 workers gives 0.880–0.927, because 0.4.0's Python overhead there (r_A 1.19–1.23) falls to 1.08–1.10. This is #153's calling-thread fix. The other eight units are 0.991–1.007.
+4. **Q3b:** median ratio 1.028 at 1 worker, in [1.00, 1.03], **hit**; 1.028 at 16 workers, in [1.00, 1.05], **hit**. Units range from 0.960 to 1.059.
+5. **Q3c:** median ratio 1.001, in [0.97, 1.02], **hit**. Units range from 0.998 to 1.008, and every output is equal.
+6. **Q3d: every unit in [0.98, 1.02]: miss** on the fast side. 14 of 20 units are below 0.98, at 0.936–0.979, and none is above 1.02. The new bindings' Python overhead (r_B 1.03–1.11) is at or below ImpedancePool's (r_A 1.10–1.11). The highest is `torque` at 16 workers: 1.102 against 1.100, a ratio of ratios of 0.997.
+7. **Q4:** memory per worker 0.9999–1.0005 of ImpedancePool's 14,872,939 bytes, in [0.9, 1.3], **hit**.
+
+Amendment 5's re-run:
+1. **Q0 and Q1 pass: hit.**
+2. **Q2 passes: miss**, as in the table.
+   - **Median of traced minus untraced Python c ≤ 0.3 ns: miss**, at 0.457 ns over 11 series. The full run gave 0.663.
+   - **Native series repeat the full run's within 0.5 ns: miss.** The largest difference is 0.576 ns, on `pose_law-trace`.
+   - **The controls fail as before: hit** (11.8–27.7 ns).
+3. **G2 passes with every output equal: hit.**
+
+### What the misses change
+
+No gate was relaxed, and no limit or prediction was moved after measuring.
+
+**The Q2 gate failures** have two parts:
+- **A systematic traced Python cost.** #167 reduced it by about 0.2 ns, and about 0.46 ns remains.
+  - It appears only at T = 4000, where every traced Python point takes 12,501 page faults per call: the 51.2 MB trace, above glibc's 32 MiB mmap threshold.
+  - A linear fit reads that per-call step as slope.
+  - It is recorded in #169 and is not optimized here.
+- **Noise near the gate.** At 5 pairs, the 95% intervals on c from `bench/pygap/refit.py` have median widths of 1.84 ns (full run) and 2.74 ns (re-run) on Python, and 0.62 and 0.53 ns natively. The gate could not resolve its own threshold, so amendment 6 runs Q2 once at 20 pairs.
+
+**The other misses** are predictions that were too pessimistic about the candidate (G1 capture, G2 at 16 workers, Q3d), or too tight for the instrument (Q2's 0.3 ns and the native repeat, Pool's Python c). None touches a gate.
