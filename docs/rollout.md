@@ -364,7 +364,9 @@ reflex, which must end in `replan` and never branch.
 ## Every command mode (0.5, #100)
 
 Status: **design, for review on #100**, with the decisions of 2026-12-24 recorded below.
-Nothing in this section is implemented. It extends the
+Implemented: `TorquePool` and `JointImpedancePool` (D8's first PR), with the amendments under
+[Amendments from implementation (#100)](#amendments-from-implementation-100). The rest of this
+section is not implemented yet. It extends the
 contract above to every native command mode that #98's matrix ([matrix.md](matrix.md)) supports.
 Everything above applies unchanged: the checkpoint and its identity, validation before any worker
 is touched, identity rollouts, `RolloutResult`, the branching rule, ordering and determinism.
@@ -858,6 +860,30 @@ Taken on review of the design (D10 on 2026-12-24, after the evaluation above):
 - **D10, `make_pool(controller, workers=...)`: taken.** It ships in #100's last PR, after the four
   kernels, over the specialized kernels kept by D9. It returns the kernel itself, reads the
   control's own configuration, and adds no enum and no dispatch.
+
+### Amendments from implementation (#100)
+
+`TorquePool` and `JointImpedancePool` (D8's first PR) differ from the design above in these points:
+1. **No `finish`.** Neither takes a `finish` array. Their standalone controls have no finishing
+   period (`TorqueControl::step` and `JointImpedance::step` take none), so a batch has nothing to
+   be bitwise equal to. `finished` and `stop_force` are unreachable: a `TorquePool` candidate ends
+   `complete`, `reflex` or `fault` (a torque the robot's rate check refuses), a
+   `JointImpedancePool` candidate `complete` or `reflex` (its only fault, a nonfinite desired
+   state, is refused before the batch).
+2. **Python's constructor order.** Python's is `TorquePool(panda, config, workers, pin=True,
+   check_rate=True)`, so that `TorquePool(panda, torque_cfg, 16)` (the planner above) and
+   `ImpedancePool`'s order hold; C++ keeps `TorquePool(panda, config, check_rate, workers, pin)`.
+   The torques' keyword is `commands`.
+3. **The trace's end effector** is the Franka Hand's (`kFrankaHandF_T_NE`, `NE_T_EE` the
+   identity), `CartesianImpedance`'s default: neither control configures an end effector.
+4. **Dtypes.** As `ImpedancePool`'s, the binding converts a numeric array of another dtype or
+   order to C-contiguous float64 (a copy, on the calling thread); a non-numeric one is a
+   `TypeError`.
+5. **The parallel checks** use `ImpedancePool`'s measured threshold (2^14 command values per
+   worker), not one measured for these kernels.
+6. **Planted defects** live in a test build of the library (`MJF_TEST_PLANTS`, for
+   `tests/batch_kernels.cpp`), in the kernels' restore of the parent; the library proper compiles
+   none of that code.
 
 ### Not in #100
 

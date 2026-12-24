@@ -69,12 +69,18 @@ out-of-tree program.
   control: seven joint torques per 1 ms period through libfranka's filter and torque rate
   limiter, the robot's torque rate check, then one physics step and the reflex:
   [torque.md](torque.md).
+  **`TorquePool(panda, config, check_rate, workers)`** (Python `TorquePool(panda, config,
+  workers, check_rate=True)`) runs batches of torque sequences from one torque checkpoint, each
+  candidate through its own filter, limiter, rate check and reflex
+  ([rollout.md](rollout.md), #100).
 - **`JointImpedance(const PandaModel&)`** (Python `JointImpedance(panda)`) is the robot's internal
   joint impedance controller alone. Per 1 ms period it tracks a desired state (q_d, dq_d) that the
   caller supplies, for one physics step, then runs the reflex. It applies no filter, rate limiter
   or command checks: whoever makes the desired state owns them, such as an FCI server (#58). The
   same desired states give the same arm as `Motion`, bitwise ([motion.md](motion.md#one-period),
   step 4).
+  **`JointImpedancePool(panda, workers)`** runs batches of desired-state sequences from one
+  joint_impedance checkpoint, `q_d` and `dq_d` as two arrays ([rollout.md](rollout.md), #100).
 - **`CartesianImpedance(const PandaModel&, ImpedanceConfig)`** (Python
   `CartesianImpedance(panda, ImpedanceConfig())`) is an external Cartesian impedance controller on
   `TorqueControl`: libfranka's example law, computed natively each period from the arm's own
@@ -534,7 +540,8 @@ cp.restore(panda, data2, controller2)
 batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, periods, steps
 ```
 
-[rollout.md](rollout.md) is the contract both kernels follow:
+[rollout.md](rollout.md) is the contract every kernel follows (`Pool`, `ImpedancePool`, and
+#100's `TorquePool` and `JointImpedancePool`):
 - what a checkpoint holds, block by block, and its `layout`;
 - which children may be branched from (`mj_franka.branchable`);
 - the checks made before any worker is touched;
