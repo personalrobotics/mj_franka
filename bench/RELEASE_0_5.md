@@ -1,0 +1,411 @@
+# 0.5 rollout comparison: protocol (#105)
+
+Fixed on 2026-12-23, before any timing below was run and before #99's refactor. It adds the
+rollout work that `docs/benchmark.md`'s gate does not cover: the two batch kernels (`Pool`,
+`ImpedancePool`), traces, capture and restore, and the Python path. The existing gates of
+`docs/benchmark.md` and #98 still apply as they are.
+
+## Instrument
+
+- `bench/rollout_bench.cpp` (native) and `bench/py_rollout_bench.py` (Python), as committed with
+  this file. Both are written against 0.4's public API, which 0.5 keeps (#99's compatibility
+  table), so the same source builds against every compared version and the work is identical.
+- **Scenes:** the packaged Panda and FR3 with the hand, from `home`.
+  - **free:** the robot alone.
+  - **contact:** a 5 cm sphere 20 cm ahead of the end effector, which the near candidates hit.
+- **A batch:** 32 candidates of 1000 periods of 1 ms. The end effector's target moves 0.30 m along
+  +x with a lateral offset from −0.30 to +0.30 m (`bench/impedance_bench.cpp`'s paths).
+- **Cases:**
+  - `pool-*`: Pool, joint targets per 10 ms tick, taken from each candidate's impedance path;
+  - `impedance-*`: ImpedancePool, Cartesian targets per 1 ms period;
+  - `-trace`: ImpedancePool with its trace;
+  - `capture-*` and `restore-*`: 1000 captures or restores of a Controller checkpoint (`joint`) or
+    a CartesianImpedance checkpoint (`torque`), in contact.
+- **Recorded per process:**
+  - seconds per repetition;
+  - physics steps and periods executed;
+  - candidates that ended early;
+  - setup seconds (separate from timing);
+  - peak resident memory;
+  - an output digest over each child's world state, each result and the trace.
+
+  The digest leaves out the checkpoint's controller and control blocks, whose layout #99 changes.
+  The existing bitwise tests cover those on each build.
+
+## Trials
+
+`bench/rollout_compare.py`:
+- **Pairing.** Paired processes alternate AB and BA, and the units rotate within a pair. Each
+  process warms up for 3 repetitions and times 10, and its value is its median repetition. The
+  host is siddh, quiet, with `taskset -c 0-15`.
+- **Intervals.** A percentile bootstrap of the median paired ratio, 10,000 resamples, seed 0.
+- **Pair count.** 30 pairs, or more by `docs/benchmark.md`'s A/A rule: N = max(30, ⌈30 (w/0.02)²⌉)
+  rounded up to a multiple of 10. Here w is the largest A/A half-width over the gated units.
+
+Units:
+- **Native:** every `pool-*` and `impedance-*` case on both robots at 1 and 16 workers, plus the four
+  capture and restore cases on the Panda at 1 worker. That is 28 units.
+- **Python:** the six `pool-*` and `impedance-*` cases on the Panda at 1 and 16 workers. That is 12
+  units, each paired with the same native unit.
+
+## The baseline (now, on v0.4.0)
+
+These run on one host in one job (`bench/siddh-rollout-baseline.sh`), at this commit. Its library
+is v0.4.0's.
+- **B1, A/A.** The native build against itself. This gives each unit's half-width, the pair count
+  for later comparisons, and the reference digests.
+- **B2, Python against native.** The released 0.4.0 wheel's Python against `rollout_bench` linked to
+  the same wheel's archive (`bench/wheel`), so both sides run the same library objects. The same
+  digests are expected.
+- **B4, wheel against source (reported).** That wheel-linked native build against the source build,
+  on the 28 native units. This is #98's G3 for the rollout kernels.
+- **B3, 0.3 against 0.4 (reported).** v0.3.0 against v0.4.0 on the Panda, both on 0.3's packaged
+  Panda, where v0.3.0 builds the instrument. Outputs may differ, because #112 changed
+  `grasp_force` semantics.
+- **Before timing:** ctest `alloc` and `branching` pass on the build.
+
+Predictions for the baseline, declared now:
+1. B1: every unit gives one digest in every pair, and A/A half-widths are at most 1%.
+2. B2: Python digests equal native on every unit. The Python batch costs at most 1.05× native on
+   the 16-worker units and at most 1.02× on the 1-worker units, since one call wraps a whole batch.
+
+## Gates for the 0.5 candidate (later, after #99 and again after #100–#104)
+
+These compare the candidate (B) against this baseline's build (A), with the same instrument and the
+same model files.
+- **G1, unchanged work.** Every native unit: outputs equal, and the upper bound of the interval at
+  most 1.05.
+- **G2, Python.** For every Python unit, Python/native on the candidate is at most its value on
+  0.4.0 times 1.05. The ratio is formed per build, and the gate is on the paired difference of the
+  two ratios.
+- **G3, allocation and memory.** ctest `alloc` passes. Memory per worker, (peak at 16 workers −
+  peak at 1) / 15, is at most 1.10× 0.4.0's.
+- **A failed gate, or any output difference,** is investigated and recorded before tagging. A
+  declared intentional change is reported against its own declared tolerance instead (#105's
+  "record the disposition of every regression").
+
+## Not covered here
+
+The wall-clock real-time job (#76's protocol, `bench/siddh-mpc-realtime-job.sh`), sanitizers
+(#105, run separately from timing), and the #104 consumers, which have their own checks.
+
+## Amendments
+
+1. **2026-12-23, after the smoke run.** The smoke was 1 pair per stage at c6e233d, siddh run
+   `20261223T075857Z-smoke`. B2 had paired the wheel's Python against the *source* build's native
+   binary. That mixes the binding's cost with any difference between the wheel's library and the
+   source build.
+   - The smoke's single pair showed Python at 1.05–1.25× native.
+   - B2 now pairs against `rollout_bench` linked to the wheel's own archive.
+   - The wheel-against-source comparison is reported separately, as B4.
+   - The predictions are unchanged.
+
+
+## Baseline results (2026-12-23)
+
+The baseline is siddh run `20261223T080821Z-i105-baseline`, at instrument commit ae6bb01, on v0.4.0's
+library. The log ends `EXIT=0`. Before timing, ctest `alloc` and `branching` passed. The stage
+summaries are in `results/release_0_5_baseline.json`. The protocol was not changed after the run.
+
+| Stage | Units | Result |
+|---|---|---|
+| B1, A/A | 28 | every digest constant; ratios 0.9967–1.0067; largest half-width 2.01% (`capture-joint`), next 0.72% |
+| B2, Python/native | 12 | every digest equal to native's; 1.080–1.232 (below) |
+| B4, wheel/source (reported) | 28 | outputs equal; every interval within [0.985, 1.015] |
+| B3, v0.3.0/0.4 (reported) | 16 | outputs differ (#112's `grasp_force`), as declared; every interval within [0.991, 1.015] |
+
+**Prediction 1 is missed.** The digests are constant, as predicted. One half-width is above 1%:
+`capture-joint` at 2.01%, whose interval is [0.961, 1.001]. Every other unit is at or below
+0.72%. By the A/A rule, w = 0.0201 gives N = 31, rounded up to **40 pairs** for the gate runs.
+
+**Prediction 2 is missed.** The digests are equal on every unit, as predicted. The cost is not:
+
+| Unit (Panda) | 1 worker | 16 workers |
+|---|---|---|
+| `pool-free` | 1.088 (+15.0 ms) | 1.080 (+1.0 ms) |
+| `pool-contact` | 1.096 (+15.1 ms) | 1.085 (+1.1 ms) |
+| `impedance-free` | 1.091 (+15.7 ms) | 1.194 (+2.5 ms) |
+| `impedance-contact` | 1.117 (+19.1 ms) | 1.201 (+2.8 ms) |
+| `impedance-free-trace` | 1.094 (+17.5 ms) | 1.232 (+3.1 ms) |
+| `impedance-contact-trace` | 1.102 (+17.0 ms) | 1.213 (+3.1 ms) |
+
+These are median ratios, with the added time per batch of 32 candidates × 1000 periods in
+parentheses. Every interval's half-width is at most 0.5%.
+- At 16 workers the added time is 1–3 ms per batch, which is in the range of a per-call cost.
+- At 1 worker it is 15–19 ms, about 10% of the physics. A fixed conversion cost does not explain
+  that. The work itself runs slower in the Python process, for a reason not yet identified.
+
+Neither miss changes the gates. G2 compares each build's Python/native ratio with 0.4.0's, and
+these are 0.4.0's values.
+
+## Gate run for #99 (declared 2026-12-23, before running)
+
+The candidate is PR #151's head, db830e4. The job is `bench/siddh-rollout-candidate.sh`, and
+`bench/rollout_gates.py` runs G2 and evaluates G1–G3. The gates and limits above are unchanged.
+- **Baseline (A).** The frozen run's own binaries, read and not rebuilt: its native source build,
+  its 0.4.0 wheel venv and its wheel-linked native build. Each is checked against the sha256 that
+  run logged before it is used.
+- **Candidate (B).**
+  - Native: db830e4 with the instrument copied in, built with the same flags, MuJoCo and Eigen.
+  - Python: #151's CI-built manylinux cp312 wheel, built the same way as the released 0.4.0
+    wheel. It is installed with the 0.4.0 venv's other packages pinned to the same versions.
+  - G2's native side is the instrument linked to that wheel's archive, as in B2.
+- **Pairs.** 40, from the baseline's A/A rule. CPUs 0–15.
+- **G2 in practice.** The four arms run in each pair: NA PA NB PB, reversed on odd pairs.
+  - The ratios are r_A = PA/NA and r_B = PB/NB.
+  - The paired difference is d = r_B − 1.05 r_A, and the gate passes when the upper bound of its
+    median's interval is at most 0.
+  - r_B / r_A is reported alongside.
+- **G3's memory figure in practice.** Memory per worker is formed from each build's median peak
+  resident memory over G1's pairs, at 16 and at 1 worker.
+
+**Before running.** The 0.4 instrument builds against db830e4 with only the expected deprecation
+warnings. On macOS, the native digests of all 16 cases and the Python digests of two cases equal
+v0.4.0's.
+
+Predictions:
+1. **G1 passes.** Every output is equal, and every ratio is within about 1%. The kernels' loops
+   are unchanged, and the 0.4 forms add one result conversion per candidate.
+2. **G2 passes.** r_B / r_A is within [0.98, 1.02] on every unit. The candidate's added Python
+   work per call is a few small arrays, a valid mask and the legacy dict. That is microseconds
+   against a batch of at least 10 ms.
+3. **G3's alloc passes. Its memory figure passes on the 8 ImpedancePool figures.** On the 4 Pool
+   figures, the figure (about 170 kB per worker) is at the measurement's resolution. On the frozen
+   B1, where both sides were the same binary, it gave A/A ratios of 0.94–1.22, so a Pool unit can
+   fail 1.10 without any change. Such a failure is reported as a failure, with that reference,
+   and investigated. It is not waived.
+
+## Gate results for #99 (2026-12-23)
+
+The run is siddh `20261223T151808Z-i105-g99`, 40 pairs on CPUs 0–15. Its log ends `EXIT=0`. Every
+frozen artifact matched the sha256 the baseline logged. The candidate venv differed from the 0.4.0
+venv only in `mj-franka`. `gates.json` and the reported memory analysis are in
+`results/release_0_5_g99.json`. The gates and limits were not changed after the run.
+
+| Gate | Units | Result |
+|---|---|---|
+| G1, unchanged native work | 28 | **passes**: every output equal; ratios 0.972–1.016; largest upper bound 1.019 |
+| G2, Python overhead | 12 | **passes**: median r_B / r_A 0.980–1.005; every upper bound of d at most −0.044 |
+| G3, alloc | 1 | **passes** (ctest `alloc`, 14.6 s) |
+| G3, memory per worker | 12 | **fails** on `pool-free:fr3`, 1.221 against 1.10; the other 11 are 0.914–1.049 |
+
+**G3 fails.** This is the Pool case declared above. The frozen same-binary A/A ratio on this unit
+was 1.216. Reported after the run, not as a gate: when the 40 pairs are resampled, the ratio's 95%
+interval is [0.90, 1.66]. The other three Pool units' intervals also contain 1.
+- A process's peak resident memory ranges over about 2.7 MB from pair to pair. The per-worker
+  difference is about 170 kB.
+- At 16 workers, the candidate's median peak is 118 kB above the baseline's (0.5%). The ratio comes
+  mostly from the candidate's lower 1-worker median (21 292 against 21 728 kB).
+
+The data do not distinguish this failure from noise. The measurement cannot resolve Pool's memory
+per worker at the 10% limit. Whether to change the instrument or the gate is a decision for a
+later amendment. Nothing here waives this failure.
+
+**Prediction 1 is missed in part.** Every output is equal, and G1 passes. Not every ratio is within
+about 1%:
+- ImpedancePool at 16 workers is 1.010–1.016 on all 8 units, with intervals above 1.
+- Capture is 2.5–2.8% faster on both controls.
+- Every other unit is within [0.9981, 1.0055].
+
+**Prediction 2 is missed on one unit, below the range.** The per-pair median of r_B / r_A is within
+[0.98, 1.02] on 11 units. On `impedance-contact:panda:16` it is 0.980, with interval [0.974, 0.985]:
+the candidate's Python overhead there is lower than 0.4.0's, not higher. The ratio of the two
+medians is 0.981.
+
+**Prediction 3 is missed in part.** The alloc check and the 8 ImpedancePool figures pass. One of the
+4 Pool figures fails, as allowed for above.
+
+## G3 amended: memory measured in bytes (declared 2026-12-23, before running)
+
+Everything above stays as it is: the original G3 protocol, its limit, and #99's failed result. G3
+was measured from peak resident memory. On `pool-free:fr3` that measurement gave a same-binary A/A
+ratio of 1.216, so it could not resolve a 10% change. This amendment adds a second measurement,
+declared before it runs. It is not a re-run of the original, and it does not replace the original
+failure.
+
+**Instrument:** `bench/rollout_memory.cpp`. It runs `bench/rollout_bench.cpp`'s scene, parents,
+paths and 32-candidate batches, written against 0.4's API so it builds against both releases. On
+Linux it replaces glibc's malloc family, which operator new, MuJoCo and every other library go
+through. It counts each allocation by its usable size, in these phases of one process:
+
+| Phase | What it holds |
+|---|---|
+| setup | scene, parents, paths and the caller's buffers: the fixed process overhead |
+| build | constructing the kernel with W workers |
+| first | the first batch: children reshaped, storage grown on first use |
+| steady | 10 more batches |
+| destroy | destroying the kernel |
+
+Per phase it records the allocations and frees, the bytes allocated, the change in live bytes, the
+high-water mark of live bytes, and the resident set from `/proc/self/statm`.
+
+**Figures.** R(W) is the bytes retained by the rollout: the live change over build, first and steady.
+- **Memory per worker** = (R(16) − R(1)) / 15. This is the gated figure.
+- **Per candidate** = first(1) / 32. It is an upper bound, since it includes storage a worker grows
+  on first use.
+- **Steady-state allocations** are the allocations in steady.
+- **The fixed overhead** is the setup's live bytes.
+- **The transient** is first's high-water mark above its start.
+
+These four are reported, not gated. ctest `alloc` remains G3's allocation gate. Thread stacks and
+other mmaps that are not malloc's are not counted. The resident set is reported as a secondary
+diagnostic.
+
+**Protocol.**
+- **Units:** the 12 of the original G3 (Pool and ImpedancePool, free and contact, with and without
+  trace, panda and fr3), at 1 and 16 workers, on CPUs 0–15.
+- **Repeats:** 5 processes per build, unit and worker count.
+- **Determinism:** R must be identical across a build's 5 processes. If it is not, the median is
+  used and the spread is reported.
+- **Gate (limit unchanged):** memory per worker, candidate over 0.4.0, at most 1.10 on every unit.
+
+**Controls,** each through the same gate evaluation:
+- **Identical build:** 0.4.0 built twice, from the same commit, in two build directories. Every
+  unit must pass, with a ratio of exactly 1.
+- **A deliberate regression:** #151 patched so that each `Pool::Worker` retains N extra bytes, with
+  N = 15% of the largest per-worker figure #151 gives over the 12 units. The patch is a sed in the
+  job, logged, never committed. ImpedancePool's workers are Pool workers, so it raises every unit
+  by at least 15%. Every unit must fail.
+- **Below the limit:** the same patch with N = 5% of the smallest figure. Every unit must pass.
+
+The controls validate the instrument. If the identical-build control does not pass on every unit,
+or a regression control is not failed on every unit, the instrument is not used for the
+comparison, and that is recorded here.
+
+**Diagnosis of the original variance,** on identical builds, reported, not gated:
+- The frozen `rollout_bench` (0.4.0's source build) on `pool-free:fr3`, at 1 and 16 workers, 40
+  processes each: peak RSS's spread, default and with `MALLOC_ARENA_MAX=1`.
+- `rollout_memory`'s resident set per phase, 5 processes per worker count, to show which phase the
+  spread comes from.
+
+**Predictions** (scored, not gated):
+1. The identical-build ratios are exactly 1.000, and R is identical across each build's 5
+   processes on every unit.
+2. The 15% control gives ratios in [1.15, 1.16] and fails every unit. The 5% control gives
+   ratios in [1.04, 1.05] and passes every unit.
+3. **#151 against 0.4.0:** memory per worker in [0.99, 1.01] on every unit, so the gate passes.
+   #99 adds a control block to each worker's checkpoints, which is a few hundred bytes against
+   about 15 MB per worker.
+4. **The steady phase:** no allocations on the Pool units, on either build. The ImpedancePool
+   units may allocate in steady at 16 workers: a worker's first-use storage, in a batch where it
+   first gets a candidate. This was seen on a laptop at 7–10 allocations of 48 bytes, the same on
+   both builds.
+5. **The diagnosis:** most of peak RSS's spread at 16 workers comes from build and first, whose
+   pages are touched lazily and per thread. `MALLOC_ARENA_MAX=1` narrows the spread.
+
+**Runs:** `bench/siddh-g3-memory.sh` and `bench/rollout_memory_eval.py` write
+`results/release_0_5_g3_memory.json`. Both results go to #105: the identical-build and regression
+controls, and #151 against 0.4.0.
+
+## G3 amended, run 1 results (2026-12-24)
+
+siddh run `20261224T032906Z-g3-memory`: tools 2966a39, B = db830e4, A = A2 = 0.4.0's source
+commit, 5 processes per build, unit and worker count. The log ends `EXIT=0`. Evaluated by
+`bench/rollout_memory_eval.py` into `results/release_0_5_g3_memory_run1.json`.
+
+**Verdict: the controls are invalid under the declared rule, so this run is not used for the
+comparison.** The identical-build control was declared to give a ratio of exactly 1 on every unit.
+It gave exactly 1 on 7 units and differed by at most 5×10⁻⁷ on the other 5: per worker, A2 − A is
+at most 7.5 bytes in magnitude, against about 14.87 MB. The cause is that R itself differs between
+processes of one build by one or a few 16-byte chunks. R's spread over a build's 5 processes is
+at most 304 bytes (A), 440 (A2), 264 (B), 224 (B15) and 248 (B05). 12–15 of each build's 24 unit
+and worker-count cells are not identical.
+
+| Comparison | Ratios | Pass at 1.10 |
+|---|---|---|
+| Identical build (A2 over A) | 0.99999996–1.0000005 | 12/12, but not exactly 1 on 5 |
+| +15% planted (B15 over B) | 1.1500–1.1501 | 0/12, as required |
+| +5% planted (B05 over B) | 1.0500 | 12/12, as required |
+| #151 over 0.4.0 (B over A) | 1.000000 on every unit; B − A within ±5.4 bytes per worker | 12/12 (not used) |
+
+- **Memory per worker:** 14.867–14.875 MB on both builds.
+- **Per candidate:** 1,248–1,378 bytes, an upper bound. Pool's grows by 16 bytes on #151.
+- **Fixed overhead (setup):** about 29.6 MB of live bytes.
+- **Steady allocations:** 2 on every Pool unit and every free ImpedancePool unit, on both builds
+  (0 in the laptop dry run). Where they come from is not traced. ImpedancePool in contact at 16 workers: 4–13, the same range on both builds.
+- **Peak RSS, frozen `rollout_bench` on `pool-free:fr3`, 40 processes:** at 1 worker 20.2–23.3 MB
+  (default) and 20.2–22.9 MB (`MALLOC_ARENA_MAX=1`); at 16 workers 22.8–25.9 MB and 22.7–24.9 MB.
+  `rollout_memory`'s resident set shows the 16-worker growth in build (about 2.76 MB) and first
+  (about 0.25 MB), with steady at 0.
+
+**Predictions:**
+1. *Missed.* The identical-build ratios are not exactly 1 on 5 units, and R is not identical across
+   processes.
+2. Held: 1.1500–1.1501 and 1.0500.
+3. Held, but the comparison is not used.
+4. *Missed in part.* The Pool units allocate 2 times in steady, not 0, the same on both builds.
+   ImpedancePool in contact allocates at 16 workers on both, as predicted.
+5. Partly held: the spread is in build and first. `MALLOC_ARENA_MAX=1` narrows it only slightly.
+
+**Disclosed:**
+- A laptop dry run, macOS (operator new and MuJoCo's allocator hooks), before this run.
+- The smoke run `20261224T020609Z-smoke` found the planted regression elided by the compiler.
+  2966a39 fixed it before this run.
+- An earlier full run, `20261224T021105Z`, was stopped because it overlapped another job on CPUs
+  0–15. Its log ends `EXIT=aborted`; it produced no result.
+
+## G3 amendment 2: an identical-build tolerance (declared 2026-12-24, before run 2)
+
+Run 1 above stays as recorded, its exactness prediction missed. This amendment is declared after
+run 1 and before run 2, and is disclosed as such: it relaxes the identical-build control, not the
+gate.
+
+- **Identical build:** every unit must pass the 1.10 gate, and A2's memory per worker must be
+  within **±64 bytes** of A's on every unit. Run 1 showed differences of up to 7.5 bytes per worker,
+  from R varying between processes by whole 16-byte chunks. 64 bytes is 4×10⁻⁶ of the figure, far
+  below the 10% the gate resolves.
+- **Unchanged:** the 1.10 limit, the units, 5 processes per cell, the median, both planted
+  regression controls (+15% of the largest per-worker figure must fail every unit; +5% of the
+  smallest must pass every unit), and the diagnosis.
+- **Reported, not gated:** R's spread over each cell's 5 processes, and its largest value per build.
+  The run-1 exactness rule is still evaluated and reported, as `controls_valid_exact`.
+- **The 16-byte variation is not traced** unless this control fails.
+
+**Run 2:** the same job script and instrument, at the commit that adds this section, as a new run
+on a quiet siddh. Results go to `results/release_0_5_g3_memory.json` and to #105.
+
+**Predictions** (scored, not gated):
+1. Identical build: per-worker difference within ±16 bytes on every unit, so within tolerance.
+   The exact rule fails again.
+2. +15%: ratios in [1.15, 1.16], every unit failing; +5%: [1.04, 1.05], every unit passing.
+3. #151 over 0.4.0: [0.99, 1.01] on every unit, so the gate passes.
+4. R's spread per cell is at most 512 bytes on every build.
+
+## G3 amended, run 2 results (2026-12-24)
+
+siddh run `20261224T041535Z-g3-memory`: tools 71d1dc0 (amendment 2), B = db830e4, A = A2 = 0.4.0's
+source commit, 5 processes per build, unit and worker count; load 1.0–2.6 while measuring. The log
+ends `EXIT=0`. Evaluated into `results/release_0_5_g3_memory.json`.
+
+**Verdict: the controls are valid under amendment 2, and G3 amended passes. #151's memory per
+worker is 1.000000 of 0.4.0's on every unit (within −9.6 to +6.9 bytes), against the 1.10 limit.**
+
+| Comparison | Ratios | Result |
+|---|---|---|
+| Identical build (A2 over A) | per worker −8.0 to +6.4 bytes, tolerance ±64 | within tolerance; 12/12 pass the gate. The exact rule of run 1 fails again |
+| +15% planted (B15 over B) | 1.1500–1.1501 | 0/12 pass, as required |
+| +5% planted (B05 over B) | 1.0500 | 12/12 pass, as required |
+| **#151 over 0.4.0 (B over A)** | **0.9999994–1.0000005** | **12/12 pass** |
+
+**Spreads:**
+- R over a cell's 5 processes: largest 208 bytes (A), 232 (A2), 208 (B), 304 (B15), 240 (B05).
+- 67 of the 120 cells are not identical across processes.
+- Peak RSS, frozen `rollout_bench` `pool-free:fr3`, 40 processes: at 1 worker 20.3–22.8 MB
+  (default) and 19.7–22.4 MB (`MALLOC_ARENA_MAX=1`); at 16 workers 22.7–25.3 MB and 22.8–25.9 MB.
+
+**The other figures are as in run 1:**
+- memory per worker 14.867–14.875 MB;
+- per candidate 1,248–1,378 bytes;
+- ImpedancePool in contact at 16 workers allocates 6–12 times in steady on 0.4.0 and 7–12 on #151.
+
+**The steady phase's 2 allocations on Pool:** checked once after the run, with B's binary on
+`pool-free:fr3` and `pool-contact:fr3`. At 10 and 40 batches and at 1 and 16 workers, the steady
+phase makes 2 allocations with no net live bytes. They do not grow with batches, and so not with
+periods simulated, and 0.4.0 makes the same 2. They are not a regression and are not traced
+further.
+
+**Predictions (amendment 2):**
+1. Held: within ±16 bytes, and the exact rule fails.
+2. Held.
+3. Held.
+4. Held: largest spread 304 bytes.

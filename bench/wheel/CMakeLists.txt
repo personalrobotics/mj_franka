@@ -13,3 +13,9 @@ add_executable(core_bench ${CMAKE_CURRENT_LIST_DIR}/../core_bench.cpp)
 target_link_libraries(core_bench PRIVATE mj_franka::mj_franka Eigen3::Eigen)
 target_compile_options(core_bench PRIVATE -ffp-contract=off)
 mjf_link_mujoco(core_bench)
+# #105's rollout instrument (bench/RELEASE_0_5.md), against the same archive: the native side of
+# the Python comparison, so that both sides run the wheel's own library.
+add_executable(rollout_bench ${CMAKE_CURRENT_LIST_DIR}/../rollout_bench.cpp)
+target_link_libraries(rollout_bench PRIVATE mj_franka::mj_franka Eigen3::Eigen)
+target_compile_options(rollout_bench PRIVATE -ffp-contract=off)
+mjf_link_mujoco(rollout_bench)
