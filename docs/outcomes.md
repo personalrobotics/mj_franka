@@ -481,6 +481,11 @@ A trace is allocated only when asked for: uninitialized, by the binding, before 
 released, and every row is written by the candidate's worker (the calling-thread rule). Without a
 trace no trace storage exists anywhere, and no worker writes a row.
 
+A trace above glibc's 32 MiB mmap threshold is a fresh mapping on every call. On siddh, that cost
+traced Python calls a per-call step of about 0.1 ms at 51 MB (#169, unconfirmed). Column groups
+make that size a choice. Whether the binding should reuse trace storage between calls is #169's
+question, not this design's.
+
 ## Stateful native laws
 
 D4 refuses a law that declares state, because no checkpoint holds it. This lifts that refusal.
@@ -563,35 +568,49 @@ runs. The downstream consumer (below) ships it as an example. The library adds n
 
 ## Performance gates
 
-They reuse #105's method ([bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md)): paired processes, AB
-and BA, 40 pairs, the percentile bootstrap of the median paired ratio (10,000 resamples, seed 0),
-siddh, quiet, `taskset -c 0-15`, with output digests. They are declared here before any
-implementation.
+The gates protect the architecture against meaningful regressions. They are not a
+characterization of every effect. Three rules follow from #100's qualification, whose 1 ns
+calling-thread gate sat below what its instrument could resolve (amendment 6 of #100, #169):
 
-- **Baseline (A)**: #100's final build, the merge of PR #165 into `main`, pinned by SHA before
-  the first run.
-- **Instrument**: #105's `rollout_bench` and `py_rollout_bench` for `Pool` and `ImpedancePool`,
-  unchanged, plus a new `bench/outcome_bench.cpp` and `bench/py_outcome_bench.py` for all six
-  kernels. They are written against #100's API, so they build against A and every candidate. The
-  scenes, paths and digests are #105's; for the four #100 kernels, the same 32 candidates of 1000
-  periods in the mode's own command.
-- **Units**: each kernel, free and contact, Panda and FR3, 1 and 16 workers.
+- **Each limit sits well clear of the instrument's noise.** A gate's limit is at least twice the
+  95% interval's half-width that the declared pairs give on that unit, from #105's A/A data. A
+  limit the instrument cannot resolve is not declared.
+- **Each gate names the regression it catches.** An effect smaller than any credible defect is
+  reported or left out, not gated.
+- **One run per gate.** A failure is investigated for its cause and recorded. It is not re-run
+  with more pairs, and its limit is not moved, without a discussion with the reviewer.
 
-| Gate | What | Limit |
-|---|---|---|
-| **P1, everything off** | Each PR's build against A, with terminal, terms and trace off | G1: outputs equal, upper bound ≤ 1.05; G2: ≤ 1.05; G3: ctest `alloc` passes and memory per worker (amended bytes instrument) ≤ 1.10 |
-| **P2, terminal only** | Outcomes on against off, same build | upper bound ≤ 1.01 on every unit; G3's bytes: retained memory differs by n × `sizeof(RolloutOutcome)` within ±64 bytes per worker; no trace bytes |
-| **P3, built-in terms** | Every per-period term the kernel supports, without geom sets, against none, same build | added time per candidate period ≤ 0.25 µs (about 5% of the 4.8–5.5 µs #153 measured per period); upper bound ≤ 1.05 on the 1 ms units, ≤ 1.02 on `Pool`'s |
-| **P4, geom-set terms** | `pair_contact` and `geom_force_peak` on 10-geom sets, in contact | ≤ 1.10 on the 1 ms units; reported for `Pool`, whose check runs at each of 10 steps |
-| **P5, terms versus a trace** | The same reductions, natively, against a full trace reduced in NumPy | reported, with time and peak memory; predicted at least 2× faster at 16 workers |
-| **P6, the calling thread** | #153's horizon sweep (`bench/pygap`) at n = 32, 16 workers, T from 100 to 10,000, with terminal and terms on and trace off | calling-thread time at T = 10,000 at most 1.05× at T = 100 |
-| **P7, Python scoring** | Python against native with terminal and terms on, per build, as G2 | at most 1.05× the ratio with them off; `select` and `rank` on n = 4096 reported |
-| **P8, a native objective** | An empty `Objective` (one column, returns false) against none | upper bound ≤ 1.02 on the 1 ms units |
-| **P9, large batches** | `Pool`, n = 4096 candidates of 20 ticks, 16 workers, terms on, trace off; Python against native | reported, with the share taken by the children list (open question 3) |
+The method is #105's ([bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md)):
+- paired processes, AB and BA, 40 pairs;
+- the percentile bootstrap of the median paired ratio (10,000 resamples, seed 0);
+- siddh, quiet, `taskset -c 0-15`, with output digests.
 
-A failed gate, or any output difference, is investigated and recorded before the PR merges, as
-#105 requires. P1 runs on every PR that touches a kernel's loop; the others on the PR that adds
-what they measure, and all of them in #105's final qualification.
+The gates are declared here, before any implementation.
+
+- **Baseline (A):** #100's final build, pinned by SHA before the first run.
+- **Instrument:** #105's `rollout_bench` and `py_rollout_bench` for `Pool` and `ImpedancePool`,
+  unchanged. A new `bench/outcome_bench.cpp` and `bench/py_outcome_bench.py` cover all six
+  kernels.
+  - They are written against #100's API, so they build against A and every candidate.
+  - The scenes, paths and digests are #105's. For the four #100 kernels, they use the same 32
+    candidates of 1000 periods, in the mode's own command.
+- **Units:** each kernel, free and contact, Panda and FR3, 1 and 16 workers.
+
+| Gate | Regression it catches | What | Limit |
+|---|---|---|---|
+| **P1, everything off** | The new outputs slow or change code that does not use them | Each PR's build against A, with terminal, terms and trace off | #105's G1–G3 as they stand: outputs equal; upper bound ≤ 1.05 (G1) and ≤ 1.05 (G2); ctest `alloc` passes; memory per worker ≤ 1.10 (G3) |
+| **P2, outputs on** | A term, the terminal record or an objective that costs a multiple of its intended work | Terminal record, every built-in term the kernel supports and an empty `Objective`, all on, against all off, same build | upper bound ≤ 1.10 on every 1 ms unit; ≤ 1.25 with the geom-set terms in contact; ctest `alloc` passes with them on |
+| **P3, the calling thread** | Per-period work on the calling thread, like #153's 36 ns per candidate-period | #153's horizon sweep (`bench/pygap`) at n = 32, 16 workers, T = 100 and 10,000, with terminal and terms on and trace off, Python and native | calling-thread time at T = 10,000 at most 2× that at T = 100. That allows about 0.4 ns per candidate-period, and the 36 ns defect exceeds it by about 40× |
+
+**Reported once, not gated.** These run in #105's final qualification. They inform defaults, and
+none of them blocks a merge:
+- terms against the same reductions done in NumPy on a full trace;
+- Python against native scoring, and `select` and `rank` on n = 4096;
+- `Pool` with n = 4096 candidates of 20 ticks, with the share taken by the children list (open
+  question 3).
+
+P1 runs on every PR that touches a kernel's loop. P2 and P3 run on the PR that adds what they
+measure, and all three run in #105's final qualification.
 
 ## Alternatives considered
 
@@ -601,11 +620,11 @@ what they measure, and all of them in #105's final qualification.
 | **Always a full trace, NumPy only** | 22 MB per 32 × 3.5 s batch, a write per period, and memory that grows with the horizon, for costs that are per-candidate scalars. It cannot stop a candidate on a constraint, nor see a contact inside a tick. It stays as the optional detailed path and as the oracle the terms are tested against. |
 | **A generic objective framework** (a term graph or expression language, objective classes per application, a registry) | Large, and it moves the application's rule into the library. A fixed set of native terms with fixed reductions, plus one small interface for what they do not cover, serves the three applications. |
 | **Native weighted scores** (per-term weights, per-candidate weights, one scalar out) | Weighting is per-candidate work; NumPy does it in microseconds with weights the application already holds. A native weighted score would add a second place for the objective and per-candidate weight plumbing to six kernels. |
-| **A template objective inlined into the loop** (as `Pool`'s `Judge`) | The 1 ms kernels' loops are compiled in the library, not in headers. Inlining would move six loops into headers and recompile them per objective. One virtual call per period costs nanoseconds against microseconds of physics (P8). |
+| **A template objective inlined into the loop** (as `Pool`'s `Judge`) | The 1 ms kernels' loops are compiled in the library, not in headers. Inlining would move six loops into headers and recompile them per objective. One virtual call per period costs nanoseconds against microseconds of physics (P2). |
 | **Numba or another JIT for Python objectives** | A new dependency, and a compiled callback would need the same ABI checks as a native objective. The capsule (E9) admits a JIT-compiled objective later without the library depending on one. |
 | **Scores or terms in the checkpoint** | A checkpoint is the state that continues the simulation, bitwise. Evaluation is not state: storing it would change the layout and identity, break the equality of a child with a standalone control's capture, and fix one application's cost into every child. A cost accumulated over generations is the application's: the parent's plus the batch's terms, or the caller's `extra`. |
 | **Reusing `judge` with reserved codes for term stops** | `reason` is the caller's code space, any nonzero int. A reserved range could collide with an existing judge. A new status says what stopped the candidate without reinterpreting `reason`. |
-| **Lazy children** | Saves a copy per candidate in Python, but the batch would have to own the kernel's child storage, which the next batch overwrites. Deferred to P9's measurement (open question 3). |
+| **Lazy children** | Saves a copy per candidate in Python, but the batch would have to own the kernel's child storage, which the next batch overwrites. Deferred to the reported large-batch measurement (open question 3). |
 | **A `RolloutBatch` per kernel, or outcome types per mode** | Six result types where one serves; the per-mode differences are columns, not types. |
 
 ## Examples
@@ -790,10 +809,10 @@ in CI.
 |---|---|---|
 | **1. The output set and the terminal record** | `RolloutOutputs`, the new overload on all six kernels; `RolloutOutcome` with causes and messages; Python `terminal`, `ids`, `batch.trace_columns`; `Controller.capture(data, extra=None)` in Python | Each candidate's outcome equals the child's world state (q, dq, time) and the standalone control's last step row, bitwise, for every kernel, both arms, every scenario of #100's table (free, contact, a stop, a fault, the reflex, `finish`); each cause names the joint or check that a planted scenario triggers (a reflex on one joint's threshold, a limit on one joint, each libfranka fault #100 reaches); zero-period and rejected-command outcomes; P1 and P2; alloc |
 | **2. Selection** | native `select`, `rank`; `batch.select`, `rank`, `eligible` | Hand-built cases with known answers: ties, −0.0 and 0.0, NaN, ±inf in both directions, partial and rejected candidates with and without `accept`, all-rejected, n = 0, duplicate ids refused; a permuted batch with its ids selects the same candidate; Python and C++ agree on a 10,000-case report written twice |
-| **3. Built-in terms** | `Term`, `TermSpec`, `Scoring`, per-period terms in all six loops, `constraint` status, stops | Every term derivable from the trace equals NumPy's reduction of the valid rows bitwise; terms without stops leave children, results and trace bitwise unchanged; a stop equals a standalone run cut at that period, with status `constraint`; 1 vs 16 workers and permuted candidates give the same terms; `limit_use_peak` equals the monitor's with `limits` on and is reported with it off; the sphere reference: on `SphereMpc`'s recorded candidates the score from terms and outcomes equals `tests/mpc_reference.py`'s bitwise, and the force weights 0.05 and 0.5 select the slide and the detour that [mpc.md](mpc.md) documents; P1, P3, P5, P6, P7 |
-| **4. Per-step contact terms** | `pair_contact`, `geom_force_peak`, `Pool`'s check at each physics step | Against `Controller`'s embedding path (`begin_tick`, `mj_step1`, `after_step1`, `mj_step2`, `after_step2`) with the same check after each step, bitwise; a planted contact that starts and ends inside one tick is counted; a planted defect that checks once per tick fails; P4 |
+| **3. Built-in terms** | `Term`, `TermSpec`, `Scoring`, per-period terms in all six loops, `constraint` status, stops | Every term derivable from the trace equals NumPy's reduction of the valid rows bitwise; terms without stops leave children, results and trace bitwise unchanged; a stop equals a standalone run cut at that period, with status `constraint`; 1 vs 16 workers and permuted candidates give the same terms; `limit_use_peak` equals the monitor's with `limits` on and is reported with it off; the sphere reference: on `SphereMpc`'s recorded candidates the score from terms and outcomes equals `tests/mpc_reference.py`'s bitwise, and the force weights 0.05 and 0.5 select the slide and the detour that [mpc.md](mpc.md) documents; P1, P2, P3 |
+| **4. Per-step contact terms** | `pair_contact`, `geom_force_peak`, `Pool`'s check at each physics step | Against `Controller`'s embedding path (`begin_tick`, `mj_step1`, `after_step1`, `mj_step2`, `after_step2`) with the same check after each step, bitwise; a planted contact that starts and ends inside one tick is counted; a planted defect that checks once per tick fails; P2 with geom sets |
 | **5. Traces** | column groups, the per-mode columns, `Pool`'s trace | The default 25 columns are bitwise today's; every new column equals the standalone control's step row field, for every kernel and both arms; `Pool`'s rows equal a `Controller` run's `last_tick()` and state per tick; enabling any trace leaves children and results bitwise unchanged; alloc with every group |
-| **6. Native objectives** | `Objective`, `PeriodView`; the capsule for Python; the downstream example | The downstream C++ consumer, built from the installed package, runs `LongestContact` and a stopping objective; its columns equal the same rule over the trace in NumPy; a stopping objective equals a cut standalone run; Python loads the consumer's capsule from an installed module, and a capsule with another version name is refused; P8 |
+| **6. Native objectives** | `Objective`, `PeriodView`; the capsule for Python; the downstream example | The downstream C++ consumer, built from the installed package, runs `LongestContact` and a stopping objective; its columns equal the same rule over the trace in NumPy; a stopping objective equals a cut standalone run; Python loads the consumer's capsule from an installed module, and a capsule with another version name is refused; P2 with an objective |
 | **7. Stateful laws** | the law block, `law_size`, `law_id`, `TorqueLaw::save_state`, `restore_state`, `state_id`; D4 lifted for `state_size() >= 0` | A second law with state (an integral term) in the downstream consumer: batch vs standalone, uninterrupted vs restored, A, B, A, 1 vs many workers and a second generation, all bitwise; a planted restore that skips the law block fails A, B, A; a planted law that hides state behind 0 fails A, B, A, as documented; another `state_id` is refused by `check`; every checkpoint without a law is byte-identical to today's; P1 on the law kernels |
 | **8. Examples and qualification** | `examples/select_again.py` and `examples/downstream/select_again.cpp` from the wheel; [api.md](api.md) and [matrix.md](matrix.md) rows | The examples run in CI, write reports twice and `cmp` them, and exercise the all-rejected batch; the P gates' results recorded in [bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md) for #105 |
 
@@ -830,6 +849,9 @@ Defaults the reviewer can accept or change:
   `capture` method today, so that the common loop reads the same for every control. It is
   `Checkpoint.capture(panda, data, controller, extra)`.
 - **E15, terms and outcomes are never in a checkpoint.**
+- **E16, three performance gates.** P1–P3, each tied to a regression it catches and set well clear of
+  the instrument's noise. The rest is reported once, and each gate gets one run ("Performance
+  gates").
 
 ## Open questions
 
@@ -839,8 +861,8 @@ Defaults the reviewer can accept or change:
 2. **`geom_force_peak`'s force.** The contact's normal force (proposed), or the norm of its full
    force including friction? A planner that compares against a cap in float32 does so in its own
    objective either way.
-3. **The children list for large batches.** P9 measures what copying 4096 checkpoints into a list
-   costs. If it is material, should a batch take `children=False`, or own the kernel's child
+3. **The children list for large batches.** The reported large-batch run measures what copying
+   4096 checkpoints into a list costs. If it is material, should a batch take `children=False`, or own the kernel's child
    storage lazily?
 4. **The capsule's compatibility.** Same mj_franka version only (proposed), or the same minor
    version, given that `Objective`'s vtable is part of the ABI?
