@@ -18,10 +18,12 @@
 // controller, each with libfranka's filter and rate limiter), or as poses for CartesianMotionPool
 // under the same two controllers (press 1 mm down, lift 3 cm up over 400 periods, free 5 cm along
 // y, each with continuous acceleration), and as those poses' twists, with the held elbow, under
-// the internal joint impedance controller. A motion's period carries no load, so the standalone
-// motion's load columns are a replay from home of every period's desired state (or published
-// torque, under the internal Cartesian controller) through JointImpedance (or the torque plant),
-// as tests/test_batch_kernels.py's oracle; every column is compared.
+// the internal joint impedance controller, and joint position motions and poses with an external
+// torque (#97): JointImpedanceLaw, one per worker, its targets a feedforward torque per candidate.
+// A motion's period carries no load, so the standalone motion's load columns are a replay from
+// home of every period's desired state (or published torque, under the internal Cartesian
+// controller or with an external torque) through JointImpedance (or the torque plant), as
+// tests/test_batch_kernels.py's oracle; every column is compared.
 //
 //   defect none   every candidate of a 4-worker batch with trace equals the standalone control,
 //                 bitwise (trace rows, status, periods, steps, stop_step, child); 1, 4 and 16
@@ -38,12 +40,23 @@
 //                 twist and its rate) must fail the split check.
 //                 The planted checks run on one worker, so that a defect's leftovers follow the
 //                 batch order and the artifact repeats
+//   laws          with an external torque: 16 candidates on 4 workers, each worker's law one that
+//                 faults when called from a second thread, equal the standalone motion; with the
+//                 planted kShareLaw (every worker's motion on law 0) the check fails; a law that
+//                 declares no state but keeps some fails A, B, A (the declaration is trusted, not
+//                 verified)
+//   D4            per arm, for both kernels: a law declaring state (12) or leaving it undeclared
+//                 (-1) is refused at construction, before any worker, naming its position and
+//                 #101; laws declaring 0 are accepted, and both native laws declare 0; a law given
+//                 twice, a null law, no laws, laws without external_torque and external_torque
+//                 without laws are refused
 //
 // Writes <artifact.json>: per arm, kernel and defect, which checks hold, and digests of the clean
 // children; no timings, so two runs produce the same bytes (compare with cmp). Exits 1 if any
 // expectation fails.
 #include <mujoco/mujoco.h>
 
+#include <atomic>
 #include <cinttypes>
 #include <cmath>
 #include <cstdio>
@@ -53,6 +66,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "mj_franka/cartesian_motion.hpp"
@@ -60,9 +74,11 @@
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/motion.hpp"
 #include "mj_franka/torque.hpp"
+#include "mj_franka/torque_law.hpp"
 
 namespace mj_franka::test_plants {
 extern int defect;  // src/kernels.cpp, in the MJF_TEST_PLANTS build
+constexpr int kShareLaw = 5;  // read at a kernel's construction: every worker's motion on law 0
 }
 
 using namespace mj_franka;
@@ -156,6 +172,87 @@ std::array<double, 7> pd(const TorqueControl &c, const mjData *d, const double *
   return tau;
 }
 
+// Laws for the D4 and ownership checks (docs/rollout.md, "stateful laws"). Each torque is zero
+// unless it says otherwise.
+struct TestLaw : TorqueLaw {
+  int width, state;
+  TestLaw(int width, int state) : width(width), state(state) {}
+  int target_width() const override { return width; }
+  void torque(const TorqueObservation &, const double *, double *tau) noexcept override {
+    std::fill(tau, tau + 7, 0.0);
+  }
+  int state_size() const override { return state; }
+};
+// A law that leaves its state undeclared: TorqueLaw's default state_size, -1.
+struct UndeclaredLaw final : TorqueLaw {
+  int target_width() const override { return 7; }
+  void torque(const TorqueObservation &, const double *, double *tau) noexcept override {
+    std::fill(tau, tau + 7, 0.0);
+  }
+};
+// JointImpedanceLaw's torque, from the one thread that called it first: called from another
+// thread (two workers sharing it), its torque is NaN, which faults the motion. Declares no state:
+// its owner changes no torque of an unshared law.
+struct OwnerLaw final : TorqueLaw {
+  JointImpedanceLaw law;
+  std::atomic<std::thread::id> owner{};
+  int target_width() const override { return 7; }
+  void torque(const TorqueObservation &o, const double *target, double *tau) noexcept override {
+    std::thread::id none{};
+    const std::thread::id me = std::this_thread::get_id();
+    owner.compare_exchange_strong(none, me);
+    law.torque(o, target, tau);
+    if (owner.load() != me) std::fill(tau, tau + 7, std::numeric_limits<double>::quiet_NaN());
+  }
+  void rest_target(const TorqueObservation &o, const double *last, double *out) noexcept override {
+    law.rest_target(o, last, out);
+  }
+  int state_size() const override { return 0; }
+};
+// JointImpedanceLaw's torque plus 1e-4 N m on joint 1 per call so far: state it keeps but
+// declares as none (0). A batch trusts the declaration; the A, B, A check exposes this one.
+struct HiddenStateLaw final : TorqueLaw {
+  JointImpedanceLaw law;
+  long calls = 0;
+  int target_width() const override { return 7; }
+  void torque(const TorqueObservation &o, const double *target, double *tau) noexcept override {
+    law.torque(o, target, tau);
+    tau[0] += 1e-4 * double(calls++);
+  }
+  void rest_target(const TorqueObservation &o, const double *last, double *out) noexcept override {
+    law.rest_target(o, last, out);
+  }
+  int state_size() const override { return 0; }
+};
+
+// JointImpedanceLaw's targets for a candidate: a feedforward torque (N m) on one joint, reached
+// smoothly over 300 periods, different per candidate.
+void feedforward(double *out, const std::string &what) {
+  const int j = what == "press" ? 1 : what == "lift" ? 3 : what == "free" ? 0 : 5;
+  const double a = what == "press" ? 0.2 : what == "lift" ? 0.3 : what == "free" ? 0.5 : 0.1;
+  std::fill(out, out + 7 * T, 0.0);
+  for (int t = 0; t < T; ++t) {
+    const double u = std::min(1.0, t / 300.0);
+    out[7 * t + j] = a * (u - std::sin(2 * M_PI * u) / (2 * M_PI));
+  }
+}
+
+// Whether f throws std::invalid_argument with every needle in its message.
+template <class F>
+bool refused(F &&f, std::initializer_list<const char *> needles) {
+  try {
+    f();
+  } catch (const std::invalid_argument &e) {
+    const std::string m = e.what();
+    for (const char *n : needles)
+      if (m.find(n) == std::string::npos) return false;
+    return true;
+  } catch (...) {
+    return false;
+  }
+  return false;
+}
+
 // One kernel, uniformly: its parent, its candidates' commands, its batch and its standalone run.
 struct Kernel {
   std::string name;
@@ -168,6 +265,8 @@ struct Kernel {
                      Checkpoint &)>
       standalone;
   std::function<std::vector<double>(const std::string &)> commands;
+  // The kernels with laws: (re)build the pool on these laws, one per worker (the caller's).
+  std::function<void(const std::vector<TorqueLaw *> &)> make_on;
   Checkpoint parent;
   int cols = W;  // the trace columns its standalone run gives
   // The motion pools: the parent is held until the hand is on the table (at least 100 periods), so
@@ -278,8 +377,11 @@ int main(int argc, char **argv) {
     const PandaModel &panda = *sc.panda;
     const mjModel *m = sc.m;
     json << "  \"" << robot.name << "\": {\n";
-    for (int kind = 0; kind < 7; ++kind) {
+    for (int kind = 0; kind < 9; ++kind) {
       Kernel k;
+      // Kinds 7 and 8: the pool's laws, declared before the pools so that they outlive them.
+      std::vector<std::unique_ptr<TorqueLaw>> laws;
+      std::vector<TorqueLaw *> law_ptrs;
       std::unique_ptr<TorquePool> tp;
       std::unique_ptr<JointImpedancePool> jp;
       std::unique_ptr<MotionPool> mp;
@@ -363,6 +465,152 @@ int main(int argc, char **argv) {
             if (c.status() == MotionStatus::kRunning) c.step(e, tau.data());
           }
           mj_deleteData(e);
+          return out;
+        };
+      } else if (kind >= 7) {
+        // With an external torque (#97): libfranka's joint impedance example law
+        // (JointImpedanceLaw), one per worker, under a joint position motion (kind 7) or a
+        // Cartesian pose motion (kind 8), with libfranka's defaults. The leads are kind 2's and
+        // kind 4's, with zero law targets; a candidate's commands are kind 2's or 4's, then its
+        // law targets (T x 7 feedforward torques, different per candidate).
+        const bool pose = kind == 8;
+        k.name = pose ? "CartesianMotionPool (JointImpedanceLaw)" : "MotionPool (JointImpedanceLaw)";
+        k.motion = true;
+        MotionConfig mc;
+        mc.external_torque = true;
+        CartesianConfig cc;
+        cc.external_torque = true;
+        const int cw = pose ? 16 : 7;  // a command's width
+        const std::array<double, 7> zero{};
+        JointImpedanceLaw lead_law;
+        std::array<double, 16> P{};
+        if (pose) {
+          CartesianMotion ctl(panda, cc, lead_law);
+          mj_resetDataKeyframe(m, d, mj_name2id(m, mjOBJ_KEY, "home"));
+          mj_forward(m, d);
+          ctl.start(d);
+          P = ctl.O_T_EE_c();
+          int held = -1;
+          for (int t = 0; t < 4000; ++t) {
+            if (held < 0 && sc.on_table(d)) held = t;
+            const double v =
+                held < 0 ? 0.01 * (1 - std::cos(M_PI * std::min(1.0, t / 300.0))) / 2
+                         : 0.01 * (1 + std::cos(M_PI * std::min(1.0, (t - held) / 100.0))) / 2;
+            if (held >= 0 && t - held >= 100 && sc.on_table(d)) break;
+            P[14] -= v * 0.001;
+            const double t0 = d->time;
+            const CartesianPeriod &s =
+                ctl.step(d, P.data(), nullptr, zero.data(), MotionFinish::kNone);
+            history.push_back({s.q_d, s.dq_d, s.tau_published, d->time != t0});
+          }
+          if (ctl.status() != MotionStatus::kRunning)
+            throw std::runtime_error("the parent's control stopped");
+          k.parent = ctl.capture(d);
+        } else {
+          Motion ctl(panda, mc, lead_law);
+          bool first = true;
+          std::array<double, 7> cmd;
+          lead([&](mjData *d) { ctl.start(d); },
+               [&](mjData *d, const double *q) {
+                 for (int j = 0; j < 7; ++j) cmd[j] = first ? d->qpos[j] : q[j];
+                 first = false;
+                 const double t0 = d->time;
+                 const MotionPeriod &s =
+                     ctl.step(d, cmd.data(), zero.data(), MotionFinish::kNone);
+                 history.push_back({s.q_d, s.dq_d, s.tau_published, d->time != t0});
+               },
+               [&] { return ctl.status() == MotionStatus::kRunning; });
+          k.parent = ctl.capture(d);
+        }
+        k.make_on = [&, mc, cc, pose](const std::vector<TorqueLaw *> &on) {
+          mp.reset(), cp.reset();
+          const std::span<TorqueLaw *const> s(on);
+          if (pose) cp = std::make_unique<CartesianMotionPool>(panda, cc, s);
+          else mp = std::make_unique<MotionPool>(panda, mc, s);
+        };
+        k.make = [&](int w) {
+          mp.reset(), cp.reset();
+          laws.clear(), law_ptrs.clear();
+          for (int i = 0; i < w; ++i) {
+            laws.push_back(std::make_unique<JointImpedanceLaw>());
+            law_ptrs.push_back(laws.back().get());
+          }
+          k.make_on(law_ptrs);
+        };
+        k.batch = [&, pose, cw](const auto &cmds, const auto &periods, auto &children,
+                                auto &results, auto &trace) {
+          std::vector<double> flat;
+          for (const auto &c : cmds) flat.insert(flat.end(), c.begin(), c.end());
+          const size_t stride = size_t(T) * (cw + 7);
+          if (pose)
+            cp->rollout(k.parent, flat.data(), stride, nullptr, 0, periods.data(),
+                        int(cmds.size()), children, results.data(), flat.data() + T * cw, stride,
+                        nullptr, trace.data(), T * W);
+          else
+            mp->rollout(k.parent, flat.data(), stride, periods.data(), int(cmds.size()),
+                        children, results.data(), flat.data() + T * cw, stride, nullptr,
+                        trace.data(), T * W);
+        };
+        // The standalone motion, with its own JointImpedanceLaw.
+        k.standalone = [&, mc, cc, pose, cw](const std::vector<double> &cmd,
+                                             std::vector<double> &rows, RolloutResult &res,
+                                             Checkpoint &child) {
+          mjData *e = mj_makeData(m);
+          JointImpedanceLaw own;
+          std::unique_ptr<Motion> jm;
+          std::unique_ptr<CartesianMotion> pm;
+          if (pose) pm = std::make_unique<CartesianMotion>(panda, cc, own);
+          else jm = std::make_unique<Motion>(panda, mc, own);
+          if (pose) pm->restore(e, k.parent);
+          else jm->restore(e, k.parent);
+          const auto status = [&] { return pose ? pm->status() : jm->status(); };
+          int n = 0;
+          std::vector<Entry> periods;
+          for (; n < T && status() == MotionStatus::kRunning; ++n) {
+            const double t0 = e->time;
+            const double *c = cmd.data() + cw * n, *lt = cmd.data() + cw * T + 7 * n;
+            std::array<double, 7> qd, dqd, tau;
+            double time;
+            if (pose) {
+              const CartesianPeriod &s = pm->step(e, c, nullptr, lt, MotionFinish::kNone);
+              qd = s.q_d, dqd = s.dq_d, tau = s.tau_published, time = s.time;
+            } else {
+              const MotionPeriod &s = jm->step(e, c, lt, MotionFinish::kNone);
+              qd = s.q_d, dqd = s.dq_d, tau = s.tau_published, time = s.time;
+            }
+            periods.push_back({qd, dqd, tau, e->time != t0});
+            std::array<double, 7> q;
+            for (int j = 0; j < 7; ++j) q[j] = e->qpos[j];
+            row(rows.data() + n * W, time, q, {}, e, ee);
+          }
+          mjData *r = mj_makeData(m);
+          const auto loads = replay_loads(panda, r, true, history, periods);
+          mj_deleteData(r);
+          for (int t = 0; t < n; ++t)
+            std::copy(loads[t].begin(), loads[t].end(), rows.data() + t * W + 12);
+          res = RolloutResult{status_of(status()), 0, n, n,
+                              status() == MotionStatus::kRunning ? 0 : 1};
+          child = pose ? pm->capture(e) : jm->capture(e);
+          mj_deleteData(e);
+        };
+        k.commands = [&, P, pose, cw](const std::string &what) {
+          std::vector<double> out(size_t(T) * (cw + 7));
+          if (pose) {
+            for (int t = 0; t < T; ++t) {
+              const double u4 = std::min(1.0, t / 400.0), u1 = std::min(1.0, t / 100.0),
+                           uT = std::min(1.0, double(t) / T);
+              const auto sm = [](double u) { return u - std::sin(2 * M_PI * u) / (2 * M_PI); };
+              std::array<double, 16> q = P;
+              if (what == "press") q[14] -= 0.001 * sm(u1);
+              if (what == "lift" || what == "rise") q[14] += 0.03 * sm(u4);
+              if (what == "free") q[13] += 0.05 * sm(uT);
+              std::copy(q.begin(), q.end(), out.begin() + 16 * t);
+            }
+          } else {
+            const std::vector<double> q = targets(qt, what);
+            std::copy(q.begin(), q.end(), out.begin());
+          }
+          feedforward(out.data() + size_t(T) * cw, what);
           return out;
         };
       } else if (kind >= 4) {
@@ -588,6 +836,7 @@ int main(int argc, char **argv) {
         const int width = int(split_cmd.size()) / T;
         const std::vector<int> blocks = width == 14 ? std::vector<int>{7, 7}
                                         : width == 8 ? std::vector<int>{6, 2}
+                                        : width == 23 ? std::vector<int>{16, 7}
                                                      : std::vector<int>{width};
         // Shift each block of T x w by 150 periods (the tail padded with the last command).
         size_t o = 0;
@@ -660,7 +909,117 @@ int main(int argc, char **argv) {
         json << ", \"expected\": " << (expected ? "true" : "false") << "}";
       }
       test_plants::defect = 0;
-      json << "}" << (kind < 6 ? ",\n" : "\n");
+      if (k.make_on) {
+        // Each worker owns its law: 16 candidates (press, lift, free in turn) on 4 workers, each
+        // with an OwnerLaw, equal the standalone motion; with the planted kShareLaw (every
+        // worker's motion on law 0), a law called from two workers faults, and the check catches
+        // it. A law that declares no state but keeps some (HiddenStateLaw) fails A, B, A on one
+        // worker: the declaration is trusted, not verified.
+        std::vector<std::vector<double>> cands;
+        for (int i = 0; i < 16; ++i) cands.push_back(i % 3 == 0 ? press : i % 3 == 1 ? lift : free);
+        const auto owner_batch = [&](bool plant) {
+          mp.reset(), cp.reset();  // before their laws
+          laws.clear(), law_ptrs.clear();
+          for (int i = 0; i < 4; ++i) {
+            laws.push_back(std::make_unique<OwnerLaw>());
+            law_ptrs.push_back(laws.back().get());
+          }
+          test_plants::defect = plant ? test_plants::kShareLaw : 0;
+          k.make_on(law_ptrs);
+          test_plants::defect = 0;
+          const Run r = batch(k, cands);
+          bool all = true;
+          for (int i = 0; i < 16; ++i) all = all && equals_standalone(k, r, i, cands[i]);
+          return all;
+        };
+        const bool owned = owner_batch(false), shared_caught = !owner_batch(true);
+        mp.reset(), cp.reset();
+        laws.clear(), law_ptrs.clear();
+        laws.push_back(std::make_unique<HiddenStateLaw>());
+        law_ptrs.push_back(laws.back().get());
+        k.make_on(law_ptrs);
+        const Run aba = batch(k, {press, lift, press});
+        // A, B, A: the two A's must be bitwise equal; this law's are not.
+        const bool hidden_caught =
+            !(same(aba.results[0], aba.results[2]) && aba.children[0] == aba.children[2] &&
+              same_rows(aba.trace.data(), aba.trace.data() + 2 * T * W, T));
+        const bool ok = owned && shared_caught && hidden_caught;
+        failures += !ok;
+        std::printf("%-6s %-19s laws: own laws %s, a shared law %s, hidden state %s\n", robot.name,
+                    k.name.c_str(), owned ? "ok" : "FAIL", shared_caught ? "caught" : "MISSED",
+                    hidden_caught ? "fails A, B, A (as expected)" : "MISSED");
+        json << ", \"laws\": {\"own_laws\": " << (owned ? "true" : "false")
+             << ", \"shared_law_caught\": " << (shared_caught ? "true" : "false")
+             << ", \"hidden_state_fails_aba\": " << (hidden_caught ? "true" : "false") << "}";
+      }
+      json << "}" << ",\n";
+    }
+    {
+      // D4 (docs/rollout.md): a law that declares state, or leaves it undeclared, is refused at
+      // construction, naming its position and #101, before any worker is built: laws 0 to 2
+      // there have target width 0, which a worker's motion would refuse first. A law declaring 0
+      // is accepted, and both native laws declare 0. Also refused: a law given twice, a null
+      // law, no laws, laws without external_torque, and external_torque without laws.
+      MotionConfig ext, plain;
+      ext.external_torque = true;
+      CartesianConfig cext, cplain;
+      cext.external_torque = true;
+      TestLaw w0(0, 0), w1(0, 0), w2(0, 0), stateful(0, 12);
+      JointImpedanceLaw a, b;
+      UndeclaredLaw undeclared;
+      const auto both = [&](std::vector<TorqueLaw *> on, std::initializer_list<const char *> needles,
+                            bool with_ext = true) {
+        const std::span<TorqueLaw *const> s(on);
+        return refused([&] { MotionPool p(panda, with_ext ? ext : plain, s); }, needles) &&
+               refused([&] { CartesianMotionPool p(panda, with_ext ? cext : cplain, s); }, needles);
+      };
+      bool accepted = true;
+      try {
+        std::vector<TorqueLaw *> on{&a, &b};
+        MotionPool p(panda, ext, std::span<TorqueLaw *const>(on));
+        CartesianMotionPool q(panda, cext, std::span<TorqueLaw *const>(on));
+        accepted = p.workers() == 2 && q.workers() == 2;
+      } catch (const std::exception &) {
+        accepted = false;
+      }
+      const struct {
+        const char *name;
+        bool ok;
+      } checks[] = {
+          {"a worker's motion refuses target width 0",
+           refused([&] { Motion mo(panda, ext, w0); }, {"target width"})},
+          {"law 3 declares state 12: refused before any worker",
+           both({&w0, &w1, &w2, &stateful}, {"law 3 declares state (state_size 12)", "#101"})},
+          {"law 1 leaves its state undeclared (-1): refused",
+           both({&a, &undeclared}, {"law 1 does not declare its state (state_size -1)", "#101"})},
+          {"laws declaring 0 are accepted", accepted},
+          {"JointImpedanceLaw and CartesianImpedanceLaw declare 0",
+           JointImpedanceLaw().state_size() == 0 && CartesianImpedanceLaw().state_size() == 0},
+          {"a law given twice", both({&a, &b, &a}, {"law 2 is law 0", "its own law"})},
+          {"a null law", both({&a, nullptr}, {"law 1 is null"})},
+          {"no laws", both({}, {"one law per worker"})},
+          {"laws without external_torque",
+           refused([&] {
+             std::vector<TorqueLaw *> on{&a};
+             MotionPool p(panda, plain, std::span<TorqueLaw *const>(on));
+           }, {"laws need MotionConfig.external_torque"}) &&
+               refused([&] {
+                 std::vector<TorqueLaw *> on{&a};
+                 CartesianMotionPool p(panda, cplain, std::span<TorqueLaw *const>(on));
+               }, {"laws need CartesianConfig.external_torque"})},
+          {"external_torque without laws",
+           refused([&] { MotionPool p(panda, ext, 2); }, {"needs a torque law"}) &&
+               refused([&] { CartesianMotionPool p(panda, cext, 2); }, {"needs a torque law"})},
+      };
+      json << "    \"laws (D4)\": {";
+      bool first = true;
+      for (const auto &c : checks) {
+        failures += !c.ok;
+        std::printf("%-6s laws (D4): %-55s %s\n", robot.name, c.name, c.ok ? "ok" : "FAIL");
+        json << (first ? "" : ", ") << "\"" << c.name << "\": " << (c.ok ? "true" : "false");
+        first = false;
+      }
+      json << "}\n";
     }
     json << "  }" << (std::strcmp(robot.name, "fr3") ? ",\n" : ",\n");
   }

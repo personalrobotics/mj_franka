@@ -6,6 +6,8 @@
 // controller, some candidates finishing) and CartesianMotionPool (pose with the elbow and twist
 // under the joint impedance controller, pose under the internal Cartesian one) on the packaged
 // Panda, with and without a trace, on candidates of 0, 150 and 300 periods into reused children.
+// The same for MotionPool and CartesianMotionPool with an external torque (one JointImpedanceLaw
+// per worker; #97), with the rate limiter on, and off with some candidates faulting on a jump.
 //
 //   alloc <scene_dir> <reference_dir>
 //
@@ -21,6 +23,7 @@
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/pool.hpp"
 #include "mj_franka/torque.hpp"
+#include "mj_franka/torque_law.hpp"
 #include "support.hpp"
 
 namespace {
@@ -370,6 +373,106 @@ int main(int argc, char **argv) {
                       mode.name, workers, traced ? "with" : "without", n, news.load(),
                       mallocs.load());
           failures += news != 0 || mallocs != 0;
+        }
+      }
+    }
+    // With an external torque: joint position commands, or poses with the elbow, and one
+    // JointImpedanceLaw per worker holding q0. With the rate limiter and filter off, every fourth
+    // candidate's command jumps at period 100 and faults (the fault path).
+    std::vector<double> law_targets(size_t(n) * P * 7);
+    for (size_t at = 0; at < law_targets.size(); ++at) law_targets[at] = q0[at % 7];
+    for (bool faulting : {false, true}) {
+      const char *how = faulting ? "faulting" : "limited";
+      std::vector<double> jumped = q_d;
+      if (faulting)
+        for (int i = 3; i < n; i += 4)
+          for (int k = 100; k < P; ++k) jumped[(size_t(i) * P + k) * 7 + 3] += 0.1;
+      MotionConfig mc;
+      mc.external_torque = true;
+      mc.limit_rate = !faulting;
+      mc.cutoff_frequency = faulting ? 1000.0 : 100.0;
+      JointImpedanceLaw parent_law;
+      Motion mo(pp, mc, parent_law);
+      mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+      mo.start(d);
+      for (int k = 0; k < 50; ++k) mo.step(d, q0.data(), q0.data(), MotionFinish::kNone);
+      const Checkpoint motion_parent = mo.capture(d);
+      for (int workers : {1, 4}) {
+        std::vector<JointImpedanceLaw> laws(workers);
+        std::vector<TorqueLaw *> ptrs;
+        for (auto &l : laws) ptrs.push_back(&l);
+        MotionPool pool(pp, mc, ptrs);
+        for (bool traced : {false, true}) {
+          double *t = traced ? trace.data() : nullptr;
+          std::vector<Checkpoint> mkids(n);
+          auto run = [&] {
+            pool.rollout(motion_parent, jumped.data(), size_t(P) * 7, periods.data(), n, mkids,
+                         kres.data(), law_targets.data(), size_t(P) * 7, finish, t, size_t(P) * W);
+          };
+          run();  // warmup: shapes the children
+          int faults = 0;
+          for (int i = 0; i < n; ++i) faults += kres[i].status == RolloutStatus::kFault;
+          news = mallocs = 0;
+          counting = true;
+          for (int k = 0; k < 3; ++k) run();
+          counting = false;
+          std::printf("MotionPool (joint position, JointImpedanceLaw, %s), %d worker(s), %s trace: "
+                      "%d candidates (%d faulting) x 3 batches: %ld C++ and %ld MuJoCo "
+                      "allocations\n",
+                      how, workers, traced ? "with" : "without", n, faults, news.load(),
+                      mallocs.load());
+          failures += news != 0 || mallocs != 0 || (faulting && faults == 0);
+        }
+      }
+      CartesianConfig cc;
+      cc.external_torque = true;
+      cc.limit_rate = !faulting;
+      cc.cutoff_frequency = faulting ? 1000.0 : 100.0;
+      JointImpedanceLaw cart_law;
+      CartesianMotion cm(pp, cc, cart_law);
+      mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+      cm.start(d);
+      const std::array<double, 16> pose0 = cm.O_T_EE_c();
+      const std::array<double, 2> elbow = cm.elbow_c();
+      for (int k = 0; k < 50; ++k) cm.step(d, pose0.data(), elbow.data(), q0.data(), MotionFinish::kNone);
+      const Checkpoint cart_parent = cm.capture(d);
+      std::vector<double> poses(size_t(n) * P * 16), elbows(size_t(n) * P * 2);
+      for (int i = 0; i < n; ++i)
+        for (int k = 0; k < P; ++k) {
+          const double u = double(k) / P, a = 0.01 * (i + 1) / n;
+          double *c = poses.data() + (size_t(i) * P + k) * 16;
+          std::copy(pose0.begin(), pose0.end(), c);
+          c[13] += a * (u - std::sin(2 * M_PI * u) / (2 * M_PI));
+          if (faulting && i % 4 == 3 && k >= 100) c[13] += 0.05;
+          elbows[(size_t(i) * P + k) * 2] = elbow[0];
+          elbows[(size_t(i) * P + k) * 2 + 1] = elbow[1];
+        }
+      for (int workers : {1, 4}) {
+        std::vector<JointImpedanceLaw> laws(workers);
+        std::vector<TorqueLaw *> ptrs;
+        for (auto &l : laws) ptrs.push_back(&l);
+        CartesianMotionPool pool(pp, cc, ptrs);
+        for (bool traced : {false, true}) {
+          double *t = traced ? trace.data() : nullptr;
+          std::vector<Checkpoint> ckids(n);
+          auto run = [&] {
+            pool.rollout(cart_parent, poses.data(), size_t(P) * 16, elbows.data(), size_t(P) * 2,
+                         periods.data(), n, ckids, kres.data(), law_targets.data(), size_t(P) * 7,
+                         finish, t, size_t(P) * W);
+          };
+          run();  // warmup: shapes the children
+          int faults = 0;
+          for (int i = 0; i < n; ++i) faults += kres[i].status == RolloutStatus::kFault;
+          news = mallocs = 0;
+          counting = true;
+          for (int k = 0; k < 3; ++k) run();
+          counting = false;
+          std::printf("CartesianMotionPool (pose with the elbow, JointImpedanceLaw, %s), %d "
+                      "worker(s), %s trace: %d candidates (%d faulting) x 3 batches: %ld C++ and "
+                      "%ld MuJoCo allocations\n",
+                      how, workers, traced ? "with" : "without", n, faults, news.load(),
+                      mallocs.load());
+          failures += news != 0 || mallocs != 0 || (faulting && faults == 0);
         }
       }
     }
