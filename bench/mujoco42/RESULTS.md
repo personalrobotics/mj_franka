@@ -28,7 +28,8 @@ gated run against it, without editing it. Machine-readable data: `results/mujoco
 - **Why not inside 0.5.**
   - 0.5's acceptance gates are measured against #105's frozen 3.14 baseline.
   - The upgrade invalidates every golden reference and the C++ suite's assembly MJB.
-  - It forces new pins in ssrobot and sscbirrt, and a full re-plan of mj_pusht's committed plans.
+  - It needs a shared pin with the planning stack, which is on 4.0.1: sscbirrt and ssrobot would release
+    again on 4.2. It also needs a full re-plan of mj_pusht's committed plans.
   - None of that is engine risk, but doing it mid-release would move the release's own yardstick.
 - **If 0.5's schedule can absorb the reference work**, the band permits doing it inside 0.5.
   The fidelity evidence does not block it either: mj_franka's own scenes agree within every
@@ -271,8 +272,16 @@ changes):
   cylinder–box contacts.
 - Its native Push-T edges speed up 1.20–1.46×.
 
-**ssrobot:**
-- pins `mujoco==3.14.0` and `sscbirrt[mujoco]==3.16.0`, so both need releases on 4.2.
+**ssrobot and sscbirrt** (corrected 2026-12-24; the run reported mj_pusht's locked ssrobot):
+- **Pins.** ssrobot's releases (0.1.2, 0.1.3) and `main` already pin `mujoco==4.0.1` and
+  `sscbirrt[mujoco]==4.0.0`, following robot-code#205 (ssrobot#254, sscbirrt#290).
+  `mujoco==3.14.0` with `sscbirrt[mujoco]==3.16.0` is the ssrobot commit mj_pusht locks
+  (`9c78eae`), which mj_pusht keeps only because mj_franka pins 3.14.
+- **Exact pin.** sscbirrt's native adapter refuses any MuJoCo but its own, and mj_pusht installs
+  mj_franka and `ssrobot[mujoco]` in one environment, so the two families must share one pin.
+- **What that means for 4.2.** Moving to 4.2 means:
+  - mj_franka, mj_assembly and mj_pusht move from 3.14 to 4.2;
+  - sscbirrt, then ssrobot and the rest of the 4.0.1 stack, move from 4.0.1 to 4.2.
 - `compile_world` attaches the scene spec with an empty prefix, and 4.2 warns that "Attaching a
   spec with an empty prefix may prevent the model from being saved correctly". Compiling still
   works, and `build_pusht.py` reproduces it in both engines. Saving such a model to XML should
@@ -285,7 +294,7 @@ changes):
 2. **Re-freeze #105's baseline on 4.2**, if 0.5's gates must run on 4.2.
 3. **Re-plan mj_pusht's committed plans** and confirm the Push-T results under 4.2: solved count
    and plan quality.
-4. **Release ssrobot and sscbirrt on 4.2**, and check the empty-prefix save.
+4. **Release sscbirrt and ssrobot on 4.2** (they are on 4.0.1), and check the empty-prefix save.
 5. **Optional:** localize the extra Python-side cost under 4.2 (P3). It is 7 ms on
    `pool-free:panda:1`.
 
