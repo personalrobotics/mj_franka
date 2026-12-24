@@ -91,6 +91,18 @@ command arrived after Move 2 had started, was stepped as Move 2's first command,
 ended Move 2 on it. A3 was added with the fix; against the server without it, A3 fails in the
 same way (recorded in the pull request).
 
+2026-12-24: case B failed once in CI (run 51544545507): "every stepped state read" was False,
+every other check passed, and B's trace equalled A's. The check took the state a step published
+to be message tag + 1. That holds after a motion's first step, which answers the latest state,
+but not at it: the first step answers whichever paused state the client read, and when the
+client's command arrives after the server has published more paused states, the step's state
+comes after them. The client, reading the newest state on the socket, then skips the paused
+state at tag + 1. The check now finds the state each step published by its period. A probe of
+30 jittered seeds on siddh (recorded in the pull request) found the first step's state at
+tag + 2 or tag + 3 in about half the motion starts, and the old check failing once (seed 28);
+the new check held in all of them. No client delay forces the skip: a delayed first command
+arrives with the next one, and the server steps the later.
+
 #134: the served Arm now runs the robot's torque rate check, which A's law failed at each
 motion's first command (30 N m from rest). Its goal now leaves the first q over RAMP periods
 (tests/fci_franky_sim_client.py's target), so A, A2, A3, B and C start and run within the
@@ -298,7 +310,15 @@ def verify(name, case, r, model, expect_steps):
     # the client does not see.
     finishing = {int(c["message_id"][np.flatnonzero(c["motion"] == k)[-1]])
                  for k in range(len(case["offsets"]))}
-    reads_ok = all(int(t) + 1 in read_ids for t in tags if int(t) not in finishing)
+    # The state a step published is the first one at its period (rows are periods, from 1).
+    # After a motion's first step that is message tag + 1, but not always at it: the first step
+    # answers whichever paused state the client read, and paused states published before its
+    # command arrived come between them.
+    after = {}
+    for m in sorted(pub):
+        after.setdefault(pub[m]["_period"], m)
+    reads_ok = all(after.get(j + 1) in read_ids for j, t in enumerate(tags)
+                   if int(t) not in finishing)
     count_ok = expect_steps(steps)
     check(r["server"].counts["lost"] == 0 and count_ok and consecutive and matched and reads_ok
           and sum(steps) == len(tags),
