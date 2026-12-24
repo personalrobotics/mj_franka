@@ -10,6 +10,8 @@
 # at Q3c with a failure artifact and EXIT=1. RESUME=1 with the same arguments then resumes it.
 # ONLY="<stage> ..." runs only the stages named and records the rest as not run (amendment 5's
 # re-run: setup digests q0 q1 q2 q3a_g2). Q2_PAIRS=<k> sets Q2's pairs (default 5; amendment 6: 20).
+# Q2_FIT_ONLY=1 runs only the horizons Q2's fits use (amendment 6): 1000, 2000 and 4000 periods,
+# Pool's 100, 200 and 400 ticks, and the controls'.
 #
 # The candidate commit holds this script and every instrument; its wheel is the CI-built
 # manylinux cp312 wheel, whose Python sources, headers and models must equal the commit's. The
@@ -41,7 +43,7 @@
 # marker: EXIT= at the log's end (0 done; 1 operational failure; 2 stopped at Q0/Q1). Outputs:
 # runs/<TS>-qualify-100/, results in its release_0_5_q100.json (results/release_0_5_q100.json).
 set -uo pipefail
-C=$1 WHL=$2 TS=$3 SMOKE=${SMOKE:-0} RESUME=${RESUME:-0} ONLY=${ONLY:-}
+C=$1 WHL=$2 TS=$3 SMOKE=${SMOKE:-0} RESUME=${RESUME:-0} ONLY=${ONLY:-} FITONLY=${Q2_FIT_ONLY:-0}
 # make_pool's example (#165), run by Q0:
 EXAMPLE=examples/make_pool_branching.py
 BTS=20261223T080821Z G3TS=20261224T041535Z G3T=71d1dc0
@@ -111,7 +113,7 @@ finish() {  # finish <stage> <summary> <process outputs found> <expected>
   stage "complete $1: $3 of $4 process outputs; summary $h $2"; CUR=none; collect
 }
 {
-  stage "start: candidate $C, wheel $WHL, TS $TS, smoke $SMOKE, resume $RESUME, only ${ONLY:-all}, Q2 pairs $NP2, host $(hostname)"
+  stage "start: candidate $C, wheel $WHL, TS $TS, smoke $SMOKE, resume $RESUME, only ${ONLY:-all}, Q2 pairs $NP2, Q2 fit horizons only $FITONLY, host $(hostname)"
   date -u +%FT%TZ; sha256sum "$0" "$WHL"
   ASMPY=$(cd $M/.cache/mj_assembly && uv run --frozen python -c 'import sys;print(sys.executable)')
   echo "c++ $(c++ --version | head -1); uv $(uv --version); kernel $(uname -r); glibc $(ldd --version | head -1)"
@@ -344,18 +346,19 @@ EOF
   fi
 
   if begin q2; then
-    P=""
+    P="" TS1="10 100 1000 2000 4000" TSP="1 10 100 200 400" NT=5
+    [ "$FITONLY" = 1 ] && TS1="1000 2000 4000" TSP="100 200 400" NT=3
     for s in impedance impedance-trace $(for m in $MODES; do echo $m $m-trace; done); do
-      for t in 10 100 1000 2000 4000; do P="$P $s:free:64:$t:16"; done
+      for t in $TS1; do P="$P $s:free:64:$t:16"; done
     done
-    for t in 1 10 100 200 400; do P="$P pool:free:64:$t:16"; done
+    for t in $TSP; do P="$P pool:free:64:$t:16"; done
     for s in torque-f32 torque-f32-trace pose-f32 pose-f32-trace; do
       for t in 1000 2000 4000; do P="$P $s:free:64:$t:16:B"; done
     done
-    [ "$(wc -w <<< "$P")" = $((23 * 5 + 12)) ] || die "q2 points"
+    [ "$(wc -w <<< "$P")" = $((23 * NT + 12)) ] || die "q2 points"
     rmdir $O/q2
     $PYC -I $WB/bench/pygap/sweep.py $O/q2 $NP2 0-15 $MX/panda/panda.xml panda A=$GN B=$GP $P || die q2
-    finish q2 $O/q2/summary.json "$(count $O/q2)" $(( NP2 * (23 * 5 * 2 + 12) ))
+    finish q2 $O/q2/summary.json "$(count $O/q2)" $(( NP2 * (23 * NT * 2 + 12) ))
   fi
 
   if begin q3a_g1; then

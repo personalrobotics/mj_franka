@@ -717,7 +717,7 @@ The traced Python series also carry a systematic cost of about 0.46 ns per candi
 - **Candidate unchanged:** ce079f3's library, Python package and CI wheel (sha256 c677de84…).
   - The job runs from the `qualify-100` commit that holds this amendment.
   - Its difference from ce079f3 outside `bench/` is empty. The launcher checks this before starting.
-- **Stages:** `ONLY="setup digests q2"` and `Q2_PAIRS=20` in `bench/siddh-qualify-100.sh`.
+- **Stages:** `ONLY="setup digests q2"`, `Q2_PAIRS=20` and `Q2_FIT_ONLY=1` in `bench/siddh-qualify-100.sh` (see the correction below).
 - **Unchanged from Q2 as declared:** points, workloads, the estimator, the 1 ns gate, which series are gated, and the planted float32 controls with their bounds.
 - **What changes:** the number of pairs, from 5 to 20.
 - **Added and reported, not gated:**
@@ -740,3 +740,12 @@ The traced Python series also carry a systematic cost of about 0.46 ns per candi
 - If it passes, Q2 is satisfied, and #100 closes once its other acceptance criteria are met.
 - If any gated series is above 1 ns, Q2 fails. The failure is reported, and the next step is discussed. There are no further runs, pairs or threshold changes without that discussion.
 - An interval's upper end above 1 ns is reported. It does not fail the gate, and it does not rescue a failing point estimate.
+
+**Correction to amendment 6 (2026-12-24, 22:55 UTC, before the smoke or the run).** Two changes save time. Nothing had been measured: the launcher was still waiting for a quiet host, and it was stopped by hand, its log ending `EXIT=5`.
+- **Only the horizons the fits use are run.** These are T in {1000, 2000, 4000} periods, Pool's {100, 200, 400} ticks, and the controls' as before. The 1 ms kernels' T = 10 and 100, and Pool's T = 1 and 10, are dropped.
+  - No c, gate or control reads the dropped points. They were descriptive only.
+  - They took 5 of the re-run's 23 minutes of Q2.
+  - Q2 becomes 81 points and 150 processes a pair: 3,000 processes at 20 pairs.
+- **The wait after the smoke** needs the 1-minute load below 2 for 3 minutes, not 10. The smoke is then the only recent load. The wait before the smoke is unchanged.
+
+Everything else in amendment 6 stands, including its predictions and rules.
