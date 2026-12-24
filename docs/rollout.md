@@ -415,7 +415,7 @@ on the Panda and the FR3, from C++ and from Python.
   - `reflex` is `reflex`;
   - `fault` is `fault`, whatever the rejected command.
 
-  `stop_step` is 1 when a 1 ms candidate stopped at its last period's physics step, else 0
+  `stop_step` is 1 when a 1 ms candidate stopped after its last period's physics step, else 0
   (see "Steps and `stop_step`" under the amendments).
 
 ### The kernels
@@ -1025,3 +1025,12 @@ The implementation (#99's second PR) differs from the design posted for review i
    time.
 5. Gains are checked for finiteness, not symmetry, as in 0.4. No law here needs symmetric gains.
 6. `stop_force` also reports a motion brought to rest by `stop()`.
+7. **ImpedancePool's steps (2026-12-24, from #100's review).** A period whose torque libfranka's
+   rate check rejects runs no physics step. This is reachable only with the rate limiter off.
+   - Before: `steps` counted it, and `stop_step` was 1.
+   - Now: `steps` counts only executed physics steps, so the child's time is the parent's plus
+     `steps` timesteps, and `stop_step` is 0.
+   - The rejecting period's trace row stays valid, with zero load. Before, it repeated the previous
+     period's load.
+   - `ImpedanceResult` (0.4's form) is unchanged.
+   - Checked by `tests/test_rollout_contract.py`'s stops section.
