@@ -37,6 +37,11 @@ below, and keeps every 0.4 call working as a tested, deprecated form through 0.5
 compatibility section). #100 adds the remaining command modes under the same contract. #101 adds
 scoring and full traces.
 
+#101's design is in [outcomes.md](outcomes.md): one output set for every kernel (a terminal
+record, causes and candidate ids), native accumulated terms, deterministic selection, traces by
+column groups with Pool's trace and the per-mode columns, and a checkpoint block for a stateful
+law's state, which lifts D4's refusal.
+
 ## Terms
 
 | Term | Meaning |
