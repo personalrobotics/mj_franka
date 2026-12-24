@@ -74,6 +74,20 @@ target_compile_definitions(impedance_bench PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
 mjf_link_mujoco(impedance_bench)
 
+# #105's frozen rollout instrument (bench/RELEASE_0_5.md): Pool and ImpedancePool batches,
+# capture and restore, with output digests; timing.
+add_executable(rollout_bench ${PROJECT_SOURCE_DIR}/bench/rollout_bench.cpp)
+target_link_libraries(rollout_bench PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(rollout_bench PRIVATE -ffp-contract=off)
+mjf_link_mujoco(rollout_bench)
+
+# #105's amended G3 instrument (bench/RELEASE_0_5.md, "G3 amended"): bytes allocated and
+# retained by phase; memory, never timing.
+add_executable(rollout_memory ${PROJECT_SOURCE_DIR}/bench/rollout_memory.cpp)
+target_link_libraries(rollout_memory PRIVATE mj_franka Eigen3::Eigen)
+target_compile_options(rollout_memory PRIVATE -ffp-contract=off)
+mjf_link_mujoco(rollout_memory)
+
 # ImpedancePool's parallel-check threshold: one worker hand-off against the per-value check
 # (bench/impedance_prep.md, #153); timing.
 add_executable(impedance_prep ${PROJECT_SOURCE_DIR}/bench/impedance_prep.cpp)
