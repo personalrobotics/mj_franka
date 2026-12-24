@@ -482,7 +482,8 @@ void bind_motion(nb::module_ &m) {
            "(docs/motion.md, 'With an external torque').")
       .def_prop_ro("config", [](const PyMotion &p) { return p.motion.config(); })
       .def_prop_ro(
-          "panda", [](const PyMotion &c) -> Panda & { return *c.panda; }, nb::rv_policy::reference,
+          "panda", [](const PyMotion &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
       .def_prop_ro(
           "law", [](const PyMotion &c) { return c.law; }, nb::rv_policy::reference,
@@ -769,7 +770,8 @@ void bind_cartesian(nb::module_ &m) {
            "law in one motion (docs/motion.md, 'With an external torque').")
       .def_prop_ro("config", [](const PyCartesian &p) { return p.motion.config(); })
       .def_prop_ro(
-          "panda", [](const PyCartesian &c) -> Panda & { return *c.panda; }, nb::rv_policy::reference,
+          "panda", [](const PyCartesian &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
       .def_prop_ro(
           "law", [](const PyCartesian &c) { return c.law; }, nb::rv_policy::reference,
@@ -1188,7 +1190,8 @@ void bind_torque(nb::module_ &m) {
            "the robot.")
       .def_prop_ro("config", [](const PyTorque &p) { return p.control.config(); })
       .def_prop_ro(
-          "panda", [](const PyTorque &c) -> Panda & { return *c.panda; }, nb::rv_policy::reference,
+          "panda", [](const PyTorque &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
       .def_prop_ro("check_rate", [](const PyTorque &p) { return p.control.check_rate(); })
       .def(
@@ -1348,7 +1351,8 @@ void bind_joint_impedance(nb::module_ &m) {
            "supplies, on a 1 ms Panda model: Motion's step 4 alone, with no filter, rate "
            "limiter or command checks.")
       .def_prop_ro(
-          "panda", [](const PyJointImpedance &c) -> Panda & { return *c.panda; }, nb::rv_policy::reference,
+          "panda", [](const PyJointImpedance &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
       .def(
           "start",
@@ -1534,7 +1538,8 @@ void bind_impedance(nb::module_ &m) {
            "(docs/impedance.md).")
       .def_prop_ro("config", [](const PyImpedance &p) { return p.control.config(); })
       .def_prop_ro(
-          "panda", [](const PyImpedance &c) -> Panda & { return *c.panda; }, nb::rv_policy::reference,
+          "panda", [](const PyImpedance &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
       .def(
           "set_gains",
@@ -2688,7 +2693,8 @@ NB_MODULE(_core, m) {
   nb::class_<PyController>(m, "Controller")
       .def(nb::init<Panda &>(), "panda"_a, nb::keep_alive<1, 2>())
       .def_prop_ro(
-          "panda", [](const PyController &c) -> Panda & { return *c.panda; }, nb::rv_policy::reference,
+          "panda", [](const PyController &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
       .def("save",
            [](const PyController &c) {
