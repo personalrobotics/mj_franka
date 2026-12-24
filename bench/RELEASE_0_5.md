@@ -750,7 +750,7 @@ The traced Python series also carry a systematic cost of about 0.46 ns per candi
 
 Everything else in amendment 6 stands, including its predictions and rules.
 
-**Second correction (2026-12-24, 23:10 UTC, after the smoke, before the run).** The smoke `20261224T230740Z-a6smoke` ended `EXIT=2` after 62 s, with nothing timed. The job refuses any timing stage unless Q0 and Q1 passed in the same run, and amendment 6's stages left both out. The stages become `ONLY="setup digests q0 q1 q2"`. Q0 and Q1 run again on the same wheel and gate as declared. The smoke is repeated with these stages before the run.
+**Second correction (2026-12-24, 23:10 UTC, after the smoke, before the run).** The smoke `20261224T230740Z-a6smoke` ended `EXIT=2` after 62 s, with nothing timed. The job refuses any timing stage unless Q0 and Q1 passed in the same run, and amendment 6's stages left both out. The stages become `ONLY="setup digests q0 q1 q2"`. Q0 and Q1 run again on the same wheel and gate as declared. The smoke is repeated with these stages before the run. The run's commit also holds the README's list of batch kernels and the two earlier runs' results. The launcher's check that the library is ce079f3's therefore excludes `bench/`, `results/` and `README.md`. The run uses ce079f3's CI wheel, as declared.
 
 ## #100's qualification results (2026-12-24)
 
