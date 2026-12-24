@@ -1,9 +1,11 @@
-// TorquePool's, JointImpedancePool's and MotionPool's batches in the Python binding's form: the
-// commands read in place as NumPy gives them (n x T x 7, which is already the C++ layout), and
-// trace rows past each candidate's end set to NaN by its worker, so the calling thread does no
-// per-period work (docs/rollout.md, "The calling thread"). Internal to the library; not installed.
+// The 1 ms kernels' batches in the Python binding's form: the commands read in place as NumPy
+// gives them (n x T x 7, which is already the C++ layout; CartesianMotionPool's poses 4 x 4
+// row-major, transposed by the worker), and trace rows past each candidate's end set to NaN by its
+// worker, so the calling thread does no per-period work (docs/rollout.md, "The calling thread").
+// Internal to the library; not installed.
 #pragma once
 
+#include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/motion.hpp"
 #include "mj_franka/torque.hpp"
@@ -36,8 +38,21 @@ struct KernelAccess {
     pool.run(parent, commands, commands_stride, periods, n, children, results, finish, trace,
              size_t(trace_rows) * MotionPool::trace_columns().size(), trace_rows);
   }
-  // A motion's reflex load at its last period's physics step (MotionPeriod carries none).
+  // As CartesianMotionPool::rollout (no law targets), with the trace as above, and poses (when
+  // pose) 4 x 4 row-major per period, as NumPy gives them: the worker transposes each period.
+  static void rollout(CartesianMotionPool &pool, const Checkpoint &parent, const double *commands,
+                      size_t commands_stride, const double *elbows, size_t elbows_stride,
+                      const int *periods, int n, std::span<Checkpoint> children,
+                      RolloutResult *results, const bool *finish, double *trace,
+                      int trace_rows) {
+    pool.run(parent, commands, commands_stride, true, elbows, elbows_stride, periods, n,
+             children, results, finish, trace,
+             size_t(trace_rows) * CartesianMotionPool::trace_columns().size(), trace_rows);
+  }
+  // A motion's reflex load at its last period's physics step (MotionPeriod and CartesianPeriod
+  // carry none).
   static const std::array<double, 13> &load(const Motion &m);
+  static const std::array<double, 13> &load(const CartesianMotion &m);
 };
 
 }  // namespace mj_franka::detail
