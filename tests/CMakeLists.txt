@@ -86,6 +86,15 @@ target_link_libraries(rollout_memory PRIVATE mj_franka Eigen3::Eigen)
 target_compile_options(rollout_memory PRIVATE -ffp-contract=off)
 mjf_link_mujoco(rollout_memory)
 
+# ImpedancePool's parallel-check threshold: one worker hand-off against the per-value check
+# (bench/impedance_prep.md, #153); timing.
+add_executable(impedance_prep ${PROJECT_SOURCE_DIR}/bench/impedance_prep.cpp)
+target_link_libraries(impedance_prep PRIVATE mj_franka)
+target_compile_options(impedance_prep PRIVATE -ffp-contract=off)
+target_compile_definitions(impedance_prep PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+mjf_link_mujoco(impedance_prep)
+
 # SphereMpc on the wall clock: decision latency, handoff slack, executor tick lateness
 # (docs/mpc.md); timing.
 add_executable(mpc_timing ${PROJECT_SOURCE_DIR}/bench/mpc_timing.cpp)

@@ -2,8 +2,11 @@
 // (-ffp-contract=off, no fast-math): see impedance.hpp and docs/impedance.md.
 #include "mj_franka/impedance.hpp"
 
+#include "checkpoint_access.hpp"
+
 #include <Eigen/Dense>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -14,6 +17,13 @@
 namespace mj_franka {
 
 namespace pk = panda_kinematics;
+
+namespace {
+// A batch's checks run on the workers at and above this many target values per worker; below
+// it, one worker hand-off, which grows with the worker count, costs more than the checks it
+// saves. Measured (bench/impedance_prep.md).
+constexpr size_t kParallelCheckValuesPerWorker = size_t(1) << 14;
+}  // namespace
 
 ImpedanceGains compliance_gains(const std::array<double, 3> &translational,
                                 const std::array<double, 3> &rotational, const double *O_R_C) {
@@ -104,25 +114,92 @@ ImpedancePool::ImpedancePool(const PandaModel &panda, ImpedanceConfig config, in
   }
 }
 
+std::span<const char *const> ImpedancePool::trace_columns() {
+  static constexpr const char *kColumns[kImpedanceTraceWidth] = {
+      "t",     "q0",    "q1",    "q2",     "q3",     "q4",     "q5",     "q6",    "x",
+      "y",     "z",     "contact", "load0", "load1", "load2", "load3", "load4", "load5",
+      "load6", "load7", "load8", "load9",  "load10", "load11", "load12"};
+  return kColumns;
+}
+
 void ImpedancePool::rollout(const Checkpoint &parent, const double *targets,
                             size_t targets_stride, const int *periods, int n,
-                            std::span<Checkpoint> children, ImpedanceResult *results,
+                            std::span<Checkpoint> children, RolloutResult *results,
                             const ImpedanceGains *gains, double *trace, size_t trace_stride) {
+  run(parent, targets, targets_stride, periods, n, children, results, nullptr, gains, trace,
+      trace_stride);
+}
+
+void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t targets_stride,
+                        const int *periods, int n, std::span<Checkpoint> children,
+                        RolloutResult *results, ImpedanceResult *legacy,
+                        const ImpedanceGains *gains, double *trace, size_t trace_stride,
+                        Form form) {
+  // Every check before a worker is touched (docs/rollout.md).
+  if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
+  const TorqueControl &tc = ctl_[0]->torque_control();
+  parent.check(detail::CheckpointAccess::one(tc), Layout::kTorque,
+               detail::CheckpointAccess::config_id(tc));
+  const RolloutStatus ps = parent.status();
+  if (!branchable(ps))
+    throw std::invalid_argument(std::string("the parent ended with status ") + to_string(ps) +
+                                " and cannot be branched from (docs/rollout.md)");
   if (static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");
-  if (n > 0 && (!targets || !periods)) throw std::invalid_argument("a batch needs targets");
+  if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
+  // Item i's checks, reading only the caller's arrays. A large batch spreads them over the
+  // workers, which touch no worker state; each() then throws the lowest failing item's error, as
+  // the loop does (docs/rollout.md, "The calling thread").
+  size_t values = 0;
+  const auto check = [&](int i) {
+    if (periods[i] < 0)
+      throw std::invalid_argument("item " + std::to_string(i) + " has a negative period count");
+    if (periods[i] > 0 && !targets) throw std::invalid_argument("a batch needs targets");
+    const double *t = targets ? targets + i * targets_stride : nullptr;
+    for (int k = 0; k < 16 * periods[i]; ++k)
+      if (!std::isfinite(t[k]))
+        throw std::invalid_argument("item " + std::to_string(i) + "'s target at period " +
+                                    std::to_string(k / 16) + " is not finite");
+    if (gains)
+      for (int k = 0; k < 36; ++k)
+        if (!std::isfinite(gains[i].stiffness[k]) || !std::isfinite(gains[i].damping[k]))
+          throw std::invalid_argument("item " + std::to_string(i) + "'s gains are not finite");
+  };
+  for (int i = 0; i < n; ++i) values += size_t(periods[i] > 0 ? periods[i] : 0);
+  const size_t w = size_t(pool_.workers());
+  if (w > 1 && 16 * values >= kParallelCheckValuesPerWorker * w)
+    pool_.each(n, [&](int i, int, mjData *) { check(i); });
+  else
+    for (int i = 0; i < n; ++i) check(i);
   const mjModel *m = panda_.model();
+  const auto nan_rows = [&](double *row, int from) {
+    if (row && from < form.trace_rows)
+      std::fill(row, row + size_t(form.trace_rows - from) * kImpedanceTraceWidth,
+                std::numeric_limits<double>::quiet_NaN());
+  };
   pool_.each(n, [&](int i, int w, mjData *d) {
+    double *row = trace ? trace + i * trace_stride : nullptr;
+    if (periods[i] == 0) {  // an identity rollout: the parent, bit for bit
+      children[i] = parent;
+      if (results) results[i] = RolloutResult{};
+      if (legacy) legacy[i] = {MotionStatus::kRunning, 0};
+      nan_rows(row, 0);
+      return;
+    }
     CartesianImpedance &ctl = *ctl_[w];
     ctl.set_gains(gains ? gains[i] : c_.gains);
     ctl.restore(d, parent);
-    if (ctl.status() != MotionStatus::kRunning)
-      throw std::invalid_argument("the parent's control is not running");
     const double *t = targets + i * targets_stride;
-    double *row = trace ? trace + i * trace_stride : nullptr;
+    std::array<double, 16> cols;
     int k = 0;
     for (; k < periods[i] && ctl.status() == MotionStatus::kRunning; ++k) {
-      const ImpedanceStep &s = ctl.step(d, t + 16 * k);
+      const double *target = t + 16 * k;
+      if (form.row_major) {  // NumPy's 4 x 4 to the wire's column-major 16, exactly
+        for (int r = 0; r < 4; ++r)
+          for (int c = 0; c < 4; ++c) cols[4 * c + r] = target[4 * r + c];
+        target = cols.data();
+      }
+      const ImpedanceStep &s = ctl.step(d, target);
       if (row) {
         row[0] = s.torque.time;
         std::copy(s.torque.q.begin(), s.torque.q.end(), row + 1);
@@ -137,8 +214,18 @@ void ImpedancePool::rollout(const Checkpoint &parent, const double *targets,
         row += kImpedanceTraceWidth;
       }
     }
+    nan_rows(row, k);
     ctl.capture_into(d, children[i]);
-    if (results) results[i] = {ctl.status(), k};
+    const MotionStatus st = ctl.status();
+    if (results) {
+      RolloutResult r;
+      r.status = rollout_status(st);
+      r.periods = k;
+      r.steps = k;
+      r.stop_step = st == MotionStatus::kRunning ? 0 : 1;
+      results[i] = r;
+    }
+    if (legacy) legacy[i] = {st, k};
   });
 }
 

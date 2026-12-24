@@ -17,10 +17,12 @@
 #include <span>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/controller.hpp"
+#include "mj_franka/rollout.hpp"
 
 namespace mj_franka {
 
@@ -37,7 +39,9 @@ struct Batch {
   const int *ticks = nullptr;  // each item's number of target rows
   double *child_world = nullptr;       // size x state_size()
   double *child_controller = nullptr;  // size x kStateSize
-  RunResult *results = nullptr;        // size
+  RolloutResult *rollout_results = nullptr;  // size
+  // 0.4's result form (deprecated; removal targeted for 0.6, docs/rollout.md).
+  [[deprecated("use rollout_results (docs/rollout.md)")]] RunResult *results = nullptr;
   bool forward = true;                 // each tick's closing mj_forward (see Controller::run)
 };
 
@@ -81,54 +85,60 @@ class Pool {
     });
   }
 
-  // Branch n children from one parent checkpoint: item i runs targets + i * targets_stride
-  // (ticks[i] rows of 7) and writes children[i], a checkpoint carrying the parent's extra, and
-  // results[i] (may be null). Throws std::invalid_argument unless the parent restores into this
-  // pool's model. Children of another shape are reshaped first (that allocates); reusing them
-  // allocates nothing. The parent is only read.
+  // Branch n children from one parent checkpoint (docs/rollout.md): item i runs targets +
+  // i * targets_stride (ticks[i] rows of 7, ticks[i] >= 0) and writes children[i], a tick
+  // checkpoint carrying the parent's extra, and results[i] (may be null). Before any worker is
+  // touched it throws std::invalid_argument unless the parent is a tick checkpoint of this pool's
+  // model that may be branched from (its status complete), there are enough children, every
+  // ticks[i] is >= 0 and every target row to be run is finite; the pool is then unchanged. A
+  // candidate of 0 ticks is an identity rollout: its child is the parent, bit for bit. Children of
+  // another shape are reshaped first (that allocates); reusing them allocates nothing. The parent
+  // is only read.
   template <class Judge>
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
-               const int *ticks, int n, std::span<Checkpoint> children, RunResult *results,
+               const int *ticks, int n, std::span<Checkpoint> children, RolloutResult *results,
                const Judge &judge, bool forward = true) {
-    parent.check(p_);
-    if (static_cast<int>(children.size()) < n)
-      throw std::invalid_argument("fewer children than items");
-    for (int i = 0; i < n; ++i) {
-      Checkpoint &c = children[i];
-      if (!c.compatible(p_) || c.extra_size() != parent.extra_size())
-        c = Checkpoint(p_, parent.extra_size());
-      std::copy(parent.extra().begin(), parent.extra().end(), c.extra().begin());
-    }
-    Batch b;
-    b.size = n;
-    b.parent_world = parent.world().data(), b.parent_world_stride = 0;
-    b.parent_controller = parent.controller().data(), b.parent_controller_stride = 0;
-    b.targets = targets, b.targets_stride = targets_stride;
-    b.ticks = ticks;
-    b.results = results;
-    b.forward = forward;
-    struct Context {
-      Pool *pool;
-      const Batch *b;
-      const Judge *judge;
-      Checkpoint *children;
-    } ctx{this, &b, &judge, children.data()};
-    run_items(b, &ctx, [](void *p, int i, Worker &w) {
-      const auto &c = *static_cast<Context *>(p);
-      const Batch &b = *c.b;
-      c.pool->restore_item(b, i, w);
-      const RunResult r = w.controller.run(w.data, b.targets + i * b.targets_stride, b.ticks[i],
-                                           *c.judge, b.forward, /*fresh=*/true);
-      c.children[i].assign_state(c.pool->p_, w.data, w.controller);
-      if (b.results) b.results[i] = r;
-    });
+    branch(parent, targets, targets_stride, ticks, n, children, judge, forward,
+           [results](int i, const RunResult &r) {
+             if (results) results[i] = rollout_result(r);
+           });
   }
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *ticks, int n, std::span<Checkpoint> children,
-               RunResult *results = nullptr, bool forward = true) {
+               RolloutResult *results = nullptr, bool forward = true) {
     rollout(parent, targets, targets_stride, ticks, n, children, results,
             [](const mjData *) { return 0; }, forward);
   }
+  // 0.4's form, with RunResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
+  // deduced, so a literal nullptr picks the RolloutResult form above.
+  template <class R, class Judge, std::enable_if_t<std::is_same_v<R, RunResult>, int> = 0>
+  [[deprecated("use RolloutResult (docs/rollout.md)")]] void rollout(
+      const Checkpoint &parent, const double *targets, size_t targets_stride, const int *ticks,
+      int n, std::span<Checkpoint> children, R *results, const Judge &judge,
+      bool forward = true) {
+    branch(parent, targets, targets_stride, ticks, n, children, judge, forward,
+           [results](int i, const RunResult &r) {
+             if (results) results[i] = r;
+           });
+  }
+  template <class R, std::enable_if_t<std::is_same_v<R, RunResult>, int> = 0>
+  [[deprecated("use RolloutResult (docs/rollout.md)")]] void rollout(
+      const Checkpoint &parent, const double *targets, size_t targets_stride, const int *ticks,
+      int n, std::span<Checkpoint> children, R *results, bool forward = true) {
+    branch(parent, targets, targets_stride, ticks, n, children, [](const mjData *) { return 0; },
+           forward, [results](int i, const RunResult &r) {
+             if (results) results[i] = r;
+           });
+  }
+
+  // The command period: one tick of steps_per_period() physics steps.
+  double period_s() const { return p_.config().tick; }
+  int steps_per_period() const { return p_.config().substeps; }
+  // The trace's columns: none yet (Pool's trace is #101's).
+  static std::span<const char *const> trace_columns() { return {}; }
+
+  // A RunResult as the contract's result.
+  static RolloutResult rollout_result(const RunResult &r);
 
   // Run f(i, worker, data) for every item i in [0, n) on the pool's workers: worker is the
   // index (in [0, workers())) of the worker running the item, data its mjData over the pool's
@@ -149,6 +159,46 @@ class Pool {
     Controller controller;
     int index;
   };
+  // The checks before a branch touches any worker, and the children's shapes.
+  void prepare(const Checkpoint &parent, const double *targets, size_t targets_stride,
+               const int *ticks, int n, std::span<Checkpoint> children);
+  template <class Judge, class Out>
+  void branch(const Checkpoint &parent, const double *targets, size_t targets_stride,
+              const int *ticks, int n, std::span<Checkpoint> children, const Judge &judge,
+              bool forward, const Out &out) {
+    prepare(parent, targets, targets_stride, ticks, n, children);
+    Batch b;
+    b.size = n;
+    b.parent_world = parent.world().data(), b.parent_world_stride = 0;
+    b.parent_controller = parent.controller().data(), b.parent_controller_stride = 0;
+    b.targets = targets, b.targets_stride = targets_stride;
+    b.ticks = ticks;
+    b.forward = forward;
+    struct Context {
+      Pool *pool;
+      const Checkpoint *parent;
+      const Batch *b;
+      const Judge *judge;
+      Checkpoint *children;
+      const Out *out;
+    } ctx{this, &parent, &b, &judge, children.data(), &out};
+    run_items(n, &ctx, [](void *p, int i, Worker &w) {
+      const auto &c = *static_cast<Context *>(p);
+      const Batch &b = *c.b;
+      if (b.ticks[i] == 0) {  // an identity rollout: the parent, bit for bit
+        c.pool->copy_parent(*c.parent, c.children[i]);
+        (*c.out)(i, RunResult{});
+        return;
+      }
+      c.pool->restore_item(b, i, w);
+      const RunResult r = w.controller.run(w.data, b.targets + i * b.targets_stride, b.ticks[i],
+                                           *c.judge, b.forward, /*fresh=*/true);
+      c.pool->save_child(w, r, c.children[i]);
+      (*c.out)(i, r);
+    });
+  }
+  void copy_parent(const Checkpoint &parent, Checkpoint &child) const;
+  void save_child(Worker &w, const RunResult &r, Checkpoint &child) const;
   void restore_item(const Batch &b, int i, Worker &w) const;
   void save_item(const Batch &b, int i, Worker &w, const RunResult &r) const;
   // Run item(context, i, worker) for every item; a plain function pointer, so that starting a

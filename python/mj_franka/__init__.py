@@ -5,7 +5,7 @@
     controller = mj_franka.Controller(panda)
     controller.tick(data, q)                      # one 10 ms tick on your MjData
     pool = mj_franka.Pool(panda, workers=8)
-    out = pool.rollout(parent_world, parent_controller, targets, ticks)   # one call per batch
+    batch = pool.rollout(parent, targets, periods)   # one call per batch (docs/rollout.md)
 
 See docs/api.md and docs/contract.md.
 """
@@ -47,6 +47,8 @@ from ._core import (
     MotionType,
     Panda,
     Pool,
+    RolloutBatch,
+    RolloutStatus,
     RunResult,
     Stop,
     TargetMapping,
@@ -107,6 +109,8 @@ __all__ = [
     "MotionType",
     "Panda",
     "Pool",
+    "RolloutBatch",
+    "RolloutStatus",
     "RunResult",
     "Stop",
     "TargetMapping",
@@ -127,6 +131,7 @@ __all__ = [
     "MpcTiming",
     "SphereMpc",
     "SphereTask",
+    "branchable",
     "compliance_gains",
     "model_id",
     "get_cmake_dir",
@@ -135,5 +140,16 @@ __all__ = [
     "models",
     "sphere_scene",
 ]
+
+
+def branchable(status):
+    """Whether a child of this status may be branched from (docs/rollout.md): COMPLETE or JUDGE.
+    Elementwise on an array of statuses; a bool for one."""
+    import numpy as np
+
+    out = np.isin(np.asarray(status), (int(RolloutStatus.COMPLETE), int(RolloutStatus.JUDGE)))
+    return bool(out) if out.ndim == 0 else out
+
+
 # pyproject.toml is the one place the version is written (docs/releasing.md).
 __version__ = _metadata.version("mj-franka")

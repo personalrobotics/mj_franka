@@ -203,7 +203,8 @@ server aborts the Move with no step), and each has a test.
 | A Panda combined joint velocity Move outside torque control's set | served Panda (v5) | `kInputErrorAborted`, "Move command aborted: invalid input provided!" | `tests/test_fci_franky_sim_combined.py::unserved` (`fci-franky-sim`); `tests/motion_libfranka/v5_velocity.cpp` (`examples`) |
 | Invalid settings: `setJointImpedance` with NaN, zeros or −1; `setCartesianImpedance` with zeros; any of them during a Move | served | `CommandException`; the last setting stays | `tests/test_fci_impedance.py::refusals` (`fci-franky-sim`) |
 | An invalid `setLoad`, or one during a Move | `fci.Arm`, served | `ValueError`; served: `CommandException` | `tests/test_payload.py::E9 refusals` (`examples`); `tests/test_fci_franky_sim_load.py::invalid` (`fci-franky-sim`) |
-| A checkpoint from another model, profile or control | `Controller`, `Motion`, `JointImpedance` | `ValueError` | `tests/test_profiles.py::refused` (`examples`); `tests/test_self_collision.py::identity` (`examples`); `tests/test_joint_impedance.py::restore` (`examples`) |
+| A checkpoint from another model, profile or control, or of another layout ([docs/rollout.md](rollout.md)) | `Controller`, `Motion`, `JointImpedance`, `TorqueControl` | `ValueError` | `tests/test_profiles.py::refused` (`examples`); `tests/test_self_collision.py::identity` (`examples`); `tests/test_joint_impedance.py::restore` (`examples`); `tests/test_rollout_contract.py::layouts` (`examples`) |
+| A batch's parent of another model, layout or control configuration, or one that may not be branched from; periods outside [0, T]; malformed or nonfinite targets or gains ([docs/rollout.md](rollout.md)) | `Pool`, `ImpedancePool` | `std::invalid_argument` / `ValueError`, before any worker is touched | `tests/test_rollout_contract.py::refusals` (`examples`) |
 
 ## Settings accepted with no effect and constant feedback fields
 

@@ -21,11 +21,13 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/pool.hpp"
+#include "mj_franka/rollout.hpp"
 #include "mj_franka/torque.hpp"
 
 namespace mj_franka {
@@ -120,6 +122,10 @@ struct ImpedanceResult {
 // reflex's load (13).
 constexpr int kImpedanceTraceWidth = 1 + 7 + 3 + 1 + 13;
 
+namespace detail {
+struct ImpedancePoolAccess;  // the Python binding's batch form (src/impedance_batch.hpp)
+}
+
 class ImpedancePool {
  public:
   // workers and pin as Pool's. Every worker runs the same configuration; a batch may give each
@@ -134,12 +140,47 @@ class ImpedancePool {
   // does. It writes children[i] (reshaped if needed, else reused: no allocation), results[i] if
   // given, and, if trace is given, periods[i] rows of kImpedanceTraceWidth from
   // trace + i * trace_stride. gains, if given, holds one ImpedanceGains per item.
+  //
+  // The contract (docs/rollout.md): before any worker is touched it throws std::invalid_argument
+  // unless the parent is a torque checkpoint of this pool's control configuration that may be
+  // branched from (running), there are enough children, every periods[i] is >= 0 and every target
+  // row to be run and every gain is finite; the pool is then unchanged. A candidate of 0 periods
+  // is an identity rollout: its child is the parent, bit for bit.
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *periods, int n, std::span<Checkpoint> children,
-               ImpedanceResult *results = nullptr, const ImpedanceGains *gains = nullptr,
+               RolloutResult *results = nullptr, const ImpedanceGains *gains = nullptr,
                double *trace = nullptr, size_t trace_stride = 0);
+  // 0.4's form, with ImpedanceResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
+  // deduced, so a literal nullptr picks the RolloutResult form above.
+  template <class R, std::enable_if_t<std::is_same_v<R, ImpedanceResult>, int> = 0>
+  [[deprecated("use RolloutResult (docs/rollout.md)")]] void rollout(
+      const Checkpoint &parent, const double *targets, size_t targets_stride, const int *periods,
+      int n, std::span<Checkpoint> children, R *results, const ImpedanceGains *gains = nullptr,
+      double *trace = nullptr, size_t trace_stride = 0) {
+    run(parent, targets, targets_stride, periods, n, children, nullptr, results, gains, trace,
+        trace_stride);
+  }
+
+  // The command period: 1 ms, one physics step.
+  double period_s() const { return panda_.model()->opt.timestep; }
+  int steps_per_period() const { return 1; }
+  // The trace's columns, kImpedanceTraceWidth of them.
+  static std::span<const char *const> trace_columns();
 
  private:
+  friend struct detail::ImpedancePoolAccess;
+  // How a batch's arrays are laid out. The C++ form: column-major targets, and trace rows past a
+  // candidate's end left as the caller wrote them. The Python binding's: row-major 4 x 4 targets,
+  // and every row from a candidate's end to trace_rows set to NaN, by its worker.
+  struct Form {
+    bool row_major;
+    int trace_rows;
+  };
+  void run(const Checkpoint &parent, const double *targets, size_t targets_stride,
+           const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
+           ImpedanceResult *legacy, const ImpedanceGains *gains, double *trace,
+           size_t trace_stride, Form form = {false, 0});
+
   const PandaModel &panda_;
   ImpedanceConfig c_;
   Pool pool_;

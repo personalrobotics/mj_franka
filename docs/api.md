@@ -480,7 +480,8 @@ b.parent_world = world;      b.parent_world_stride = 0;       // stride 0: one s
 b.parent_controller = block; b.parent_controller_stride = 0;
 b.targets = targets;         b.targets_stride = T * 7;        // up to T rows per item
 b.ticks = ticks;                                              // rows each item runs
-b.child_world = out_world; b.child_controller = out_block; b.results = results;
+b.child_world = out_world; b.child_controller = out_block;
+b.rollout_results = results;                                  // RolloutResult, docs/rollout.md
 pool.rollout(b, judge);      // judge must be safe to call from several threads at once
 ```
 
@@ -512,22 +513,34 @@ out = pool.rollout(parent_world, parent_controller, targets, ticks)
 ## Checkpoints
 
 A `Checkpoint` is the state at a tick boundary, in one owned buffer:
-`[world: mjSTATE_INTEGRATION, with the solver warmstart | controller: 36 | extra]`. `extra` is
-the caller's own state, such as a command generator's, and the library carries it untouched.
+`[world: mjSTATE_INTEGRATION, with the solver warmstart | controller: 36 | control | extra]`.
+- `control` is the state of the control that wrote it: a tick checkpoint's 1-scalar status, or
+  a 1 ms control's own state. Its `layout` says which control wrote it
+  ([rollout.md](rollout.md#the-checkpoint-05-layout)).
+- `extra` is the caller's own state, such as a command generator's, and the library carries it
+  untouched.
 
 ```cpp
 auto cp = mj_franka::Checkpoint::capture(panda, d, controller, extra);  // or from_state(...)
 cp.restore(panda, d2, controller2);   // mj_resetData, mj_setState, mj_forward, controller block
 cp.capture_into(panda, d, controller, extra);  // reuse the buffer: no allocation
 std::vector<mj_franka::Checkpoint> children(18);
-pool.rollout(cp, targets, T * 7, ticks, 18, children, results, judge);  // branch from cp
+pool.rollout(cp, targets, T * 7, ticks, 18, children, results, judge);  // RolloutResult results
 ```
 
 ```python
 cp = mj_franka.Checkpoint.capture(panda, data, controller, extra)
 cp.restore(panda, data2, controller2)
-out = pool.rollout(cp, targets, ticks)   # out["children"]: Checkpoints; stop, ticks, steps
+batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, periods, steps
 ```
+
+[rollout.md](rollout.md) is the contract both kernels follow:
+- what a checkpoint holds, block by block, and its `layout`;
+- which children may be branched from (`mj_franka.branchable`);
+- the checks made before any worker is touched;
+- zero-period candidates;
+- `RolloutResult` and `RolloutBatch`;
+- 0.4's forms, which work in 0.5 with a deprecation warning. Their removal is targeted for 0.6.
 
 - **Exact resume.** Restoring a checkpoint and continuing is bitwise the uninterrupted run, on
   any worker, in any order, as often as wanted. `tests/branching` checks this and writes a
