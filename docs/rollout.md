@@ -969,10 +969,19 @@ period on are NaN and invalid.
     the reflex, faults named as libfranka names them, finishing at rest and while moving), and
     its checkpoint round trip. There is no pinned FR3 trace; the FR3's published command is
     checked against libfranka 0.21.3 in C++ (`tests/motion_libfranka`).
-20. **The C++ check** (`tests/batch_kernels.cpp`) runs pose motions under both internal
-    controllers and a twist motion with the elbow under the joint impedance controller; Python's
-    covers all six modes. Its load columns are a replay independent of the kernel, as
-    `MotionPool`'s.
+20. **The C++ check** (`tests/batch_kernels.cpp`) runs five Cartesian modes: pose and twist
+    under each internal controller, a twist with start()'s elbow held, and a pose with an elbow
+    that moves (q3 0.03 rad over the horizon), so that it differs from no elbow. Python's covers
+    all six modes. Its load columns are a replay independent of the kernel, as `MotionPool`'s.
+21. **No allocation on the stop paths** (every 1 ms kernel of #100). `tests/alloc.cpp` also runs
+    batches in which candidates fault at their first period and after 50 (`TorquePool`,
+    `MotionPool`, `CartesianMotionPool`), or reflex (`JointImpedancePool`), on 1 and 4 workers.
+    It found two allocations, both now fixed. `TorqueControl` and `JointImpedance` now reserve
+    their reason string's capacity, as `Motion` and `CartesianMotion` do. The other is a worker
+    that runs its first item after the first batch: its control's first restore computed its
+    one-period model's identity, which allocates. Each kernel now prepares every worker's
+    control at construction with a capture and restore of its own state. No checkpoint, step
+    or result changes, bitwise.
 
 ### Not in #100
 
