@@ -36,9 +36,9 @@ gated run against it, without editing it. Machine-readable data: `results/mujoco
 
 ## Timings: native (T1)
 
-Process medians over 40 pairs, in ms per unit.
+Process medians over 40 pairs, in ms per unit (one repetition).
 
-| Unit | 3.14.0 | 4.2.0 | Speedup [95% CI] | Steps |
+| Unit | 3.14.0 | 4.2.0 | Speedup [95% CI] | Steps (or operations) |
 |---|---|---|---|---|
 | `pool-free:panda:1` | 166.55 | 121.86 | 1.367 [1.366, 1.370] | 32000 |
 | `pool-free:panda:16` | 12.72 | 10.01 | 1.266 [1.260, 1.276] | 32000 |
@@ -72,10 +72,19 @@ Process medians over 40 pairs, in ms per unit.
 | `pusht-free:panda:16` | 3.78 | 3.07 | 1.216 [1.192, 1.256] | 3300 |
 | `pusht-contact:panda:1` | 46.73 | 33.11 | 1.412 [1.409, 1.416] | 2640 |
 | `pusht-contact:panda:16` | 7.85 | 5.39 | 1.464 [1.442, 1.484] | 2640 |
-| `capture-joint:panda:1` | 0.09 | 0.11 | 0.869 [0.859, 0.880] | — |
-| `capture-torque:panda:1` | 0.10 | 0.11 | 0.869 [0.863, 0.873] | — |
-| `restore-joint:panda:1` | 6.00 | 4.62 | 1.300 [1.289, 1.304] | — |
-| `restore-torque:panda:1` | 5.99 | 4.62 | 1.288 [1.279, 1.304] | — |
+| `capture-joint:panda:1` | 0.093 | 0.107 | 0.869 [0.859, 0.880] | 1000 captures |
+| `capture-torque:panda:1` | 0.097 | 0.111 | 0.869 [0.863, 0.873] | 1000 captures |
+| `restore-joint:panda:1` | 6.00 | 4.62 | 1.300 [1.289, 1.304] | 1000 restores |
+| `restore-torque:panda:1` | 5.99 | 4.62 | 1.288 [1.279, 1.304] | 1000 restores |
+
+One repetition of a capture or restore unit is 1000 operations (`kCaptures` in `rollout_bench.cpp`; `items` = 1000 in every record). Per operation:
+
+| | 3.14.0 | 4.2.0 | Difference |
+|---|---|---|---|
+| Capture, joint | 93.1 ns | 107.1 ns | +14.0 ns |
+| Capture, torque | 97.0 ns | 111.3 ns | +14.2 ns |
+| Restore, joint | 6.00 µs | 4.62 µs | −1.38 µs |
+| Restore, torque | 5.99 µs | 4.62 µs | −1.37 µs |
 
 Every unit ran the same steps and the same early exits in both engines (fixed work). Each unit
 gave one output digest across its 40 pairs in each engine. Throughput examples:
@@ -111,7 +120,7 @@ the native unit grows under 4.2. In `pool-free:panda:1`, for example, it goes fr
 | | Prediction | Outcome |
 |---|---|---|
 | P1 | Primary native units 1.15–1.45, with contact ≥ free | **Mostly holds.** 15 of 16 lie in range. `pusht-contact:panda:16` is above it, at 1.464 [1.442, 1.484]. Contact ≥ free everywhere except `pool:fr3:1`: 1.353 against 1.362, with overlapping intervals |
-| P2 | Capture within 3% of 1.0; restore 1.05–1.30 | **Capture fails:** 0.869, i.e. 4.2 is slower by about 15 µs per capture. Restore holds: 1.288 and 1.300 |
+| P2 | Capture within 3% of 1.0; restore 1.05–1.30 | **Capture fails:** 0.869, i.e. 4.2 is slower by about 14 ns per capture (93 → 107 ns). Restore holds: 1.288 and 1.300 |
 | P3 | Python within 3% of native | **Fails:** Python/native is 0.878 to 0.960 |
 | P4 | Traces and workers change the speedup by ≤ 5% | Traces hold (−0.6% to −1.4%). **Workers fail** for `pool-free:panda` (−7.4%) and `pool-contact:panda` (−6.0%); the other units are within 5% |
 | P5 | #105's scenes pass T1–T4 | **Holds** |
@@ -286,7 +295,7 @@ changes):
 - **The `rsync` during T1.** An `rsync` copying the smoke's screen outputs from siddh overlapped
   roughly the first 1–2 minutes of T1, i.e. pair 0. Pair 0's per-unit speedups deviate from their
   unit medians by a median 1.2%, against 0.8% for later pairs. The largest deviation is in
-  `capture-joint` (13%), a 0.1 ms unit that also deviates 9% in pair 2. The medians over 40 pairs
+  `capture-joint` (13%), a 0.1 ms unit (1000 captures of about 93 ns) that also deviates 9% in pair 2. The medians over 40 pairs
   are not sensitive to one pair.
 - **Other work on the host during setup.** Another session's smoke run (`mjf-g3-smoke`) and a
   `rollout_memory` process ran on other CPUs during the setup stages. The quiet gate found no
