@@ -33,6 +33,7 @@
 #include "mj_franka/torque_session.hpp"
 #include "../src/cartesian_desired.hpp"  // the FCI shim's Cartesian desired state; internal
 #include "../src/generator_checks.hpp"   // the FCI shim's motion generator checks; internal
+#include "../src/impedance_batch.hpp"    // ImpedancePool in NumPy's layout; internal
 #include "../src/internal_impedance.hpp"  // the FCI shim's internal Cartesian impedance; internal
 #include "../src/v5_velocity.hpp"        // the FCI shim's Panda torque control check; internal
 
@@ -57,6 +58,16 @@ nb::ndarray<nb::numpy, T> owned(std::initializer_list<size_t> shape) {
   size_t n = 1;
   for (size_t s : shape) n *= s;
   T *data = new T[n]();
+  nb::capsule owner(data, [](void *p) noexcept { delete[] static_cast<T *>(p); });
+  return nb::ndarray<nb::numpy, T>(data, shape, owner);
+}
+
+// As owned, but not initialized: for an array the native code writes in full.
+template <class T>
+nb::ndarray<nb::numpy, T> uninitialized(std::initializer_list<size_t> shape) {
+  size_t n = 1;
+  for (size_t s : shape) n *= s;
+  T *data = new T[n];
   nb::capsule owner(data, [](void *p) noexcept { delete[] static_cast<T *>(p); });
   return nb::ndarray<nb::numpy, T>(data, shape, owner);
 }
@@ -1299,21 +1310,17 @@ void bind_impedance(nb::module_ &m) {
                     gains[i].damping[6 * c + r] = damping->data()[36 * i + 6 * r + c];
                   }
             }
-            std::vector<double> flat(16 * size_t(n) * T);
-            for (size_t k = 0; k < size_t(n) * T; ++k)
-              to_column_major(targets.data() + 16 * k, flat.data() + 16 * k);
             if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
             std::vector<RolloutResult> results(n);
-            auto rows = owned<double>({size_t(trace ? n : 0), size_t(trace ? T : 0),
-                                       size_t(kImpedanceTraceWidth)});
-            if (trace) std::fill(rows.data(), rows.data() + size_t(n) * T * kImpedanceTraceWidth,
-                                 std::numeric_limits<double>::quiet_NaN());
+            // Uninitialized: each candidate's worker writes all T of its rows (NaN past its end).
+            auto rows = uninitialized<double>({size_t(trace ? n : 0), size_t(trace ? T : 0),
+                                               size_t(kImpedanceTraceWidth)});
             {
               nb::gil_scoped_release release;
-              p.pool.rollout(parent, flat.data(), 16 * size_t(T), per.data(), n,
-                             std::span<Checkpoint>(p.children.data(), n), results.data(),
-                             gains.empty() ? nullptr : gains.data(),
-                             trace ? rows.data() : nullptr, size_t(T) * kImpedanceTraceWidth);
+              detail::ImpedancePoolAccess::rollout_row_major(
+                  p.pool, parent, targets.data(), 16 * size_t(T), per.data(), n,
+                  std::span<Checkpoint>(p.children.data(), n), results.data(),
+                  gains.empty() ? nullptr : gains.data(), trace ? rows.data() : nullptr, T);
             }
             RolloutBatch out;
             for (int i = 0; i < n; ++i) out.children.append(p.children[i]);

@@ -241,6 +241,24 @@ The parent is only read.
 whole batch. A judge, where a kernel takes one, is called concurrently from several workers and
 must be thread-safe.
 
+**The calling thread** (#153). Only the physics runs on the workers, so any per-period work on the
+calling thread is serial and grows with the batch. Every kernel and binding keeps the calling thread
+to work per candidate. It does not copy, convert, check or fill per-period values:
+- The binding reads NumPy's arrays in place, in their own layout. It does not copy or transpose
+  targets: the worker converts each period as it runs it.
+- Validation of per-period values (finite targets) is a read-only pass before any worker state is
+  touched. Above a measured size, the workers run it, and the lowest failing candidate's error is
+  thrown, with the message a serial loop gives.
+- A trace is allocated uninitialized. Each candidate's worker writes all of its rows, NaN past its
+  end.
+
+The one per-period array the calling thread still writes is Python's `valid` mask, one byte per
+period, from the results.
+
+ImpedancePool follows the rule from #153. Pool still checks its targets on the calling thread: 7
+values per 10 ms tick, 23 times fewer per second than ImpedancePool's 16 per 1 ms period. The modes
+of #100 follow the rule from the start.
+
 **Traces** (ImpedancePool in #99). There is one row per candidate and period.
 - `valid[i, k]` is true for `k < results[i].periods`. It is the contract's validity mask. NaN past
   the end stays for compatibility, but is no longer the marker.
