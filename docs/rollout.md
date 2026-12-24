@@ -718,8 +718,9 @@ std::optional<int> select(const std::vector<Checkpoint> &children,
   return best;  // empty: every candidate rejected
 }
 
-template <class Kernel>
-Checkpoint plan(Kernel &kernel, Checkpoint parent, Sampler &sample, int generations) {
+template <class Kernel, class Restart>  // Restart: a finished child to a running parent (D6)
+Checkpoint plan(Kernel &kernel, Checkpoint parent, Sampler &sample, Restart restart,
+                int generations) {
   std::vector<Checkpoint> children(N);
   std::vector<RolloutResult> results(N);
   std::vector<int> periods(N, T);
