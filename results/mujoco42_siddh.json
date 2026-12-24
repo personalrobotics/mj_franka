@@ -2579,7 +2579,7 @@
     ],
     "pose_goal": [
      [
-      false,
+      true,
       true,
       true
      ],
@@ -2605,7 +2605,19 @@
      2.5172079307668387
     ],
     "first_tick_tee_over_1px": 284,
-    "first_state_divergence_tick": 1
+    "first_state_divergence_tick": 1,
+    "pose_goal_as_run": [
+     [
+      false,
+      true,
+      true
+     ],
+     [
+      false,
+      false,
+      false
+     ]
+    ]
    },
    "holds": false
   },
@@ -11429,5 +11441,29 @@
   "Another session's smoke (mjf-g3-smoke) and a rollout_memory process ran during the setup stages, on other CPUs; the quiet gate found no benchmark process at T1 or T2.",
   "Divergence localization ran on CPUs 24-31 before T1; the plan-stop probe ran after T2 ended.",
   "The job's sha256 of its own copy failed (relative path after cd); the study commit and port.patch hashes are logged."
+ ],
+ "corrections": [
+  {
+   "date": "2026-12-24",
+   "field": "tolerances.T5_pusht.plan.pose_goal",
+   "was": "Euclidean xy test (fidelity_compare.py at ecd15d7)",
+   "now": "mj_pusht's per-axis test (tests/check_plan.py verdicts), re-scored in run 20261224T035749Z-i154-verdict; all other fidelity fields equal",
+   "evidence": {
+    "harness_vs_plan_rows_max_px": 1.525780305655644e-05,
+    "check_plan": "run 20261224T035654Z-i154-checkplan: ok, bitwise_float32, search and replay goal at action 57, goal_after_hold True",
+    "T0_end_offset_px": [
+     17.837,
+     -11.921
+    ],
+    "B_first_departure_over_1e-3px_tick": 90,
+    "B_max_departure_before_stop_px": 6.952414256458042
+   }
+  },
+  {
+   "date": "2026-12-24",
+   "field": "capture units",
+   "was": "RESULTS.md said 4.2 is about 15 us slower per capture",
+   "now": "one repetition is 1000 captures: 93.1 ns to 107.1 ns per capture (+14 ns)"
+  }
  ]
 }

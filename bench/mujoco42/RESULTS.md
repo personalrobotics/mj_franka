@@ -18,7 +18,7 @@ gated run against it, without editing it. Machine-readable data: `results/mujoco
 | Guidance band | **consider for 0.5** (1.20 to 1.40) |
 | #105's scenes, both robots, free and contact | T1–T4 hold. Same stops, contacts and channels; differences are round-off (≤ 2.4e-15 rad) |
 | Sphere MPC, both robots | T6 holds. Same winner in all 54 and 62 decisions, same goal tick |
-| Push-T | T5 fails, as predicted (P6). Edge-end T poses differ by up to 36.8 px. The open-loop plan meets 2 of 3 T goals under 3.14 and none under 4.2, where the reflex trips at tick 761 |
+| Push-T | T5 fails, as predicted (P6). Edge-end T poses differ by up to 36.8 px. The open-loop plan meets all 3 T goals under 3.14 (reproducing the plan to 1.5e-5 px) and none under 4.2, where the reflex trips at tick 761 |
 | Within each engine | every repeat, batch, continuation and prefix check passes bitwise in both |
 | Cause of the Push-T divergence | two MuJoCo collision fixes for cylinder against box (3.16.0, and 4.0.1's `409f981ab`). 4.2 agrees with the exact geometry; 3.14 does not |
 
@@ -171,7 +171,7 @@ trajectory is bitwise equal to its log in each engine.
 | Per-step tool–T contact agreement | 26 edges ≥ 99%; at worst 21.8% | ≥ 99% |
 | Peak tool force within 10% | 40 of 58 | all |
 | Arm contact with the scene | none in either engine | |
-| Open-loop plan, pose goals | A `[F, T, T]`; B `[F, F, F]` | same |
+| Open-loop plan, pose goals | A `[T, T, T]`; B `[F, F, F]` (corrected; see below) | same |
 | Open-loop plan, stop | A runs all 1914 ticks; B's reflex stops it at tick 761 (load 1.03× threshold) | |
 
 The first divergence was localized before timing (`diverge.py`, `collision_probe.py`):
@@ -266,7 +266,7 @@ changes):
 - `planar/build.py` links the wheel's libmujoco, and its glob still finds 4.2's.
 - Every committed plan and CI fixture would have to be re-planned and re-recorded under 4.2.
   Contacts change at the first tool–T contact, and the model hash changes.
-- The plans' outcomes change: in `swap_three`, open loop, two goals are met under 3.14 and none
+- The plans' outcomes change: in `swap_three`, open loop, all three goals are met under 3.14 and none
   under 4.2, where the reflex trips. Under 4.2 the planner would be searching against correct
   cylinder–box contacts.
 - Its native Push-T edges speed up 1.20–1.46×.
@@ -308,3 +308,22 @@ changes):
 - **Post-run analysis tools,** written after the run and not part of the frozen protocol:
   `score.py` (scores P1–P7 and T1–T6 from the run's outputs), `plan_stop_probe.py` and
   `screen_compare.py`. No threshold was set after seeing the data.
+- **Correction, 2026-12-24, after the run: the open-loop plan verdict.** The run's `fidelity.json` reported
+  A `[F, T, T]`. That came from `fidelity_compare.py`'s goal test, which used a Euclidean distance
+  (≤ 20 px). mj_pusht's planner instead tests each axis separately (|dx|, |dy| < 20 px, |dyaw| < 0.349 rad;
+  `tests/check_plan.py` `verdicts`). T0 ends at (+17.8, −11.9) px from its goal: inside the
+  per-axis box, but 21.4 px away in Euclidean distance. The plan, the controller
+  configuration and the harness's dynamics were all correct:
+  - `plan_vs_harness.py` shows the harness's 3.14 replay equals the plan's own rows within
+    1.5258e-05 px at every one of 1914 ticks. That is the same maximum mj_pusht's `check_plan.py` reports.
+  - `check_plan.py` on siddh (run `20261224T035654Z-i154-checkplan`, rc 0) is bitwise in
+    float32 and meets the goal at action 57 and after the 50-tick hold.
+  `fidelity_compare.py` now uses the planner's test. Re-scoring the run's stored outputs
+  (run `20261224T035749Z-i154-verdict`) changes only `pusht_plan.pose_goal`, to A `[T, T, T]`
+  and B `[F, F, F]`; every other field is equal. T5 still fails. An earlier re-score,
+  `20261224T035716Z-i154-verdict`, ran the unfixed script by mistake and reproduced the original
+  output exactly; it is kept as a control.
+  - Under 4.2 the replay departs from the plan by more than 1e-3 px from tick 90, by up to 7.0 px
+    before the stop.
+  - At the stop (tick 761) the Ts are mid-plan, so B's verdict there says nothing about a
+    completed plan.

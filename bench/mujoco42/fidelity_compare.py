@@ -124,7 +124,11 @@ def pusht_case(A, B, meta):
         for j, e in enumerate(eps):
             c = 2 + 3 * j
             g = goal[c:c + 3]
-            out.append(bool(np.linalg.norm(s[c:c + 2] - g[:2]) <= e[0] and abs(wrap(s[c + 2] - g[2])) <= e[2]))
+            # mj_pusht's planner test (tests/check_plan.py `verdicts`): each axis within its own
+            # epsilon, strictly. Not a Euclidean norm, which rejects a T within +-20 px on both axes.
+            # The state here has no velocities, so the planner's rest test is not applied.
+            out.append(bool(abs(s[c] - g[0]) < e[0] and abs(s[c + 1] - g[1]) < e[1]
+                            and abs(wrap(s[c + 2] - g[2])) < e[2]))
         return out
 
     sa, sb = pa["state"], pb["state"]
