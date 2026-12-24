@@ -41,7 +41,7 @@ scoring and full traces.
 
 | Term | Meaning |
 |---|---|
-| **Kernel** | A batch runner over persistent workers: `Pool` (joint targets) or `ImpedancePool` (Cartesian impedance). In 0.5 `Pool` keeps its name; the generic word is *kernel*, not a new class. |
+| **Kernel** | A batch runner over persistent workers: `Pool` (joint targets) or `ImpedancePool` (Cartesian impedance), and with #100 one per remaining control ([below](#every-command-mode-05-100)). In 0.5 `Pool` keeps its name; the generic word is *kernel*, not a new class. |
 | **Period** | One command period of the kernel: Pool's tick (`PandaConfig::tick`, 10 ms of 10 physics steps by default) or ImpedancePool's 1 ms (one physics step). `kernel.period_s()` and `kernel.steps_per_period()` declare it. |
 | **Horizon** | A candidate's number of periods, `periods[i]`, int32, `0 ≤ periods[i] ≤ max_periods` (the target array's second dimension). |
 | **Candidate** | Item i of a batch: its targets, its horizon and, where the kernel allows, its gains. |
@@ -360,6 +360,511 @@ pool.rollout(children[best], targets2.data(), T * 7, periods2.data(), n, childre
 
 The examples exercise the all-rejected case as well: a batch whose every candidate meets the
 reflex, which must end in `replan` and never branch.
+
+## Every command mode (0.5, #100)
+
+Status: **design, for review on #100**, with the decisions of 2026-12-24 recorded below.
+Nothing in this section is implemented. It extends the
+contract above to every native command mode that #98's matrix ([matrix.md](matrix.md)) supports.
+Everything above applies unchanged: the checkpoint and its identity, validation before any worker
+is touched, identity rollouts, `RolloutResult`, the branching rule, ordering and determinism.
+
+### The modes
+
+Each mode is batched by the kernel of the control class that runs it alone. A mode is chosen by
+that control's configuration, as it is today, so one kernel covers several modes. Every mode runs
+on the Panda and the FR3, from C++ and from Python.
+
+| Mode | Control | Kernel | Layout | Period | Targets, C++ (per period) | Targets, Python | Gains per candidate |
+|---|---|---|---|---|---|---|---|
+| Timed joint targets | `Controller` | `Pool` (0.4) | `tick` | 10 ms, 10 steps | 7, rad | `n × T × 7` | no |
+| Joint position | `Motion`, `kJointPosition` | `MotionPool` (new) | `motion_joint_impedance` (new) | 1 ms, 1 step | 7, q_c, rad | `n × T × 7` | no |
+| Joint velocity | `Motion`, `kJointVelocity` | `MotionPool` | `motion_joint_impedance` | 1 ms | 7, dq_c, rad/s | `n × T × 7` | no |
+| Cartesian pose | `CartesianMotion`, `kPose` | `CartesianMotionPool` (new) | `cartesian_motion` | 1 ms | 16, O_T_EE_c, column-major, m; elbow 2 or none | `n × T × 4 × 4` row-major; elbow `n × T × 2` or None | no |
+| Cartesian velocity (twist) | `CartesianMotion`, `kVelocity` | `CartesianMotionPool` | `cartesian_motion` | 1 ms | 6, O_dP_EE_c, m/s and rad/s; elbow as above | `n × T × 6`; elbow as above | no |
+| Torque | `TorqueControl` | `TorquePool` (new) | `torque` | 1 ms | 7, tau, N m, without gravity | `n × T × 7` | no |
+| Joint impedance alone | `JointImpedance` | `JointImpedancePool` (new) | `joint_impedance` | 1 ms | q_d 7 (rad) and dq_d 7 (rad/s), two arrays | `q_d`, `dq_d`: `n × T × 7` each | no |
+| External Cartesian impedance | `CartesianImpedance` on `TorqueControl` | `ImpedancePool` (0.4) | `torque` | 1 ms | 16, O_T_EE_d, column-major | `n × T × 4 × 4` row-major | **yes**, 6 × 6 K and D |
+| Joint motion under the internal Cartesian impedance controller (#96) | `Motion`, `kCartesianImpedance` | `MotionPool` | `motion` | 1 ms | as joint position or velocity | as joint position or velocity | no: K_x is configuration |
+| Cartesian motion under the internal Cartesian impedance controller (#96) | `CartesianMotion`, `kCartesianImpedance` | `CartesianMotionPool` | `cartesian_motion_external` | 1 ms | as Cartesian pose or velocity | as Cartesian pose or velocity | no |
+| Joint motion with an external torque (#97) | `Motion`, `external_torque`, a `TorqueLaw` | `MotionPool` with laws | `motion` | 1 ms | the command (7) and the law's target (`target_width()`) | command `n × T × 7`; `law_targets`, `n × T × target_width` | no (below) |
+| Cartesian motion with an external torque (#97) | `CartesianMotion`, `external_torque`, a `TorqueLaw` | `CartesianMotionPool` with laws | `cartesian_motion_external` | 1 ms | the command, the elbow, and the law's target | as above, plus `law_targets` | no |
+
+- **Not batched.** The MPC (`SphereMpc`) and the hardware frontends: they are not native command
+  modes of a simulated arm. Served clients reach the arm through `fci.Arm`, one arm per server.
+- **The gaps this closes.**
+  - A `Motion` under the joint impedance controller cannot checkpoint today. #100 adds its
+    capture and restore, with layout `motion_joint_impedance`. Its controller block is the
+    motion's `Controller`, and its control block is the motion's status, stop state, period,
+    desired state and last command. `CartesianMotion` already checkpoints this way, as
+    `cartesian_motion`.
+  - `Motion` and `CartesianMotion` gain `capture_into`, as `TorqueControl` and `JointImpedance`
+    have, so that a kernel reuses its children without allocating.
+  - `ImpedancePool`, and Python's `Motion` and `CartesianMotion`, are checked on the Panda only
+    in 0.4's matrix. #100 qualifies them on the FR3 too.
+- **The status of each candidate.** `MotionStatus` maps to `RolloutStatus`:
+  - `running` is `complete`;
+  - `finished` is `finished`;
+  - `stopped` is `stop_force` (amendment 6 above);
+  - `reflex` is `reflex`;
+  - `fault` is `fault`, whatever the rejected command.
+
+  `stop_step` is 1 when a 1 ms candidate stopped, else 0.
+
+### The kernels
+
+Each new kernel has `Pool`'s and `ImpedancePool`'s shape and nothing more:
+
+```cpp
+MotionPool(const PandaModel &panda, MotionConfig config, int workers, bool pin = true);
+MotionPool(const PandaModel &panda, MotionConfig config, std::span<TorqueLaw *const> laws,
+           bool pin = true);  // external_torque: one law per worker
+void rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
+             const int *periods, int n, std::span<Checkpoint> children,
+             RolloutResult *results = nullptr, const double *law_targets = nullptr,
+             size_t law_stride = 0, const bool *finish = nullptr, double *trace = nullptr,
+             size_t trace_stride = 0);
+int workers() const;  double period_s() const;  int steps_per_period() const;
+static std::span<const char *const> trace_columns();
+```
+
+- `CartesianMotionPool` is the same with `CartesianConfig` and an `elbows` pointer and stride
+  after the commands. `TorquePool(panda, TorqueConfig, check_rate, workers, pin)` takes torques.
+  `JointImpedancePool(panda, workers, pin)` takes `q_d` and `dq_d`, each with its stride.
+- **`finish`**, n values or null. `finish[i]` makes candidate i's last period its finishing one.
+  The candidate then ends `finished` if at rest, or `fault` if not, as `step(..., finished)` does.
+- **Laws.** With an external torque, the kernel runs one law per worker, which the caller owns.
+  A worker calls only its own law. `check_target` runs in the validation pass, on every target to
+  be run. Python takes one native law (`JointImpedanceLaw`, `CartesianImpedanceLaw`) and gives each
+  worker a copy.
+  - The law's configuration, such as its gains, is the kernel's configuration, as `ImpedancePool`'s
+    law configuration is.
+  - A law's own state across periods is not in any checkpoint ("The caller's state" above). Until
+    #101 gives it a block, a kernel refuses a law with state (D4, under [Decisions](#decisions-2026-12-24)).
+- **Traces.** Every 1 ms kernel's trace has `ImpedancePool`'s 25 columns, with the same meaning
+  and the same `valid` mask: t, q (7), the end effector's position (3), arm contact, and the
+  reflex's load (13). Per-mode columns (the desired state, the published command, flags) are
+  #101's, with Pool's trace.
+- **A finished or stopped child is not a parent for the same command** (the branching table). To
+  start a new command from it, restore it into a standalone control, call `start()`, capture, and
+  branch from that running checkpoint. The kernels take no `start` option.
+- **Python.** Each kernel is a class of the same name. `rollout(parent, commands, periods=None,
+  ..., trace=False)` returns a `RolloutBatch`, with keywords for the optional arrays: `elbows`,
+  `law_targets`, `finish`, and `q_d` and `dq_d` for `JointImpedancePool`. Each releases the GIL
+  for the whole batch.
+
+### The calling thread (#153)
+
+Every new kernel follows "The calling thread" under [A batch](#a-batch), which owns the rule: no
+per-period copy, conversion, check or fill on the calling thread. What #100 adds to it:
+- Where a step takes another layout, the worker converts one period at a time into its own stack
+  storage. This is why `JointImpedancePool` takes `q_d` and `dq_d` as two arrays, not one
+  interleaved `n × T × 14` array.
+- A law's `check_target` runs in the same read-only validation pass as the finiteness and range
+  checks.
+- The check of the rule is a horizon sweep: at a fixed n, the calling thread's time must not grow
+  with T. It uses #153's instrument (`bench/pygap`), with MuJoCo's timer callback left as the
+  `mujoco` package sets it.
+
+### Tests and evidence, per mode
+
+#100's acceptance criteria, as checks. Each runs for every kernel in the table, on both arms. It
+runs from the installed wheel, in Python, and in C++ where the C++ consumer is built.
+
+| Check | What must hold |
+|---|---|
+| batch vs standalone | Each candidate's child, result and trace rows are bitwise a standalone control's run from the same parent with the same inputs, on the same build. Scenarios: free flight, sustained contact, changing targets, `stop()` (Motion kernels: a command that brings the arm to rest, then `finish`), a fault (a command the robot rejects; the torque rate), and the reflex. Each is covered where the mode can reach it |
+| uninterrupted vs restored | A run interrupted at period k, captured, restored and continued is bitwise the uninterrupted run |
+| siblings A, B, A | From one parent: A, then B, then A again on the same worker; both A's bitwise equal |
+| permuted candidates | The batch permuted: each candidate's outcome unchanged |
+| 1 vs many workers | 1, 4 and 16 workers: bitwise the same |
+| second generation | A batch from a chosen child equals a standalone run continued from that child |
+| prefix replay | The chosen candidate's first k periods, run standalone, reproduce its trace rows, its child (a batch with periods = k) and its stop decision, bitwise |
+| per-candidate gains | `ImpedancePool` only: a candidate with its own K and D equals a standalone run with those gains. For the other modes, the stateful parts are the control's own filter, limiter and desired state, which the checks above cover |
+| early exit | A neighbor that ends at period 1 (the reflex, a fault) leaves the other candidates' outcomes bitwise unchanged |
+| planted leakage | A kernel that skips one block's restore (the controller block, the control block, the worker's mjData warm start) must fail the A, B, A check. These are defects planted in a test build |
+| omitted history | A restore that zeroes the control's history (the filter's previous command, the limiter's last rate, the previous desired state) must fail the restored-vs-uninterrupted check |
+| refusals | Zero-length horizons and `n = 0` (valid); oversized, malformed and wrong-dtype arrays; nonfinite values; a target a law's `check_target` rejects; a parent of another layout, model or configuration; a finished or stopped parent; laws without `external_torque`, or `external_torque` without laws. Each is refused before any worker is touched, and the next valid batch is bitwise a fresh kernel's. Large batches exercise the parallel checks |
+| stateful laws (D4) | A planted law that declares state (`state_size() > 0`) and one that leaves it undeclared (−1) are each refused at kernel construction, naming the law's position and #101. A law declaring 0 is accepted. Both native laws declare 0. A planted law that declares 0 but keeps hidden state must fail the A, B, A check: the declaration is trusted, not verified |
+| mode switch | From a child of one mode, switching to each other mode (below) gives a parent bitwise equal to a standalone control started from a fresh `mjData` set to the same world state. A child is never accepted as a parent of another layout |
+| make_pool (D10) | For each supported control, `make_pool` returns the matching kernel class; its batch is bitwise the directly constructed kernel's. An unsupported control is a `TypeError`, a stateful law a `ValueError` |
+| alloc | `tests/alloc.cpp`: after first use, a batch of each kernel, with and without trace, allocates nothing |
+| calling thread | The horizon sweep above |
+| timing | #105's protocol and its gates, unchanged ([bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md)): paired processes, 40 pairs, the bootstrap of the median. `Pool`'s and `ImpedancePool`'s units must still pass G1 to G3 against the frozen baseline. The new kernels have no 0.4 baseline. For each, the same identical work is reported with and without a trace, and against the standalone control in a loop on one worker, with the predictions declared before the run |
+
+Each new end-to-end test writes a report that is run twice and compared with `cmp`, as
+`tests/test_rollout_contract.py`'s is. `docs/matrix.md` gains a batch row for each mode, which
+`tests/check_matrix.py` checks.
+
+### The public addition (#100)
+
+- **C++:**
+  - `MotionPool`, `CartesianMotionPool`, `TorquePool` and `JointImpedancePool`;
+  - `Layout::kMotionJointImpedance`;
+  - `Motion::capture_into` and `CartesianMotion::capture_into`;
+  - `Motion::capture` and `restore` under the joint impedance controller, which refuse today;
+  - `TorqueLaw::state_size()` (D4).
+- **Python:**
+  - the four kernels;
+  - the layout string `"motion_joint_impedance"`;
+  - `Motion.capture` and `restore` under the joint impedance controller;
+  - `make_pool` and the read-only `panda` and `law` properties it needs (D10).
+
+No 0.4 call changes. There is no base class, template or registry. Each kernel keeps its own
+specialized loop.
+
+### A factory over the kernels: `make_pool` (evaluated, D9 and D10)
+
+The kernels stay as above (D9). The evaluation is of one thin Python function over them:
+
+```python
+pool = mj_franka.make_pool(controller, workers=16, pin=True)
+```
+
+- **What it reads.** The configured standalone control the application already has, and nothing
+  else:
+  - the control's type picks the kernel, with one lookup at construction;
+  - its Panda gives the model;
+  - its own configuration (`controller.config`) and its law, where it has one, give the kernel's
+    configuration.
+
+  No configuration is passed or copied a second time, and there is no mode value: the control's
+  type and configuration already say the mode.
+
+| Control | Pool returned |
+|---|---|
+| `Controller` | `Pool(panda, workers, pin)` |
+| `Motion` (joint position, velocity, #96, #97) | `MotionPool(panda, motion.config, ...)`, with the law when `external_torque` |
+| `CartesianMotion` (pose, twist, #96, #97) | `CartesianMotionPool(panda, motion.config, ...)`, likewise |
+| `TorqueControl` | `TorquePool(panda, control.config, ...)` |
+| `JointImpedance` | `JointImpedancePool(panda, ...)` |
+| `CartesianImpedance` | `ImpedancePool(panda, control.config, ...)` |
+
+- **What it returns** is the specialized kernel itself, not a wrapper. `rollout` calls go straight
+  to that class, with its own signature and its own help. Nothing dispatches per batch, let alone
+  inside the rollout loop.
+- **What it refuses:**
+  - a type it does not know, with `TypeError` naming the type and the supported controls;
+  - a control whose configuration cannot be batched, with `ValueError`: a law with state (D4), or
+    a law defined in Python rather than natively.
+- **What it does not do.** It reads configuration, not state. The control's current state goes
+  into a batch only through a checkpoint, as the parent.
+- **What it costs:**
+  - one public function;
+  - read-only `panda` and `law` properties on the controls, which the bindings keep but do not
+    expose today;
+  - one table to keep in step with the kernels.
+- **How it is tested:** the `make_pool` row in the tests above.
+
+**Recommendation: add `make_pool` in #100's last PR**, after the four kernels, as D8 orders the work.
+- It is the one entry point a planner that switches modes needs.
+- It adds no type and no configuration path.
+- What it returns is the kernel a user would otherwise construct.
+
+D10 takes it.
+
+**Considered and not taken:** one Python `RolloutPool(panda, mode, config, workers)` with a
+`RolloutMode` enum and a per-mode schema.
+- It adds a second spelling for each mode, the enum, beside the control that already names the
+  mode.
+- It repeats the configuration the application gave its control.
+- It checks arguments against a schema at run time, where the per-class signatures check them in
+  the binding.
+- It keeps a second Python spelling of `Pool` and `ImpedancePool`.
+
+### The same planner, every mode
+
+One downstream planning application, a minimal sampling planner. It is written once, then switched
+across every mode, first with the kernel classes and then with `make_pool`:
+- sample candidates around a nominal command sequence;
+- roll them out from a parent;
+- score each accepted child;
+- keep the best, and branch again from its child.
+
+The only thing that changes between modes is how the switch is written. This is **proposed API**:
+none of it runs yet.
+
+Each mode is given by its nominal command, the noise scale of its samples, and a score of the child
+state. These are the same in both forms.
+
+```python
+import numpy as np
+import mj_franka
+
+T, N = 200, 32                      # periods per candidate, candidates per batch
+rng = np.random.default_rng(0)
+
+def perturb(nominal, scale):        # nominal: T x ..., one command per period
+    return nominal[None] + scale * rng.standard_normal((N, *nominal.shape))
+
+def pose_noise(nominal, scale):     # 4 x 4 poses: perturb the translation only
+    out = np.repeat(nominal[None], N, 0).copy()
+    out[:, :, :3, 3] += scale * rng.standard_normal((N, T, 3))
+    return out
+
+# per mode: (nominal commands, sampler, noise scale); `home`, `pose0` and friends come from the
+# application's own scene
+MODES = {
+    "tick":                (q_path[: T // 10], perturb, 0.01),   # 10 ms ticks: T / 10 rows
+    "joint_position":      (q_path, perturb, 0.005),
+    "joint_velocity":      (np.zeros((T, 7)), perturb, 0.05),
+    "cartesian_pose":      (pose_path, pose_noise, 0.002),
+    "cartesian_velocity":  (np.zeros((T, 6)), perturb, 0.01),
+    "torque":              (np.zeros((T, 7)), perturb, 0.5),
+    "joint_impedance":     ((q_path, np.zeros((T, 7))), None, 0.005),  # q_d and dq_d
+    "cartesian_impedance": (pose_path, pose_noise, 0.002),
+    # #96: joint and Cartesian motion under the internal Cartesian impedance controller
+    "joint_position_internal_ci": (q_path, perturb, 0.005),
+    "cartesian_pose_internal_ci": (pose_path, pose_noise, 0.002),
+    # #97: joint and Cartesian motion with an external torque law
+    "joint_position_external":    (q_path, perturb, 0.005),
+    "cartesian_pose_external":    (pose_path, pose_noise, 0.002),
+}
+```
+
+**Selection.** A candidate is accepted when its status is `complete` or `finished`, and rejected
+otherwise: `reflex`, `limit`, `judge`, `stop_force` or `fault`. Rejected candidates never take part
+in the selection.
+
+If a whole batch is rejected, the planner does not pick the least bad child. It keeps its parent,
+halves the sampling scale and reports the generation. After three such generations in a row it
+stops and returns the parent, with the reason. The same function serves both forms:
+
+```python
+ACCEPTED = {mj_franka.RolloutStatus.COMPLETE, mj_franka.RolloutStatus.FINISHED}
+
+def select(batch):
+    """The best accepted child's index, or None when every candidate was rejected."""
+    ok = [i for i, s in enumerate(batch.status) if s in ACCEPTED]
+    if not ok:
+        return None
+    return max(ok, key=lambda i: score(batch.children[i]))
+
+def run(kernel, rollout, restart, parent, nominal, sample, scale, generations=5, patience=3):
+    rejected_in_a_row = 0
+    for g in range(generations):
+        batch = rollout(kernel, parent, nominal, sample, scale)
+        best = select(batch)
+        if best is None:                        # every candidate rejected: hold, narrow, report
+            rejected_in_a_row += 1
+            print(f"generation {g}: all {len(batch.status)} candidates rejected "
+                  f"({sorted({str(s) for s in batch.status})}); holding the parent")
+            if rejected_in_a_row == patience:
+                return parent, "every candidate rejected in %d generations" % patience
+            scale *= 0.5
+            continue
+        rejected_in_a_row = 0
+        parent = batch.children[best]           # branch again from the chosen child
+        if batch.status[best] == mj_franka.RolloutStatus.FINISHED:
+            parent = restart(parent)            # a finished child is not a parent (D6)
+    return parent, "ran %d generations" % generations
+```
+
+**Design 1: one class per kernel.** The switch picks the kernel class, its configuration and the
+keyword its targets go in:
+
+```python
+KERNELS = {  # mode -> (kernel factory, the keyword of a batch's targets)
+    "tick":               (lambda: mj_franka.Pool(panda, workers=16), "targets"),
+    "joint_position":     (lambda: mj_franka.MotionPool(panda, joint_position_cfg, 16), "commands"),
+    "joint_velocity":     (lambda: mj_franka.MotionPool(panda, joint_velocity_cfg, 16), "commands"),
+    "cartesian_pose":     (lambda: mj_franka.CartesianMotionPool(panda, pose_cfg, 16), "commands"),
+    "cartesian_velocity": (lambda: mj_franka.CartesianMotionPool(panda, twist_cfg, 16), "commands"),
+    "torque":             (lambda: mj_franka.TorquePool(panda, torque_cfg, 16), "commands"),
+    "joint_impedance":    (lambda: mj_franka.JointImpedancePool(panda, 16), ("q_d", "dq_d")),
+    "cartesian_impedance": (lambda: mj_franka.ImpedancePool(panda, impedance_cfg, 16), "targets"),
+    "joint_position_internal_ci": (lambda: mj_franka.MotionPool(panda, internal_ci_cfg, 16), "commands"),
+    "cartesian_pose_internal_ci": (lambda: mj_franka.CartesianMotionPool(panda, pose_ci_cfg, 16), "commands"),
+    "joint_position_external": (lambda: mj_franka.MotionPool(panda, external_cfg, laws=law), "commands"),
+    "cartesian_pose_external": (lambda: mj_franka.CartesianMotionPool(panda, pose_ext_cfg, laws=law), "commands"),
+}
+
+def rollout_by_key(key):
+    def rollout(kernel, parent, nominal, sample, scale):
+        if isinstance(key, tuple):              # JointImpedancePool: q_d and dq_d
+            return kernel.rollout(parent, q_d=perturb(nominal[0], scale),
+                                  dq_d=np.repeat(nominal[1][None], N, 0))
+        return kernel.rollout(parent, **{key: sample(nominal, scale)})
+    return rollout
+
+def plan(mode, parent):
+    make, key = KERNELS[mode]
+    nominal, sample, scale = MODES[mode]
+    control, _ = CONTROLS[mode]                 # the mode's standalone control, below
+    restart = lambda child: switch(child, control, model, scratch_data)
+    return run(make(), rollout_by_key(key), restart, parent, nominal, sample, scale)
+```
+
+**With `make_pool` (D10).** The switch is the application's standalone control for the mode. It
+builds that control anyway, to capture the parent and to restart a finished child, so there is no
+second configuration table:
+
+```python
+CONTROLS = {  # mode -> the configured standalone control, and its targets' keyword
+    "tick": (mj_franka.Controller(panda), "targets"),
+    "joint_position": (mj_franka.Motion(panda, joint_position_cfg), "commands"),
+    "torque": (mj_franka.TorqueControl(panda, torque_cfg), "commands"),
+    "joint_impedance": (mj_franka.JointImpedance(panda), ("q_d", "dq_d")),
+    "cartesian_impedance": (mj_franka.CartesianImpedance(panda, impedance_cfg), "targets"),
+    "joint_position_external": (mj_franka.Motion(panda, external_cfg, law), "commands"),
+    # ... one entry per mode, as in KERNELS
+}
+
+def plan(mode, parent):
+    control, key = CONTROLS[mode]
+    nominal, sample, scale = MODES[mode]
+    pool = mj_franka.make_pool(control, workers=16)   # the specialized kernel itself
+    restart = lambda child: switch(child, control, model, scratch_data)
+    return run(pool, rollout_by_key(key), restart, parent, nominal, sample, scale)
+```
+
+In both forms, `score` reads only the child's world state, so it is the same for every mode.
+
+In C++ there is no factory: the kernels are the API. A C++ planner is the same loop over one kernel
+type, with the switch as a template parameter or a `std::variant` of kernels, and the same
+selection:
+
+```cpp
+std::optional<int> select(const std::vector<Checkpoint> &children,
+                          const std::vector<RolloutResult> &results) {
+  std::optional<int> best;
+  for (int i = 0; i < int(results.size()); ++i) {
+    const RolloutStatus s = results[i].status;
+    if (s != RolloutStatus::kComplete && s != RolloutStatus::kFinished) continue;  // rejected
+    if (!best || score(children[i]) > score(children[*best])) best = i;
+  }
+  return best;  // empty: every candidate rejected
+}
+
+template <class Kernel, class Restart>  // Restart: a finished child to a running parent (D6)
+Checkpoint plan(Kernel &kernel, Checkpoint parent, Sampler &sample, Restart restart,
+                int generations) {
+  std::vector<Checkpoint> children(N);
+  std::vector<RolloutResult> results(N);
+  std::vector<int> periods(N, T);
+  for (int g = 0, rejected = 0; g < generations; ++g) {
+    const std::vector<double> &commands = sample();  // N x T x width, the kernel's layout
+    kernel.rollout(parent, commands.data(), size_t(T) * sample.width(), periods.data(), N,
+                   children, results.data());
+    const std::optional<int> best = select(children, results);
+    if (!best) {  // hold the parent, narrow the samples, give up after three
+      if (++rejected == 3) break;
+      sample.narrow(0.5);
+      continue;
+    }
+    rejected = 0;
+    parent = children[*best];
+    if (results[*best].status == RolloutStatus::kFinished) parent = restart(parent);  // D6
+  }
+  return parent;
+}
+```
+
+### Switching modes from a child
+
+A child of one layout is never a parent of another: the layout check refuses it. A planner that
+changes mode starts a new parent from the child's world state:
+
+```python
+def switch(child, control, model, data):
+    """A running parent of control's layout, started from child's world state."""
+    mujoco.mj_setState(model, data, child.world, mujoco.mjtState.mjSTATE_INTEGRATION)
+    mujoco.mj_forward(model, data)
+    control.start(data)          # Controller: control.reset(q measured), as below
+    return control.capture(data)
+```
+
+- **What is carried over** is the world state, `mjSTATE_INTEGRATION`:
+  - time, joints and velocities;
+  - the solver's warm start;
+  - controls and applied forces (the new control overwrites `ctrl` in its first period).
+- **What is not carried over:**
+  - the old control's controller block and control block. Its previous commands, filter and
+    limiter history, desired state and reflex state belong to the old mode.
+  - the caller's `extra`, unless the application copies it into the new parent explicitly.
+- **How the new control starts**, as `start()` does for it alone today:
+  - its previous command and desired state are initialized from the measured state;
+  - its filter and limiter start at rest;
+  - its reflex state is reset;
+  - its period counter starts at 0.
+
+  For the tick `Controller`, `reset(q)` with the measured joints plays the role of `start()`, and
+  the checkpoint is `Checkpoint.capture(panda, data, controller)`.
+- **It is a new parent, not a continuation.** The bitwise guarantees hold within a mode: batch
+  against standalone, uninterrupted against restored, and prefix replay. Across a switch, the
+  guarantee is the "mode switch" check in the tests above. The new parent equals a standalone
+  control started from a fresh `mjData` given the same world state.
+- **A finished or stopped child** is switched the same way. This is the branching rule's
+  restore, `start()` and capture, with the new mode's control.
+
+A planner that changes mode mid-plan:
+
+```python
+parent, why = plan("cartesian_pose", parent)          # approach in Cartesian pose
+control, _ = CONTROLS["joint_impedance"]
+parent = switch(parent, control, model, scratch_data)  # a joint impedance parent, same world
+parent, why = plan("joint_impedance", parent)          # then hold and comply in joint impedance
+```
+
+### `make_pool` against constructing the kernel
+
+| | The kernel class directly | `make_pool(controller, workers=...)` |
+|---|---|---|
+| **Type safety, C++** | the kernels; `make_pool` is Python only | the same |
+| **Type safety, Python** | the class's own signature | the same object and signature: the factory returns the class itself. Its one run-time check is the control's type, at construction |
+| **Type safety, configuration** | the constructor's parameter types | the control's own, already validated configuration; nothing is retyped |
+| **Performance** | the kernel's own loop | the same kernel: one type lookup at construction, nothing per batch, nothing in the loop. The make_pool test shows it bitwise; there is no timing to show |
+| **API complexity** | four new classes | the same four, plus one function, two read-only properties and a table |
+| **Discoverability** | the class named for the control | one function from the control the user already has |
+| **Error messages** | the binding's and the contract's | plus `TypeError` for an unsupported control and `ValueError` for an unbatchable one, both at construction |
+| **Extensibility, #101** | per kernel | per kernel; the table gains a row only for a new kernel |
+| **Migration from 0.4** | none | none |
+
+### Decisions (2026-12-24)
+
+Taken on review of the design (D10 on 2026-12-24, after the evaluation above):
+- **D1, four kernels**, one per control class: `MotionPool`, `CartesianMotionPool`, `TorquePool`
+  and `JointImpedancePool`.
+- **D2, the layout** `motion_joint_impedance` for a joint motion under the joint impedance
+  controller; existing values unchanged.
+- **D3, no gains per candidate outside `ImpedancePool`.** Gains are kernel configuration; a planner
+  that needs others builds another kernel.
+- **D4, stateful laws are detected and refused until #101.**
+  - `TorqueLaw` gains `virtual int state_size() const`, the doubles of state the law keeps across
+    periods. The default is −1, undeclared.
+  - `CartesianImpedanceLaw` and `JointImpedanceLaw` override it to return 0.
+  - A kernel constructed with laws checks every law's `state_size()` before it builds a worker. A
+    law other than 0 is refused with `std::invalid_argument` (`ValueError` in Python), naming the
+    law's position and #101, for example "law 3 declares state (state_size 12), which a batch
+    cannot checkpoint until #101".
+  - An undeclared law is refused the same way. Only a law that says it has no state is batched.
+  - `TorqueSession` and the standalone motions do not check it: they never restore a law.
+  - #101 uses `state_size()` for the law's own checkpoint block.
+  - The declaration is trusted, not verified. The planted hidden-state test shows what an
+    untruthful law does.
+- **D5, no per-candidate `stop()` period.** A stop is a command to rest, then `finish`.
+- **D6, no `start` option.** Restore, `start()`, capture, then branch, as "Switching modes" does.
+- **D7, trace columns:** `ImpedancePool`'s 25. Per-mode columns come with #101.
+- **D8, the order of the work:**
+  1. `TorquePool` and `JointImpedancePool`;
+  2. `MotionPool`, with its new layout;
+  3. `CartesianMotionPool`;
+  4. the laws, with D4's check.
+
+  One PR per kernel, each with its tests and its matrix rows.
+- **D9, design 1:** the specialized kernels, in C++ and in Python. No `RolloutPool` and no mode
+  enum.
+
+- **D10, `make_pool(controller, workers=...)`: taken.** It ships in #100's last PR, after the four
+  kernels, over the specialized kernels kept by D9. It returns the kernel itself, reads the
+  control's own configuration, and adds no enum and no dispatch.
+
+### Not in #100
+
+- scoring, objectives, Pool's trace, per-mode trace columns and native law state (#101);
+- the MPC loop (#102 to #104);
+- any physical robot (#7, #18);
+- served clients and hardware frontends: no batch path.
 
 ## Not in #99
 
