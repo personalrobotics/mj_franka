@@ -343,3 +343,30 @@ and worker-count cells are not identical.
   2966a39 fixed it before this run.
 - An earlier full run, `20261224T021105Z`, was stopped because it overlapped another job on CPUs
   0–15. Its log ends `EXIT=aborted`; it produced no result.
+
+## G3 amendment 2: an identical-build tolerance (declared 2026-12-24, before run 2)
+
+Run 1 above stays as recorded, its exactness prediction missed. This amendment is declared after
+run 1 and before run 2, and is disclosed as such: it relaxes the identical-build control, not the
+gate.
+
+- **Identical build:** every unit must pass the 1.10 gate, and A2's memory per worker must be
+  within **±64 bytes** of A's on every unit. Run 1 showed differences of up to 7.5 bytes per worker,
+  from R varying between processes by whole 16-byte chunks. 64 bytes is 4×10⁻⁶ of the figure, far
+  below the 10% the gate resolves.
+- **Unchanged:** the 1.10 limit, the units, 5 processes per cell, the median, both planted
+  regression controls (+15% of the largest per-worker figure must fail every unit; +5% of the
+  smallest must pass every unit), and the diagnosis.
+- **Reported, not gated:** R's spread over each cell's 5 processes, and its largest value per build.
+  The run-1 exactness rule is still evaluated and reported, as `controls_valid_exact`.
+- **The 16-byte variation is not traced** unless this control fails.
+
+**Run 2:** the same job script and instrument, at the commit that adds this section, as a new run
+on a quiet siddh. Results go to `results/release_0_5_g3_memory.json` and to #105.
+
+**Predictions** (scored, not gated):
+1. Identical build: per-worker difference within ±16 bytes on every unit, so within tolerance.
+   The exact rule fails again.
+2. +15%: ratios in [1.15, 1.16], every unit failing; +5%: [1.04, 1.05], every unit passing.
+3. #151 over 0.4.0: [0.99, 1.01] on every unit, so the gate passes.
+4. R's spread per cell is at most 512 bytes on every build.

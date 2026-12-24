@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 LIMIT = 1.10
+TOL_BYTES = 64  # amendment 2: identical-build per-worker tolerance, bytes
 CASES = ["pool-free", "pool-contact", "impedance-free", "impedance-contact",
          "impedance-free-trace", "impedance-contact-trace"]
 UNITS = [f"{c}:{r}" for r in ("panda", "fr3") for c in CASES]
@@ -41,6 +42,7 @@ def arm(run, name):
             p = [j["phases"] for j in js]
             per_w[w] = {
                 "R": statistics.median(rs), "R_all": rs, "deterministic": len(set(rs)) == 1,
+                "R_spread": max(rs) - min(rs),
                 "setup_live": statistics.median(x["setup"]["live_change_bytes"] for x in p),
                 "first": statistics.median(x["first"]["live_change_bytes"] for x in p),
                 "steady_allocs": [x["steady"]["allocs"] for x in p],
@@ -80,9 +82,19 @@ def main(run, out):
            "deterministic": {a: all(v["deterministic"] for v in x.values())
                              for a, x in arms.items()}}
     c = res
-    res["controls_valid"] = (c["identical_build"]["all_pass"]
-                             and all(r == 1.0 for r in c["identical_build"]["ratios"].values())
-                             and c["regression_15"]["all_fail"] and c["regression_05"]["all_pass"])
+    regressions = c["regression_15"]["all_fail"] and c["regression_05"]["all_pass"]
+    # Run 1's rule, kept and reported: identical-build ratios exactly 1.
+    res["controls_valid_exact"] = (c["identical_build"]["all_pass"] and regressions
+                                   and all(r == 1.0 for r in c["identical_build"]["ratios"].values()))
+    # Amendment 2: |A2 - A| <= TOL_BYTES per worker on every unit.
+    d = {u: arms["A2"][u]["per_worker"] - arms["A"][u]["per_worker"] for u in UNITS}
+    res["identical_build"]["per_worker_diff_bytes"] = d
+    res["identical_build"]["within_tolerance"] = all(abs(v) <= TOL_BYTES for v in d.values())
+    res["tolerance_bytes"] = TOL_BYTES
+    res["controls_valid"] = (c["identical_build"]["all_pass"] and regressions
+                             and res["identical_build"]["within_tolerance"])
+    res["R_spread_max"] = {a: max(y["R_spread"] for x in v.values() for y in x["workers"].values())
+                           for a, v in arms.items()}
     diag = {}
     for env in sorted(p.name for p in (run / "diag").iterdir()):
         diag[env] = {}
@@ -99,7 +111,11 @@ def main(run, out):
         v = res[k]
         print(f"{k}: ratios {v['range'][0]:.4f}-{v['range'][1]:.4f}; "
               f"pass {sum(v['passes'].values())}/12")
-    print(f"deterministic: {res['deterministic']}; controls valid: {res['controls_valid']}")
+    print(f"identical build, per worker A2 - A: {min(d.values()):.2f} to {max(d.values()):.2f} "
+          f"bytes (tolerance {TOL_BYTES})")
+    print(f"R spread over processes, largest per build: {res['R_spread_max']}")
+    print(f"deterministic: {res['deterministic']}; controls valid: {res['controls_valid']} "
+          f"(exact rule of run 1: {res['controls_valid_exact']})")
     for u in UNITS:
         a, b = arms["A"][u], arms["B"][u]
         print(f"  {u}: per worker A {a['per_worker']:.0f} B {b['per_worker']:.0f} B; per candidate "
