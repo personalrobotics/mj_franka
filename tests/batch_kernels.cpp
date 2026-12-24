@@ -1,5 +1,6 @@
-// TorquePool, JointImpedancePool and MotionPool in C++ (docs/rollout.md, "Every command mode",
-// #100), on the Panda and the FR3, with defects planted in a test build of the library:
+// TorquePool, JointImpedancePool, MotionPool and CartesianMotionPool in C++ (docs/rollout.md,
+// "Every command mode", #100), on the Panda and the FR3, with defects planted in a test build of
+// the library:
 //
 //   batch_kernels <artifact.json>
 //
@@ -8,28 +9,33 @@
 // at its home keyframe above a table 1 cm below the hand's end effector frame; the parent is the
 // standalone control driven until the hand meets the table, then held 100 periods (MotionPool's:
 // at least 100, until the hand is on the table; its first command is the measured joints, as
-// libfranka 0.21.3 takes a position motion's first command as its reference). Candidates are
-// 600 periods: press (0.001 rad deeper on joint 2), lift (0.1 rad up on joint 2) and free (0.2 rad
-// along joint 1), as torques recorded from libfranka's joint impedance example's gains on the
-// standalone TorqueControl, as q_d and dq_d, or as a joint position motion's commands (MotionPool
+// libfranka 0.21.3 takes a position motion's first command as its reference; CartesianMotionPool's
+// lowers the end effector at up to 0.01 m/s, smoothly). Candidates are 600 periods: press (0.001
+// rad deeper on joint 2), lift (0.1 rad up on joint 2) and free (0.2 rad along joint 1), as
+// torques recorded from libfranka's joint impedance example's gains on the standalone
+// TorqueControl, as q_d and dq_d, or as a joint position motion's commands (MotionPool
 // under the internal joint impedance controller, and under the internal Cartesian impedance
-// controller, each with libfranka's filter and rate limiter). A Motion's period carries no load,
-// so the standalone motion's load columns are a replay from home of every period's desired state
-// (or published torque, under the internal Cartesian controller) through JointImpedance (or the
-// torque plant), as tests/test_batch_kernels.py's oracle; every column is compared.
+// controller, each with libfranka's filter and rate limiter), or as poses for CartesianMotionPool
+// under the same two controllers (press 1 mm down, lift 3 cm up over 400 periods, free 5 cm along
+// y, each with continuous acceleration), and as those poses' twists, with the held elbow, under
+// the internal joint impedance controller. A motion's period carries no load, so the standalone
+// motion's load columns are a replay from home of every period's desired state (or published
+// torque, under the internal Cartesian controller) through JointImpedance (or the torque plant),
+// as tests/test_batch_kernels.py's oracle; every column is compared.
 //
 //   defect none   every candidate of a 4-worker batch with trace equals the standalone control,
 //                 bitwise (trace rows, status, periods, steps, stop_step, child); 1, 4 and 16
 //                 workers are bitwise the same; A, B, A (press, lift, press) on one worker equals
 //                 the standalone A; press split at period 150 and continued from its child, on
 //                 one worker, equals the uninterrupted run (MotionPool: rise, joint 2 up 0.1 rad
-//                 over 300 periods, still moving at 150)
+//                 over 300 periods, still moving at 150; CartesianMotionPool: lift)
 //   planted       a restore that skips the controller block, the control block (all but its
 //                 status) or the worker's mjData warm start must fail the A, B, A check; a restore
 //                 that zeroes the control's history (TorquePool: the last published torque, the
 //                 filter's, limiter's and rate check's reference; JointImpedancePool: the reflex
 //                 controller's history, reset to the parent's joints; MotionPool: the previous
-//                 desired velocity and acceleration) must fail the split check.
+//                 desired velocity and acceleration; CartesianMotionPool: the previous desired
+//                 twist and its rate) must fail the split check.
 //                 The planted checks run on one worker, so that a defect's leftovers follow the
 //                 batch order and the artifact repeats
 //
@@ -49,6 +55,7 @@
 #include <string>
 #include <vector>
 
+#include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/motion.hpp"
@@ -163,10 +170,10 @@ struct Kernel {
   std::function<std::vector<double>(const std::string &)> commands;
   Checkpoint parent;
   int cols = W;  // the trace columns its standalone run gives
-  // MotionPool: the parent is held until the hand is on the table (at least 100 periods), so that
-  // the solver's warm start matters at the candidates' first period; and the split runs rise
-  // (joint 2 up 0.1 rad, smoothly over 300 periods), whose desired velocity is not zero at period
-  // 150 (press's is, exactly, by then).
+  // The motion pools: the parent is held until the hand is on the table (at least 100 periods), so
+  // that the solver's warm start matters at the candidates' first period; and the split runs rise
+  // (MotionPool: joint 2 up 0.1 rad, smoothly over 300 periods; CartesianMotionPool: lift), whose
+  // desired velocity is not zero at period 150 (press's is, exactly, by then).
   bool motion = false;
 };
 
@@ -271,12 +278,13 @@ int main(int argc, char **argv) {
     const PandaModel &panda = *sc.panda;
     const mjModel *m = sc.m;
     json << "  \"" << robot.name << "\": {\n";
-    for (int kind = 0; kind < 4; ++kind) {
+    for (int kind = 0; kind < 7; ++kind) {
       Kernel k;
       std::unique_ptr<TorquePool> tp;
       std::unique_ptr<JointImpedancePool> jp;
       std::unique_ptr<MotionPool> mp;
       std::vector<Entry> history;  // a motion parent's periods from home, for the load replay
+      std::unique_ptr<CartesianMotionPool> cp;
       std::array<double, 7> qt{};
       const auto row = [&](double *out, double time, const std::array<double, 7> &q,
                            const std::array<double, 13> &load, const mjData *d,
@@ -357,6 +365,110 @@ int main(int argc, char **argv) {
           mj_deleteData(e);
           return out;
         };
+      } else if (kind >= 4) {
+        // A Cartesian pose motion, under the internal joint impedance controller or (kind 5) the
+        // internal Cartesian impedance controller, or (kind 6) a twist motion with the elbow under
+        // the internal joint impedance controller, with libfranka's defaults. Its lead lowers the
+        // end effector at up to 0.01 m/s (cosine ramps) until the hand meets the table, then holds
+        // the pose until the hand is on the table (at least 100 periods). The twist motion's
+        // commands are the pose's differences per period, and its elbow is the one start() takes,
+        // held; its commands are the T x 6 twists then the T x 2 elbows.
+        const bool twist = kind == 6;
+        k.name = kind == 4   ? "CartesianMotionPool"
+                 : twist     ? "CartesianMotionPool (twist, elbow)"
+                             : "CartesianMotionPool (internal Cartesian)";
+        k.motion = true;
+        CartesianConfig cc;
+        if (kind == 5) cc.controller = InternalController::kCartesianImpedance;
+        if (twist) cc.type = CartesianType::kVelocity;
+        CartesianMotion ctl(panda, cc);
+        mj_resetDataKeyframe(m, d, mj_name2id(m, mjOBJ_KEY, "home"));
+        mj_forward(m, d);
+        ctl.start(d);
+        std::array<double, 16> P = ctl.O_T_EE_c();
+        const std::array<double, 2> elbow0 = ctl.elbow_c();
+        int held = -1;
+        for (int t = 0; t < 4000; ++t) {
+          if (held < 0 && sc.on_table(d)) held = t;
+          const double v =
+              held < 0 ? 0.01 * (1 - std::cos(M_PI * std::min(1.0, t / 300.0))) / 2
+                       : 0.01 * (1 + std::cos(M_PI * std::min(1.0, (t - held) / 100.0))) / 2;
+          if (held >= 0 && t - held >= 100 && sc.on_table(d)) break;
+          P[14] -= v * 0.001;
+          const std::array<double, 6> V{0, 0, -v, 0, 0, 0};
+          const double t0 = d->time;
+          const CartesianPeriod &s =
+              twist ? ctl.step(d, V.data(), elbow0.data()) : ctl.step(d, P.data());
+          history.push_back({s.q_d, s.dq_d, s.tau_published, d->time != t0});
+        }
+        if (ctl.status() != MotionStatus::kRunning)
+          throw std::runtime_error("the parent's control stopped");
+        k.parent = ctl.capture(d);
+        k.make = [&, cc](int w) { cp = std::make_unique<CartesianMotionPool>(panda, cc, w); };
+        // Every lambda copies what it needs of this block (twist, P): it runs after the block.
+        k.batch = [&, twist](const auto &cmds, const auto &periods, auto &children, auto &results,
+                      auto &trace) {
+          std::vector<double> flat;
+          for (const auto &c : cmds) flat.insert(flat.end(), c.begin(), c.end());
+          if (twist)
+            cp->rollout(k.parent, flat.data(), T * 8, flat.data() + T * 6, T * 8, periods.data(),
+                        int(cmds.size()), children, results.data(), nullptr, 0, nullptr,
+                        trace.data(), T * W);
+          else
+            cp->rollout(k.parent, flat.data(), T * 16, nullptr, 0, periods.data(),
+                        int(cmds.size()), children, results.data(), nullptr, 0, nullptr,
+                        trace.data(), T * W);
+        };
+        k.standalone = [&, cc, twist](const std::vector<double> &cmd, std::vector<double> &rows,
+                                      RolloutResult &res, Checkpoint &child) {
+          mjData *e = mj_makeData(m);
+          CartesianMotion c(panda, cc);
+          c.restore(e, k.parent);
+          int n = 0;
+          std::vector<Entry> periods;
+          for (; n < T && c.status() == MotionStatus::kRunning; ++n) {
+            const double t0 = e->time;
+            const CartesianPeriod &s = twist
+                                           ? c.step(e, cmd.data() + 6 * n, cmd.data() + 6 * T + 2 * n)
+                                           : c.step(e, cmd.data() + 16 * n);
+            periods.push_back({s.q_d, s.dq_d, s.tau_published, e->time != t0});
+            row(rows.data() + n * W, s.time, s.q, {}, e, ee);
+          }
+          mjData *r = mj_makeData(m);
+          const auto loads = replay_loads(panda, r, kind == 5, history, periods);
+          mj_deleteData(r);
+          for (int t = 0; t < n; ++t)
+            std::copy(loads[t].begin(), loads[t].end(), rows.data() + t * W + 12);
+          res = RolloutResult{status_of(c.status()), 0, n, n,
+                              c.status() == MotionStatus::kRunning ? 0 : 1};
+          child = c.capture(e);
+          mj_deleteData(e);
+        };
+        // Poses from the held one: press 1 mm down, lift (and rise) 3 cm up over 400 periods,
+        // free 5 cm along y over the horizon, each with continuous acceleration (the twist
+        // motion: their differences per period, then the held elbow per period).
+        k.commands = [&, P, elbow0, twist](const std::string &what) {
+          std::vector<double> out(twist ? T * 8 : T * 16);
+          std::array<double, 16> prev = P;
+          for (int t = 0; t < T; ++t) {
+            const auto smooth = [&](double n) {
+              const double u = std::min(1.0, t / n);
+              return u - std::sin(2 * M_PI * u) / (2 * M_PI);
+            };
+            std::array<double, 16> q = P;
+            if (what == "press") q[14] -= 0.001 * smooth(100);
+            if (what == "lift" || what == "rise") q[14] += 0.03 * smooth(400);
+            if (what == "free") q[13] += 0.05 * smooth(T);
+            if (twist) {
+              for (int a = 0; a < 3; ++a) out[6 * t + a] = (q[12 + a] - prev[12 + a]) / 0.001;
+              out[6 * T + 2 * t] = elbow0[0], out[6 * T + 2 * t + 1] = elbow0[1];
+              prev = q;
+            } else {
+              std::copy(q.begin(), q.end(), out.begin() + 16 * t);
+            }
+          }
+          return out;
+        };
       } else if (kind >= 2) {
         // A joint position motion, under the internal joint impedance controller or (kind 3) the
         // internal Cartesian impedance controller, with libfranka's defaults.
@@ -394,7 +506,6 @@ int main(int argc, char **argv) {
           c.restore(e, k.parent);
           int n = 0;
           std::vector<Entry> periods;
-          std::vector<double> times;
           for (; n < T && c.status() == MotionStatus::kRunning; ++n) {
             const double t0 = e->time;
             const MotionPeriod &s = c.step(e, cmd.data() + 7 * n);
@@ -407,7 +518,8 @@ int main(int argc, char **argv) {
           mjData *r = mj_makeData(m);
           const auto loads = replay_loads(panda, r, kind == 3, history, periods);
           mj_deleteData(r);
-          for (int t = 0; t < n; ++t) std::copy(loads[t].begin(), loads[t].end(), rows.data() + t * W + 12);
+          for (int t = 0; t < n; ++t)
+            std::copy(loads[t].begin(), loads[t].end(), rows.data() + t * W + 12);
           res = RolloutResult{status_of(c.status()), 0, n, n,
                               c.status() == MotionStatus::kRunning ? 0 : 1};
           child = c.capture(e);
@@ -471,13 +583,20 @@ int main(int argc, char **argv) {
         const Checkpoint saved = k.parent;
         k.parent = head.children[0];
         std::vector<double> rest(split_cmd.size());
-        const int width = int(split_cmd.size()) / T;  // 7, or 14 for q_d then dq_d
-        // Shift each block of T x 7 by 150 periods (the tail padded with the last command).
-        for (int b = 0; b < width / 7; ++b)
+        // Per period 7; 14 for q_d then dq_d (two blocks, T x 7 each); 16 for a pose; 8 for a
+        // twist then an elbow (T x 6, then T x 2).
+        const int width = int(split_cmd.size()) / T;
+        const std::vector<int> blocks = width == 14 ? std::vector<int>{7, 7}
+                                        : width == 8 ? std::vector<int>{6, 2}
+                                                     : std::vector<int>{width};
+        // Shift each block of T x w by 150 periods (the tail padded with the last command).
+        size_t o = 0;
+        for (int w : blocks) {
           for (int t = 0; t < T; ++t)
-            for (int j = 0; j < 7; ++j)
-              rest[b * T * 7 + 7 * t + j] =
-                  split_cmd[b * T * 7 + 7 * std::min(T - 1, t + 150) + j];
+            for (int j = 0; j < w; ++j)
+              rest[o + w * t + j] = split_cmd[o + w * std::min(T - 1, t + 150) + j];
+          o += size_t(T) * w;
+        }
         Run tail = batch(k, {rest}, {T - 150});
         k.parent = saved;
         return same_rows(head.trace.data(), whole.trace.data(), 150) &&
@@ -541,7 +660,7 @@ int main(int argc, char **argv) {
         json << ", \"expected\": " << (expected ? "true" : "false") << "}";
       }
       test_plants::defect = 0;
-      json << "}" << (kind < 3 ? ",\n" : "\n");
+      json << "}" << (kind < 6 ? ",\n" : "\n");
     }
     json << "  }" << (std::strcmp(robot.name, "fr3") ? ",\n" : ",\n");
   }

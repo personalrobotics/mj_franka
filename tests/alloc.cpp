@@ -3,18 +3,21 @@
 // and no MuJoCo allocation, on free-motion, sustained-contact and reflex-terminated edges. The
 // same for TorquePool, JointImpedancePool and MotionPool (#100; joint position and velocity under
 // the joint impedance controller, joint position under the internal Cartesian impedance
-// controller, some candidates finishing) on the packaged Panda, with and without a trace, on
-// candidates of 0, 150 and 300 periods into reused children.
+// controller, some candidates finishing) and CartesianMotionPool (pose with the elbow and twist
+// under the joint impedance controller, pose under the internal Cartesian one) on the packaged
+// Panda, with and without a trace, on candidates of 0, 150 and 300 periods into reused children.
 //
 //   alloc <scene_dir> <reference_dir>
 //
 // C++ allocations are counted by replacing the global operator new; MuJoCo's by its
 // mju_user_malloc hook. Exits 1 with the counts if any allocation happens.
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
 
+#include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/pool.hpp"
 #include "mj_franka/torque.hpp"
@@ -297,6 +300,73 @@ int main(int argc, char **argv) {
           counting = false;
           std::printf("MotionPool (%s), %d worker(s), %s trace: %d candidates x 3 batches: %ld "
                       "C++ and %ld MuJoCo allocations\n",
+                      mode.name, workers, traced ? "with" : "without", n, news.load(),
+                      mallocs.load());
+          failures += news != 0 || mallocs != 0;
+        }
+      }
+    }
+    // CartesianMotionPool: poses (the start pose, moved up to 1 cm along y) or twists, from a
+    // parent held 50 periods.
+    const struct {
+      const char *name;
+      CartesianType type;
+      InternalController controller;
+      bool elbow;
+    } cmodes[] = {
+        {"pose with the elbow", CartesianType::kPose, InternalController::kJointImpedance, true},
+        {"twist", CartesianType::kVelocity, InternalController::kJointImpedance, false},
+        {"pose, internal Cartesian", CartesianType::kPose,
+         InternalController::kCartesianImpedance, false}};
+    for (const auto &mode : cmodes) {
+      CartesianConfig cc;
+      cc.type = mode.type;
+      cc.controller = mode.controller;
+      CartesianMotion cm(pp, cc);
+      mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+      cm.start(d);
+      const std::array<double, 16> pose0 = cm.O_T_EE_c();
+      const std::array<double, 2> elbow = cm.elbow_c();
+      const std::array<double, 6> still{};
+      const bool pose = mode.type == CartesianType::kPose;
+      for (int k = 0; k < 50; ++k)
+        cm.step(d, pose ? pose0.data() : still.data(), mode.elbow ? elbow.data() : nullptr);
+      const Checkpoint cart_parent = cm.capture(d);
+      const int width = pose ? 16 : 6;
+      std::vector<double> cmds(size_t(n) * P * width), elbows(size_t(n) * P * 2);
+      for (int i = 0; i < n; ++i)
+        for (int k = 0; k < P; ++k) {
+          const double u = double(k) / P, a = 0.01 * (i + 1) / n;
+          const double y = a * (u - std::sin(2 * M_PI * u) / (2 * M_PI));
+          const double vy = a * (1 - std::cos(2 * M_PI * u)) / (P * 0.001);
+          double *c = cmds.data() + (size_t(i) * P + k) * width;
+          if (pose) {
+            std::copy(pose0.begin(), pose0.end(), c);
+            c[13] += y;
+          } else {
+            std::fill(c, c + 6, 0.0);
+            c[1] = vy;
+          }
+          elbows[(size_t(i) * P + k) * 2] = elbow[0];
+          elbows[(size_t(i) * P + k) * 2 + 1] = elbow[1];
+        }
+      for (int workers : {1, 4}) {
+        CartesianMotionPool pool(pp, cc, workers);
+        for (bool traced : {false, true}) {
+          double *t = traced ? trace.data() : nullptr;
+          std::vector<Checkpoint> ckids(n);
+          auto run = [&] {
+            pool.rollout(cart_parent, cmds.data(), size_t(P) * width,
+                         mode.elbow ? elbows.data() : nullptr, size_t(P) * 2, periods.data(), n,
+                         ckids, kres.data(), nullptr, 0, finish, t, size_t(P) * W);
+          };
+          run();  // warmup: shapes the children
+          news = mallocs = 0;
+          counting = true;
+          for (int k = 0; k < 3; ++k) run();
+          counting = false;
+          std::printf("CartesianMotionPool (%s), %d worker(s), %s trace: %d candidates x 3 "
+                      "batches: %ld C++ and %ld MuJoCo allocations\n",
                       mode.name, workers, traced ? "with" : "without", n, news.load(),
                       mallocs.load());
           failures += news != 0 || mallocs != 0;
