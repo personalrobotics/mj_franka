@@ -12,6 +12,11 @@
 # runs/<TS>-i154/.
 set -uo pipefail
 TS=$1 NP=${PAIRS:-40}
+# Amendment 1 (PROTOCOL.md): the non-timing stages run on SETUP_CPUS, one CCD that shares no core
+# with the timing CPUs; T1 and T2 wait (GATE=1) until no other benchmark process runs. A smoke run
+# (PAIRS=1) sets GATE=0 and TIME_CPUS=24-31 so that it touches no other study's cores.
+SETUP_CPUS=${SETUP_CPUS:-24-31,56-63} TIME_CPUS=${TIME_CPUS:-0-15} GATE=${GATE:-1}
+taskset -cp "$SETUP_CPUS" $$ > /dev/null
 export PATH=$HOME/.local/bin:$PATH
 M=$HOME/code/mj_franka R=$M/runs O=$M/runs/$TS-i154 LOG=$M/runs/$TS-i154.log
 WA=$HOME/code/mj_franka-wt-154-a WB=$HOME/code/mj_franka-wt-154-b WS=$HOME/code/mj_franka-wt-154-study
@@ -20,8 +25,20 @@ P=$HOME/code/mj_pusht-i154 E=$M/.cache/eigen-3.4.0 X=$WS/bench/mujoco42
 mkdir -p "$O" && cd "$O"  # MuJoCo writes MUJOCO_LOG.TXT into the working directory
 stage() { echo "== $(date -u +%T) $*; load $(cut -d' ' -f1-3 /proc/loadavg)"; }
 die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
+# Wait until no other benchmark process runs (ours are not running at a gate). Bounded: 6 hours.
+quiet() {
+  [ "$GATE" = 1 ] || { echo "gate off (smoke)"; return; }
+  local t0=$(date +%s) n=0
+  while pgrep -u "$USER" -f 'rollout_bench|py_rollout_bench|core_bench|step_profile|impedance_bench|study_bench' > /dev/null; do
+    [ $(( $(date +%s) - t0 )) -gt 21600 ] && die "the host did not become quiet within 6 hours"
+    [ $((n % 10)) = 0 ] && { stage "waiting for a quiet host"; pgrep -u "$USER" -af 'rollout_bench|py_rollout_bench|core_bench|step_profile|impedance_bench|study_bench' | cut -c1-160 | head -3; tmux ls; }
+    n=$((n + 1)); sleep 60
+  done
+  stage "quiet: no other benchmark process"; tmux ls; ps -eo pid,user,pcpu,etime,comm --sort=-pcpu | head -6
+}
 {
-  stage "start: host $(hostname), pairs $NP"; date -u +%FT%TZ; sha256sum "$0"
+  stage "start: host $(hostname), pairs $NP, setup CPUs $(taskset -cp $$ | cut -d: -f2), timing CPUs $TIME_CPUS, gate $GATE"
+  date -u +%FT%TZ; sha256sum "$0"
   for w in $WA:ae6bb01 $WB:5fe4eb5 $P:a9f2d91; do
     d=${w%%:*} c=${w##*:}
     [ "$(git -C $d rev-parse --short=7 HEAD)" = "$c" ] || die "$d is not at $c"
@@ -107,10 +124,12 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
       || echo "MISSING COVERAGE: no ${c#pusht-} items in the corpus"
   done
   CMP="$O/tools/bin/python -I $WS/bench/rollout_compare.py"
-  stage "T1: native A against B, $(echo $NATIVE | wc -w) units, $NP pairs, CPUs 0-15"; tmux ls
-  $CMP $O/t1-native $NP 0-15 $MODELS A=$O/nativeA.sh B=$O/nativeB.sh $NATIVE || die T1
-  stage "T2: Python A against B, 12 units, $NP pairs, CPUs 0-15"; tmux ls
-  $CMP $O/t2-python $NP 0-15 $MODELS A=$O/pythonA.sh B=$O/pythonB.sh $PYU || die T2
+  quiet
+  stage "T1: native A against B, $(echo $NATIVE | wc -w) units, $NP pairs, CPUs $TIME_CPUS"; tmux ls
+  $CMP $O/t1-native $NP $TIME_CPUS $MODELS A=$O/nativeA.sh B=$O/nativeB.sh $NATIVE || die T1
+  quiet
+  stage "T2: Python A against B, 12 units, $NP pairs, CPUs $TIME_CPUS"; tmux ls
+  $CMP $O/t2-python $NP $TIME_CPUS $MODELS A=$O/pythonA.sh B=$O/pythonB.sh $PYU || die T2
 
   stage summary
   $O/tools/bin/python -I $X/summarize.py $O || die summary

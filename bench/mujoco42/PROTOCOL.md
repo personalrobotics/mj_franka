@@ -238,4 +238,13 @@ It writes `~/code/mj_franka/runs/<TS>-i154/` and a log ending `EXIT=`. Its stage
 
 ## Amendments
 
-(none)
+1. **2026-12-23, before any run on siddh.** Another session's paired timing study (#153,
+   `mjf-prep-20261223T233212Z`) was running on CPUs 0–15 when this study was ready. Two
+   operational changes keep the two studies apart. The protocol's measurements, units, statistics,
+   tolerances and predictions are unchanged.
+   - **Setup CPUs.** The non-timing stages run on `SETUP_CPUS` (default 24–31 and their SMT
+     siblings 56–63, one CCD), which share no core with the timing CPUs. These stages are the
+     builds, the export, the audit, the screens and fidelity.
+   - **The quiet gate.** T1 and T2 each start only when no other benchmark process runs, after
+     waiting up to 6 hours, with the wait logged. A smoke run (`PAIRS=1`) skips the gate and times
+     on CPUs 24–31 instead, so it touches no other study's cores. Smoke timings are not evidence.
