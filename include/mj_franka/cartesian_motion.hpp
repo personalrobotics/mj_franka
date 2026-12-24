@@ -215,13 +215,16 @@ class CartesianMotion {
 // CartesianMotion per worker, each candidate restored from the parent and stepped through
 // CartesianMotion::step. It runs a pose or twist motion, with or without the elbow, under the
 // internal joint impedance controller (layout cartesian_motion) or the internal Cartesian
-// impedance controller (layout cartesian_motion_external). Not yet with an external torque (#97):
-// the constructor throws std::invalid_argument for it, as CartesianMotion's does without a law.
+// impedance controller (layout cartesian_motion_external), or with an external torque (#97;
+// layout cartesian_motion_external), one law per worker.
 class CartesianMotionPool {
  public:
   // workers and pin as Pool's; config as CartesianMotion's, which validates it.
   CartesianMotionPool(const PandaModel &panda, CartesianConfig config, int workers,
                       bool pin = true);
+  // With an external torque, as MotionPool's (motion.hpp).
+  CartesianMotionPool(const PandaModel &panda, CartesianConfig config,
+                      std::span<TorqueLaw *const> laws, bool pin = true);
 
   int workers() const { return pool_.workers(); }
   const CartesianConfig &config() const { return c_; }
@@ -249,11 +252,13 @@ class CartesianMotionPool {
   // row_major: poses are 4 x 4 row-major (NumPy's), transposed by the worker per period.
   void run(const Checkpoint &parent, const double *commands, size_t commands_stride,
            bool row_major, const double *elbows, size_t elbows_stride, const int *periods, int n,
-           std::span<Checkpoint> children, RolloutResult *results, const bool *finish,
-           double *trace, size_t trace_stride, int trace_rows);
+           std::span<Checkpoint> children, RolloutResult *results, const double *law_targets,
+           size_t law_stride, const bool *finish, double *trace, size_t trace_stride,
+           int trace_rows);
 
   const PandaModel &panda_;
   CartesianConfig c_;
+  std::vector<TorqueLaw *> laws_;  // as MotionPool's
   Pool pool_;
   std::vector<std::unique_ptr<CartesianMotion>> ctl_;  // one per worker
   std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)

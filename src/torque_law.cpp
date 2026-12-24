@@ -26,6 +26,8 @@ std::string TorqueLaw::check_target(const double *) const { return {}; }
 
 std::string TorqueLaw::check_start(const TorqueObservation &, const double *) const { return {}; }
 
+int TorqueLaw::state_size() const { return -1; }
+
 CartesianImpedanceLaw::CartesianImpedanceLaw(const ImpedanceGains &gains) : gains_(gains) {}
 
 void CartesianImpedanceLaw::torque(const TorqueObservation &o, const double *target,

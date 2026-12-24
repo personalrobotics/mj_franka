@@ -1,6 +1,6 @@
 // The batch kernels of TorqueControl, JointImpedance, Motion and CartesianMotion (docs/rollout.md,
-// #100), compiled
-// with this library's flags (-ffp-contract=off, no fast-math). Each has ImpedancePool's shape:
+// #100), the motions also with an external torque's laws (#97), compiled with this library's
+// flags (-ffp-contract=off, no fast-math). Each has ImpedancePool's shape:
 // checks as a read-only pass before any worker is touched, then one candidate per worker at a
 // time, restored from the parent and stepped period by period through the standalone control.
 #include <algorithm>
@@ -8,6 +8,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #include "cartesian_desired.hpp"
 #include "checkpoint_access.hpp"
@@ -18,6 +19,7 @@
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/motion.hpp"
 #include "mj_franka/torque.hpp"
+#include "mj_franka/torque_law.hpp"
 #include "panda_kinematics.hpp"
 
 namespace mj_franka {
@@ -32,9 +34,17 @@ const std::array<double, 13> &detail::KernelAccess::load(const CartesianMotion &
 #ifdef MJF_TEST_PLANTS
 // Defects planted in a test build only (tests/batch_kernels.cpp): each makes a worker's restore
 // skip or damage one part of the parent, which the A, B, A and restored-vs-uninterrupted checks
-// must detect. The library proper has none of this code.
+// must detect, or (kShareLaw, read at construction) makes every worker's motion use law 0. The
+// library proper has none of this code.
 namespace test_plants {
-enum : int { kNone = 0, kSkipController = 1, kSkipControl = 2, kSkipWarmstart = 3, kZeroHistory = 4 };
+enum : int {
+  kNone = 0,
+  kSkipController = 1,
+  kSkipControl = 2,
+  kSkipWarmstart = 3,
+  kZeroHistory = 4,
+  kShareLaw = 5
+};
 int defect = kNone;
 }  // namespace test_plants
 #endif
@@ -80,19 +90,24 @@ void check_branchable(const Checkpoint &parent) {
                                 " and cannot be branched from (docs/rollout.md)");
 }
 
-// Item i's checks, check(i), reading only the caller's arrays. A large batch spreads them over
-// the workers, which touch no worker state; each() then throws the lowest failing item's error,
-// as the loop does (docs/rollout.md, "The calling thread").
+// Item i's checks, check(i), or check(i, w) where w is the worker running them (0 on the
+// calling thread), reading only the caller's arrays. A large batch spreads them over the workers,
+// which touch no worker state; each() then throws the lowest failing item's error, as the loop
+// does (docs/rollout.md, "The calling thread").
 template <class Check>
 void check_items(Pool &pool, int n, const int *periods, size_t values_per_period,
                  const Check &check) {
+  const auto call = [&](int i, int w) {
+    if constexpr (std::is_invocable_v<const Check &, int, int>) check(i, w);
+    else check(i);
+  };
   size_t values = 0;
   for (int i = 0; i < n; ++i) values += size_t(periods[i] > 0 ? periods[i] : 0);
   const size_t w = size_t(pool.workers());
   if (w > 1 && values_per_period * values >= kParallelCheckValuesPerWorker * w)
-    pool.each(n, [&](int i, int, mjData *) { check(i); });
+    pool.each(n, [&](int i, int worker, mjData *) { call(i, worker); });
   else
-    for (int i = 0; i < n; ++i) check(i);
+    for (int i = 0; i < n; ++i) call(i, 0);
 }
 
 // Throws unless the width * periods values at v are finite, naming the item and period.
@@ -101,6 +116,58 @@ void check_finite(const double *v, int periods, int i, const char *what, int wid
     if (!std::isfinite(v[k]))
       throw std::invalid_argument("item " + std::to_string(i) + "'s " + what + " at period " +
                                   std::to_string(k / width) + " is not finite");
+}
+
+// Throws unless item i's periods law targets at t (width values each) are finite and law accepts
+// each (TorqueLaw::check_target), naming the item and period.
+void check_law_targets(const TorqueLaw &law, const double *t, int periods, int i, int width) {
+  check_finite(t, periods, i, "law target", width);
+  for (int k = 0; k < periods; ++k) {
+    const std::string why = law.check_target(t + size_t(width) * k);
+    if (!why.empty())
+      throw std::invalid_argument("item " + std::to_string(i) + "'s law target at period " +
+                                  std::to_string(k) + " is rejected by its law: " + why);
+  }
+}
+
+// A kernel's laws (one per worker), checked before any worker is built: config_name's
+// external_torque set, at least one law, none null or given twice, one target width, and each
+// declaring no state (D4: no checkpoint holds a law's state until #101). Returns the worker count.
+int checked_laws(std::span<TorqueLaw *const> laws, bool external_torque, const char *config_name) {
+  if (!external_torque)
+    throw std::invalid_argument(std::string("laws need ") + config_name + ".external_torque");
+  if (laws.empty())
+    throw std::invalid_argument("a batch with an external torque needs one law per worker");
+  for (size_t i = 0; i < laws.size(); ++i) {
+    const std::string law = "law " + std::to_string(i);
+    if (!laws[i]) throw std::invalid_argument(law + " is null");
+    for (size_t j = 0; j < i; ++j)
+      if (laws[j] == laws[i])
+        throw std::invalid_argument(law + " is law " + std::to_string(j) +
+                                    ": each worker needs its own law");
+    const int size = laws[i]->state_size();
+    if (size > 0)
+      throw std::invalid_argument(law + " declares state (state_size " + std::to_string(size) +
+                                  "), which a batch cannot checkpoint until #101");
+    if (size != 0)
+      throw std::invalid_argument(law + " does not declare its state (state_size " +
+                                  std::to_string(size) +
+                                  "), which a batch cannot checkpoint until #101: a law without "
+                                  "state declares 0");
+    if (laws[i]->target_width() != laws[0]->target_width())
+      throw std::invalid_argument(law + "'s target width (" +
+                                  std::to_string(laws[i]->target_width()) + ") is not law 0's (" +
+                                  std::to_string(laws[0]->target_width()) + ")");
+  }
+  return static_cast<int>(laws.size());
+}
+
+// Worker w's law: its own (in a test build with kShareLaw planted, law 0 for every worker).
+TorqueLaw &law_of(std::span<TorqueLaw *const> laws, int w) {
+#ifdef MJF_TEST_PLANTS
+  if (test_plants::defect == test_plants::kShareLaw) return *laws[0];
+#endif
+  return *laws[w];
 }
 
 #ifdef MJF_TEST_PLANTS
@@ -371,24 +438,33 @@ MotionPool::MotionPool(const PandaModel &panda, MotionConfig config, int workers
   for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<Motion>(panda, c_));
 }
 
+MotionPool::MotionPool(const PandaModel &panda, MotionConfig config,
+                       std::span<TorqueLaw *const> laws, bool pin)
+    : panda_(panda), c_(config), laws_(laws.begin(), laws.end()),
+      pool_(panda, checked_laws(laws, config.external_torque, "MotionConfig"), pin),
+      arm_(arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
+  for (int w = 0; w < pool_.workers(); ++w)
+    ctl_.push_back(std::make_unique<Motion>(panda, c_, law_of(laws, w)));
+}
+
 std::span<const char *const> MotionPool::trace_columns() { return kColumns; }
 
 void MotionPool::rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
                          const int *periods, int n, std::span<Checkpoint> children,
-                         RolloutResult *results, const double *law_targets, size_t,
+                         RolloutResult *results, const double *law_targets, size_t law_stride,
                          const bool *finish, double *trace, size_t trace_stride) {
-  if (law_targets)
-    throw std::invalid_argument("law targets need a motion with an external torque (#97)");
-  run(parent, commands, commands_stride, periods, n, children, results, finish, trace,
-      trace_stride, 0);
+  run(parent, commands, commands_stride, periods, n, children, results, law_targets, law_stride,
+      finish, trace, trace_stride, 0);
 }
 
 void MotionPool::run(const Checkpoint &parent, const double *commands, size_t commands_stride,
                      const int *periods, int n, std::span<Checkpoint> children,
-                     RolloutResult *results, const bool *finish, double *trace,
-                     size_t trace_stride, int trace_rows) {
+                     RolloutResult *results, const double *law_targets, size_t law_stride,
+                     const bool *finish, double *trace, size_t trace_stride, int trace_rows) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
-  const Layout layout = c_.controller == InternalController::kJointImpedance
+  if (laws_.empty() && law_targets)
+    throw std::invalid_argument("law targets need a pool with laws (an external torque, #97)");
+  const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
                             ? Layout::kMotionJointImpedance
                             : Layout::kMotion;
   parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, motion_config_id(c_));
@@ -396,17 +472,26 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
   if (static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");
   if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
-  check_items(pool_, n, periods, 7, [&](int i) {
+  const int width = laws_.empty() ? 0 : laws_[0]->target_width();
+  check_items(pool_, n, periods, size_t(7 + width), [&](int i, int w) {
     if (periods[i] < 0)
       throw std::invalid_argument("item " + std::to_string(i) + " has a negative period count");
     if (periods[i] > 0 && !commands) throw std::invalid_argument("a batch needs commands");
+    if (periods[i] > 0 && width && !law_targets)
+      throw std::invalid_argument("a batch with laws needs law targets");
     if (periods[i] > 0) check_finite(commands + i * commands_stride, periods[i], i, "command");
+    if (periods[i] > 0 && width)
+      check_law_targets(*laws_[w], law_targets + i * law_stride, periods[i], i, width);
   });
   run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
             trace, trace_stride, trace ? trace_rows : 0,
             [&](Motion &c, mjData *d, int i, int k) -> const MotionPeriod & {
-              return c.step(d, commands + i * commands_stride + 7 * size_t(k),
-                            finish && finish[i] && k == periods[i] - 1);
+              const bool last = finish && finish[i] && k == periods[i] - 1;
+              const double *cmd = commands + i * commands_stride + 7 * size_t(k);
+              if (width)
+                return c.step(d, cmd, law_targets + i * law_stride + size_t(width) * k,
+                              last ? MotionFinish::kGenerator : MotionFinish::kNone);
+              return c.step(d, cmd, last);
             });
 }
 
@@ -419,28 +504,37 @@ CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfi
   for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<CartesianMotion>(panda, c_));
 }
 
+CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfig config,
+                                         std::span<TorqueLaw *const> laws, bool pin)
+    : panda_(panda), c_(config), laws_(laws.begin(), laws.end()),
+      pool_(panda, checked_laws(laws, config.external_torque, "CartesianConfig"), pin),
+      arm_(arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
+  for (int w = 0; w < pool_.workers(); ++w)
+    ctl_.push_back(std::make_unique<CartesianMotion>(panda, c_, law_of(laws, w)));
+}
+
 std::span<const char *const> CartesianMotionPool::trace_columns() { return kColumns; }
 
 void CartesianMotionPool::rollout(const Checkpoint &parent, const double *commands,
                                   size_t commands_stride, const double *elbows,
                                   size_t elbows_stride, const int *periods, int n,
                                   std::span<Checkpoint> children, RolloutResult *results,
-                                  const double *law_targets, size_t, const bool *finish,
-                                  double *trace, size_t trace_stride) {
-  if (law_targets)
-    throw std::invalid_argument("law targets need a motion with an external torque (#97)");
+                                  const double *law_targets, size_t law_stride,
+                                  const bool *finish, double *trace, size_t trace_stride) {
   run(parent, commands, commands_stride, false, elbows, elbows_stride, periods, n, children,
-      results, finish, trace, trace_stride, 0);
+      results, law_targets, law_stride, finish, trace, trace_stride, 0);
 }
 
 void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
                               size_t commands_stride, bool row_major, const double *elbows,
                               size_t elbows_stride, const int *periods, int n,
                               std::span<Checkpoint> children, RolloutResult *results,
-                              const bool *finish, double *trace, size_t trace_stride,
-                              int trace_rows) {
+                              const double *law_targets, size_t law_stride, const bool *finish,
+                              double *trace, size_t trace_stride, int trace_rows) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
-  const Layout layout = c_.controller == InternalController::kJointImpedance
+  if (laws_.empty() && law_targets)
+    throw std::invalid_argument("law targets need a pool with laws (an external torque, #97)");
+  const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
                             ? Layout::kCartesianMotion
                             : Layout::kCartesianMotionExternal;
   parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, cartesian_config_id(c_));
@@ -450,13 +544,18 @@ void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
   if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
   const bool pose = c_.type == CartesianType::kPose;
   const int width = pose ? 16 : 6;
-  check_items(pool_, n, periods, size_t(width + (elbows ? 2 : 0)), [&](int i) {
+  const int law_width = laws_.empty() ? 0 : laws_[0]->target_width();
+  check_items(pool_, n, periods, size_t(width + (elbows ? 2 : 0) + law_width), [&](int i, int w) {
     if (periods[i] < 0)
       throw std::invalid_argument("item " + std::to_string(i) + " has a negative period count");
     if (periods[i] > 0 && !commands) throw std::invalid_argument("a batch needs commands");
+    if (periods[i] > 0 && law_width && !law_targets)
+      throw std::invalid_argument("a batch with laws needs law targets");
     if (periods[i] > 0) {
       check_finite(commands + i * commands_stride, periods[i], i, pose ? "pose" : "twist", width);
       if (elbows) check_finite(elbows + i * elbows_stride, periods[i], i, "elbow", 2);
+      if (law_width)
+        check_law_targets(*laws_[w], law_targets + i * law_stride, periods[i], i, law_width);
     }
   });
   run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
@@ -470,7 +569,12 @@ void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
                 cmd = cols.data();
               }
               const double *elbow = elbows ? elbows + i * elbows_stride + 2 * size_t(k) : nullptr;
-              return c.step(d, cmd, elbow, finish && finish[i] && k == periods[i] - 1);
+              const bool last = finish && finish[i] && k == periods[i] - 1;
+              if (law_width)
+                return c.step(d, cmd, elbow,
+                              law_targets + i * law_stride + size_t(law_width) * k,
+                              last ? MotionFinish::kGenerator : MotionFinish::kNone);
+              return c.step(d, cmd, elbow, last);
             });
 }
 
