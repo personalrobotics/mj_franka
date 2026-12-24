@@ -190,8 +190,9 @@ struct Panda {
 };
 
 struct PyController {
-  explicit PyController(Panda &p) : controller(p.panda) {}
+  explicit PyController(Panda &p) : controller(p.panda), panda(&p) {}
   Controller controller;
+  Panda *panda;  // kept alive by the constructor's keep_alive
 };
 
 struct PyPool {
@@ -248,11 +249,13 @@ std::array<double, 16> transform_of(const In &a, const char *name) {
 // ---- joint motion generators (docs/motion.md) ----
 
 struct PyMotion {
-  PyMotion(Panda &p, MotionConfig c) : motion(p.panda, c) {}
+  PyMotion(Panda &p, MotionConfig c) : motion(p.panda, c), panda(&p) {}
   PyMotion(Panda &p, MotionConfig c, TorqueLaw &law)
-      : motion(p.panda, c, law), width(law.target_width()) {}
+      : motion(p.panda, c, law), width(law.target_width()), panda(&p), law(&law) {}
   Motion motion;
   int width = 0;  // the law's target width
+  Panda *panda;             // kept alive by the constructor's keep_alive
+  TorqueLaw *law = nullptr;  // likewise, with an external torque
 };
 
 // Uninitialized trace rows for n candidates of T periods, or none.
@@ -478,6 +481,14 @@ void bind_motion(nb::module_ &m) {
            "law (mj_franka.hardware.JointImpedanceLaw, CartesianImpedanceLaw) in one motion "
            "(docs/motion.md, 'With an external torque').")
       .def_prop_ro("config", [](const PyMotion &p) { return p.motion.config(); })
+      .def_prop_ro(
+          "panda", [](const PyMotion &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
+          "The Panda this control was built on (read-only; make_pool reads it).")
+      .def_prop_ro(
+          "law", [](const PyMotion &c) { return c.law; }, nb::rv_policy::reference,
+          "The torque law this motion was built with (config.external_torque), or None "
+          "(read-only; make_pool reads it).")
       .def(
           "start",
           [](PyMotion &p, nb::object data) { p.motion.start(address_of<mjData>(data, "MjData")); },
@@ -636,11 +647,13 @@ struct PyCartesianMotionPool {
 };
 
 struct PyCartesian {
-  PyCartesian(Panda &p, CartesianConfig c) : motion(p.panda, c) {}
+  PyCartesian(Panda &p, CartesianConfig c) : motion(p.panda, c), panda(&p) {}
   PyCartesian(Panda &p, CartesianConfig c, TorqueLaw &law)
-      : motion(p.panda, c, law), width(law.target_width()) {}
+      : motion(p.panda, c, law), width(law.target_width()), panda(&p), law(&law) {}
   CartesianMotion motion;
   int width = 0;  // with an external torque: the law's target width
+  Panda *panda;             // kept alive by the constructor's keep_alive
+  TorqueLaw *law = nullptr;  // likewise, with an external torque
 };
 
 // A Cartesian motion's trace as per-period arrays: poses n x 4 x 4 (row-major), twists n x 6.
@@ -756,6 +769,14 @@ void bind_cartesian(nb::module_ &m) {
            "With an external torque (config.external_torque): the generator and a native torque "
            "law in one motion (docs/motion.md, 'With an external torque').")
       .def_prop_ro("config", [](const PyCartesian &p) { return p.motion.config(); })
+      .def_prop_ro(
+          "panda", [](const PyCartesian &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
+          "The Panda this control was built on (read-only; make_pool reads it).")
+      .def_prop_ro(
+          "law", [](const PyCartesian &c) { return c.law; }, nb::rv_policy::reference,
+          "The torque law this motion was built with (config.external_torque), or None "
+          "(read-only; make_pool reads it).")
       .def(
           "start",
           [](PyCartesian &p, nb::object data) {
@@ -1083,8 +1104,10 @@ void bind_cartesian(nb::module_ &m) {
 // ---- external torque control (docs/torque.md) ----
 
 struct PyTorque {
-  PyTorque(Panda &p, TorqueConfig c, bool check_rate) : control(p.panda, c, check_rate) {}
+  PyTorque(Panda &p, TorqueConfig c, bool check_rate)
+      : control(p.panda, c, check_rate), panda(&p) {}
   TorqueControl control;
+  Panda *panda;  // kept alive by the constructor's keep_alive
 };
 
 struct PyTorquePool {
@@ -1166,6 +1189,10 @@ void bind_torque(nb::module_ &m) {
            "(docs/torque.md). check_rate: the robot's torque rate check (rate_error), on as on "
            "the robot.")
       .def_prop_ro("config", [](const PyTorque &p) { return p.control.config(); })
+      .def_prop_ro(
+          "panda", [](const PyTorque &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
+          "The Panda this control was built on (read-only; make_pool reads it).")
       .def_prop_ro("check_rate", [](const PyTorque &p) { return p.control.check_rate(); })
       .def(
           "start",
@@ -1300,8 +1327,9 @@ void bind_torque(nb::module_ &m) {
 // ---- the internal joint impedance controller, driven by a desired state (issue #58) ----
 
 struct PyJointImpedance {
-  explicit PyJointImpedance(Panda &p) : control(p.panda) {}
+  explicit PyJointImpedance(Panda &p) : control(p.panda), panda(&p) {}
   JointImpedance control;
+  Panda *panda;  // kept alive by the constructor's keep_alive
 };
 
 void bind_joint_impedance(nb::module_ &m) {
@@ -1322,6 +1350,10 @@ void bind_joint_impedance(nb::module_ &m) {
            "The robot's internal joint impedance controller tracking a desired state the caller "
            "supplies, on a 1 ms Panda model: Motion's step 4 alone, with no filter, rate "
            "limiter or command checks.")
+      .def_prop_ro(
+          "panda", [](const PyJointImpedance &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
+          "The Panda this control was built on (read-only; make_pool reads it).")
       .def(
           "start",
           [](PyJointImpedance &p, nb::object data) {
@@ -1418,8 +1450,9 @@ std::array<double, 36> cols6(const In &a, const char *name) {
 }
 
 struct PyImpedance {
-  PyImpedance(Panda &p, ImpedanceConfig c) : control(p.panda, c) {}
+  PyImpedance(Panda &p, ImpedanceConfig c) : control(p.panda, c), panda(&p) {}
   CartesianImpedance control;
+  Panda *panda;  // kept alive by the constructor's keep_alive
 };
 
 struct PyImpedancePool {
@@ -1504,6 +1537,10 @@ void bind_impedance(nb::module_ &m) {
            "libfranka's Cartesian impedance example, native, on TorqueControl "
            "(docs/impedance.md).")
       .def_prop_ro("config", [](const PyImpedance &p) { return p.control.config(); })
+      .def_prop_ro(
+          "panda", [](const PyImpedance &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
+          "The Panda this control was built on (read-only; make_pool reads it).")
       .def(
           "set_gains",
           [](PyImpedance &p, In K, In D) {
@@ -2655,6 +2692,10 @@ NB_MODULE(_core, m) {
 
   nb::class_<PyController>(m, "Controller")
       .def(nb::init<Panda &>(), "panda"_a, nb::keep_alive<1, 2>())
+      .def_prop_ro(
+          "panda", [](const PyController &c) -> Panda & { return *c.panda; },
+          nb::rv_policy::reference,
+          "The Panda this control was built on (read-only; make_pool reads it).")
       .def("save",
            [](const PyController &c) {
              auto out = owned<double>({size_t(kStateSize)});

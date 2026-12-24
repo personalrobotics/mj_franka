@@ -116,6 +116,19 @@ Checks, for each arm and kernel:
                target nonfinite (also in a batch the workers check), of the wrong shape, missing,
                or rejected by the law's check_target; law_targets without laws; laws without
                external_torque, external_torque without laws, and a Python subclass of a native law
+  make_pool    for every kernel above, on its contact parent (and its filter-off variant's, on
+               the free parent), and for Pool (a tick Controller pressing joint 2 onto the table)
+               and ImpedancePool (CartesianImpedance lowering its target 2 cm onto it over 3 s,
+               its peak reflex use under half the threshold), on both arms: make_pool on the
+               configured standalone control returns the kernel class, and
+               its batch equals the directly constructed kernel's, bitwise. Gains are read at
+               make_pool: CartesianImpedance.set_gains (and CartesianImpedanceLaw.set_gains on a
+               CartesianMotion's law) before it gives the pool of a direct kernel with those
+               gains; set after it, they change no batch of the pool. A pool outlives its control,
+               Panda and model (del, gc.collect()) with its batch unchanged, and holds no
+               reference to the control. Refused: a Panda, a pool and None (TypeError, naming the
+               supported controls), and a motion whose law is defined in Python (ValueError); a
+               control's panda and law properties are the objects it was built with
 Mode switch (docs/rollout.md, "Switching modes from a child"), for each arm, over 14 modes: the
 12 above (MotionPool in joint position and velocity, each also under the internal Cartesian
 controller, and in joint position with JointImpedanceLaw; CartesianMotionPool in pose and twist,
@@ -148,6 +161,7 @@ Writes the report (digests and pass flags, no timings) and exits 1 if any check 
 twice gives the same report.
 """
 
+import gc
 import hashlib
 import json
 import sys
@@ -1253,12 +1267,191 @@ def kernel_checks(arm, other, kernel, raw):
     after = kernel.rollout(pool4, con_p, cmd_c)
     check("refusals", f"{sec}: the next valid batch equals a fresh kernel's",
           same_batch(after, kernel.rollout(kernel.pool(4), con_p, cmd_c)) and same_batch(after, bc))
+    made_pool(sec, kernel, pool4, con_p, cmd_c, bc, "the contact parent")
+    if raw:
+        made_pool(f"{sec} (filter and limiter off)", raw, raw_pool, raw_p, cmd_r, br,
+                  "the free parent")
     if motion:
         motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick)
     if law:
         law_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, cmd_c)
     if cart:
         cart_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick, raw)
+
+
+def made_pool(sec, kernel, pool4, parent, cmd, batch, what):
+    """make_pool (D10) on the kernel's configured standalone control returns the kernel class, and
+    its batch equals the directly constructed kernel's (batch, on pool4), bitwise."""
+    made = mj_franka.make_pool(kernel.control(), workers=4)
+    ok = (type(made) is type(pool4) and made.workers == 4
+          and same_batch(kernel.rollout(made, parent, cmd), batch))
+    check("make_pool", f"{sec}: the kernel class, and its batch from {what} the kernel's", ok,
+          type(made).__name__)
+
+
+def make_pool_refusals(arm):
+    """make_pool refuses a type it does not know (TypeError, naming it and the supported controls)
+    and a control whose law a batch cannot run (ValueError, before any worker): a law defined in
+    Python. The controls' panda and law are the objects they were built with."""
+    sec = arm.robot
+    for name, obj in (("a Panda", arm.panda), ("a pool", mj_franka.TorquePool(
+            arm.panda, mj_franka.TorqueConfig(), 1)), ("None", None)):
+        ok, msg = refused(lambda: mj_franka.make_pool(obj, workers=2), "make_pool takes a",
+                          "Controller", "CartesianImpedance", "not a", kind=TypeError)
+        check("make_pool", f"{sec}: {name} is refused", ok, msg)
+
+    class PyLaw(mj_franka.hardware.JointImpedanceLaw):
+        pass
+
+    config = mj_franka.MotionConfig()
+    config.external_torque = True
+    law = PyLaw()
+    motion = mj_franka.Motion(arm.panda, config, law)
+    ok, msg = refused(lambda: mj_franka.make_pool(motion, workers=2), "native law")
+    check("make_pool", f"{sec}: a motion whose law is defined in Python is refused", ok, msg)
+    native = mj_franka.hardware.JointImpedanceLaw()
+    with_law = mj_franka.Motion(arm.panda, config, native)
+    plain = mj_franka.CartesianMotion(arm.panda, mj_franka.CartesianConfig())
+    check("make_pool", f"{sec}: a control's panda and law are the objects it was built with",
+          with_law.panda is arm.panda and with_law.law is native and plain.law is None
+          and plain.panda is arm.panda and mj_franka.Controller(arm.panda).panda is arm.panda)
+
+
+def tick_parent(arm):
+    """Pool's parent: the tick Controller pressing joint 2 forward until the hand meets the table,
+    then 20 ticks held. Returns it and the held joint targets."""
+    d, ctl = arm.home(), mj_franka.Controller(arm.panda)
+    q = d.qpos[:7].copy()
+    ctl.reset(q)
+    while not arm.on_table(d):
+        q[1] += 0.0002
+        ctl.tick(d, q)
+        ctl.limit_use(d)
+    for _ in range(20):
+        ctl.tick(d, q)
+        ctl.limit_use(d)
+    return mj_franka.Checkpoint.capture(arm.panda, d, ctl), q
+
+
+def presses(q, depths, ticks=60):
+    out = np.repeat(q[None, None], len(depths), 0).repeat(ticks, 1).copy()
+    for i, z in enumerate(depths):
+        out[i, :, 1] += z * np.minimum(1.0, np.arange(1, ticks + 1) / (ticks // 2))
+    return out
+
+
+def impedance_parent(arm, ci):
+    """ImpedancePool's parent: ci lowering its target 2 cm over 3000 periods (a cosine ramp) onto
+    the table 1 cm below the end effector, then holding it 1000 periods. Returns it and that
+    target, and the peak reflex use over the run. The slow descent keeps the hand's impact on the table far from the reflex: its peak
+    reflex use is 0.36 (Panda) and 0.14 (FR3). Over 1000 periods the impact peaks at 0.70 and
+    0.68, and a 1.3 cm descent trips the reflex on one arm or the other. Each of these loads is the
+    fingers' contact with the table; no run makes a self-contact (not #146's FR3 hulls)."""
+    d = arm.home()
+    ci.start(d)
+    pose = ci.forward(d.qpos[:7].copy())
+    peak = 0.0
+    for k in range(4000):
+        target = pose.copy()
+        target[2, 3] -= 0.02 * (1 - np.cos(np.pi * min(1.0, (k + 1) / 3000))) / 2
+        peak = max(peak, ci.step(d, target).torque.reflex_use)
+    assert arm.on_table(d)
+    return ci.capture(d), target, peak
+
+
+def slides(pose, moves, periods=400):
+    out = np.repeat(pose[None, None], len(moves), 0).repeat(periods, 1).copy()
+    for i, m in enumerate(moves):
+        out[i, :, :3, 3] += np.minimum(1.0, np.arange(1, periods + 1) / 200)[:, None] * m
+    return out
+
+
+def gains(k, d):
+    return np.diag([k] * 3 + [k / 10] * 3), np.diag([d] * 3 + [d / 10] * 3)
+
+
+def tick_and_impedance_make_pool(arm):
+    """make_pool for Controller and CartesianImpedance on this arm: Pool and ImpedancePool, each
+    batch from a parent on the table bitwise the directly built kernel's. CartesianImpedance's
+    gains (set_gains) and configuration are read when make_pool is called: gains set before it
+    are the pool's, gains set after it change none of its batches (the pool keeps its own copy).
+    A pool outlives its control, and its control's Panda and model: after del and gc.collect()
+    its batch is unchanged, and it holds no reference to the control."""
+    sec = arm.robot
+    parent, q = tick_parent(arm)
+    targets = presses(q, [0.0, 0.006, 0.012, 0.018])
+    want = mj_franka.Pool(arm.panda, 4).rollout(parent, targets)
+    made = mj_franka.make_pool(mj_franka.Controller(arm.panda), workers=4)
+    check("make_pool", f"{sec} Pool: the kernel class, and its batch from the parent on the table "
+          "the kernel's", type(made) is mj_franka.Pool and same_batch(made.rollout(parent, targets),
+                                                                    want))
+    config = mj_franka.ImpedanceConfig()
+    ci = mj_franka.CartesianImpedance(arm.panda, config)
+    cp, pose, peak = impedance_parent(arm, ci)
+    check("make_pool", f"{sec} ImpedancePool: the parent's descent stays under half the reflex's "
+          "threshold", peak < 0.5, f"peak reflex use {peak:.3f}")
+    ctargets = slides(pose, [(0, 0, 0), (0.01, 0, 0), (0, 0.01, 0), (0, 0, -0.005)])
+    direct = mj_franka.ImpedancePool(arm.panda, config, 4)
+    want = direct.rollout(cp, ctargets, trace=True)
+    made = mj_franka.make_pool(ci, workers=4)
+    check("make_pool", f"{sec} ImpedancePool: the kernel class, and its batch from the pressing "
+          "parent the kernel's", type(made) is mj_franka.ImpedancePool
+          and same_batch(made.rollout(cp, ctargets, trace=True), want))
+    # set_gains before make_pool: the pool's gains; after: no change to the pool
+    K, D = gains(400.0, 40.0)
+    ci.set_gains(K, D)
+    soft = mj_franka.make_pool(ci, workers=4)
+    config2 = mj_franka.ImpedanceConfig()
+    config2.stiffness, config2.damping = K, D
+    want_soft = mj_franka.ImpedancePool(arm.panda, config2, 4).rollout(cp, ctargets, trace=True)
+    check("make_pool", f"{sec} ImpedancePool: gains set before make_pool are the pool's",
+          same_batch(soft.rollout(cp, ctargets, trace=True), want_soft)
+          and not same_batch(want_soft, want))
+    ci.set_gains(*gains(1500.0, 70.0))
+    check("make_pool", f"{sec} ImpedancePool: gains set after make_pool change no batch of the "
+          "pool (it keeps the gains of its construction)",
+          same_batch(soft.rollout(cp, ctargets, trace=True), want_soft)
+          and same_batch(made.rollout(cp, ctargets, trace=True), want))
+    # lifetime: the control, then the control's own Panda and model, go out of scope
+    jarm = Arm(arm.robot)
+    ctl = mj_franka.JointImpedance(jarm.panda)
+    refs = sys.getrefcount(ctl)
+    jp = mj_franka.make_pool(ctl, workers=4)
+    holds = sys.getrefcount(ctl) != refs
+    kernel = JointImp(jarm)
+    jparent, jqt = kernel.parent(True)
+    cmd = kernel.commands(jparent, jqt, ["press", "lift", "free"])
+    want = kernel.rollout(jp, jparent, cmd)
+    del ctl, kernel, jarm
+    gc.collect()
+    after = jp.rollout(jparent, q_d=cmd[0], dq_d=cmd[1], trace=True)
+    check("make_pool", f"{sec} JointImpedancePool: a pool outlives its control, Panda and model "
+          "(del, gc.collect()), and holds no reference to the control",
+          same_batch(after, want) and not holds, f"holds the control: {holds}")
+
+
+def law_gains_make_pool(arm):
+    """make_pool for a CartesianMotion with CartesianImpedanceLaw: the law's gains at make_pool
+    are the pool's copies' (equal to a direct pool's with a law of those gains); gains set on the
+    law after make_pool change none of the pool's batches."""
+    kernel = CartLaw(arm, "pose, CartesianImpedanceLaw", law="cartesian")
+    sec = f"{arm.robot} {kernel.name}"
+    parent, held = kernel.parent(False)
+    cmd = kernel.commands(parent, held, ["free", "changing"])
+    ctl = kernel.control()
+    K, D = gains(400.0, 40.0)
+    kernel.law.set_gains(K, D)
+    made = mj_franka.make_pool(ctl, workers=4)
+    other = mj_franka.hardware.CartesianImpedanceLaw()
+    other.set_gains(K, D)
+    want = mj_franka.CartesianMotionPool(arm.panda, kernel.config, 4, laws=other)
+    want = kernel.rollout(want, parent, cmd)
+    first = kernel.rollout(made, parent, cmd)
+    kernel.law.set_gains(*gains(1500.0, 70.0))
+    check("make_pool", f"{sec}: the law's gains at make_pool are the pool's; gains set after it "
+          "change no batch", same_batch(first, want)
+          and same_batch(kernel.rollout(made, parent, cmd), want)
+          and not same_batch(want, kernel.rollout(kernel.pool(4), parent, cmd)))
 
 
 def swap(cmd, i, v):
@@ -1380,6 +1573,7 @@ def cartesian_law_checks(arm):
               and o["status"] == "complete", f"{o['status']} at {o['periods']}")
     ok = all(same_batch(kernel.rollout(kernel.pool(w), parent, cmd), b) for w in (1, 16))
     check("workers", f"{sec}: 1, 4 and 16 workers", ok)
+    made_pool(sec, kernel, pool4, parent, cmd, b, "the free parent")
     K, D = kernel.law.stiffness.copy(), kernel.law.damping.copy()
     kernel.law.set_gains(2 * K, D)
     same = same_batch(kernel.rollout(pool4, parent, cmd), b)
@@ -1957,6 +2151,9 @@ def main():
             k = CartLaw(low, label, velocity, elbow=elbow)
             kernel_checks(low, low_other, k, k.variant(raw=True))
         cartesian_law_checks(low)
+        make_pool_refusals(arm)
+        tick_and_impedance_make_pool(arm)
+        law_gains_make_pool(low)
         switch_checks(robot)
 
     REPORT["failures"] = FAILURES
