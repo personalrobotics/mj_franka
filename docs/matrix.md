@@ -26,7 +26,7 @@ offline against libfranka's own code, never connected to a Panda or an FR3 ([Kno
   sources. `tests/check_matrix.py` checks every reference on this page against the files and the
   workflows.
 - **Surfaces:** native C++ (`include/mj_franka`), Python (`mj_franka`, the same compiled code
-  through bindings), `mj_franka.fci.Arm` (an FCI server's backend), served clients through
+  through bindings), a control's batch kernel in both ([rollout.md](rollout.md)), `mj_franka.fci.Arm` (an FCI server's backend), served clients through
   `mj_franka.fci_franky_sim` (franky-sim, Linux x86-64), and the hardware frontends
   (`FrankaRobot`, C++, built with `-DMJF_LIBFRANKA=ON`; `FrankyRun`, Python, through franky).
 
@@ -107,6 +107,7 @@ PASS
 | `FrankaRobot` `TorqueSession` | Panda | H, T | libfranka 0.9.2 types, offline | `-DMJF_LIBFRANKA=ON`; laws are C++ (`TorqueLaw`) | supported offline, never connected | `tests/test_torque_session.py::lifecycle` (`examples`); `tests/franka_adapters/main.cpp` (`examples`) | #7 |
 | `FrankaRobot` `TorqueSession` | FR3 | H | libfranka 0.21.3 against the served FR3 | the pinned `.deb` | supported | `tests/fr3_hardware/e2e.py::shaping` (`fr3-libfranka`) | #18 |
 | `FrankyRun` | Panda | H | franky 2.1.0+libfranka.0.9.2 | — | not offered beyond `Session` (timed targets, above) | — | — |
+| Batch: `TorquePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
 
 ## External Cartesian impedance (`CartesianImpedance`, `CartesianImpedanceLaw`)
 
@@ -171,6 +172,7 @@ PASS
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | the same | Linux x86-64 | supported | `tests/test_fci_impedance.py::native` (`fci-franky-sim`); `tests/test_fci_impedance.py::K reflex` (`fci-franky-sim`) | #128 |
 | pylibfranka, libfranka C++ | — | — | — | — | untested | — | — |
 | `FrankaRobot`, `FrankyRun` | — | — | — | — | not offered: simulation only | — | — |
+| Batch: `JointImpedancePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
 
 ## MPC (`SphereMpc`)
 
@@ -204,7 +206,7 @@ server aborts the Move with no step), and each has a test.
 | Invalid settings: `setJointImpedance` with NaN, zeros or −1; `setCartesianImpedance` with zeros; any of them during a Move | served | `CommandException`; the last setting stays | `tests/test_fci_impedance.py::refusals` (`fci-franky-sim`) |
 | An invalid `setLoad`, or one during a Move | `fci.Arm`, served | `ValueError`; served: `CommandException` | `tests/test_payload.py::E9 refusals` (`examples`); `tests/test_fci_franky_sim_load.py::invalid` (`fci-franky-sim`) |
 | A checkpoint from another model, profile or control, or of another layout ([docs/rollout.md](rollout.md)) | `Controller`, `Motion`, `JointImpedance`, `TorqueControl` | `ValueError` | `tests/test_profiles.py::refused` (`examples`); `tests/test_self_collision.py::identity` (`examples`); `tests/test_joint_impedance.py::restore` (`examples`); `tests/test_rollout_contract.py::layouts` (`examples`) |
-| A batch's parent of another model, layout or control configuration, or one that may not be branched from; periods outside [0, T]; malformed or nonfinite targets or gains ([docs/rollout.md](rollout.md)) | `Pool`, `ImpedancePool` | `std::invalid_argument` / `ValueError`, before any worker is touched | `tests/test_rollout_contract.py::refusals` (`examples`) |
+| A batch's parent of another model, layout or control configuration, or one that may not be branched from; periods outside [0, T]; malformed or nonfinite targets, commands or gains ([docs/rollout.md](rollout.md)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool` | `std::invalid_argument` / `ValueError`, before any worker is touched | `tests/test_rollout_contract.py::refusals` (`examples`); `tests/test_batch_kernels.py::refusals` (`examples`) |
 
 ## Settings accepted with no effect and constant feedback fields
 

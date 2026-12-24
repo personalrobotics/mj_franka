@@ -1,6 +1,8 @@
 // Steady state allocates nothing (issue #2): after a warmup batch, further batches through a pool
 // (one worker, and several) and further ticks through a bare controller make no C++ allocation
-// and no MuJoCo allocation, on free-motion, sustained-contact and reflex-terminated edges.
+// and no MuJoCo allocation, on free-motion, sustained-contact and reflex-terminated edges. The
+// same for TorquePool and JointImpedancePool (#100) on the packaged Panda, with and without a
+// trace, on candidates of 0, 150 and 300 periods into reused children.
 //
 //   alloc <scene_dir> <reference_dir>
 //
@@ -11,7 +13,9 @@
 #include <cstdlib>
 #include <new>
 
+#include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/pool.hpp"
+#include "mj_franka/torque.hpp"
 #include "support.hpp"
 
 namespace {
@@ -183,6 +187,71 @@ int main(int argc, char **argv) {
                 mallocs.load());
     failures += news != 0 || mallocs != 0;
     mj_deleteData(d);
+  }
+  // The 1 ms kernels on the packaged Panda: from a running parent, n candidates of 0, 150 and 300
+  // periods of torques or desired states, into reused children, with and without a trace.
+  {
+    char err[1000] = "";
+    mjModel *pm = mj_loadXML(MJF_PANDA_XML, nullptr, err, sizeof err);
+    if (!pm) {
+      std::printf("FAIL: %s\n", err);
+      return 1;
+    }
+    const PandaModel pp(pm, PandaConfig::panda());
+    mjData *d = mj_makeData(pm);
+    mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+    constexpr int n = 12, P = 300, W = 25;
+    std::vector<int> periods(n);
+    std::vector<double> tau(size_t(n) * P * 7), q_d(tau.size()), dq_d(tau.size(), 0.0);
+    std::vector<double> trace(size_t(n) * P * W);
+    std::vector<Checkpoint> kids(n);
+    std::vector<RolloutResult> kres(n);
+    TorqueControl tc(pp);
+    tc.start(d);
+    const std::array<double, 7> zero{};
+    for (int k = 0; k < 50; ++k) tc.step(d, zero.data());
+    const Checkpoint torque_parent = tc.capture(d);
+    JointImpedance ji(pp);
+    mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+    ji.start(d);
+    std::array<double, 7> q0;
+    for (int j = 0; j < 7; ++j) q0[j] = d->qpos[j];
+    for (int k = 0; k < 50; ++k) ji.step(d, q0.data(), zero.data());
+    const Checkpoint ji_parent = ji.capture(d);
+    for (int i = 0; i < n; ++i) {
+      periods[i] = (i % 3) * 150;
+      for (int k = 0; k < P; ++k)
+        for (int j = 0; j < 7; ++j) {
+          const size_t at = (size_t(i) * P + k) * 7 + j;
+          tau[at] = 0.2 * std::sin(0.01 * (k + 1) * (i + 1) + j);
+          q_d[at] = q0[j] + 0.05 * std::sin(0.005 * k * (i + 1) + j);
+        }
+    }
+    for (int workers : {1, 4}) {
+      TorquePool torque(pp, TorqueConfig{}, true, workers);
+      JointImpedancePool joint(pp, workers);
+      for (bool traced : {false, true}) {
+        double *t = traced ? trace.data() : nullptr;
+        std::vector<Checkpoint> jkids(n);
+        auto both = [&] {
+          torque.rollout(torque_parent, tau.data(), size_t(P) * 7, periods.data(), n, kids,
+                         kres.data(), t, size_t(P) * W);
+          joint.rollout(ji_parent, q_d.data(), size_t(P) * 7, dq_d.data(), size_t(P) * 7,
+                        periods.data(), n, jkids, kres.data(), t, size_t(P) * W);
+        };
+        both();  // warmup: shapes the children
+        news = mallocs = 0;
+        counting = true;
+        for (int k = 0; k < 3; ++k) both();
+        counting = false;
+        std::printf("TorquePool and JointImpedancePool, %d worker(s), %s trace: %d candidates x 3 "
+                    "batches each: %ld C++ and %ld MuJoCo allocations\n",
+                    workers, traced ? "with" : "without", n, news.load(), mallocs.load());
+        failures += news != 0 || mallocs != 0;
+      }
+    }
+    mj_deleteData(d);
+    mj_deleteModel(pm);
   }
   if (reflexes == 0) {
     std::printf("FAIL: no reflex-terminated edge was covered\n");

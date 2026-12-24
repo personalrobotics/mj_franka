@@ -15,6 +15,7 @@
 namespace mj_franka {
 
 struct CartesianConfig;
+class JointImpedance;
 class TorqueControl;
 
 // FNV-1a over a configuration's fields, one at a time (never over a struct's padding).
@@ -82,6 +83,8 @@ struct CheckpointAccess {
   // A torque control's checkpoint identity: its one-period model and control configuration.
   static std::uint64_t config_id(const TorqueControl &t);
   static const PandaModel &one(const TorqueControl &t);
+  // A joint impedance control's one-period model (its checkpoints' identity).
+  static const PandaModel &one(const JointImpedance &j);
 };
 
 }  // namespace detail

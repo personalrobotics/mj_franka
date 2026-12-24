@@ -18,12 +18,17 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/controller.hpp"
 #include "mj_franka/model.hpp"
 #include "mj_franka/motion.hpp"
+#include "mj_franka/pool.hpp"
+#include "mj_franka/rollout.hpp"
 
 namespace mj_franka {
 
@@ -73,6 +78,7 @@ class JointImpedance {
   const JointImpedanceStep &last() const { return p_; }
 
  private:
+  friend struct detail::CheckpointAccess;
   void end(MotionStatus status, const char *reason);
 
   const PandaModel &panda_;
@@ -82,6 +88,53 @@ class JointImpedance {
   MotionStatus status_ = MotionStatus::kIdle;
   std::string reason_;
   JointImpedanceStep p_;
+};
+
+namespace detail {
+struct KernelAccess;  // the Python binding's batch form (src/kernel_batch.hpp)
+}
+
+// Batches of JointImpedance rollouts from one checkpoint on a worker pool (docs/rollout.md,
+// #100): every candidate tracks its own desired states, period by period, from its own state.
+class JointImpedancePool {
+ public:
+  // workers and pin as Pool's.
+  JointImpedancePool(const PandaModel &panda, int workers, bool pin = true);
+
+  int workers() const { return pool_.workers(); }
+
+  // Item i restores parent (a JointImpedance checkpoint of this model, running) and tracks
+  // periods[i] desired states, q_d from q_d + i * q_d_stride and dq_d from dq_d + i * dq_d_stride
+  // (7 values each per period, rad and rad/s, as JointImpedance::step takes them), until they end
+  // or the control does. Children, results and trace as TorquePool's.
+  //
+  // The contract (docs/rollout.md): before any worker is touched it throws std::invalid_argument
+  // unless the parent is a joint_impedance checkpoint of this model that may be branched from
+  // (running), there are enough children, every periods[i] is >= 0 and every q_d and dq_d to be
+  // run is finite; the pool is then unchanged. A candidate of 0 periods is an identity rollout.
+  // Status: complete or reflex; stop_step 1 if it stopped, else 0.
+  void rollout(const Checkpoint &parent, const double *q_d, size_t q_d_stride, const double *dq_d,
+               size_t dq_d_stride, const int *periods, int n, std::span<Checkpoint> children,
+               RolloutResult *results = nullptr, double *trace = nullptr,
+               size_t trace_stride = 0);
+
+  // The command period: 1 ms, one physics step.
+  double period_s() const { return panda_.model()->opt.timestep; }
+  int steps_per_period() const { return 1; }
+  // The trace's columns: TorquePool's (ImpedancePool's 25).
+  static std::span<const char *const> trace_columns();
+
+ private:
+  friend struct detail::KernelAccess;
+  void run(const Checkpoint &parent, const double *q_d, size_t q_d_stride, const double *dq_d,
+           size_t dq_d_stride, const int *periods, int n, std::span<Checkpoint> children,
+           RolloutResult *results, double *trace, size_t trace_stride, int trace_rows);
+
+  const PandaModel &panda_;
+  Pool pool_;
+  std::vector<std::unique_ptr<JointImpedance>> ctl_;  // one per worker
+  std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)
+  std::array<double, 16> F_T_EE_{};
 };
 
 }  // namespace mj_franka

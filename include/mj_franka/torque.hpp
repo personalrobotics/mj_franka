@@ -21,6 +21,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -28,6 +30,8 @@
 #include "mj_franka/controller.hpp"
 #include "mj_franka/model.hpp"
 #include "mj_franka/motion.hpp"
+#include "mj_franka/pool.hpp"
+#include "mj_franka/rollout.hpp"
 
 namespace mj_franka {
 
@@ -143,6 +147,66 @@ class TorqueControl {
   std::string reason_;
   std::array<double, 7> tau_J_d_{};
   TorqueStep p_;
+};
+
+namespace detail {
+struct KernelAccess;  // the Python binding's batch form (src/kernel_batch.hpp)
+}
+
+// Batches of TorqueControl rollouts from one checkpoint on a worker pool (docs/rollout.md, #100):
+// every candidate runs its own torque sequence, period by period, through its own filter, rate
+// limiter, rate check and reflex.
+class TorquePool {
+ public:
+  // config and check_rate as TorqueControl's; workers and pin as Pool's. Every worker runs the
+  // same configuration.
+  TorquePool(const PandaModel &panda, TorqueConfig config, bool check_rate, int workers,
+             bool pin = true);
+
+  int workers() const { return pool_.workers(); }
+  const TorqueConfig &config() const { return c_; }
+  bool check_rate() const { return check_rate_; }
+
+  // Item i restores parent (a TorqueControl or CartesianImpedance checkpoint of this model and
+  // control configuration, running) and runs periods[i] torques from torques + i * torques_stride
+  // (7 values each, N m, without gravity, as TorqueControl::step takes them) until they end or the
+  // control does. It writes children[i] (reshaped if needed, else reused: no allocation),
+  // results[i] if given, and, if trace is given, periods[i] rows of trace_columns().size() from
+  // trace + i * trace_stride (rows past a candidate's end are left as the caller wrote them).
+  //
+  // The contract (docs/rollout.md): before any worker is touched it throws std::invalid_argument
+  // unless the parent is a torque checkpoint of this pool's control configuration that may be
+  // branched from (running), there are enough children, every periods[i] is >= 0 and every torque
+  // to be run is finite; the pool is then unchanged. A candidate of 0 periods is an identity
+  // rollout: its child is the parent, bit for bit. Status: complete, reflex, or fault (a torque
+  // the robot's rate check refuses, before its physics step: that period counts in periods, not
+  // in steps, with stop_step 0, and its trace row's load is zero); stop_step 1 if it stopped at
+  // a physics step (the reflex), else 0.
+  void rollout(const Checkpoint &parent, const double *torques, size_t torques_stride,
+               const int *periods, int n, std::span<Checkpoint> children,
+               RolloutResult *results = nullptr, double *trace = nullptr,
+               size_t trace_stride = 0);
+
+  // The command period: 1 ms, one physics step.
+  double period_s() const { return panda_.model()->opt.timestep; }
+  int steps_per_period() const { return 1; }
+  // The trace's columns: ImpedancePool's 25, with the same meaning (the end effector is the
+  // Franka Hand's, F_T_NE = kFrankaHandF_T_NE, NE_T_EE the identity).
+  static std::span<const char *const> trace_columns();
+
+ private:
+  friend struct detail::KernelAccess;
+  void run(const Checkpoint &parent, const double *torques, size_t torques_stride,
+           const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
+           double *trace, size_t trace_stride, int trace_rows);
+
+  const PandaModel &panda_;
+  TorqueConfig c_;
+  bool check_rate_;
+  Pool pool_;
+  std::vector<std::unique_ptr<TorqueControl>> ctl_;  // one per worker
+  std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)
+  std::array<double, 16> F_T_EE_{};
 };
 
 }  // namespace mj_franka

@@ -34,6 +34,7 @@
 #include "../src/cartesian_desired.hpp"  // the FCI shim's Cartesian desired state; internal
 #include "../src/generator_checks.hpp"   // the FCI shim's motion generator checks; internal
 #include "../src/impedance_batch.hpp"    // ImpedancePool in NumPy's layout; internal
+#include "../src/kernel_batch.hpp"       // TorquePool and JointImpedancePool, likewise; internal
 #include "../src/internal_impedance.hpp"  // the FCI shim's internal Cartesian impedance; internal
 #include "../src/v5_velocity.hpp"        // the FCI shim's Panda torque control check; internal
 
@@ -142,6 +143,24 @@ void fill(RolloutBatch &b, const std::vector<RolloutResult> &r) {
   }
   b.status = nb::cast(status), b.reason = nb::cast(reason), b.periods = nb::cast(periods);
   b.steps = nb::cast(steps), b.stop_step = nb::cast(stop_step);
+}
+
+// A 1 ms kernel's batch, with ImpedancePool's trace (rows: n x T x width, every row written by the
+// workers) when given.
+RolloutBatch batch_of(const std::vector<Checkpoint> &children,
+                      const std::vector<RolloutResult> &results,
+                      std::optional<nb::ndarray<nb::numpy, double>> rows, int T) {
+  const int n = static_cast<int>(results.size());
+  RolloutBatch out;
+  for (int i = 0; i < n; ++i) out.children.append(children[i]);
+  fill(out, results);
+  if (rows) {
+    auto valid = owned<bool>({size_t(n), size_t(T)});
+    for (int i = 0; i < n; ++i)
+      for (int k = 0; k < results[i].periods; ++k) valid.data()[size_t(i) * T + k] = true;
+    out.trace = nb::cast(*rows), out.valid = nb::cast(valid);
+  }
+  return out;
 }
 
 // 0.4's ImpedanceResult status from the contract's.
@@ -855,6 +874,25 @@ struct PyTorque {
   TorqueControl control;
 };
 
+struct PyTorquePool {
+  PyTorquePool(Panda &p, TorqueConfig c, int workers, bool pin, bool check_rate)
+      : pool(p.panda, c, check_rate, workers, pin) {}
+  TorquePool pool;
+  std::vector<Checkpoint> children;
+};
+
+struct PyJointImpedancePool {
+  PyJointImpedancePool(Panda &p, int workers, bool pin) : pool(p.panda, workers, pin) {}
+  JointImpedancePool pool;
+  std::vector<Checkpoint> children;
+};
+
+// Uninitialized trace rows for n candidates of T periods, or none.
+std::optional<nb::ndarray<nb::numpy, double>> trace_rows(bool trace, int n, int T, size_t width) {
+  if (!trace) return std::nullopt;
+  return uninitialized<double>({size_t(n), size_t(T), width});
+}
+
 nb::dict torque_trace_dict(const std::vector<TorqueStep> &t) {
   using P = TorqueStep;
   const size_t n = t.size();
@@ -1009,6 +1047,47 @@ void bind_torque(nb::module_ &m) {
       .def_prop_ro("reason", [](const PyTorque &p) { return p.control.reason(); })
       .def_prop_ro("last", [](const PyTorque &p) { return p.control.last(); })
       .def_prop_ro("tau_J_d", [](const PyTorque &p) { return p.control.tau_J_d(); });
+
+  nb::class_<PyTorquePool>(m, "TorquePool")
+      .def(nb::init<Panda &, TorqueConfig, int, bool, bool>(), "panda"_a, "config"_a, "workers"_a,
+           "pin"_a = true, "check_rate"_a = true, nb::keep_alive<1, 2>(),
+           "Batches of TorqueControl rollouts from one checkpoint on a worker pool "
+           "(docs/rollout.md). config and check_rate as TorqueControl's.")
+      .def_prop_ro("workers", [](const PyTorquePool &p) { return p.pool.workers(); })
+      .def_prop_ro("config", [](const PyTorquePool &p) { return p.pool.config(); })
+      .def_prop_ro("check_rate", [](const PyTorquePool &p) { return p.pool.check_rate(); })
+      .def_prop_ro("period_s", [](const PyTorquePool &p) { return p.pool.period_s(); })
+      .def_prop_ro("steps_per_period",
+                   [](const PyTorquePool &p) { return p.pool.steps_per_period(); })
+      .def_prop_ro("trace_columns",
+                   [](const PyTorquePool &) { return names(TorquePool::trace_columns()); })
+      .def(
+          "rollout",
+          [](PyTorquePool &p, const Checkpoint &parent, In commands, nb::object periods,
+             bool trace) {
+            check_shape(commands, {-1, -1, 7}, "commands");
+            const int n = static_cast<int>(commands.shape(0));
+            const int T = static_cast<int>(commands.shape(1));
+            const std::vector<int> per = periods_of(periods, n, T, "periods");
+            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            std::vector<RolloutResult> results(n);
+            auto rows = trace_rows(trace, n, T, TorquePool::trace_columns().size());
+            {
+              nb::gil_scoped_release release;
+              detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
+                                            per.data(), n,
+                                            std::span<Checkpoint>(p.children.data(), n),
+                                            results.data(), rows ? rows->data() : nullptr, T);
+            }
+            return batch_of(p.children, results, rows, T);
+          },
+          "parent"_a, "commands"_a, "periods"_a = nb::none(), "trace"_a = false,
+          "Candidate i runs commands[i] (n x T x 7 joint torques without gravity, N m; its first "
+          "periods[i] rows, int32) from parent, through its own filter, rate limiter, rate check "
+          "and reflex. Returns a RolloutBatch (docs/rollout.md); with trace, its trace (n x T x "
+          "len(trace_columns)) and valid (n x T). ValueError, before any worker is touched, for "
+          "a parent of another model, configuration or layout, a parent that cannot be branched "
+          "from, or a malformed or nonfinite input. Releases the GIL.");
 }
 
 // ---- the internal joint impedance controller, driven by a desired state (issue #58) ----
@@ -1070,6 +1149,48 @@ void bind_joint_impedance(nb::module_ &m) {
       .def_prop_ro("status", [](const PyJointImpedance &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyJointImpedance &p) { return p.control.reason(); })
       .def_prop_ro("last", [](const PyJointImpedance &p) { return p.control.last(); });
+
+  nb::class_<PyJointImpedancePool>(m, "JointImpedancePool")
+      .def(nb::init<Panda &, int, bool>(), "panda"_a, "workers"_a, "pin"_a = true,
+           nb::keep_alive<1, 2>(),
+           "Batches of JointImpedance rollouts from one checkpoint on a worker pool "
+           "(docs/rollout.md).")
+      .def_prop_ro("workers", [](const PyJointImpedancePool &p) { return p.pool.workers(); })
+      .def_prop_ro("period_s", [](const PyJointImpedancePool &p) { return p.pool.period_s(); })
+      .def_prop_ro("steps_per_period",
+                   [](const PyJointImpedancePool &p) { return p.pool.steps_per_period(); })
+      .def_prop_ro("trace_columns", [](const PyJointImpedancePool &) {
+        return names(JointImpedancePool::trace_columns());
+      })
+      .def(
+          "rollout",
+          [](PyJointImpedancePool &p, const Checkpoint &parent, std::optional<In> q_d_opt,
+             std::optional<In> dq_d_opt, nb::object periods, bool trace) {
+            if (!q_d_opt || !dq_d_opt) throw nb::type_error("rollout() needs q_d and dq_d");
+            In q_d = *q_d_opt, dq_d = *dq_d_opt;
+            check_shape(q_d, {-1, -1, 7}, "q_d");
+            const int n = static_cast<int>(q_d.shape(0)), T = static_cast<int>(q_d.shape(1));
+            check_shape(dq_d, {n, T, 7}, "dq_d (q_d's shape)");
+            const std::vector<int> per = periods_of(periods, n, T, "periods");
+            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            std::vector<RolloutResult> results(n);
+            auto rows = trace_rows(trace, n, T, JointImpedancePool::trace_columns().size());
+            {
+              nb::gil_scoped_release release;
+              detail::KernelAccess::rollout(p.pool, parent, q_d.data(), 7 * size_t(T),
+                                            dq_d.data(), 7 * size_t(T), per.data(), n,
+                                            std::span<Checkpoint>(p.children.data(), n),
+                                            results.data(), rows ? rows->data() : nullptr, T);
+            }
+            return batch_of(p.children, results, rows, T);
+          },
+          "parent"_a, "q_d"_a = nb::none(), "dq_d"_a = nb::none(), "periods"_a = nb::none(),
+          "trace"_a = false,
+          "Candidate i tracks q_d[i] and dq_d[i] (n x T x 7 each, rad and rad/s; its first "
+          "periods[i] rows, int32) from parent. Returns a RolloutBatch (docs/rollout.md); with "
+          "trace, its trace (n x T x len(trace_columns)) and valid (n x T). ValueError, before "
+          "any worker is touched, for a parent of another model or layout, a parent that cannot "
+          "be branched from, or a malformed or nonfinite input. Releases the GIL.");
 }
 
 // ---- external Cartesian impedance (docs/impedance.md) ----

@@ -20,6 +20,8 @@ mjf_link_mujoco(core_bench)
 add_executable(alloc alloc.cpp)
 target_link_libraries(alloc PRIVATE mj_franka Eigen3::Eigen)
 target_compile_options(alloc PRIVATE -ffp-contract=off)
+target_compile_definitions(alloc PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
 mjf_link_mujoco(alloc)
 if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
   add_test(NAME alloc COMMAND alloc ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA})
@@ -122,3 +124,25 @@ mjf_link_mujoco(collision_profile)
 add_executable(scale_bench ${PROJECT_SOURCE_DIR}/bench/scale_bench.cpp)
 target_link_libraries(scale_bench PRIVATE mj_franka)
 mjf_link_mujoco(scale_bench)
+
+# The library again, with defects that the kernels' tests must detect planted in their restore of
+# a parent (src/kernels.cpp, MJF_TEST_PLANTS); for tests/batch_kernels.cpp only, never installed.
+get_target_property(_mjf_sources mj_franka SOURCES)
+list(TRANSFORM _mjf_sources PREPEND ${PROJECT_SOURCE_DIR}/)
+add_library(mj_franka_planted STATIC ${_mjf_sources})
+target_include_directories(mj_franka_planted PUBLIC ${PROJECT_SOURCE_DIR}/include
+  ${PROJECT_BINARY_DIR}/include)
+target_link_libraries(mj_franka_planted PUBLIC mujoco::mujoco Threads::Threads
+  PRIVATE Eigen3::Eigen)
+target_compile_options(mj_franka_planted PRIVATE -ffp-contract=off -fno-fast-math)
+target_compile_definitions(mj_franka_planted PRIVATE MJF_TEST_PLANTS)
+
+# TorquePool and JointImpedancePool on both arms, and the planted defects (docs/rollout.md, #100).
+add_executable(batch_kernels batch_kernels.cpp)
+target_link_libraries(batch_kernels PRIVATE mj_franka_planted)
+target_compile_options(batch_kernels PRIVATE -ffp-contract=off)
+target_compile_definitions(batch_kernels PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml"
+  MJF_FR3_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/fr3/fr3.xml")
+mjf_link_mujoco(batch_kernels)
+add_test(NAME batch_kernels COMMAND batch_kernels ${CMAKE_CURRENT_BINARY_DIR}/batch_kernels.json)

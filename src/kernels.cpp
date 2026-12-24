@@ -1,0 +1,306 @@
+// The batch kernels of TorqueControl and JointImpedance (docs/rollout.md, #100), compiled with
+// this library's flags (-ffp-contract=off, no fast-math). Each has ImpedancePool's shape: checks
+// as a read-only pass before any worker is touched, then one candidate per worker at a time,
+// restored from the parent and stepped period by period through the standalone control.
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+#include "checkpoint_access.hpp"
+#include "mj_franka/impedance.hpp"
+#include "mj_franka/joint_impedance.hpp"
+#include "mj_franka/torque.hpp"
+#include "panda_kinematics.hpp"
+
+namespace mj_franka {
+
+#ifdef MJF_TEST_PLANTS
+// Defects planted in a test build only (tests/batch_kernels.cpp): each makes a worker's restore
+// skip or damage one part of the parent, which the A, B, A and restored-vs-uninterrupted checks
+// must detect. The library proper has none of this code.
+namespace test_plants {
+enum : int { kNone = 0, kSkipController = 1, kSkipControl = 2, kSkipWarmstart = 3, kZeroHistory = 4 };
+int defect = kNone;
+}  // namespace test_plants
+#endif
+
+namespace {
+
+namespace pk = panda_kinematics;
+
+// The trace's row: ImpedancePool's.
+constexpr int kWidth = kImpedanceTraceWidth;
+
+// ImpedancePool's threshold (src/impedance.cpp, bench/impedance_prep.md): a batch's checks run on
+// the workers at and above this many command values per worker.
+constexpr size_t kParallelCheckValuesPerWorker = size_t(1) << 14;
+
+constexpr const char *kColumns[kWidth] = {
+    "t",     "q0",    "q1",    "q2",     "q3",     "q4",     "q5",     "q6",    "x",
+    "y",     "z",     "contact", "load0", "load1", "load2", "load3", "load4", "load5",
+    "load6", "load7", "load8", "load9",  "load10", "load11", "load12"};
+
+// Per body: whether it belongs to the arm (link1 and its descendants), as ImpedancePool's.
+std::vector<char> arm_bodies(const PandaModel &panda) {
+  const mjModel *m = panda.model();
+  const int first = m->jnt_bodyid[m->actuator_trnid[2 * panda.actuators[0]]];  // link1
+  std::vector<char> arm(m->nbody, 0);
+  for (int b = 1; b < m->nbody; ++b) {
+    int a = b;
+    while (a > 0 && a != first) a = m->body_parentid[a];
+    arm[b] = a == first;
+  }
+  return arm;
+}
+
+// The Franka Hand's end effector, composed as CartesianImpedance composes its default.
+std::array<double, 16> hand_F_T_EE() {
+  return pk::to_array(pk::from_array(kFrankaHandF_T_NE) * pk::from_array(kIdentityTransform));
+}
+
+void check_branchable(const Checkpoint &parent) {
+  const RolloutStatus ps = parent.status();
+  if (!branchable(ps))
+    throw std::invalid_argument(std::string("the parent ended with status ") + to_string(ps) +
+                                " and cannot be branched from (docs/rollout.md)");
+}
+
+// Item i's checks, check(i), reading only the caller's arrays. A large batch spreads them over
+// the workers, which touch no worker state; each() then throws the lowest failing item's error,
+// as the loop does (docs/rollout.md, "The calling thread").
+template <class Check>
+void check_items(Pool &pool, int n, const int *periods, size_t values_per_period,
+                 const Check &check) {
+  size_t values = 0;
+  for (int i = 0; i < n; ++i) values += size_t(periods[i] > 0 ? periods[i] : 0);
+  const size_t w = size_t(pool.workers());
+  if (w > 1 && values_per_period * values >= kParallelCheckValuesPerWorker * w)
+    pool.each(n, [&](int i, int, mjData *) { check(i); });
+  else
+    for (int i = 0; i < n; ++i) check(i);
+}
+
+// Throws unless the 7 * periods values at v are finite, naming the item and period.
+void check_finite(const double *v, int periods, int i, const char *what) {
+  for (int k = 0; k < 7 * periods; ++k)
+    if (!std::isfinite(v[k]))
+      throw std::invalid_argument("item " + std::to_string(i) + "'s " + what + " at period " +
+                                  std::to_string(k / 7) + " is not finite");
+}
+
+#ifdef MJF_TEST_PLANTS
+// The history a defect zeroes: the last published torque (the filter's, the limiter's and the
+// rate check's reference), or the reflex controller's history.
+void zero_history(TorqueControl &, const mjData *, std::vector<double> &,
+                  std::vector<double> &control) {
+  std::fill(control.begin() + 2, control.begin() + 9, 0.0);
+}
+void zero_history(JointImpedance &ji, const mjData *d, std::vector<double> &controller,
+                  std::vector<double> &) {
+  const PandaModel &one = detail::CheckpointAccess::one(ji);
+  Controller c(one);
+  double q[7];
+  for (int j = 0; j < 7; ++j) q[j] = d->qpos[one.qadr[j]];
+  c.reset(q);
+  c.save(controller.data());
+}
+#endif
+
+// A trace row's load: the step row's, or zero for a period that rejected its command before its
+// physics step (stepped false), whose step row has none of its own.
+template <class Step>
+const std::array<double, 13> &load_of(const Step &s, bool stepped) {
+  static constexpr std::array<double, 13> kNone{};
+  return stepped ? s.load : kNone;
+}
+
+// The worker's restore of the parent (with a planted defect in a test build).
+template <class Control>
+void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
+#ifndef MJF_TEST_PLANTS
+  ctl.restore(d, parent);
+#else
+  namespace tp = test_plants;
+  if (tp::defect == tp::kNone) return ctl.restore(d, parent);
+  const PandaModel &one = detail::CheckpointAccess::one(ctl);
+  const mjModel *m = one.model();
+  Checkpoint before;  // the worker's leftover state
+  ctl.capture_into(d, before);
+  const std::vector<double> warm(d->qacc_warmstart, d->qacc_warmstart + m->nv);
+  ctl.restore(d, parent);
+  std::vector<double> controller(parent.controller().begin(), parent.controller().end());
+  std::vector<double> control(parent.control().begin(), parent.control().end());
+  switch (tp::defect) {
+    case tp::kSkipWarmstart: std::copy(warm.begin(), warm.end(), d->qacc_warmstart); return;
+    case tp::kSkipController:
+      controller.assign(before.controller().begin(), before.controller().end());
+      break;
+    case tp::kSkipControl:  // all but the status, which would refuse every step
+      control.assign(before.control().begin(), before.control().end());
+      control[0] = parent.control()[0];
+      break;
+    case tp::kZeroHistory: zero_history(ctl, d, controller, control); break;
+  }
+  ctl.restore(d, detail::CheckpointAccess::compose(one, parent.layout(), parent.control_config_id(),
+                                                   parent.world(), controller, control));
+#endif
+}
+
+// The batch on the workers, after its checks: candidate i restores the parent, then step(ctl, d,
+// i, k) runs its period k (returning the control's step row) while the control runs. A period
+// steps physics once (steps_per_period 1), unless the control rejects its command first (a
+// fault): it then counts in periods, not in steps, and a stop there has stop_step 0
+// (docs/rollout.md, "Steps and stop_step").
+template <class Control, class Step>
+void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjModel *m,
+               const std::vector<char> &arm, const std::array<double, 16> &F_T_EE,
+               const Checkpoint &parent, const int *periods, int n,
+               std::span<Checkpoint> children, RolloutResult *results, double *trace,
+               size_t trace_stride, int trace_rows, const Step &step) {
+  const pk::Pose F = pk::from_array(F_T_EE);
+  const auto nan_rows = [&](double *row, int from) {
+    if (row && from < trace_rows)
+      std::fill(row, row + size_t(trace_rows - from) * kWidth,
+                std::numeric_limits<double>::quiet_NaN());
+  };
+  pool.each(n, [&](int i, int w, mjData *d) {
+    double *row = trace ? trace + i * trace_stride : nullptr;
+    if (periods[i] == 0) {  // an identity rollout: the parent, bit for bit
+      children[i] = parent;
+      if (results) results[i] = RolloutResult{};
+      nan_rows(row, 0);
+      return;
+    }
+    Control &c = *ctl[w];
+    restore_worker(c, d, parent);
+    int k = 0;
+    long long steps = 0;
+    bool stepped = false;  // whether the last period ran its physics step
+    for (; k < periods[i] && c.status() == MotionStatus::kRunning; ++k) {
+      const double t0 = d->time;
+      const auto &s = step(c, d, i, k);
+      stepped = d->time != t0;
+      steps += stepped;
+      if (row) {
+        row[0] = s.time;
+        std::copy(s.q.begin(), s.q.end(), row + 1);
+        const std::array<double, 16> T = pk::to_array(pk::forward(s.q, F));
+        std::copy(T.begin() + 12, T.begin() + 15, row + 8);
+        bool contact = false;
+        for (int j = 0; j < d->ncon && !contact; ++j)
+          contact = arm[m->geom_bodyid[d->contact[j].geom[0]]] ||
+                    arm[m->geom_bodyid[d->contact[j].geom[1]]];
+        row[11] = contact ? 1.0 : 0.0;
+        const std::array<double, 13> &load = load_of(s, stepped);
+        std::copy(load.begin(), load.end(), row + 12);
+        row += kWidth;
+      }
+    }
+    nan_rows(row, k);
+    c.capture_into(d, children[i]);
+    if (results) {
+      const MotionStatus st = c.status();
+      RolloutResult r;
+      r.status = rollout_status(st);
+      r.periods = k;
+      r.steps = steps;
+      r.stop_step = st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
+      results[i] = r;
+    }
+  });
+}
+
+}  // namespace
+
+// ---- TorquePool ----
+
+TorquePool::TorquePool(const PandaModel &panda, TorqueConfig config, bool check_rate, int workers,
+                       bool pin)
+    : panda_(panda), c_(config), check_rate_(check_rate), pool_(panda, workers, pin),
+      arm_(arm_bodies(panda)), F_T_EE_(hand_F_T_EE()) {
+  for (int w = 0; w < workers; ++w)
+    ctl_.push_back(std::make_unique<TorqueControl>(panda, c_, check_rate_));
+}
+
+std::span<const char *const> TorquePool::trace_columns() { return kColumns; }
+
+void TorquePool::rollout(const Checkpoint &parent, const double *torques, size_t torques_stride,
+                         const int *periods, int n, std::span<Checkpoint> children,
+                         RolloutResult *results, double *trace, size_t trace_stride) {
+  run(parent, torques, torques_stride, periods, n, children, results, trace, trace_stride, 0);
+}
+
+void TorquePool::run(const Checkpoint &parent, const double *torques, size_t torques_stride,
+                     const int *periods, int n, std::span<Checkpoint> children,
+                     RolloutResult *results, double *trace, size_t trace_stride, int trace_rows) {
+  // Every check before a worker is touched (docs/rollout.md).
+  if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
+  const TorqueControl &tc = *ctl_[0];
+  parent.check(detail::CheckpointAccess::one(tc), Layout::kTorque,
+               detail::CheckpointAccess::config_id(tc));
+  check_branchable(parent);
+  if (static_cast<int>(children.size()) < n)
+    throw std::invalid_argument("fewer children than items");
+  if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
+  check_items(pool_, n, periods, 7, [&](int i) {
+    if (periods[i] < 0)
+      throw std::invalid_argument("item " + std::to_string(i) + " has a negative period count");
+    if (periods[i] > 0 && !torques) throw std::invalid_argument("a batch needs torques");
+    if (periods[i] > 0) check_finite(torques + i * torques_stride, periods[i], i, "torque");
+  });
+  run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
+            trace, trace_stride, trace ? trace_rows : 0,
+            [&](TorqueControl &c, mjData *d, int i, int k) -> const TorqueStep & {
+              return c.step(d, torques + i * torques_stride + 7 * size_t(k));
+            });
+}
+
+// ---- JointImpedancePool ----
+
+JointImpedancePool::JointImpedancePool(const PandaModel &panda, int workers, bool pin)
+    : panda_(panda), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
+      F_T_EE_(hand_F_T_EE()) {
+  for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<JointImpedance>(panda));
+}
+
+std::span<const char *const> JointImpedancePool::trace_columns() { return kColumns; }
+
+void JointImpedancePool::rollout(const Checkpoint &parent, const double *q_d, size_t q_d_stride,
+                                 const double *dq_d, size_t dq_d_stride, const int *periods, int n,
+                                 std::span<Checkpoint> children, RolloutResult *results,
+                                 double *trace, size_t trace_stride) {
+  run(parent, q_d, q_d_stride, dq_d, dq_d_stride, periods, n, children, results, trace,
+      trace_stride, 0);
+}
+
+void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t q_d_stride,
+                             const double *dq_d, size_t dq_d_stride, const int *periods, int n,
+                             std::span<Checkpoint> children, RolloutResult *results,
+                             double *trace, size_t trace_stride, int trace_rows) {
+  if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), Layout::kJointImpedance, 0);
+  check_branchable(parent);
+  if (static_cast<int>(children.size()) < n)
+    throw std::invalid_argument("fewer children than items");
+  if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
+  check_items(pool_, n, periods, 14, [&](int i) {
+    if (periods[i] < 0)
+      throw std::invalid_argument("item " + std::to_string(i) + " has a negative period count");
+    if (periods[i] > 0 && (!q_d || !dq_d))
+      throw std::invalid_argument("a batch needs q_d and dq_d");
+    if (periods[i] > 0) {
+      check_finite(q_d + i * q_d_stride, periods[i], i, "q_d");
+      check_finite(dq_d + i * dq_d_stride, periods[i], i, "dq_d");
+    }
+  });
+  run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
+            trace, trace_stride, trace ? trace_rows : 0,
+            [&](JointImpedance &c, mjData *d, int i, int k) -> const JointImpedanceStep & {
+              return c.step(d, q_d + i * q_d_stride + 7 * size_t(k),
+                            dq_d + i * dq_d_stride + 7 * size_t(k));
+            });
+}
+
+}  // namespace mj_franka

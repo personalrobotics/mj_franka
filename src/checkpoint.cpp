@@ -9,6 +9,7 @@
 
 #include "checkpoint_access.hpp"
 #include "mj_franka/cartesian_motion.hpp"
+#include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/torque.hpp"
 
 namespace mj_franka {
@@ -267,6 +268,7 @@ void CheckpointAccess::set_status(Checkpoint &c, RolloutStatus s) {
 
 std::uint64_t CheckpointAccess::config_id(const TorqueControl &t) { return t.config_id_; }
 const PandaModel &CheckpointAccess::one(const TorqueControl &t) { return t.one_; }
+const PandaModel &CheckpointAccess::one(const JointImpedance &j) { return j.one_; }
 
 void CheckpointAccess::copy_extra(const Checkpoint &from, Checkpoint &to) {
   std::copy(from.extra().begin(), from.extra().end(), to.extra().begin());

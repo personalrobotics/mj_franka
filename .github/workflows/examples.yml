@@ -112,9 +112,10 @@ jobs:
           python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
 
       - name: Check the common rollout and checkpoint contract, twice (#99)
-        # docs/rollout.md: the refusals, identity rollouts, layouts and 0.4 forms, and the
-        # branch-again example; each report is written twice and must be byte-identical. The 0.4
-        # example press.py runs unchanged and warns of its deprecated forms.
+        # docs/rollout.md: the refusals, identity rollouts, layouts and 0.4 forms, the
+        # branch-again example, and the 1 ms kernels of #100; each report is written twice and
+        # must be byte-identical. The 0.4 example press.py runs unchanged and warns of its
+        # deprecated forms.
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir -p "$RUNNER_TEMP/rollout" && cd "$RUNNER_TEMP/rollout"
@@ -123,8 +124,12 @@ jobs:
               | tee "contract-$k.txt"
             python -I -W error::DeprecationWarning "$GITHUB_WORKSPACE/examples/branch_again.py" \
               "branch-again-$k.json" | tee "branch-again-$k.txt"
+            # #100: TorquePool and JointImpedancePool on both arms.
+            python -I "$GITHUB_WORKSPACE/tests/test_batch_kernels.py" "batch-kernels-$k.json" \
+              | tee "batch-kernels-$k.txt"
           done
           cmp contract-1.json contract-2.json && cmp branch-again-1.json branch-again-2.json
+          cmp batch-kernels-1.json batch-kernels-2.json
           python -I -W always::DeprecationWarning "$GITHUB_WORKSPACE/examples/press.py" \
             > press.txt 2> press-warnings.txt
           grep -q "RolloutBatch\['stop'\] is 0.4's dict form" press-warnings.txt
