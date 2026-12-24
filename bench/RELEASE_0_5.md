@@ -649,11 +649,12 @@ defects in the instruments. Neither touches a gate, a limit or a prediction.
 1. **Q2's native series with trace timed the bench's own trace reset.** `gap_bench.cpp` filled the
    whole `n × T × 25` trace with NaN between the calling thread's probes, about 200 bytes per
    candidate-period. This gave c of 7.5–22.6 ns on every native series with trace, against
-   0.3–1.1 ns without. The reset now runs before the probes. The wall-clock window was already
+   −0.94 to 0.76 ns without. The reset now runs before the probes. The wall-clock window was already
    outside it, and the kernel still writes every row, so outputs and digests are unchanged. The
    Python side allocates through the binding and did no such fill.
 2. **G3's process count included CMake's `InstallScripts.json`** from the two patched arms' build
    trees: 130 found against 128 expected. The count now excludes build trees.
 
-The smoke's Python Q2 series were 0.3–2.1 ns on one pair under a load of 3–9 from another job.
-They are not scored, and the full run decides them.
+The smoke's Python Q2 series were −2.2 to 2.1 ns, on one pair under a load of 3–9 from another
+job. Values below zero show that pair's noise. They are not scored, and the full run decides them.
+The planted float32 control gave 12.5–26.2 ns, so it fails Q2 as it must.
