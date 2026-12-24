@@ -1,4 +1,5 @@
-// The batch kernels of TorqueControl, JointImpedance and Motion (docs/rollout.md, #100), compiled
+// The batch kernels of TorqueControl, JointImpedance, Motion and CartesianMotion (docs/rollout.md,
+// #100), compiled
 // with this library's flags (-ffp-contract=off, no fast-math). Each has ImpedancePool's shape:
 // checks as a read-only pass before any worker is touched, then one candidate per worker at a
 // time, restored from the parent and stepped period by period through the standalone control.
@@ -12,6 +13,7 @@
 #include "checkpoint_access.hpp"
 #include "external_torque.hpp"
 #include "kernel_batch.hpp"
+#include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/motion.hpp"
@@ -21,6 +23,9 @@
 namespace mj_franka {
 
 const std::array<double, 13> &detail::KernelAccess::load(const Motion &m) {
+  return m.external_ ? m.external_->load() : m.controller_.last_tick().load;
+}
+const std::array<double, 13> &detail::KernelAccess::load(const CartesianMotion &m) {
   return m.external_ ? m.external_->load() : m.controller_.last_tick().load;
 }
 
@@ -68,6 +73,19 @@ std::array<double, 16> hand_F_T_EE() {
   return pk::to_array(pk::from_array(kFrankaHandF_T_NE) * pk::from_array(kIdentityTransform));
 }
 
+// A new worker's control, before it runs an item: a capture and restore of its own state on a
+// scratch mjData. Its first restore computes what then stays (its one-period model's identity,
+// and under the internal Cartesian controller the torque plant's, and the plant's scratch
+// checkpoint's shape), which on a worker would allocate the first time that worker runs an item,
+// in whichever batch that is. The control's state is the parent's from its next restore on.
+template <class Control>
+std::unique_ptr<Control> prepared(const PandaModel &panda, std::unique_ptr<Control> c) {
+  mjData *d = mj_makeData(panda.model());
+  c->restore(d, c->capture(d));
+  mj_deleteData(d);
+  return c;
+}
+
 void check_branchable(const Checkpoint &parent) {
   const RolloutStatus ps = parent.status();
   if (!branchable(ps))
@@ -90,12 +108,12 @@ void check_items(Pool &pool, int n, const int *periods, size_t values_per_period
     for (int i = 0; i < n; ++i) check(i);
 }
 
-// Throws unless the 7 * periods values at v are finite, naming the item and period.
-void check_finite(const double *v, int periods, int i, const char *what) {
-  for (int k = 0; k < 7 * periods; ++k)
+// Throws unless the width * periods values at v are finite, naming the item and period.
+void check_finite(const double *v, int periods, int i, const char *what, int width = 7) {
+  for (int k = 0; k < width * periods; ++k)
     if (!std::isfinite(v[k]))
       throw std::invalid_argument("item " + std::to_string(i) + "'s " + what + " at period " +
-                                  std::to_string(k / 7) + " is not finite");
+                                  std::to_string(k / width) + " is not finite");
 }
 
 #ifdef MJF_TEST_PLANTS
@@ -125,6 +143,17 @@ void zero_history(Motion &m, const mjData *, std::vector<double> &, std::vector<
   const size_t o = status_index(m, control.size()) + 4 + 7;
   std::fill(control.begin() + o, control.begin() + o + 14, 0.0);
 }
+// A Cartesian motion's own part (100 values, its status first) starts at 0 (cartesian_motion),
+// or after the plant's and the torque stream's (cartesian_motion_external: 9 + 93).
+size_t status_index(const CartesianMotion &, size_t control_size) {
+  return control_size == 100 ? 0 : 9 + 93;
+}
+void zero_history(CartesianMotion &m, const mjData *, std::vector<double> &,
+                  std::vector<double> &control) {
+  // The previous desired twist and its acceleration: the limiter's and the differentiation's.
+  const size_t o = status_index(m, control.size()) + 4 + 16;
+  std::fill(control.begin() + o, control.begin() + o + 12, 0.0);
+}
 #endif
 
 // A trace row's joints and load: the step row's, or for a period that rejected its command
@@ -148,6 +177,11 @@ const std::array<double, 13> &load_of(const Control &, const Step &s, bool stepp
   return stepped ? s.load : kNoLoad;
 }
 const std::array<double, 13> &load_of(const Motion &m, const MotionPeriod &, bool stepped) {
+  return stepped ? detail::KernelAccess::load(m) : kNoLoad;
+}
+// A CartesianPeriod's q is the measured joints already (before the physics step on a fault).
+const std::array<double, 13> &load_of(const CartesianMotion &m, const CartesianPeriod &,
+                                      bool stepped) {
   return stepped ? detail::KernelAccess::load(m) : kNoLoad;
 }
 
@@ -260,7 +294,7 @@ TorquePool::TorquePool(const PandaModel &panda, TorqueConfig config, bool check_
     : panda_(panda), c_(config), check_rate_(check_rate), pool_(panda, workers, pin),
       arm_(arm_bodies(panda)), F_T_EE_(hand_F_T_EE()) {
   for (int w = 0; w < workers; ++w)
-    ctl_.push_back(std::make_unique<TorqueControl>(panda, c_, check_rate_));
+    ctl_.push_back(prepared(panda, std::make_unique<TorqueControl>(panda, c_, check_rate_)));
 }
 
 std::span<const char *const> TorquePool::trace_columns() { return kColumns; }
@@ -301,7 +335,8 @@ void TorquePool::run(const Checkpoint &parent, const double *torques, size_t tor
 JointImpedancePool::JointImpedancePool(const PandaModel &panda, int workers, bool pin)
     : panda_(panda), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
       F_T_EE_(hand_F_T_EE()) {
-  for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<JointImpedance>(panda));
+  for (int w = 0; w < workers; ++w)
+    ctl_.push_back(prepared(panda, std::make_unique<JointImpedance>(panda)));
 }
 
 std::span<const char *const> JointImpedancePool::trace_columns() { return kColumns; }
@@ -347,7 +382,8 @@ void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t
 MotionPool::MotionPool(const PandaModel &panda, MotionConfig config, int workers, bool pin)
     : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
       F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
-  for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<Motion>(panda, c_));
+  for (int w = 0; w < workers; ++w)
+    ctl_.push_back(prepared(panda, std::make_unique<Motion>(panda, c_)));
 }
 
 std::span<const char *const> MotionPool::trace_columns() { return kColumns; }
@@ -386,6 +422,71 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
             [&](Motion &c, mjData *d, int i, int k) -> const MotionPeriod & {
               return c.step(d, commands + i * commands_stride + 7 * size_t(k),
                             finish && finish[i] && k == periods[i] - 1);
+            });
+}
+
+// ---- CartesianMotionPool ----
+
+CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfig config,
+                                         int workers, bool pin)
+    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
+      F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
+  for (int w = 0; w < workers; ++w)
+    ctl_.push_back(prepared(panda, std::make_unique<CartesianMotion>(panda, c_)));
+}
+
+std::span<const char *const> CartesianMotionPool::trace_columns() { return kColumns; }
+
+void CartesianMotionPool::rollout(const Checkpoint &parent, const double *commands,
+                                  size_t commands_stride, const double *elbows,
+                                  size_t elbows_stride, const int *periods, int n,
+                                  std::span<Checkpoint> children, RolloutResult *results,
+                                  const double *law_targets, size_t, const bool *finish,
+                                  double *trace, size_t trace_stride) {
+  if (law_targets)
+    throw std::invalid_argument("law targets need a motion with an external torque (#97)");
+  run(parent, commands, commands_stride, false, elbows, elbows_stride, periods, n, children,
+      results, finish, trace, trace_stride, 0);
+}
+
+void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
+                              size_t commands_stride, bool row_major, const double *elbows,
+                              size_t elbows_stride, const int *periods, int n,
+                              std::span<Checkpoint> children, RolloutResult *results,
+                              const bool *finish, double *trace, size_t trace_stride,
+                              int trace_rows) {
+  if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
+  const Layout layout = c_.controller == InternalController::kJointImpedance
+                            ? Layout::kCartesianMotion
+                            : Layout::kCartesianMotionExternal;
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, cartesian_config_id(c_));
+  check_branchable(parent);
+  if (static_cast<int>(children.size()) < n)
+    throw std::invalid_argument("fewer children than items");
+  if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
+  const bool pose = c_.type == CartesianType::kPose;
+  const int width = pose ? 16 : 6;
+  check_items(pool_, n, periods, size_t(width + (elbows ? 2 : 0)), [&](int i) {
+    if (periods[i] < 0)
+      throw std::invalid_argument("item " + std::to_string(i) + " has a negative period count");
+    if (periods[i] > 0 && !commands) throw std::invalid_argument("a batch needs commands");
+    if (periods[i] > 0) {
+      check_finite(commands + i * commands_stride, periods[i], i, pose ? "pose" : "twist", width);
+      if (elbows) check_finite(elbows + i * elbows_stride, periods[i], i, "elbow", 2);
+    }
+  });
+  run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
+            trace, trace_stride, trace ? trace_rows : 0,
+            [&](CartesianMotion &c, mjData *d, int i, int k) -> const CartesianPeriod & {
+              const double *cmd = commands + i * commands_stride + width * size_t(k);
+              std::array<double, 16> cols;
+              if (row_major && pose) {  // NumPy's 4 x 4 to the column-major 16, exactly
+                for (int r = 0; r < 4; ++r)
+                  for (int col = 0; col < 4; ++col) cols[4 * col + r] = cmd[4 * r + col];
+                cmd = cols.data();
+              }
+              const double *elbow = elbows ? elbows + i * elbows_stride + 2 * size_t(k) : nullptr;
+              return c.step(d, cmd, elbow, finish && finish[i] && k == periods[i] - 1);
             });
 }
 

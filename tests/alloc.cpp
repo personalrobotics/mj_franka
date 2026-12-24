@@ -3,18 +3,26 @@
 // and no MuJoCo allocation, on free-motion, sustained-contact and reflex-terminated edges. The
 // same for TorquePool, JointImpedancePool and MotionPool (#100; joint position and velocity under
 // the joint impedance controller, joint position under the internal Cartesian impedance
-// controller, some candidates finishing) on the packaged Panda, with and without a trace, on
-// candidates of 0, 150 and 300 periods into reused children.
+// controller, some candidates finishing) and CartesianMotionPool (pose with the elbow and twist
+// under the joint impedance controller, pose under the internal Cartesian one) on the packaged
+// Panda, with and without a trace, on candidates of 0, 150 and 300 periods into reused children.
+// And the stop paths, where the reason is written: TorquePool, MotionPool and CartesianMotionPool
+// (pose; twist under the internal Cartesian controller) with the filter and rate limiter off, on
+// batches where one candidate is rejected at its first period and one after 50; and
+// JointImpedancePool, whose only stop is the reflex, with a reflex from period 0 and one from 50.
 //
 //   alloc <scene_dir> <reference_dir>
 //
 // C++ allocations are counted by replacing the global operator new; MuJoCo's by its
 // mju_user_malloc hook. Exits 1 with the counts if any allocation happens.
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
 
+#include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/pool.hpp"
 #include "mj_franka/torque.hpp"
@@ -300,6 +308,241 @@ int main(int argc, char **argv) {
                       mode.name, workers, traced ? "with" : "without", n, news.load(),
                       mallocs.load());
           failures += news != 0 || mallocs != 0;
+        }
+      }
+    }
+    // CartesianMotionPool: poses (the start pose, moved up to 1 cm along y) or twists, from a
+    // parent held 50 periods.
+    const struct {
+      const char *name;
+      CartesianType type;
+      InternalController controller;
+      bool elbow;
+    } cmodes[] = {
+        {"pose with the elbow", CartesianType::kPose, InternalController::kJointImpedance, true},
+        {"twist", CartesianType::kVelocity, InternalController::kJointImpedance, false},
+        {"pose, internal Cartesian", CartesianType::kPose,
+         InternalController::kCartesianImpedance, false}};
+    for (const auto &mode : cmodes) {
+      CartesianConfig cc;
+      cc.type = mode.type;
+      cc.controller = mode.controller;
+      CartesianMotion cm(pp, cc);
+      mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+      cm.start(d);
+      const std::array<double, 16> pose0 = cm.O_T_EE_c();
+      const std::array<double, 2> elbow = cm.elbow_c();
+      const std::array<double, 6> still{};
+      const bool pose = mode.type == CartesianType::kPose;
+      for (int k = 0; k < 50; ++k)
+        cm.step(d, pose ? pose0.data() : still.data(), mode.elbow ? elbow.data() : nullptr);
+      const Checkpoint cart_parent = cm.capture(d);
+      const int width = pose ? 16 : 6;
+      std::vector<double> cmds(size_t(n) * P * width), elbows(size_t(n) * P * 2);
+      for (int i = 0; i < n; ++i)
+        for (int k = 0; k < P; ++k) {
+          const double u = double(k) / P, a = 0.01 * (i + 1) / n;
+          const double y = a * (u - std::sin(2 * M_PI * u) / (2 * M_PI));
+          const double vy = a * (1 - std::cos(2 * M_PI * u)) / (P * 0.001);
+          double *c = cmds.data() + (size_t(i) * P + k) * width;
+          if (pose) {
+            std::copy(pose0.begin(), pose0.end(), c);
+            c[13] += y;
+          } else {
+            std::fill(c, c + 6, 0.0);
+            c[1] = vy;
+          }
+          elbows[(size_t(i) * P + k) * 2] = elbow[0];
+          elbows[(size_t(i) * P + k) * 2 + 1] = elbow[1];
+        }
+      for (int workers : {1, 4}) {
+        CartesianMotionPool pool(pp, cc, workers);
+        for (bool traced : {false, true}) {
+          double *t = traced ? trace.data() : nullptr;
+          std::vector<Checkpoint> ckids(n);
+          auto run = [&] {
+            pool.rollout(cart_parent, cmds.data(), size_t(P) * width,
+                         mode.elbow ? elbows.data() : nullptr, size_t(P) * 2, periods.data(), n,
+                         ckids, kres.data(), nullptr, 0, finish, t, size_t(P) * W);
+          };
+          run();  // warmup: shapes the children
+          news = mallocs = 0;
+          counting = true;
+          for (int k = 0; k < 3; ++k) run();
+          counting = false;
+          std::printf("CartesianMotionPool (%s), %d worker(s), %s trace: %d candidates x 3 "
+                      "batches: %ld C++ and %ld MuJoCo allocations\n",
+                      mode.name, workers, traced ? "with" : "without", n, news.load(),
+                      mallocs.load());
+          failures += news != 0 || mallocs != 0;
+        }
+      }
+    }
+    // The stop paths, where a worker writes the reason. The fault path: with the filter and rate
+    // limiter off, a batch of four candidates of P periods, two of which fault: one rejected at
+    // its first period, one after 50 periods (a jump in the command). TorquePool: a 5 N m step on
+    // joint 4 (the robot's torque rate check); MotionPool: a 0.01 rad step on joint 4;
+    // CartesianMotionPool: a 5 mm step down (pose, joint impedance controller) or a 0.2 m/s step
+    // down (twist, internal Cartesian controller). JointImpedancePool instead reflexes after its
+    // jumps (at periods 0 and 20). The other two hold the parent's command, one of them for half the horizon. The stops
+    // are checked to happen where declared.
+    {
+      constexpr int nf = 4;
+      const int fperiods[nf] = {P, P, P, P / 2};
+      const int jump_at[nf] = {-1, 0, 50, -1};  // the period of each candidate's jump, or none
+      // JointImpedancePool's: its reflex comes some 250 periods after its jump.
+      const int reflex_at[nf] = {-1, 0, 20, -1};
+      // A fault ends at the jump's period; the reflex (JointImpedancePool) some periods after it.
+      const auto faulted = [&](const char *what, RolloutStatus end) {
+        const int *at = end == RolloutStatus::kFault ? jump_at : reflex_at;
+        bool ok = true;
+        for (int i = 0; i < nf; ++i) {
+          const bool f = at[i] >= 0;
+          ok = ok && (f ? kres[i].status == end &&
+                              (end == RolloutStatus::kFault ? kres[i].periods == at[i] + 1
+                                                            : kres[i].periods > at[i])
+                        : kres[i].status == RolloutStatus::kComplete &&
+                              kres[i].periods == fperiods[i]);
+        }
+        if (!ok) {
+          std::printf("FAIL: %s: the declared stops did not happen:", what);
+          for (int i = 0; i < nf; ++i)
+            std::printf(" %s at %d", to_string(kres[i].status), kres[i].periods);
+          std::printf("\n");
+        }
+        failures += !ok;
+      };
+      const auto measure = [&](const char *what, int workers, bool traced, auto &&run,
+                               RolloutStatus end = RolloutStatus::kFault) {
+        run();  // warmup: shapes the children
+        faulted(what, end);
+        news = mallocs = 0;
+        counting = true;
+        for (int k = 0; k < 3; ++k) run();
+        counting = false;
+        std::printf("%s, %s, %d worker(s), %s trace: %d candidates x 3 batches: %ld C++ and "
+                    "%ld MuJoCo allocations\n",
+                    what, end == RolloutStatus::kFault ? "faults" : "reflexes", workers,
+                    traced ? "with" : "without", nf, news.load(), mallocs.load());
+        failures += news != 0 || mallocs != 0;
+      };
+      // TorquePool.
+      TorqueConfig raw;
+      raw.limit_rate = false, raw.cutoff_frequency = 1000.0;
+      {
+        TorqueControl c(pp, raw, true);
+        mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+        c.start(d);
+        for (int k = 0; k < 50; ++k) c.step(d, zero.data());
+        const Checkpoint parent = c.capture(d);
+        std::vector<double> cmd(size_t(nf) * P * 7, 0.0);
+        for (int i = 0; i < nf; ++i)
+          for (int k = std::max(jump_at[i], 0); jump_at[i] >= 0 && k < P; ++k)
+            cmd[(size_t(i) * P + k) * 7 + 3] = 5.0;
+        for (int workers : {1, 4}) {
+          TorquePool pool(pp, raw, true, workers);
+          for (bool traced : {false, true}) {
+            std::vector<Checkpoint> fk(nf);
+            measure("TorquePool", workers, traced, [&] {
+              pool.rollout(parent, cmd.data(), size_t(P) * 7, fperiods, nf, fk, kres.data(),
+                           traced ? trace.data() : nullptr, size_t(P) * W);
+            });
+          }
+        }
+      }
+      // JointImpedancePool, whose only stop in a batch is the reflex (the same reason path): a
+      // 1.5 rad step on joint 2's q_d, at period 0 or 20.
+      {
+        JointImpedance c(pp);
+        mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+        c.start(d);
+        for (int k = 0; k < 50; ++k) c.step(d, q0.data(), zero.data());
+        const Checkpoint parent = c.capture(d);
+        std::vector<double> qd(size_t(nf) * P * 7), dqd(qd.size(), 0.0);
+        for (int i = 0; i < nf; ++i)
+          for (int k = 0; k < P; ++k)
+            for (int j = 0; j < 7; ++j)
+              qd[(size_t(i) * P + k) * 7 + j] =
+                  q0[j] + (j == 1 && reflex_at[i] >= 0 && k >= reflex_at[i] ? 1.5 : 0.0);
+        for (int workers : {1, 4}) {
+          JointImpedancePool pool(pp, workers);
+          for (bool traced : {false, true}) {
+            std::vector<Checkpoint> fk(nf);
+            measure(
+                "JointImpedancePool", workers, traced,
+                [&] {
+                  pool.rollout(parent, qd.data(), size_t(P) * 7, dqd.data(), size_t(P) * 7,
+                               fperiods, nf, fk, kres.data(), traced ? trace.data() : nullptr,
+                               size_t(P) * W);
+                },
+                RolloutStatus::kReflex);
+          }
+        }
+      }
+      // MotionPool: joint positions.
+      {
+        MotionConfig mc;
+        mc.limit_rate = false, mc.cutoff_frequency = 1000.0;
+        Motion mo(pp, mc);
+        mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+        mo.start(d);
+        for (int k = 0; k < 50; ++k) mo.step(d, q0.data());
+        const Checkpoint parent = mo.capture(d);
+        std::vector<double> cmd(size_t(nf) * P * 7);
+        for (int i = 0; i < nf; ++i)
+          for (int k = 0; k < P; ++k)
+            for (int j = 0; j < 7; ++j)
+              cmd[(size_t(i) * P + k) * 7 + j] =
+                  q0[j] + (j == 3 && jump_at[i] >= 0 && k >= jump_at[i] ? 0.01 : 0.0);
+        for (int workers : {1, 4}) {
+          MotionPool pool(pp, mc, workers);
+          for (bool traced : {false, true}) {
+            std::vector<Checkpoint> fk(nf);
+            measure("MotionPool (joint position)", workers, traced, [&] {
+              pool.rollout(parent, cmd.data(), size_t(P) * 7, fperiods, nf, fk, kres.data(),
+                           nullptr, 0, nullptr, traced ? trace.data() : nullptr, size_t(P) * W);
+            });
+          }
+        }
+      }
+      // CartesianMotionPool: a pose (joint impedance controller), a twist (internal Cartesian).
+      for (const bool pose : {true, false}) {
+        CartesianConfig cc;
+        cc.type = pose ? CartesianType::kPose : CartesianType::kVelocity;
+        if (!pose) cc.controller = InternalController::kCartesianImpedance;
+        cc.limit_rate = false, cc.cutoff_frequency = 1000.0;
+        CartesianMotion cm(pp, cc);
+        mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+        cm.start(d);
+        const std::array<double, 16> pose0 = cm.O_T_EE_c();
+        const std::array<double, 6> still{};
+        for (int k = 0; k < 50; ++k) cm.step(d, pose ? pose0.data() : still.data());
+        const Checkpoint parent = cm.capture(d);
+        const int width = pose ? 16 : 6;
+        std::vector<double> cmd(size_t(nf) * P * width, 0.0);
+        for (int i = 0; i < nf; ++i)
+          for (int k = 0; k < P; ++k) {
+            double *c = cmd.data() + (size_t(i) * P + k) * width;
+            const bool jumped = jump_at[i] >= 0 && k >= jump_at[i];
+            if (pose) {
+              std::copy(pose0.begin(), pose0.end(), c);
+              if (jumped) c[14] -= 0.005;
+            } else if (jumped) {
+              c[2] = -0.2;
+            }
+          }
+        const char *what = pose ? "CartesianMotionPool (pose)"
+                                : "CartesianMotionPool (twist, internal Cartesian)";
+        for (int workers : {1, 4}) {
+          CartesianMotionPool pool(pp, cc, workers);
+          for (bool traced : {false, true}) {
+            std::vector<Checkpoint> fk(nf);
+            measure(what, workers, traced, [&] {
+              pool.rollout(parent, cmd.data(), size_t(P) * width, nullptr, 0, fperiods, nf, fk,
+                           kres.data(), nullptr, 0, nullptr, traced ? trace.data() : nullptr,
+                           size_t(P) * W);
+            });
+          }
         }
       }
     }

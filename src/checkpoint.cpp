@@ -287,6 +287,7 @@ std::uint64_t CheckpointAccess::config_id(const TorqueControl &t) { return t.con
 const PandaModel &CheckpointAccess::one(const TorqueControl &t) { return t.one_; }
 const PandaModel &CheckpointAccess::one(const JointImpedance &j) { return j.one_; }
 const PandaModel &CheckpointAccess::one(const Motion &m) { return m.one_; }
+const PandaModel &CheckpointAccess::one(const CartesianMotion &m) { return m.one_; }
 
 void CheckpointAccess::copy_extra(const Checkpoint &from, Checkpoint &to) {
   std::copy(from.extra().begin(), from.extra().end(), to.extra().begin());

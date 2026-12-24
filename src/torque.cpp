@@ -33,6 +33,9 @@ TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config, bool 
       config_id_(torque_config_id(config, check_rate)),
       one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  // Every reason the control writes itself is a literal shorter than this: a batch kernel's
+  // worker then never allocates on a fault or the reflex.
+  reason_.reserve(128);
   servo_gains(panda, kp_, kv_);
   const mjModel *m = panda.model();
   for (int j = 0; j < 7; ++j) {

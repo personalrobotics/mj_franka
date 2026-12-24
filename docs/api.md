@@ -66,6 +66,11 @@ out-of-tree program.
 - **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
   `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
+  **`CartesianMotionPool(panda, config, workers)`** runs batches of pose or twist command
+  sequences, each with optional elbows, from one Cartesian motion checkpoint (`cartesian_motion`
+  under the joint impedance controller, `cartesian_motion_external` under the internal Cartesian
+  one), with an optional finishing period per candidate; not yet with an external torque (#97)
+  ([rollout.md](rollout.md), #100).
   On a robot, `MotionSession` and `CartesianSession` hand the same commands to libfranka
   ([hardware.md](hardware.md)).
 - **`TorqueControl(const PandaModel&, TorqueConfig, bool check_rate = true)`** (Python
@@ -545,7 +550,7 @@ batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, p
 ```
 
 [rollout.md](rollout.md) is the contract every kernel follows (`Pool`, `ImpedancePool`, and
-#100's `TorquePool`, `JointImpedancePool` and `MotionPool`):
+#100's `TorquePool`, `JointImpedancePool`, `MotionPool` and `CartesianMotionPool`):
 - what a checkpoint holds, block by block, and its `layout`;
 - which children may be branched from (`mj_franka.branchable`);
 - the checks made before any worker is touched;

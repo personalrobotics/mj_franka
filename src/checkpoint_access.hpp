@@ -15,6 +15,7 @@
 namespace mj_franka {
 
 struct CartesianConfig;
+class CartesianMotion;
 class JointImpedance;
 class TorqueControl;
 
@@ -91,6 +92,7 @@ struct CheckpointAccess {
   static const PandaModel &one(const JointImpedance &j);
   // A motion's one-period model.
   static const PandaModel &one(const Motion &m);
+  static const PandaModel &one(const CartesianMotion &m);
 };
 
 }  // namespace detail
