@@ -345,7 +345,8 @@ reflex, which must end in `replan` and never branch.
 
 ## Every command mode (0.5, #100)
 
-Status: **design, for review on #100**. Nothing in this section is implemented. It extends the
+Status: **design, for review on #100**, with the decisions of 2026-12-24 recorded below.
+Nothing in this section is implemented. It extends the
 contract above to every native command mode that #98's matrix ([matrix.md](matrix.md)) supports.
 Everything above applies unchanged: the checkpoint and its identity, validation before any worker
 is touched, identity rollouts, `RolloutResult`, the branching rule, ordering and determinism.
@@ -420,9 +421,8 @@ static std::span<const char *const> trace_columns();
   worker a copy.
   - The law's configuration, such as its gains, is the kernel's configuration, as `ImpedancePool`'s
     law configuration is.
-  - A law's own state across periods is not in any checkpoint ("The caller's state" above). In
-    #100 a law must have none. Both native laws have none. A law with state needs its own block,
-    which is #101's.
+  - A law's own state across periods is not in any checkpoint ("The caller's state" above). Until
+    #101 gives it a block, a kernel refuses a law with state (D4, under [Decisions](#decisions-2026-12-24)).
 - **Traces.** Every 1 ms kernel's trace has `ImpedancePool`'s 25 columns, with the same meaning
   and the same `valid` mask: t, q (7), the end effector's position (3), arm contact, and the
   reflex's load (13). Per-mode columns (the desired state, the published command, flags) are
@@ -467,6 +467,9 @@ runs from the installed wheel, in Python, and in C++ where the C++ consumer is b
 | planted leakage | A kernel that skips one block's restore (the controller block, the control block, the worker's mjData warm start) must fail the A, B, A check. These are defects planted in a test build |
 | omitted history | A restore that zeroes the control's history (the filter's previous command, the limiter's last rate, the previous desired state) must fail the restored-vs-uninterrupted check |
 | refusals | Zero-length horizons and `n = 0` (valid); oversized, malformed and wrong-dtype arrays; nonfinite values; a target a law's `check_target` rejects; a parent of another layout, model or configuration; a finished or stopped parent; laws without `external_torque`, or `external_torque` without laws. Each is refused before any worker is touched, and the next valid batch is bitwise a fresh kernel's. Large batches exercise the parallel checks |
+| stateful laws (D4) | A planted law that declares state (`state_size() > 0`) and one that leaves it undeclared (−1) are each refused at kernel construction, naming the law's position and #101. A law declaring 0 is accepted. Both native laws declare 0. A planted law that declares 0 but keeps hidden state must fail the A, B, A check: the declaration is trusted, not verified |
+| mode switch | From a child of one mode, switching to each other mode (below) gives a parent bitwise equal to a standalone control started from a fresh `mjData` set to the same world state. A child is never accepted as a parent of another layout |
+| make_pool (if D10 is taken) | For each supported control, `make_pool` returns the matching kernel class; its batch is bitwise the directly constructed kernel's. An unsupported control is a `TypeError`, a stateful law a `ValueError` |
 | alloc | `tests/alloc.cpp`: after first use, a batch of each kernel, with and without trace, allocates nothing |
 | calling thread | The horizon sweep above |
 | timing | #105's protocol and its gates, unchanged ([bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md)): paired processes, 40 pairs, the bootstrap of the median. `Pool`'s and `ImpedancePool`'s units must still pass G1 to G3 against the frozen baseline. The new kernels have no 0.4 baseline. For each, the same identical work is reported with and without a trace, and against the standalone control in a loop on one worker, with the predictions declared before the run |
@@ -481,58 +484,90 @@ Each new end-to-end test writes a report that is run twice and compared with `cm
   - `MotionPool`, `CartesianMotionPool`, `TorquePool` and `JointImpedancePool`;
   - `Layout::kMotionJointImpedance`;
   - `Motion::capture_into` and `CartesianMotion::capture_into`;
-  - `Motion::capture` and `restore` under the joint impedance controller, which refuse today.
+  - `Motion::capture` and `restore` under the joint impedance controller, which refuse today;
+  - `TorqueLaw::state_size()` (D4).
 - **Python:**
   - the four kernels;
   - the layout string `"motion_joint_impedance"`;
-  - `Motion.capture` and `restore` under the joint impedance controller.
+  - `Motion.capture` and `restore` under the joint impedance controller;
+  - if D10 is taken, `make_pool` and the read-only `panda` and `law` properties it needs.
 
 No 0.4 call changes. There is no base class, template or registry. Each kernel keeps its own
 specialized loop.
 
-### Alternative: one Python-facing pool over specialized native kernels
+### A factory over the kernels: `make_pool` (evaluated, D9 and D10)
 
-The design above gives each control its own kernel class, in C++ and in Python. The alternative
-keeps the same specialized native kernels, but has Python expose them through one class.
+The kernels stay as above (D9). The evaluation is of one thin Python function over them:
 
-- **Native, unchanged.** Each control keeps its own kernel, with its own loop. There is no generic
-  C++ class and no virtual step in the hot loop. C++ users see the same specialized kernels as in
-  design 1.
-- **Python, one class.** `mj_franka.RolloutPool(panda, mode, config, workers, pin=True)`, where
-  `mode` is a `RolloutMode` value: `TICK`, `JOINT_POSITION`, `JOINT_VELOCITY`, `CARTESIAN_POSE`,
-  `CARTESIAN_VELOCITY`, `TORQUE`, `JOINT_IMPEDANCE`, `CARTESIAN_IMPEDANCE`, and the #96 and #97
-  combined forms.
-  - The constructor builds the mode's native kernel, once, and checks `config` against the mode:
-    a `MotionConfig` for the joint modes, a `CartesianConfig` for the Cartesian ones, and so on.
-  - `rollout(parent, targets, periods=None, *, gains=None, law_targets=None, finish=None,
-    elbows=None, trace=False)` dispatches once per batch to that kernel. It returns the same
-    `RolloutBatch`.
-- **A schema per mode.** Each mode declares the inputs it accepts: target shape and units, and
-  which of `gains`, `law_targets`, `finish` and `elbows` apply. `pool.inputs` returns this.
-  - An argument the mode does not take is refused by name, for example "gains apply only to
-    CARTESIAN_IMPEDANCE". It is never ignored.
-  - So is a shape that differs from the schema.
-- **Per-mode properties.** `trace_columns`, `period_s` and `steps_per_period` come from the mode's
-  kernel.
-- **A parent of the wrong mode** is refused by the checkpoint's layout and configuration identity,
-  exactly as in design 1. For example, a `tick` parent given to a `TORQUE` pool is refused, naming
-  both layouts. The mode adds no check of its own beyond the schema.
-- **0.4's classes.** `Pool` and `ImpedancePool` stay as they are, with their #99 forms. The
-  equivalent `RolloutPool` modes are `TICK` and `CARTESIAN_IMPEDANCE`.
+```python
+pool = mj_franka.make_pool(controller, workers=16, pin=True)
+```
+
+- **What it reads.** The configured standalone control the application already has, and nothing
+  else:
+  - the control's type picks the kernel, with one lookup at construction;
+  - its Panda gives the model;
+  - its own configuration (`controller.config`) and its law, where it has one, give the kernel's
+    configuration.
+
+  No configuration is passed or copied a second time, and there is no mode value: the control's
+  type and configuration already say the mode.
+
+| Control | Pool returned |
+|---|---|
+| `Controller` | `Pool(panda, workers, pin)` |
+| `Motion` (joint position, velocity, #96, #97) | `MotionPool(panda, motion.config, ...)`, with the law when `external_torque` |
+| `CartesianMotion` (pose, twist, #96, #97) | `CartesianMotionPool(panda, motion.config, ...)`, likewise |
+| `TorqueControl` | `TorquePool(panda, control.config, ...)` |
+| `JointImpedance` | `JointImpedancePool(panda, ...)` |
+| `CartesianImpedance` | `ImpedancePool(panda, control.config, ...)` |
+
+- **What it returns** is the specialized kernel itself, not a wrapper. `rollout` calls go straight
+  to that class, with its own signature and its own help. Nothing dispatches per batch, let alone
+  inside the rollout loop.
+- **What it refuses:**
+  - a type it does not know, with `TypeError` naming the type and the supported controls;
+  - a control whose configuration cannot be batched, with `ValueError`: a law with state (D4), or
+    a law defined in Python rather than natively.
+- **What it does not do.** It reads configuration, not state. The control's current state goes
+  into a batch only through a checkpoint, as the parent.
+- **What it costs:**
+  - one public function;
+  - read-only `panda` and `law` properties on the controls, which the bindings keep but do not
+    expose today;
+  - one table to keep in step with the kernels.
+- **How it is tested:** the `make_pool` row in the tests above.
+
+**Recommendation: add `make_pool` in #100's last PR**, after the four kernels, as D8 orders the work.
+- It is the one entry point a planner that switches modes needs.
+- It adds no type and no configuration path.
+- What it returns is the kernel a user would otherwise construct.
+
+Whether to add it is D10, the one decision left open.
+
+**Considered and not taken:** one Python `RolloutPool(panda, mode, config, workers)` with a
+`RolloutMode` enum and a per-mode schema.
+- It adds a second spelling for each mode, the enum, beside the control that already names the
+  mode.
+- It repeats the configuration the application gave its control.
+- It checks arguments against a schema at run time, where the per-class signatures check them in
+  the binding.
+- It keeps a second Python spelling of `Pool` and `ImpedancePool`.
 
 ### The same planner, every mode
 
-One downstream planning application, a minimal sampling planner, written once for each design:
+One downstream planning application, a minimal sampling planner. It is written once, then switched
+across every mode, first with the kernel classes and then with `make_pool`:
 - sample candidates around a nominal command sequence;
 - roll them out from a parent;
-- score each child;
+- score each accepted child;
 - keep the best, and branch again from its child.
 
 The only thing that changes between modes is how the switch is written. This is **proposed API**:
 none of it runs yet.
 
 Each mode is given by its nominal command, the noise scale of its samples, and a score of the child
-state. These are the same for both designs.
+state. These are the same in both forms.
 
 ```python
 import numpy as np
@@ -569,11 +604,49 @@ MODES = {
 }
 ```
 
-**Design 1: one class per kernel.** The switch picks the kernel class, its configuration, and the
+**Selection.** A candidate is accepted when its status is `complete` or `finished`, and rejected
+otherwise: `reflex`, `limit`, `judge`, `stop_force` or `fault`. Rejected candidates never take part
+in the selection.
+
+If a whole batch is rejected, the planner does not pick the least bad child. It keeps its parent,
+halves the sampling scale and reports the generation. After three such generations in a row it
+stops and returns the parent, with the reason. The same function serves both forms:
+
+```python
+ACCEPTED = {mj_franka.RolloutStatus.COMPLETE, mj_franka.RolloutStatus.FINISHED}
+
+def select(batch):
+    """The best accepted child's index, or None when every candidate was rejected."""
+    ok = [i for i, s in enumerate(batch.status) if s in ACCEPTED]
+    if not ok:
+        return None
+    return max(ok, key=lambda i: score(batch.children[i]))
+
+def run(kernel, rollout, restart, parent, nominal, sample, scale, generations=5, patience=3):
+    rejected_in_a_row = 0
+    for g in range(generations):
+        batch = rollout(kernel, parent, nominal, sample, scale)
+        best = select(batch)
+        if best is None:                        # every candidate rejected: hold, narrow, report
+            rejected_in_a_row += 1
+            print(f"generation {g}: all {len(batch.status)} candidates rejected "
+                  f"({sorted({str(s) for s in batch.status})}); holding the parent")
+            if rejected_in_a_row == patience:
+                return parent, "every candidate rejected in %d generations" % patience
+            scale *= 0.5
+            continue
+        rejected_in_a_row = 0
+        parent = batch.children[best]           # branch again from the chosen child
+        if batch.status[best] == mj_franka.RolloutStatus.FINISHED:
+            parent = restart(parent)            # a finished child is not a parent (D6)
+    return parent, "ran %d generations" % generations
+```
+
+**Design 1: one class per kernel.** The switch picks the kernel class, its configuration and the
 keyword its targets go in:
 
 ```python
-KERNELS = {  # mode -> (kernel factory, the keyword arguments of a batch)
+KERNELS = {  # mode -> (kernel factory, the keyword of a batch's targets)
     "tick":               (lambda: mj_franka.Pool(panda, workers=16), "targets"),
     "joint_position":     (lambda: mj_franka.MotionPool(panda, joint_position_cfg, 16), "commands"),
     "joint_velocity":     (lambda: mj_franka.MotionPool(panda, joint_velocity_cfg, 16), "commands"),
@@ -588,109 +661,186 @@ KERNELS = {  # mode -> (kernel factory, the keyword arguments of a batch)
     "cartesian_pose_external": (lambda: mj_franka.CartesianMotionPool(panda, pose_ext_cfg, laws=law), "commands"),
 }
 
-def plan(mode, parent, generations=5):
+def rollout_by_key(key):
+    def rollout(kernel, parent, nominal, sample, scale):
+        if isinstance(key, tuple):              # JointImpedancePool: q_d and dq_d
+            return kernel.rollout(parent, q_d=perturb(nominal[0], scale),
+                                  dq_d=np.repeat(nominal[1][None], N, 0))
+        return kernel.rollout(parent, **{key: sample(nominal, scale)})
+    return rollout
+
+def plan(mode, parent):
     make, key = KERNELS[mode]
-    kernel = make()
     nominal, sample, scale = MODES[mode]
-    for _ in range(generations):
-        if isinstance(key, tuple):  # JointImpedancePool: q_d and dq_d
-            batch = kernel.rollout(parent, q_d=perturb(nominal[0], scale),
-                                   dq_d=np.repeat(nominal[1][None], N, 0))
-        else:
-            batch = kernel.rollout(parent, **{key: sample(nominal, scale)})
-        best = int(np.argmax([score(c) for c in batch.children]))
-        parent = batch.children[best]           # branch again from the chosen child
-    return parent
+    control, _ = CONTROLS[mode]                 # the mode's standalone control, below
+    restart = lambda child: switch(child, control, model, scratch_data)
+    return run(make(), rollout_by_key(key), restart, parent, nominal, sample, scale)
 ```
 
-**Design 2: one Python-facing pool.** The switch is a mode value. The per-mode configuration is
-still the application's:
+**With `make_pool` (D10).** The switch is the application's standalone control for the mode. It
+builds that control anyway, to capture the parent and to restart a finished child, so there is no
+second configuration table:
 
 ```python
-CONFIGS = {"tick": tick_cfg, "joint_position": joint_position_cfg, ...}  # one per mode, as above
+CONTROLS = {  # mode -> the configured standalone control, and its targets' keyword
+    "tick": (mj_franka.Controller(panda), "targets"),
+    "joint_position": (mj_franka.Motion(panda, joint_position_cfg), "commands"),
+    "torque": (mj_franka.TorqueControl(panda, torque_cfg), "commands"),
+    "joint_impedance": (mj_franka.JointImpedance(panda), ("q_d", "dq_d")),
+    "cartesian_impedance": (mj_franka.CartesianImpedance(panda, impedance_cfg), "targets"),
+    "joint_position_external": (mj_franka.Motion(panda, external_cfg, law), "commands"),
+    # ... one entry per mode, as in KERNELS
+}
 
-def plan(mode, parent, generations=5):
-    pool = mj_franka.RolloutPool(panda, mj_franka.RolloutMode[mode.upper()], CONFIGS[mode],
-                                 workers=16, laws=law if mode.endswith("_external") else None)
+def plan(mode, parent):
+    control, key = CONTROLS[mode]
     nominal, sample, scale = MODES[mode]
-    for _ in range(generations):
-        if mode == "joint_impedance":            # its targets are two arrays, as the schema says
-            targets = (perturb(nominal[0], scale), np.repeat(nominal[1][None], N, 0))
-        else:
-            targets = sample(nominal, scale)
-        batch = pool.rollout(parent, targets)
-        best = int(np.argmax([score(c) for c in batch.children]))
-        parent = batch.children[best]
-    return parent
+    pool = mj_franka.make_pool(control, workers=16)   # the specialized kernel itself
+    restart = lambda child: switch(child, control, model, scratch_data)
+    return run(pool, rollout_by_key(key), restart, parent, nominal, sample, scale)
 ```
 
-In both, switching mode for the whole application is one string:
-`for mode in MODES: plan(mode, parent_for(mode))`.
-- `parent_for` captures a running checkpoint of the mode's own layout. A planner that changes mode
-  mid-plan restores the child into the next mode's standalone control, calls `start()`, and
-  captures, as the branching rule says.
-- `score` reads only the child's world state, so it is the same for every mode.
+In both forms, `score` reads only the child's world state, so it is the same for every mode.
 
-In C++, both designs are design 1. A C++ planner is the same loop over one kernel type. The switch is a template parameter or a `std::variant` of kernels:
+In C++ there is no factory: the kernels are the API. A C++ planner is the same loop over one kernel
+type, with the switch as a template parameter or a `std::variant` of kernels, and the same
+selection:
 
 ```cpp
+std::optional<int> select(const std::vector<Checkpoint> &children,
+                          const std::vector<RolloutResult> &results) {
+  std::optional<int> best;
+  for (int i = 0; i < int(results.size()); ++i) {
+    const RolloutStatus s = results[i].status;
+    if (s != RolloutStatus::kComplete && s != RolloutStatus::kFinished) continue;  // rejected
+    if (!best || score(children[i]) > score(children[*best])) best = i;
+  }
+  return best;  // empty: every candidate rejected
+}
+
 template <class Kernel>
 Checkpoint plan(Kernel &kernel, Checkpoint parent, Sampler &sample, int generations) {
   std::vector<Checkpoint> children(N);
   std::vector<RolloutResult> results(N);
   std::vector<int> periods(N, T);
-  for (int g = 0; g < generations; ++g) {
-    const std::vector<double> &commands = sample();      // N x T x width, the kernel's layout
+  for (int g = 0, rejected = 0; g < generations; ++g) {
+    const std::vector<double> &commands = sample();  // N x T x width, the kernel's layout
     kernel.rollout(parent, commands.data(), size_t(T) * sample.width(), periods.data(), N,
                    children, results.data());
-    parent = children[best(children, results)];
+    const std::optional<int> best = select(children, results);
+    if (!best) {  // hold the parent, narrow the samples, give up after three
+      if (++rejected == 3) break;
+      sample.narrow(0.5);
+      continue;
+    }
+    rejected = 0;
+    parent = children[*best];
+    if (results[*best].status == RolloutStatus::kFinished) parent = restart(parent);  // D6
   }
   return parent;
 }
 ```
 
-### The two designs compared
+### Switching modes from a child
 
-| | Design 1: one class per kernel | Design 2: one Python pool over the same kernels |
+A child of one layout is never a parent of another: the layout check refuses it. A planner that
+changes mode starts a new parent from the child's world state:
+
+```python
+def switch(child, control, model, data):
+    """A running parent of control's layout, started from child's world state."""
+    mujoco.mj_setState(model, data, child.world, mujoco.mjtState.mjSTATE_INTEGRATION)
+    mujoco.mj_forward(model, data)
+    control.start(data)          # Controller: control.reset(q measured), as below
+    return control.capture(data)
+```
+
+- **What is carried over** is the world state, `mjSTATE_INTEGRATION`:
+  - time, joints and velocities;
+  - the solver's warm start;
+  - controls and applied forces (the new control overwrites `ctrl` in its first period).
+- **What is not carried over:**
+  - the old control's controller block and control block. Its previous commands, filter and
+    limiter history, desired state and reflex state belong to the old mode.
+  - the caller's `extra`, unless the application copies it into the new parent explicitly.
+- **How the new control starts**, as `start()` does for it alone today:
+  - its previous command and desired state are initialized from the measured state;
+  - its filter and limiter start at rest;
+  - its reflex state is reset;
+  - its period counter starts at 0.
+
+  For the tick `Controller`, `reset(q)` with the measured joints plays the role of `start()`, and
+  the checkpoint is `Checkpoint.capture(panda, data, controller)`.
+- **It is a new parent, not a continuation.** The bitwise guarantees hold within a mode: batch
+  against standalone, uninterrupted against restored, and prefix replay. Across a switch, the
+  guarantee is the "mode switch" check in the tests above. The new parent equals a standalone
+  control started from a fresh `mjData` given the same world state.
+- **A finished or stopped child** is switched the same way. This is the branching rule's
+  restore, `start()` and capture, with the new mode's control.
+
+A planner that changes mode mid-plan:
+
+```python
+parent, why = plan("cartesian_pose", parent)          # approach in Cartesian pose
+control, _ = CONTROLS["joint_impedance"]
+parent = switch(parent, control, model, scratch_data)  # a joint impedance parent, same world
+parent, why = plan("joint_impedance", parent)          # then hold and comply in joint impedance
+```
+
+### `make_pool` against constructing the kernel
+
+| | The kernel class directly | `make_pool(controller, workers=...)` |
 |---|---|---|
-| **Type safety, C++** | static: each kernel's `rollout` takes its own pointers; a wrong target width is a wrong stride the type cannot catch, which the validation pass refuses | the same: C++ sees only the specialized kernels |
-| **Type safety, Python** | per-class signatures: an argument a kernel does not take is a `TypeError` from the binding, and help() shows exactly what applies | runtime schema checks: a mode's foreign argument is refused by name, and help() shows the union of every mode's arguments; `pool.inputs` gives the mode's own |
-| **Type safety, configuration** | the constructor's type is the configuration's type | the constructor checks that `config` matches `mode` at run time |
-| **Performance, hot loop** | each kernel's own loop | the same loops; Python dispatches once per batch, so per-period cost is equal by construction |
-| **Performance, calling thread** | the rule in [A batch](#a-batch) | the same rule, plus one schema check per batch: O(1) per argument |
-| **Performance, to show** | #105's protocol and gates, unchanged, for `Pool` and `ImpedancePool`; each new kernel against its standalone control | the same, plus `RolloutPool` against the class it wraps, per mode, on identical work, with the same protocol: its ratio must be within #105's G1 limit |
-| **Public names** | four new classes in C++ and Python | four new C++ classes; in Python one class, one enum and the schema, with the four classes kept internal or also public |
-| **Documentation** | one page section per kernel, with its own arguments | one page for the pool, with a table of modes and their inputs; the C++ kernels still need their own sections |
-| **Deprecation surface** | none new: `Pool` and `ImpedancePool` stay | two Python spellings of `TICK` and `CARTESIAN_IMPEDANCE` (the 0.4 classes and the pool), unless 0.6 deprecates one |
-| **Discoverability** | a user finds the kernel by the control it batches, as for the standalone controls | a user finds every mode in one enum |
-| **Error messages** | the binding's argument errors, plus the contract's `ValueError`s | the same contract errors, plus the schema's, which name the mode |
-| **Extensibility, #101** | scoring and laws are added per kernel, where each kernel's state is known | the schema gains `score=` and law entries once, but each still has to be implemented in every native kernel |
-| **Planner code** | a table of factories and target keywords | a mode value; one branch where a mode's targets are two arrays |
-| **Migration from 0.4** | none: 0.4's classes are design 1's | none required; the 0.4 classes stay, and the pool is an addition |
+| **Type safety, C++** | the kernels; `make_pool` is Python only | the same |
+| **Type safety, Python** | the class's own signature | the same object and signature: the factory returns the class itself. Its one run-time check is the control's type, at construction |
+| **Type safety, configuration** | the constructor's parameter types | the control's own, already validated configuration; nothing is retyped |
+| **Performance** | the kernel's own loop | the same kernel: one type lookup at construction, nothing per batch, nothing in the loop. The make_pool test shows it bitwise; there is no timing to show |
+| **API complexity** | four new classes | the same four, plus one function, two read-only properties and a table |
+| **Discoverability** | the class named for the control | one function from the control the user already has |
+| **Error messages** | the binding's and the contract's | plus `TypeError` for an unsupported control and `ValueError` for an unbatchable one, both at construction |
+| **Extensibility, #101** | per kernel | per kernel; the table gains a row only for a new kernel |
+| **Migration from 0.4** | none | none |
 
-**Recommendation: design 1.**
-- It is the smaller public interface in C++, where both designs are the same.
-- In Python it keeps one class per control, as the standalone controls are, with signatures that
-  show exactly what applies.
-- It adds no second spelling of 0.4's two kernels.
-- The planner's switch costs one table in the application.
+### Decisions (2026-12-24)
 
-Design 2's benefit is a single Python entry point. If a planner that switches modes at run time
-proves common, the pool can be added later, over the design 1 kernels, without changing them.
+Taken on review of the design:
+- **D1, four kernels**, one per control class: `MotionPool`, `CartesianMotionPool`, `TorquePool`
+  and `JointImpedancePool`.
+- **D2, the layout** `motion_joint_impedance` for a joint motion under the joint impedance
+  controller; existing values unchanged.
+- **D3, no gains per candidate outside `ImpedancePool`.** Gains are kernel configuration; a planner
+  that needs others builds another kernel.
+- **D4, stateful laws are detected and refused until #101.**
+  - `TorqueLaw` gains `virtual int state_size() const`, the doubles of state the law keeps across
+    periods. The default is −1, undeclared.
+  - `CartesianImpedanceLaw` and `JointImpedanceLaw` override it to return 0.
+  - A kernel constructed with laws checks every law's `state_size()` before it builds a worker. A
+    law other than 0 is refused with `std::invalid_argument` (`ValueError` in Python), naming the
+    law's position and #101, for example "law 3 declares state (state_size 12), which a batch
+    cannot checkpoint until #101".
+  - An undeclared law is refused the same way. Only a law that says it has no state is batched.
+  - `TorqueSession` and the standalone motions do not check it: they never restore a law.
+  - #101 uses `state_size()` for the law's own checkpoint block.
+  - The declaration is trusted, not verified. The planted hidden-state test shows what an
+    untruthful law does.
+- **D5, no per-candidate `stop()` period.** A stop is a command to rest, then `finish`.
+- **D6, no `start` option.** Restore, `start()`, capture, then branch, as "Switching modes" does.
+- **D7, trace columns:** `ImpedancePool`'s 25. Per-mode columns come with #101.
+- **D8, the order of the work:**
+  1. `TorquePool` and `JointImpedancePool`;
+  2. `MotionPool`, with its new layout;
+  3. `CartesianMotionPool`;
+  4. the laws, with D4's check.
 
-### Open decisions
+  One PR per kernel, each with its tests and its matrix rows.
+- **D9, design 1:** the specialized kernels, in C++ and in Python. No `RolloutPool` and no mode
+  enum.
+
+### Open decision
 
 | # | Decision | Recommended default |
 |---|---|---|
-| D1 | One kernel per control class (four new classes), or fewer: `TorquePool` folded into `ImpedancePool`, or `JointImpedancePool` left out of 0.5 | four kernels, one per control. Each mode is a configuration of a control that already exists, and folding would make one kernel take two target shapes |
-| D2 | The layout name for a joint motion under the joint impedance controller | `motion_joint_impedance`, a new value; the existing values are unchanged |
-| D3 | Gains per candidate outside `ImpedancePool` (laws, K_x) | none in #100. Gains are kernel configuration, as `control_config_id` says. A planner that needs other gains builds another kernel |
-| D4 | Laws with state | refused by documentation in #100 (both native laws have none); a law's own block is #101's |
-| D5 | A per-candidate `stop()` period for the Motion kernels | none in #100. A stop is evaluated as a command that brings the arm to rest, then `finish`. Add a `stop_at` array only if a planner needs `stop()`'s own ramp |
-| D6 | A `start` option, to branch a new command from a finished child | none. Restore into a standalone control, `start()`, capture, then branch |
-| D7 | Trace columns for the new kernels | `ImpedancePool`'s 25; per-mode columns with #101 |
-| D8 | The order of the work | `TorquePool` and `JointImpedancePool` first (the smallest controls), then `MotionPool` with its new layout, then `CartesianMotionPool`, then the laws. One PR per kernel, each with its tests and its matrix rows |
-| D9 | Design 1 (one class per kernel, in C++ and Python) or design 2 (the same native kernels, one Python `RolloutPool` with a mode and a schema) | design 1; design 2 can be added later over the same kernels without changing them |
+| D10 | Add `make_pool(controller, workers=...)` over the kernels | yes, in #100's last PR, after the four kernels. It returns the specialized kernel itself, reads the control's own configuration, and adds no enum and no dispatch |
 
 ### Not in #100
 
