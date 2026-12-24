@@ -17,8 +17,10 @@
 // under the internal joint impedance controller, and under the internal Cartesian impedance
 // controller, each with libfranka's filter and rate limiter), or as poses for CartesianMotionPool
 // under the same two controllers (press 1 mm down, lift 3 cm up over 400 periods, free 5 cm along
-// y, each with continuous acceleration), and as those poses' twists, with the held elbow, under
-// the internal joint impedance controller. A motion's period carries no load, so the standalone
+// y, each with continuous acceleration), as those poses' twists, with the held elbow under the
+// internal joint impedance controller and without it under the internal Cartesian one, and as
+// those poses with an elbow that moves (q3 0.03 rad over the horizon) under the internal joint
+// impedance controller. A motion's period carries no load, so the standalone
 // motion's load columns are a replay from home of every period's desired state (or published
 // torque, under the internal Cartesian controller) through JointImpedance (or the torque plant),
 // as tests/test_batch_kernels.py's oracle; every column is compared.
@@ -278,7 +280,7 @@ int main(int argc, char **argv) {
     const PandaModel &panda = *sc.panda;
     const mjModel *m = sc.m;
     json << "  \"" << robot.name << "\": {\n";
-    for (int kind = 0; kind < 7; ++kind) {
+    for (int kind = 0; kind < 9; ++kind) {
       Kernel k;
       std::unique_ptr<TorquePool> tp;
       std::unique_ptr<JointImpedancePool> jp;
@@ -366,20 +368,27 @@ int main(int argc, char **argv) {
           return out;
         };
       } else if (kind >= 4) {
-        // A Cartesian pose motion, under the internal joint impedance controller or (kind 5) the
-        // internal Cartesian impedance controller, or (kind 6) a twist motion with the elbow under
-        // the internal joint impedance controller, with libfranka's defaults. Its lead lowers the
-        // end effector at up to 0.01 m/s (cosine ramps) until the hand meets the table, then holds
-        // the pose until the hand is on the table (at least 100 periods). The twist motion's
-        // commands are the pose's differences per period, and its elbow is the one start() takes,
-        // held; its commands are the T x 6 twists then the T x 2 elbows.
-        const bool twist = kind == 6;
+        // A Cartesian motion with libfranka's defaults: a pose motion under the internal joint
+        // impedance controller (kind 4) or the internal Cartesian impedance controller (kind 5);
+        // a twist motion with the elbow under the joint impedance controller (kind 6) or without
+        // it under the internal Cartesian controller (kind 7); a pose motion with a moving elbow
+        // under the joint impedance controller (kind 8). Its lead lowers the end effector at up
+        // to 0.01 m/s (cosine ramps) until the hand meets the table, then holds the pose until
+        // the hand is on the table (at least 100 periods), with the elbow start() takes, held. A
+        // twist motion's commands are the pose's differences per period. With the elbow, the
+        // commands are the T x 16 poses (or T x 6 twists) then the T x 2 elbows: kind 6's is
+        // start()'s held, kind 8's moves q3 0.03 rad over the horizon, smoothly.
+        const bool twist = kind == 6 || kind == 7, cart = kind == 5 || kind == 7,
+                   with_elbow = kind == 6 || kind == 8, moving = kind == 8;
+        const int w = twist ? 6 : 16, cw = w + (with_elbow ? 2 : 0);  // per period
         k.name = kind == 4   ? "CartesianMotionPool"
-                 : twist     ? "CartesianMotionPool (twist, elbow)"
-                             : "CartesianMotionPool (internal Cartesian)";
+                 : kind == 5 ? "CartesianMotionPool (internal Cartesian)"
+                 : kind == 6 ? "CartesianMotionPool (twist, elbow)"
+                 : kind == 7 ? "CartesianMotionPool (twist, internal Cartesian)"
+                             : "CartesianMotionPool (pose, moving elbow)";
         k.motion = true;
         CartesianConfig cc;
-        if (kind == 5) cc.controller = InternalController::kCartesianImpedance;
+        if (cart) cc.controller = InternalController::kCartesianImpedance;
         if (twist) cc.type = CartesianType::kVelocity;
         CartesianMotion ctl(panda, cc);
         mj_resetDataKeyframe(m, d, mj_name2id(m, mjOBJ_KEY, "home"));
@@ -398,7 +407,7 @@ int main(int argc, char **argv) {
           const std::array<double, 6> V{0, 0, -v, 0, 0, 0};
           const double t0 = d->time;
           const CartesianPeriod &s =
-              twist ? ctl.step(d, V.data(), elbow0.data()) : ctl.step(d, P.data());
+              ctl.step(d, twist ? V.data() : P.data(), with_elbow ? elbow0.data() : nullptr);
           history.push_back({s.q_d, s.dq_d, s.tau_published, d->time != t0});
         }
         if (ctl.status() != MotionStatus::kRunning)
@@ -406,21 +415,18 @@ int main(int argc, char **argv) {
         k.parent = ctl.capture(d);
         k.make = [&, cc](int w) { cp = std::make_unique<CartesianMotionPool>(panda, cc, w); };
         // Every lambda copies what it needs of this block (twist, P): it runs after the block.
-        k.batch = [&, twist](const auto &cmds, const auto &periods, auto &children, auto &results,
-                      auto &trace) {
+        k.batch = [&, w, cw, with_elbow](const auto &cmds, const auto &periods, auto &children,
+                                         auto &results, auto &trace) {
           std::vector<double> flat;
           for (const auto &c : cmds) flat.insert(flat.end(), c.begin(), c.end());
-          if (twist)
-            cp->rollout(k.parent, flat.data(), T * 8, flat.data() + T * 6, T * 8, periods.data(),
-                        int(cmds.size()), children, results.data(), nullptr, 0, nullptr,
-                        trace.data(), T * W);
-          else
-            cp->rollout(k.parent, flat.data(), T * 16, nullptr, 0, periods.data(),
-                        int(cmds.size()), children, results.data(), nullptr, 0, nullptr,
-                        trace.data(), T * W);
+          cp->rollout(k.parent, flat.data(), size_t(T) * cw,
+                      with_elbow ? flat.data() + size_t(T) * w : nullptr,
+                      with_elbow ? size_t(T) * cw : 0, periods.data(), int(cmds.size()), children,
+                      results.data(), nullptr, 0, nullptr, trace.data(), T * W);
         };
-        k.standalone = [&, cc, twist](const std::vector<double> &cmd, std::vector<double> &rows,
-                                      RolloutResult &res, Checkpoint &child) {
+        k.standalone = [&, cc, w, cart, with_elbow](const std::vector<double> &cmd,
+                                                     std::vector<double> &rows, RolloutResult &res,
+                                                     Checkpoint &child) {
           mjData *e = mj_makeData(m);
           CartesianMotion c(panda, cc);
           c.restore(e, k.parent);
@@ -428,14 +434,13 @@ int main(int argc, char **argv) {
           std::vector<Entry> periods;
           for (; n < T && c.status() == MotionStatus::kRunning; ++n) {
             const double t0 = e->time;
-            const CartesianPeriod &s = twist
-                                           ? c.step(e, cmd.data() + 6 * n, cmd.data() + 6 * T + 2 * n)
-                                           : c.step(e, cmd.data() + 16 * n);
+            const CartesianPeriod &s =
+                c.step(e, cmd.data() + w * n, with_elbow ? cmd.data() + w * T + 2 * n : nullptr);
             periods.push_back({s.q_d, s.dq_d, s.tau_published, e->time != t0});
             row(rows.data() + n * W, s.time, s.q, {}, e, ee);
           }
           mjData *r = mj_makeData(m);
-          const auto loads = replay_loads(panda, r, kind == 5, history, periods);
+          const auto loads = replay_loads(panda, r, cart, history, periods);
           mj_deleteData(r);
           for (int t = 0; t < n; ++t)
             std::copy(loads[t].begin(), loads[t].end(), rows.data() + t * W + 12);
@@ -445,10 +450,10 @@ int main(int argc, char **argv) {
           mj_deleteData(e);
         };
         // Poses from the held one: press 1 mm down, lift (and rise) 3 cm up over 400 periods,
-        // free 5 cm along y over the horizon, each with continuous acceleration (the twist
-        // motion: their differences per period, then the held elbow per period).
-        k.commands = [&, P, elbow0, twist](const std::string &what) {
-          std::vector<double> out(twist ? T * 8 : T * 16);
+        // free 5 cm along y over the horizon, each with continuous acceleration (a twist motion:
+        // their differences per period), then the elbows.
+        k.commands = [&, P, elbow0, twist, with_elbow, moving, w, cw](const std::string &what) {
+          std::vector<double> out(size_t(T) * cw);
           std::array<double, 16> prev = P;
           for (int t = 0; t < T; ++t) {
             const auto smooth = [&](double n) {
@@ -461,10 +466,13 @@ int main(int argc, char **argv) {
             if (what == "free") q[13] += 0.05 * smooth(T);
             if (twist) {
               for (int a = 0; a < 3; ++a) out[6 * t + a] = (q[12 + a] - prev[12 + a]) / 0.001;
-              out[6 * T + 2 * t] = elbow0[0], out[6 * T + 2 * t + 1] = elbow0[1];
               prev = q;
             } else {
               std::copy(q.begin(), q.end(), out.begin() + 16 * t);
+            }
+            if (with_elbow) {
+              out[w * T + 2 * t] = elbow0[0] + (moving ? 0.03 * smooth(T) : 0.0);
+              out[w * T + 2 * t + 1] = elbow0[1];
             }
           }
           return out;
@@ -583,12 +591,13 @@ int main(int argc, char **argv) {
         const Checkpoint saved = k.parent;
         k.parent = head.children[0];
         std::vector<double> rest(split_cmd.size());
-        // Per period 7; 14 for q_d then dq_d (two blocks, T x 7 each); 16 for a pose; 8 for a
-        // twist then an elbow (T x 6, then T x 2).
+        // Per period 7; 14 for q_d then dq_d (two blocks, T x 7 each); 16 for a pose, 6 for a
+        // twist; 18 or 8 for a pose or twist then an elbow (T x 16 or T x 6, then T x 2).
         const int width = int(split_cmd.size()) / T;
-        const std::vector<int> blocks = width == 14 ? std::vector<int>{7, 7}
-                                        : width == 8 ? std::vector<int>{6, 2}
-                                                     : std::vector<int>{width};
+        const std::vector<int> blocks = width == 14   ? std::vector<int>{7, 7}
+                                        : width == 8  ? std::vector<int>{6, 2}
+                                        : width == 18 ? std::vector<int>{16, 2}
+                                                      : std::vector<int>{width};
         // Shift each block of T x w by 150 periods (the tail padded with the last command).
         size_t o = 0;
         for (int w : blocks) {
@@ -660,7 +669,7 @@ int main(int argc, char **argv) {
         json << ", \"expected\": " << (expected ? "true" : "false") << "}";
       }
       test_plants::defect = 0;
-      json << "}" << (kind < 6 ? ",\n" : "\n");
+      json << "}" << (kind < 8 ? ",\n" : "\n");
     }
     json << "  }" << (std::strcmp(robot.name, "fr3") ? ",\n" : ",\n");
   }
