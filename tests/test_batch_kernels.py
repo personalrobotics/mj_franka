@@ -116,6 +116,12 @@ Checks, for each arm and kernel:
                target nonfinite (also in a batch the workers check), of the wrong shape, missing,
                or rejected by the law's check_target; law_targets without laws; laws without
                external_torque, external_torque without laws, and a Python subclass of a native law
+  make_pool    for every kernel above, on its contact parent (and its filter-off variant's, on
+               the free parent): make_pool on the kernel's configured standalone control returns
+               the kernel class, and its batch equals the directly constructed kernel's, bitwise.
+               Refused: a Panda, a pool and None (TypeError, naming the supported controls), and a
+               motion whose law is defined in Python (ValueError); a control's panda and law
+               properties are the objects it was built with
 Writes the report (digests and pass flags, no timings) and exits 1 if any check failed. Running it
 twice gives the same report.
 """
@@ -1225,12 +1231,54 @@ def kernel_checks(arm, other, kernel, raw):
     after = kernel.rollout(pool4, con_p, cmd_c)
     check("refusals", f"{sec}: the next valid batch equals a fresh kernel's",
           same_batch(after, kernel.rollout(kernel.pool(4), con_p, cmd_c)) and same_batch(after, bc))
+    made_pool(sec, kernel, pool4, con_p, cmd_c, bc, "the contact parent")
+    if raw:
+        made_pool(f"{sec} (filter and limiter off)", raw, raw_pool, raw_p, cmd_r, br,
+                  "the free parent")
     if motion:
         motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick)
     if law:
         law_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, cmd_c)
     if cart:
         cart_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd_c, tick, raw)
+
+
+def made_pool(sec, kernel, pool4, parent, cmd, batch, what):
+    """make_pool (D10) on the kernel's configured standalone control returns the kernel class, and
+    its batch equals the directly constructed kernel's (batch, on pool4), bitwise."""
+    made = mj_franka.make_pool(kernel.control(), workers=4)
+    ok = (type(made) is type(pool4) and made.workers == 4
+          and same_batch(kernel.rollout(made, parent, cmd), batch))
+    check("make_pool", f"{sec}: the kernel class, and its batch from {what} the kernel's", ok,
+          type(made).__name__)
+
+
+def make_pool_refusals(arm):
+    """make_pool refuses a type it does not know (TypeError, naming it and the supported controls)
+    and a control whose law a batch cannot run (ValueError, before any worker): a law defined in
+    Python. The controls' panda and law are the objects they were built with."""
+    sec = arm.robot
+    for name, obj in (("a Panda", arm.panda), ("a pool", mj_franka.TorquePool(
+            arm.panda, mj_franka.TorqueConfig(), 1)), ("None", None)):
+        ok, msg = refused(lambda: mj_franka.make_pool(obj, workers=2), "make_pool takes a",
+                          "Controller", "CartesianImpedance", "not a", kind=TypeError)
+        check("make_pool", f"{sec}: {name} is refused", ok, msg)
+
+    class PyLaw(mj_franka.hardware.JointImpedanceLaw):
+        pass
+
+    config = mj_franka.MotionConfig()
+    config.external_torque = True
+    law = PyLaw()
+    motion = mj_franka.Motion(arm.panda, config, law)
+    ok, msg = refused(lambda: mj_franka.make_pool(motion, workers=2), "native law")
+    check("make_pool", f"{sec}: a motion whose law is defined in Python is refused", ok, msg)
+    native = mj_franka.hardware.JointImpedanceLaw()
+    with_law = mj_franka.Motion(arm.panda, config, native)
+    plain = mj_franka.CartesianMotion(arm.panda, mj_franka.CartesianConfig())
+    check("make_pool", f"{sec}: a control's panda and law are the objects it was built with",
+          with_law.panda is arm.panda and with_law.law is native and plain.law is None
+          and plain.panda is arm.panda and mj_franka.Controller(arm.panda).panda is arm.panda)
 
 
 def swap(cmd, i, v):
@@ -1352,6 +1400,7 @@ def cartesian_law_checks(arm):
               and o["status"] == "complete", f"{o['status']} at {o['periods']}")
     ok = all(same_batch(kernel.rollout(kernel.pool(w), parent, cmd), b) for w in (1, 16))
     check("workers", f"{sec}: 1, 4 and 16 workers", ok)
+    made_pool(sec, kernel, pool4, parent, cmd, b, "the free parent")
     K, D = kernel.law.stiffness.copy(), kernel.law.damping.copy()
     kernel.law.set_gains(2 * K, D)
     same = same_batch(kernel.rollout(pool4, parent, cmd), b)
@@ -1568,6 +1617,7 @@ def main():
             k = CartLaw(low, label, velocity, elbow=elbow)
             kernel_checks(low, low_other, k, k.variant(raw=True))
         cartesian_law_checks(low)
+        make_pool_refusals(arm)
 
     REPORT["failures"] = FAILURES
     REPORT["mujoco"] = mujoco.__version__

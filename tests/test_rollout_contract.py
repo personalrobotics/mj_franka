@@ -26,6 +26,10 @@ The checks below were declared before the first run.
               CartesianImpedance alike, "joint_impedance" for JointImpedance. A torque checkpoint
               restored as a tick one, and a tick one into TorqueControl, are refused naming both
               layouts. from_state with 0.4's arguments builds a tick checkpoint that Pool accepts.
+  make_pool   make_pool(Controller(panda)) is a Pool and make_pool(CartesianImpedance(panda,
+              config)) an ImpedancePool, each with the batch above of the directly constructed
+              kernel, bitwise; a CartesianImpedance with the rate limiter off gives a pool that
+              refuses the limiter-on parent, as raw_pool does (docs/rollout.md, D10).
   0.4 forms   each works and warns DeprecationWarning, with 0.4's values, which agree with the new
               form's: Pool.rollout(ticks=) and RolloutBatch["stop", "ticks", "steps",
               "stop_substep", "children"]; ImpedancePool.rollout(checkpoint=), float periods and
@@ -286,6 +290,21 @@ def main():
     migrated = mj_franka.Checkpoint.from_state(panda, parent.world, parent.controller, extra)
     check("layouts", "0.4's from_state builds a tick checkpoint equal to the capture",
           migrated.layout == "tick" and migrated == parent)
+
+    # ---------------- make_pool (D10) ----------------
+    made = mj_franka.make_pool(mj_franka.Controller(panda), workers=4)
+    check("make_pool", "Controller: Pool, and its batch from the parent on the table Pool's",
+          type(made) is mj_franka.Pool and made.workers == 4
+          and same_batch(made.rollout(parent, targets, periods), after))
+    imade = mj_franka.make_pool(mj_franka.CartesianImpedance(panda, impedance_config), workers=4)
+    check("make_pool", "CartesianImpedance: ImpedancePool, and its batch from the pressing parent "
+          "ImpedancePool's", type(imade) is mj_franka.ImpedancePool and imade.workers == 4
+          and same_batch(imade.rollout(torque_cp, ctargets, iperiods, stiffness=K, damping=D,
+                                       trace=True), iafter))
+    rmade = mj_franka.make_pool(mj_franka.CartesianImpedance(panda, raw), workers=1)
+    ok, msg = refused(lambda: rmade.rollout(torque_cp, ctargets), "control configuration")
+    check("make_pool", "CartesianImpedance: the pool takes the control's configuration (a parent "
+          "of another one is refused)", ok, msg)
 
     # ---------------- 0.4 forms ----------------
     ticks = np.array([T, 30, 0, T], np.int32)
