@@ -61,7 +61,8 @@ PASS
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H | against libfranka 0.9.2 (Panda) and 0.21.3 (FR3) | — | supported | `tests/motion_libfranka/main.cpp` (`examples`); `examples/downstream/joint_motion.cpp` (`examples`) | — |
-| Python | Panda | H | — | — | supported | `tests/test_motion.py::reference` (`examples`); `tests/test_motion.py::refusals` (`examples`) | — |
+| Python | Panda, FR3 | H | — | — | supported | `tests/test_motion.py::reference` (`examples`); `tests/test_motion.py::refusals` (`examples`); `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::checkpoint` (`examples`) | — |
+| Batch: `MotionPool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::finish` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
 | `fci.Arm` | Panda, FR3 | H | — | — | supported | `tests/test_fci_checks.py::agree` (`examples`) | — |
 | franky 2.1.0 | FR3 | H | franky-control 2.1.0, libfranka 0.21.3 | Linux x86-64 | supported | `tests/test_fci_franky_sim_cartesian.py::FX` (`fci-franky-sim`) | #127 |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | franky's v5 build | Linux x86-64 | supported | `tests/test_fci_franky_sim_panda.py::E5 modes` (`fci-franky-sim`) | #127, #128 |
@@ -135,6 +136,7 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H, T | — | the same compiled code, checked through Python | supported (a declared model) | `tests/test_cartesian_impedance_internal.py::repeat` (`examples`) | #7 |
 | Python | Panda, FR3 | H, T | `Motion`, `CartesianMotion` | — | supported (a declared model) | `tests/test_cartesian_impedance_internal.py::free motion` (`examples`); `examples/cartesian_impedance_modes.py` (`examples`) | #7 |
+| Batch: `MotionPool` (#100) | Panda, FR3 | H | `Motion` | C++ and Python | supported (a declared model) | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | #7 |
 | `fci.Arm` | Panda, FR3 | H | `begin(cartesian_impedance=True)` | — | supported | `tests/test_fci_franky_sim_cartesian_impedance.py::native` (`fci-franky-sim`) | — |
 | franky 2.1.0 | FR3 | H | `controller_mode=CartesianImpedance` | Linux x86-64 | supported | `tests/test_fci_franky_sim_cartesian_impedance.py::franky` (`fci-franky-sim`) | — |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | the same | Linux x86-64 | supported | `tests/test_fci_franky_sim_cartesian_impedance.py::franky` (`fci-franky-sim`) | #128 |
@@ -205,8 +207,8 @@ server aborts the Move with no step), and each has a test.
 | A Panda combined joint velocity Move outside torque control's set | served Panda (v5) | `kInputErrorAborted`, "Move command aborted: invalid input provided!" | `tests/test_fci_franky_sim_combined.py::unserved` (`fci-franky-sim`); `tests/motion_libfranka/v5_velocity.cpp` (`examples`) |
 | Invalid settings: `setJointImpedance` with NaN, zeros or −1; `setCartesianImpedance` with zeros; any of them during a Move | served | `CommandException`; the last setting stays | `tests/test_fci_impedance.py::refusals` (`fci-franky-sim`) |
 | An invalid `setLoad`, or one during a Move | `fci.Arm`, served | `ValueError`; served: `CommandException` | `tests/test_payload.py::E9 refusals` (`examples`); `tests/test_fci_franky_sim_load.py::invalid` (`fci-franky-sim`) |
-| A checkpoint from another model, profile or control, or of another layout ([docs/rollout.md](rollout.md)) | `Controller`, `Motion`, `JointImpedance`, `TorqueControl` | `ValueError` | `tests/test_profiles.py::refused` (`examples`); `tests/test_self_collision.py::identity` (`examples`); `tests/test_joint_impedance.py::restore` (`examples`); `tests/test_rollout_contract.py::layouts` (`examples`) |
-| A batch's parent of another model, layout or control configuration, or one that may not be branched from; periods outside [0, T]; malformed or nonfinite targets, commands or gains ([docs/rollout.md](rollout.md)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool` | `std::invalid_argument` / `ValueError`, before any worker is touched | `tests/test_rollout_contract.py::refusals` (`examples`); `tests/test_batch_kernels.py::refusals` (`examples`) |
+| A checkpoint from another model, profile or control, or of another layout ([docs/rollout.md](rollout.md)) | `Controller`, `Motion`, `JointImpedance`, `TorqueControl` | `ValueError` | `tests/test_profiles.py::refused` (`examples`); `tests/test_self_collision.py::identity` (`examples`); `tests/test_joint_impedance.py::restore` (`examples`); `tests/test_rollout_contract.py::layouts` (`examples`); `tests/test_batch_kernels.py::checkpoint` (`examples`) |
+| A batch's parent of another model, layout or control configuration, or one that may not be branched from; periods outside [0, T]; malformed or nonfinite targets, commands or gains ([docs/rollout.md](rollout.md)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool`, `MotionPool` | `std::invalid_argument` / `ValueError`, before any worker is touched | `tests/test_rollout_contract.py::refusals` (`examples`); `tests/test_batch_kernels.py::refusals` (`examples`) |
 
 ## Settings accepted with no effect and constant feedback fields
 
