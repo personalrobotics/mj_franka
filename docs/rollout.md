@@ -366,8 +366,9 @@ reflex, which must end in `replan` and never branch.
 ## Every command mode (0.5, #100)
 
 Status: **design, for review on #100**, with the decisions of 2026-12-24 recorded below.
-Implemented: `TorquePool` and `JointImpedancePool` (D8's first PR), and `MotionPool` with the
-layout `motion_joint_impedance` (D8's second; not yet with laws, #97), with the amendments under
+Implemented: `TorquePool` and `JointImpedancePool` (D8's first PR), `MotionPool` with the
+layout `motion_joint_impedance` (D8's second; not yet with laws, #97), and `CartesianMotionPool`
+(D8's third; not yet with laws), with the amendments under
 [Amendments from implementation (#100)](#amendments-from-implementation-100). The rest of this
 section is not implemented yet. It extends the
 contract above to every native command mode that #98's matrix ([matrix.md](matrix.md)) supports.
@@ -932,6 +933,46 @@ period on are NaN and invalid.
     its checkpoint round trip. There is no pinned FR3 trace like `tests/data/motion_reference.json`;
     the FR3's published command is checked against libfranka 0.21.3 in C++
     (`tests/motion_libfranka`).
+
+`CartesianMotionPool` (D8's third PR) differs from the design above in these points:
+13. **The elbow is one array for the batch.** C++ takes `elbows` and `elbows_stride` after the
+    commands (2 values per period), or null for no elbow; Python takes `elbows`, `n × T × 2`, or
+    None. Every candidate of a batch then commands an elbow, or none does; a planner that mixes
+    them runs two batches. A nonfinite elbow, like a nonfinite pose or twist, is refused in the
+    validation pass (the standalone motion would fault on it).
+14. **Poses on the calling thread.** Python's `n × T × 4 × 4` row-major poses are read in place
+    (amendment 4's conversion aside), and the worker transposes each period's pose into
+    column-major stack storage before `CartesianMotion::step`, a copy of the 16 values with no
+    arithmetic. The finiteness check reads the row-major array as it is. C++ takes the 16
+    column-major values per period, as `CartesianMotion::step` does.
+15. **`finish` and the statuses** are `MotionPool`'s (amendment 7): `finish[i]` makes candidate
+    i's last run period `CartesianMotion::step(..., finished)`'s finishing one. A candidate ends
+    `complete`, `finished`, `reflex` or `fault`; `stop_force` is unreachable (D5).
+16. **No laws yet**, as amendment 8: a non-null `law_targets` is refused, and a configuration with
+    `external_torque` throws at construction, as `CartesianMotion`'s constructor without a law
+    does. Its layout is therefore `cartesian_motion` under the internal joint impedance
+    controller and `cartesian_motion_external` under the internal Cartesian impedance
+    controller, both unchanged from #99.
+17. **The trace's joints and load**, as amendment 9: q is `CartesianPeriod::q`, the joints
+    measured after the period's physics step, or for a period that rejected its command (a
+    fault) the joints it was rejected at, which `CartesianMotion` records then. The load is the
+    reflex's at the physics step (the internal joint impedance controller's, or under the internal
+    Cartesian controller the torque plant's), and zero for a rejecting period. The end effector is
+    the configuration's `F_T_NE · NE_T_EE`.
+18. **No allocation in a worker**, as amendment 11: `CartesianMotion` reserves its reason string's
+    capacity (its longest reason is under 128 characters), and gains `capture_into`, which under
+    the internal Cartesian controller reuses the torque plumbing's plant checkpoint. Checkpoints
+    and steps are unchanged, bitwise.
+19. **Python's `CartesianMotion` on the FR3** is qualified by `tests/test_batch_kernels.py`, as
+    amendment 12: the standalone Python `CartesianMotion` on the FR3, in pose and twist, with and
+    without the elbow, under both internal controllers, in each declared scenario (complete,
+    the reflex, faults named as libfranka names them, finishing at rest and while moving), and
+    its checkpoint round trip. There is no pinned FR3 trace; the FR3's published command is
+    checked against libfranka 0.21.3 in C++ (`tests/motion_libfranka`).
+20. **The C++ check** (`tests/batch_kernels.cpp`) runs pose motions under both internal
+    controllers and a twist motion with the elbow under the joint impedance controller; Python's
+    covers all six modes. Its load columns are a replay independent of the kernel, as
+    `MotionPool`'s.
 
 ### Not in #100
 
