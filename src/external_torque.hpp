@@ -165,21 +165,35 @@ class ExternalTorque {
   // motion's (more). one must be the motion's one-period model: the plant's identity.
   Checkpoint capture(const PandaModel &one, Layout layout, std::uint64_t config_id,
                      const mjData *d, const double *more, int n_more) const {
-    const Checkpoint t = plant_.capture(d);
-    std::vector<double> x(t.control().begin(), t.control().end());
-    x.insert(x.end(), tau_J_d_.begin(), tau_J_d_.end());
-    x.insert(x.end(), applied_.begin(), applied_.end());
-    x.insert(x.end(), load_.begin(), load_.end());
-    x.insert(x.end(), last_target_.begin(), last_target_.end());
-    x.insert(x.end(), rest_.begin(), rest_.end());
-    x.push_back(sent_ ? 1.0 : 0.0);
-    x.push_back(resting_ ? 1.0 : 0.0);
-    x.insert(x.end(), more, more + n_more);
-    return detail::CheckpointAccess::compose(one, layout, config_id, t.world(), t.controller(), x);
+    Checkpoint out;
+    capture_into(one, layout, config_id, d, more, n_more, out);
+    return out;
+  }
+  // The same into out, reusing its buffer (and the plant's scratch checkpoint): no allocation
+  // once both have their shapes.
+  void capture_into(const PandaModel &one, Layout layout, std::uint64_t config_id,
+                    const mjData *d, const double *more, int n_more, Checkpoint &out) const {
+    plant_.capture_into(d, plant_cp_);
+    if (n_more < 0 || kPlantExtra + kExtra + n_more > kMaxControl)
+      throw std::invalid_argument("a motion's checkpoint block is too large");
+    std::array<double, kMaxControl> x;
+    double *o = std::copy(plant_cp_.control().begin(), plant_cp_.control().end(), x.data());
+    o = std::copy(tau_J_d_.begin(), tau_J_d_.end(), o);
+    o = std::copy(applied_.begin(), applied_.end(), o);
+    o = std::copy(load_.begin(), load_.end(), o);
+    o = std::copy(last_target_.begin(), last_target_.end(), o);
+    o = std::copy(rest_.begin(), rest_.end(), o);
+    *o++ = sent_ ? 1.0 : 0.0;
+    *o++ = resting_ ? 1.0 : 0.0;
+    o = std::copy(more, more + n_more, o);
+    detail::CheckpointAccess::compose_into(out, one, layout, config_id, plant_cp_.world(),
+                                           plant_cp_.controller(),
+                                           {x.data(), size_t(o - x.data())});
   }
 
   // Restores the plant and this stream from a checkpoint capture() made, after checking its
-  // identity; returns the motion's part of the control block.
+  // identity; returns the motion's part of the control block. Reuses the plant's scratch
+  // checkpoint: no allocation once it has its shape.
   const double *restore(const PandaModel &one, Layout layout, std::uint64_t config_id, mjData *d,
                         const Checkpoint &c, int n_more) {
     c.check(one, layout, config_id);
@@ -187,9 +201,10 @@ class ExternalTorque {
       throw std::invalid_argument(std::string("the ") + to_string(layout) +
                                   " checkpoint's control block has the wrong size");
     const std::span<const double> e = c.control();
-    plant_.restore(d, detail::CheckpointAccess::compose(
-                          one, Layout::kTorque, detail::CheckpointAccess::config_id(plant_),
-                          c.world(), c.controller(), e.subspan(0, kPlantExtra)));
+    detail::CheckpointAccess::compose_into(plant_cp_, one, Layout::kTorque,
+                                           detail::CheckpointAccess::config_id(plant_), c.world(),
+                                           c.controller(), e.subspan(0, kPlantExtra));
+    plant_.restore(d, plant_cp_);
     const double *x = e.data() + kPlantExtra;
     std::copy(x, x + 7, tau_J_d_.begin()), x += 7;
     std::copy(x, x + 7, applied_.begin()), x += 7;
@@ -200,6 +215,9 @@ class ExternalTorque {
     resting_ = *x++ != 0.0;
     return x;
   }
+
+  // The reflex's load at the last applied period (tau_ext, then the wrench).
+  const std::array<double, 13> &load() const { return load_; }
 
  private:
   TorqueLaw &law_;
@@ -214,6 +232,10 @@ class ExternalTorque {
   std::array<double, 13> load_{};
   std::array<double, kMaxTargetWidth> last_target_{}, rest_{};
   bool sent_ = false, resting_ = false;
+  // The largest control block a motion's checkpoint has (CartesianMotion with an external torque:
+  // 221), and the plant's checkpoint, reused by capture_into and restore.
+  static constexpr int kMaxControl = 256;
+  mutable Checkpoint plant_cp_;
 };
 
 }  // namespace mj_franka

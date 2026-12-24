@@ -25,6 +25,9 @@ namespace mj_franka {
 
 class TorqueLaw;  // torque_law.hpp
 class ExternalTorque;  // internal
+namespace detail {
+struct CheckpointAccess;
+}  // namespace detail
 
 // libfranka's default flange-to-nominal-end-effector transform for the Franka Hand: a rotation
 // of -pi/4 about z, then 0.1034 m along z (column-major).
@@ -193,13 +196,16 @@ class Motion {
   MotionStatus run(mjData *d, const double *commands, const double *targets, int n,
                    MotionFinish finish, std::vector<MotionPeriod> *trace = nullptr);
 
-  // With an external torque or under the internal Cartesian impedance controller: the motion's
-  // whole state with d's (the world, the reflex, the published streams and the desired state),
-  // and its restoration, which leaves d current: continuing from a restored checkpoint is bitwise
-  // the same as continuing from the captured state. The law's own state, if it has any, is the
-  // caller's. Throws std::invalid_argument under the joint impedance controller, or for another
-  // motion's checkpoint.
+  // The motion's whole state with d's (the world, the reflex, the internal controller's or the
+  // published streams' state, and the desired state), and its restoration, which leaves d
+  // current: continuing from a restored checkpoint is bitwise the same as continuing from the
+  // captured state. Under the internal joint impedance controller its layout is
+  // motion_joint_impedance, else motion. The law's own state, if it has any, is the caller's.
+  // restore throws std::invalid_argument for another motion's checkpoint (another layout, model
+  // or configuration).
   Checkpoint capture(const mjData *d) const;
+  // The same into out, reusing its buffer when it has the shape already (no allocation).
+  void capture_into(const mjData *d, Checkpoint &out) const;
   void restore(mjData *d, const Checkpoint &checkpoint);
 
   // The robot's desired state: as start() set it, then after the last period.
@@ -212,6 +218,7 @@ class Motion {
   const MotionPeriod &last() const { return p_; }
 
  private:
+  friend struct detail::CheckpointAccess;
   void end(MotionStatus status, const char *reason);
   // Steps 1 to 3 for one command (or stop()'s): the published command and the desired state it
   // gives (in q_d, dq_d, ddq_d), or the fault's reason.

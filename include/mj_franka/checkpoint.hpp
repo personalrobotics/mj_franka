@@ -31,6 +31,7 @@ enum class Layout : int {
   kMotion = 3,                   // Motion (external torque or internal Cartesian controller): 134
   kCartesianMotion = 4,          // CartesianMotion: 100
   kCartesianMotionExternal = 5,  // CartesianMotion with an external torque: 221
+  kMotionJointImpedance = 6,     // Motion under the internal joint impedance controller: 32
 };
 const char *to_string(Layout l);
 
