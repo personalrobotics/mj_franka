@@ -248,3 +248,8 @@ It writes `~/code/mj_franka/runs/<TS>-i154/` and a log ending `EXIT=`. Its stage
    - **The quiet gate.** T1 and T2 each start only when no other benchmark process runs, after
      waiting up to 6 hours, with the wait logged. A smoke run (`PAIRS=1`) skips the gate and times
      on CPUs 24–31 instead, so it touches no other study's cores. Smoke timings are not evidence.
+2. **2026-12-24, after the smoke run (`20261224T003316Z-smoke`, 1 pair, CPUs 24–31, exit 0), before
+   the gated run.** `fidelity_compare.py` read the sphere MPC's logs under the wrong field names.
+   It now reads `examples/mpc_sphere.py`'s own (`selected`, `ticks`, each candidate's `behavior`,
+   `status` and `periods`) and evaluates T6 as declared. The tolerances and everything else are
+   unchanged. The smoke's timings are not evidence (1 pair, on CPUs 24–31).

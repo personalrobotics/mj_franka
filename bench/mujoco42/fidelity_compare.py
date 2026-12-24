@@ -142,18 +142,29 @@ def pusht_case(A, B, meta):
 
 
 def sphere_case(fa, fb):
+    """examples/mpc_sphere.py's logs: T6 and the decisions side by side."""
     a, b = json.loads(Path(fa).read_text()), json.loads(Path(fb).read_text())
-    return {"A": summarize_sphere(a), "B": summarize_sphere(b)}
+    sa, sb = summarize_sphere(a), summarize_sphere(b)
+    da, db = a["decisions"][0], b["decisions"][0]
+    first = next((i for i, (x, y) in enumerate(zip(sa["winners"], sb["winners"])) if x != y), None)
+    d1 = [{"id": ca["id"], "behavior": [ca["behavior"], cb["behavior"]], "status": [ca["status"], cb["status"]],
+           "periods": [ca["periods"], cb["periods"]], "score": [ca["score"], cb["score"]]}
+          for ca, cb in zip(da["candidates"], db["candidates"])]
+    t6 = (sa["status"] == sb["status"] == "reached"
+          and [c["behavior"][0] for c in d1] == [c["behavior"][1] for c in d1]
+          and da["selected"] == db["selected"]
+          and abs(sb["ticks"] - sa["ticks"]) <= 0.05 * sa["ticks"])
+    return {"A": sa, "B": sb, "T6": bool(t6), "first_winner_difference": first, "decision1": d1}
 
 
 def summarize_sphere(j):
-    dec = j.get("decisions", [])
+    dec = j["decisions"]
     return {
-        "keys": sorted(j)[:30], "status": j.get("status"), "goal_tick": j.get("goal_tick", j.get("reached_tick")),
-        "decisions": len(dec),
-        "winners": [x.get("winner") for x in dec],
-        "behaviors": [x.get("behavior") for x in dec[:3]],
-        "stops_per_decision": [sum(1 for v in x.get("behavior", []) if v == 0) for x in dec],
+        "status": j["status"], "ticks": j["ticks"], "switched": j["switched"], "late": j["late"],
+        "executed_bitwise": j["executed_bitwise"], "decisions": len(dec),
+        "winners": [x["selected"] for x in dec],
+        "stops_per_decision": [sum(c["behavior"] == "stop" for c in x["candidates"]) for x in dec],
+        "behaviors_per_decision": [[c["behavior"] for c in x["candidates"]] for x in dec],
     }
 
 
@@ -185,6 +196,9 @@ def main(argv):
           f"max end T {max(max(x['end_tee_px']) for x in e):.3g} px, "
           f"min contact agreement {min(x['contact_step_agreement'] for x in e):.4f}")
     print("pusht plan:", res["pusht_plan"]["pose_goal"], res["pusht_plan"]["end_tee_px"])
+    for k, v in res.get("sphere", {}).items():
+        print(f"{k}: T6 {v['T6']}, ticks {v['A']['ticks']}/{v['B']['ticks']}, decisions {v['A']['decisions']}/"
+              f"{v['B']['decisions']}, first winner difference {v['first_winner_difference']}")
     return 0
 
 
