@@ -370,3 +370,42 @@ on a quiet siddh. Results go to `results/release_0_5_g3_memory.json` and to #105
 2. +15%: ratios in [1.15, 1.16], every unit failing; +5%: [1.04, 1.05], every unit passing.
 3. #151 over 0.4.0: [0.99, 1.01] on every unit, so the gate passes.
 4. R's spread per cell is at most 512 bytes on every build.
+
+## G3 amended, run 2 results (2026-12-24)
+
+siddh run `20261224T041535Z-g3-memory`: tools 71d1dc0 (amendment 2), B = db830e4, A = A2 = 0.4.0's
+source commit, 5 processes per build, unit and worker count; load 1.0–2.6 while measuring. The log
+ends `EXIT=0`. Evaluated into `results/release_0_5_g3_memory.json`.
+
+**Verdict: the controls are valid under amendment 2, and G3 amended passes. #151's memory per
+worker is 1.000000 of 0.4.0's on every unit (within −9.6 to +6.9 bytes), against the 1.10 limit.**
+
+| Comparison | Ratios | Result |
+|---|---|---|
+| Identical build (A2 over A) | per worker −8.0 to +6.4 bytes, tolerance ±64 | within tolerance; 12/12 pass the gate. The exact rule of run 1 fails again |
+| +15% planted (B15 over B) | 1.1500–1.1501 | 0/12 pass, as required |
+| +5% planted (B05 over B) | 1.0500 | 12/12 pass, as required |
+| **#151 over 0.4.0 (B over A)** | **0.9999994–1.0000005** | **12/12 pass** |
+
+**Spreads:**
+- R over a cell's 5 processes: largest 208 bytes (A), 232 (A2), 208 (B), 304 (B15), 240 (B05).
+- 67 of the 120 cells are not identical across processes.
+- Peak RSS, frozen `rollout_bench` `pool-free:fr3`, 40 processes: at 1 worker 20.3–22.8 MB
+  (default) and 19.7–22.4 MB (`MALLOC_ARENA_MAX=1`); at 16 workers 22.7–25.3 MB and 22.8–25.9 MB.
+
+**The other figures are as in run 1:**
+- memory per worker 14.867–14.875 MB;
+- per candidate 1,248–1,378 bytes;
+- ImpedancePool in contact at 16 workers allocates 6–12 times in steady on 0.4.0 and 7–12 on #151.
+
+**The steady phase's 2 allocations on Pool:** checked once after the run, with B's binary on
+`pool-free:fr3` and `pool-contact:fr3`. At 10 and 40 batches and at 1 and 16 workers, the steady
+phase makes 2 allocations with no net live bytes. They do not grow with batches, and so not with
+periods simulated, and 0.4.0 makes the same 2. They are not a regression and are not traced
+further.
+
+**Predictions (amendment 2):**
+1. Held: within ±16 bytes, and the exact rule fails.
+2. Held.
+3. Held.
+4. Held: largest spread 304 bytes.
