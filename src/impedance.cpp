@@ -192,6 +192,9 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
     const double *t = targets + i * targets_stride;
     std::array<double, 16> cols;
     int k = 0;
+    long long steps = 0;
+    bool stepped = false;  // whether the last period ran its physics step: a period whose torque
+                           // is rejected (a fault) does not (docs/rollout.md, the result's fields)
     for (; k < periods[i] && ctl.status() == MotionStatus::kRunning; ++k) {
       const double *target = t + 16 * k;
       if (form.row_major) {  // NumPy's 4 x 4 to the wire's column-major 16, exactly
@@ -199,7 +202,10 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
           for (int c = 0; c < 4; ++c) cols[4 * c + r] = target[4 * r + c];
         target = cols.data();
       }
+      const double t0 = d->time;
       const ImpedanceStep &s = ctl.step(d, target);
+      stepped = d->time != t0;
+      steps += stepped;
       if (row) {
         row[0] = s.torque.time;
         std::copy(s.torque.q.begin(), s.torque.q.end(), row + 1);
@@ -210,7 +216,11 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
           contact = arm_[m->geom_bodyid[d->contact[c].geom[0]]] ||
                     arm_[m->geom_bodyid[d->contact[c].geom[1]]];
         row[11] = contact ? 1.0 : 0.0;
-        std::copy(s.torque.load.begin(), s.torque.load.end(), row + 12);
+        // A rejected period has no load of its own: its step row still holds the previous one's.
+        if (stepped)
+          std::copy(s.torque.load.begin(), s.torque.load.end(), row + 12);
+        else
+          std::fill(row + 12, row + kImpedanceTraceWidth, 0.0);
         row += kImpedanceTraceWidth;
       }
     }
@@ -221,8 +231,8 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
       RolloutResult r;
       r.status = rollout_status(st);
       r.periods = k;
-      r.steps = k;
-      r.stop_step = st == MotionStatus::kRunning ? 0 : 1;
+      r.steps = steps;
+      r.stop_step = st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
       results[i] = r;
     }
     if (legacy) legacy[i] = {st, k};
