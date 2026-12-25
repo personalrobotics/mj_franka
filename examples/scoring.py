@@ -45,17 +45,21 @@ When the batch was run without children=False, select a candidate with
 batch.select(score, accept=batch.branchable()) and continue from batch.children[best].
 
 Run as a program, it rolls out 25 reaches past a sphere (the README's scene), applies every
-function, checks the properties the functions promise, and writes the report. Needs only the
-installed package; exits 1 if a check fails.
+function, checks the properties the functions promise, and writes the report. Needs the installed
+package and examples/sphere_reaches.py, which builds the scene and arcs; exits 1 if a check fails.
 """
 
 import json
 import sys
+from pathlib import Path
 
 import mujoco
 import numpy as np
 
 import mj_franka as mjf
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from sphere_reaches import OFFSETS, reaches, scene  # noqa: E402  the README's scene and arcs
 
 
 def ee_goal_distance(batch, goal):
@@ -136,28 +140,14 @@ def check(ok, what):
 def demo_batch():
     """25 arcs from the home pose past a sphere to a goal, as the README rolls them out, with the
     groups and the body every function above reads."""
-    task = mjf.SphereTask()
-    task.center, task.half = [0.55, 0.2, 0.45], 0.15
-    model = mjf.sphere_scene(task)
-    panda = mjf.Panda(model, mjf.models.config("panda"))
-    data = mujoco.MjData(model)
-    mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
-    mujoco.mj_forward(model, data)
+    panda, data, goal = scene()
     controller = mjf.CartesianImpedance(panda)
     controller.start(data)
     pool = mjf.make_pool(controller, workers=8)
     parent = controller.capture(data)
-    goal = np.array(task.goal())
-    offsets = np.linspace(-0.3, 0.3, 25)
-    pose = controller.pose(data)
-    start, up, periods = pose[:3, 3], np.array([0.0, 0.0, 1.0]), 3500
-    targets = np.tile(pose, (len(offsets), periods, 1, 1))
-    for i, b in enumerate(offsets):  # each arc at 10 cm/s: a wider one is still on its way
-        arc = lambda s: start + s * (goal - start) + np.sin(np.pi * s) * b * up  # noqa: E731
-        length = np.linalg.norm(np.diff(arc(np.linspace(0, 1, 201)[:, None]), axis=0), axis=1).sum()
-        targets[i, :, :3, 3] = arc(np.minimum(np.arange(1, periods + 1) * 1e-4 / length, 1)[:, None])
+    targets = reaches(controller.pose(data), goal)
     batch = pool.rollout(parent, targets, trace=["ee", "contact", "load"], bodies=["hand"])
-    return batch, targets, goal, offsets
+    return batch, targets, goal, OFFSETS
 
 
 def main():

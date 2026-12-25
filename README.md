@@ -158,43 +158,31 @@ the parent of the next rollouts.
 
 In the example below, a fixed sphere stands between the hand and a goal. From one checkpoint, 25
 reaches run in parallel, each an arc that bulges down or up by its own offset and moves the tool
-at 10 cm/s, so a wide arc is still on its way when the 3.5 s horizon ends. The reflex stops the
+at 10 cm/s, so a wide arc is still on its way when the 3.5 s horizon ends.
+[examples/sphere_reaches.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/sphere_reaches.py)
+builds the scene and the arcs, so the program shows only the calls you make. The reflex stops the
 arcs that dive into the sphere. The application's cost is the distance left to the goal plus a
 weight times the peak contact force, from a `load` trace and nothing else. With 0.002 m/N, a slide
 along the sphere wins; with 0.2 m/N, an arc that clears it. The second batch starts from the
-selected future's final checkpoint.
+selected future's final checkpoint. Run it from the root of a
+[source checkout](https://github.com/personalrobotics/mj_franka) with the package installed.
 
-<!-- check: python futures -->
+<!-- check: python futures repo -->
 ```python
-import mujoco
+import sys
+
 import numpy as np
 import mj_franka as mjf
 
-task = mjf.SphereTask()
-task.center, task.half = [0.55, 0.2, 0.45], 0.15    # a fixed sphere between the hand and a goal
-model = mjf.sphere_scene(task)
-panda = mjf.Panda(model, mjf.models.config("panda"))
-data = mujoco.MjData(model)
-mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
-mujoco.mj_forward(model, data)
+sys.path.insert(0, "examples")                      # the checkout's examples/
+from sphere_reaches import OFFSETS, reaches, scene  # the sphere scene and its 25 arcs
 
+panda, data, goal = scene()
 controller = mjf.CartesianImpedance(panda)          # 1. choose a controller
 controller.start(data)
-pool = mjf.make_pool(controller, workers=8)
+pool = mjf.make_pool(controller, workers=8)         #    and build its batch kernel
 parent = controller.capture(data)                   # 2. capture a checkpoint
-
-goal = np.array(task.goal())
-offsets = np.linspace(-0.3, 0.3, 25)                # each arc's bulge, down or up, m
-
-
-def reaches(pose, periods=3500):                    # 25 arcs from pose to the goal at 10 cm/s
-    start = pose[:3, 3]
-    targets = np.tile(pose, (len(offsets), periods, 1, 1))
-    for i, b in enumerate(offsets):
-        arc = lambda s: start + s * (goal - start) + np.sin(np.pi * s) * [0, 0, b]
-        length = np.linalg.norm(np.diff(arc(np.linspace(0, 1, 201)[:, None]), axis=0), axis=1).sum()
-        targets[i, :, :3, 3] = arc(np.minimum(np.arange(1, periods + 1) * 1e-4 / length, 1)[:, None])
-    return targets
+batch = pool.rollout(parent, reaches(controller.pose(data), goal), trace=["load"])  # 3. roll out
 
 
 def peak_force(batch):                              # N: the largest force at the reflex site
@@ -206,17 +194,22 @@ def cost(batch, weight):                            # m left to the goal + weigh
     return np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1) + weight * peak_force(batch)
 
 
-batch = pool.rollout(parent, reaches(controller.pose(data)), trace=["load"])   # 3. roll out
-best = batch.select(cost(batch, 0.002), accept=batch.branchable())    # 4. score, 5. select
-around = batch.select(cost(batch, 0.2), accept=batch.branchable())
 print(f"{np.sum(batch.status == mjf.RolloutStatus.REFLEX)} of 25 stopped by the reflex")
-print(f"0.002 m/N: the arc at {offsets[best] * 100:+.1f} cm, peak {peak_force(batch)[best]:.0f} N")
-print(f"0.2 m/N: the arc at {offsets[around] * 100:+.1f} cm, peak {peak_force(batch)[around]:.0f} N")
-if best is not None:                                # 6. branch again from where it ended
-    again = pool.rollout(batch.children[best], reaches(batch.terminal.ee[best]), trace=["load"])
-    best = again.select(cost(again, 0.002), accept=again.branchable())
-    left = np.linalg.norm(again.terminal.ee[best, :3, 3] - goal)
-    print(f"then: the arc at {offsets[best] * 100:+.1f} cm ends {left * 1000:.0f} mm from the goal")
+ok = batch.branchable()                             # 4. the futures that can be continued
+best = batch.select(cost(batch, 0.002), accept=ok)  # 5. score and select: an index, or None
+around = batch.select(cost(batch, 0.2), accept=ok)
+if best is None or around is None:
+    sys.exit("every reach stopped: keep the parent and replan")
+print(f"0.002 m/N: the arc at {OFFSETS[best] * 100:+.1f} cm, peak {peak_force(batch)[best]:.0f} N")
+print(f"0.2 m/N: the arc at {OFFSETS[around] * 100:+.1f} cm, peak {peak_force(batch)[around]:.0f} N")
+
+child = batch.children[best]                        # 6. branch again from where it ended
+again = pool.rollout(child, reaches(batch.terminal.ee[best], goal), trace=["load"])
+then = again.select(cost(again, 0.002), accept=again.branchable())
+if then is None:
+    sys.exit("every reach from the child stopped: replan")
+left = np.linalg.norm(again.terminal.ee[then, :3, 3] - goal)
+print(f"then: the arc at {OFFSETS[then] * 100:+.1f} cm ends {left * 1000:.0f} mm from the goal")
 ```
 
 <!-- check: output futures -->
@@ -227,7 +220,8 @@ if best is not None:                                # 6. branch again from where
 then: the arc at -2.5 cm ends 1 mm from the goal
 ```
 
-`accept=batch.branchable()` selects only among futures that can be continued exactly. All of this
+`accept=batch.branchable()` selects only among futures that can be continued exactly, and `select`
+returns None when none qualifies: check it before indexing. All of this
 is simulation; the hardware adapters have been tested offline only.
 
 [Guide: evaluate multiple futures](https://github.com/personalrobotics/mj_franka/blob/main/docs/futures.md) · [Write a scoring function](https://github.com/personalrobotics/mj_franka/blob/main/examples/scoring.py) · [Your own stop in C++](https://github.com/personalrobotics/mj_franka/blob/main/docs/futures.md#4-can-i-define-my-own-termination-conditions)
