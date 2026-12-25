@@ -9,6 +9,10 @@ Mpc, the task-independent executor with a planner in Python (docs/async_mpc.md, 
     mpc.start(controller.capture(data), initial)
     while not mpc.wait(0.05):
         ticks, events = mpc.ticks(), mpc.events()
+
+Observation mode (docs/observations.md, #103): prediction="observed" with an ObservationModel
+(the simulated sensor) and an ObservationPolicy; the planner then sees records only, and an
+estimator(record) -> Checkpoint (usually mj_franka.estimate) supplies the unobserved state.
 """
 
 import atexit
@@ -31,7 +35,11 @@ from ._core import (
     MpcFallback,
     MpcPrediction,
     MpcStatus,
+    ObservationRecord,
     RequestStatus,
+    _estimate,
+    _ObservationModel,
+    _ObservationPolicy,
     SphereTask,
     SubmitStatus,
     TorqueControl,
@@ -70,7 +78,8 @@ _NATIVE = {
     CartesianImpedance: _MpcCartesianImpedance,
 }
 _FALLBACKS = {"hold": MpcFallback.HOLD, "stop": MpcFallback.STOP}
-_PREDICTIONS = {"exact": MpcPrediction.EXACT, "none": MpcPrediction.NONE}
+_PREDICTIONS = {"exact": MpcPrediction.EXACT, "none": MpcPrediction.NONE,
+                "observed": MpcPrediction.OBSERVED}
 
 # Every executor not yet destroyed, for the atexit hook below.
 _LIVE = weakref.WeakSet()
@@ -94,6 +103,146 @@ def _periods(name, seconds, period_s):
     if abs(n * period_s - seconds) > 1e-9:
         raise ValueError(f"{name} must be a whole number of {period_s} s periods, not {seconds}")
     return int(n)
+
+def _body_ids(model, bodies):
+    out = []
+    for b in bodies or ():
+        i = b if isinstance(b, (int, np.integer)) else mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_BODY, b)
+        if i < 0 or i >= model.nbody:
+            raise ValueError(f"no body {b!r} in the model")
+        out.append(int(i))
+    return out
+
+
+class ObservationModel:
+    """The simulated sensor of observation mode (docs/observations.md, "The sensor"), native, on
+    the executor thread. Times are seconds (whole periods); per-tick arrays are indexed by the
+    measured tick, and ticks past their end take the default. It draws no random numbers: noise is
+    yours, for example from a seeded numpy Generator.
+
+        delay        an arm record's delay: one value, or one per tick
+        noise        added to the arm's records: {"q": N x 7, "dq": N x 7} (either may be absent)
+        drop         N bools: that tick's record never arrives
+        clock        N ints: periods added to that record's source tick (a glitch, or a step)
+        bodies       the bodies a camera sees (names or ids): their 13 body values, world frame
+        body_period  the camera's period; frame f is measured at tick f x body_period
+        body_delay   its latency
+        body_noise   F x len(bodies) x 13 values added to frame f
+        body_drop    F bools: that frame never arrives
+
+    ObservationModel.recorded(records) delivers observations() of an earlier run unchanged, at
+    their arrivals, instead of measuring."""
+
+    def __init__(self, *, delay=0.0, noise=None, drop=None, clock=None, bodies=None,
+                 body_period=0.033, body_delay=0.05, body_noise=None, body_drop=None):
+        self.delay, self.noise, self.drop, self.clock = delay, noise, drop, clock
+        self.bodies, self.body_period, self.body_delay = bodies, body_period, body_delay
+        self.body_noise, self.body_drop = body_noise, body_drop
+        self._recorded = None
+
+    @classmethod
+    def recorded(cls, records, *, bodies=None):
+        """Deliver records (ObservationRecords, as observations() returned them) at their
+        arrivals, unchanged. bodies: the recording's camera bodies (for the handoff check's)."""
+        m = cls(bodies=bodies)
+        m._recorded = list(records)
+        return m
+
+    def _native(self, model, dt):
+        n = _ObservationModel()
+        n.bodies = _body_ids(model, self.bodies)
+        if self._recorded is not None:
+            n.recorded = self._recorded
+            return n
+        if np.ndim(self.delay) == 0:
+            n.delay = _periods("delay", float(self.delay), dt)
+        else:
+            n.delays = [_periods("delay", float(x), dt) for x in self.delay]
+        if self.noise is not None:
+            if not isinstance(self.noise, dict) or not set(self.noise) <= {"q", "dq"}:
+                raise ValueError('noise is a dict of "q" and "dq", each N x 7')
+            parts = {k: np.asarray(v, dtype=np.float64) for k, v in self.noise.items()}
+            N = len(next(iter(parts.values())))
+            table = np.zeros((N, 14))
+            for k, a in parts.items():
+                if a.shape != (N, 7):
+                    raise ValueError(f"noise[{k!r}] must be N x 7, with one N")
+                if k == "q":
+                    table[:, :7] = a
+                else:
+                    table[:, 7:] = a
+            n.noise = table.ravel().tolist()
+        if self.drop is not None:
+            n.drop = np.asarray(self.drop, dtype=bool).astype(np.uint8).tolist()
+        if self.clock is not None:
+            n.clock = np.asarray(self.clock, dtype=np.int64).tolist()
+        n.body_period = _periods("body_period", self.body_period, dt)
+        n.body_delay = _periods("body_delay", self.body_delay, dt)
+        if self.body_noise is not None:
+            a = np.asarray(self.body_noise, dtype=np.float64)
+            if a.ndim != 3 or a.shape[1:] != (len(n.bodies), 13):
+                raise ValueError("body_noise must be F x len(bodies) x 13")
+            n.body_noise = a.ravel().tolist()
+        if self.body_drop is not None:
+            n.body_drop = np.asarray(self.body_drop, dtype=bool).astype(np.uint8).tolist()
+        return n
+
+
+class ObservationPolicy:
+    """Declared tolerances and invalidation of observation mode (docs/observations.md,
+    "Predeclared tolerances and invalidation"), in seconds (whole periods):
+
+        max_age          the oldest arm record a request or a handoff uses
+        body_max_age     the oldest camera frame a handoff compares
+        latency          a record's declared arrival - tick (None: the sensor's delay when it is
+                         one value, else 0)
+        clock_tolerance  |arrival - tick - latency| allowed (None: one period)
+        max_invalid      drift refusals in a row that end the run MISMATCH
+        contact          13 load thresholds of the joint-contact flag (None: the Panda's reflex
+                         thresholds)"""
+
+    def __init__(self, *, max_age=0.01, body_max_age=0.1, latency=None, clock_tolerance=None,
+                 max_invalid=3, contact=None):
+        self.max_age, self.body_max_age, self.latency = max_age, body_max_age, latency
+        self.clock_tolerance, self.max_invalid, self.contact = clock_tolerance, max_invalid, contact
+
+    def _native(self, dt, sensor):
+        n = _ObservationPolicy()
+        n.max_age = _periods("max_age", self.max_age, dt)
+        n.body_max_age = _periods("body_max_age", self.body_max_age, dt)
+        if self.latency is not None:
+            n.latency = _periods("latency", self.latency, dt)
+        elif sensor is not None and sensor._recorded is None and np.ndim(sensor.delay) == 0:
+            n.latency = _periods("delay", float(sensor.delay), dt)
+        n.clock_tolerance = 1 if self.clock_tolerance is None else _periods(
+            "clock_tolerance", self.clock_tolerance, dt)
+        n.max_invalid = int(self.max_invalid)
+        if self.contact is not None:
+            n.contact = [float(x) for x in self.contact]
+        return n
+
+
+def estimate(controller, record, *, joints=None, extra=None):
+    """The estimate x~(m) (docs/observations.md, "From an observation to a checkpoint"): a
+    checkpoint of the record's control from the record and your inputs alone. Its world is the
+    model's defaults (qpos0, zero velocity, warm start and applied forces), then the arm's and the
+    hand's joints from the record, joints={name or id: (qpos, qvel)} for the scene joints you
+    estimate, and the record's time; its other blocks are the record's host blocks, with extra
+    replaced when given. ValueError for a joint of the arm or the hand, a wrong size or a
+    non-finite value, before anything is built."""
+    model = controller.panda.model
+    ids, qpos, qvel = [], [], []
+    for name, (p, v) in (joints or {}).items():
+        j = name if isinstance(name, (int, np.integer)) else mujoco.mj_name2id(
+            model, mujoco.mjtObj.mjOBJ_JOINT, name)
+        if j < 0:
+            raise ValueError(f"no joint {name!r} in the model")
+        ids.append(int(j))
+        qpos.append(np.atleast_1d(np.asarray(p, dtype=np.float64)).tolist())
+        qvel.append(np.atleast_1d(np.asarray(v, dtype=np.float64)).tolist())
+    extra = [] if extra is None else np.asarray(extra, dtype=np.float64).ravel().tolist()
+    return _estimate(controller.panda, record, ids, qpos, qvel, extra)
 
 
 # How a control's commands look in Python (the native core's commands): poses n x 4 x 4,
@@ -123,12 +272,46 @@ def _flat(kind, commands, name="commands"):
     return np.ascontiguousarray(a)
 
 
-def _plan(handle, planner, stop_on_error, errors):
+class _EstimateError(Exception):
+    """The estimator raised for this decision."""
+
+    def __init__(self, decision, error):
+        super().__init__(str(error))
+        self.decision, self.error = decision, error
+
+
+def _request(handle, estimator, timeout):
+    """The next request: next_request, or in observation mode with an estimator,
+    next_observation, estimator(record) and predict (docs/observations.md). (status, request);
+    request None also when the estimator returned None (the decision is then declined). An
+    estimator's exception is raised as _EstimateError, with its decision."""
+    if estimator is None:
+        return handle.next_request(timeout)  # releases the GIL while waiting
+    got, request = handle.next_observation(timeout)
+    if request is None:
+        return got, None
+    try:
+        estimate = estimator(request.record)
+    except Exception as e:
+        raise _EstimateError(request.decision, e) from e
+    if estimate is None:  # no estimate: the decision is declined (no_winner)
+        handle.decline(request.decision)
+        return got, None
+    return handle.predict(request.decision, estimate)
+
+
+def _plan(handle, planner, stop_on_error, errors, estimator=None):
     """planner='s thread: each request to plan(request), its answer to the executor. It holds only
     a handle, never the Mpc, so the Mpc can be destroyed while plan() runs; its later answers are
     then ENDED and discarded."""
     while True:
-        got, request = handle.next_request(0.1)  # releases the GIL while waiting
+        try:
+            got, request = _request(handle, estimator, 0.1)
+        except _EstimateError as e:  # the decision fails, as a planner's error does
+            if stop_on_error:
+                errors.append(e.error)
+            handle.fail(e.decision, f"{type(e.error).__name__}: {e.error}", stop_on_error)
+            continue
         if got == RequestStatus.ENDED:
             return
         if request is None:
@@ -197,7 +380,8 @@ class Mpc:
     def __init__(self, controller, *, lead, horizon, fallback, period=0, execute=None,
                  planner=None, on_error="stop", check=None, prediction="exact", terminate=None,
                  trace=True, bodies=None, max_decisions=None, max_ticks=None,
-                 clock=MpcClock.REAL_TIME, delay=None, executor_cpu=None, _faults=None):
+                 clock=MpcClock.REAL_TIME, delay=None, executor_cpu=None, observe=None,
+                 policy=None, estimator=None, observation_log=4096, _faults=None):
         native = _NATIVE.get(type(controller))
         if native is None:
             raise TypeError(f"Mpc takes a {', '.join(t.__name__ for t in _NATIVE)}, "
@@ -205,7 +389,16 @@ class Mpc:
         if fallback not in _FALLBACKS:
             raise ValueError(f"fallback must be 'hold' or 'stop', not {fallback!r}")
         if prediction not in _PREDICTIONS:
-            raise ValueError(f"prediction must be 'exact' or 'none', not {prediction!r}")
+            raise ValueError(
+                f"prediction must be 'exact', 'none' or 'observed', not {prediction!r}")
+        observing = prediction == "observed"
+        if not observing and (observe is not None or policy is not None or estimator is not None):
+            raise ValueError("observe=, policy= and estimator= are prediction='observed''s")
+        if observing and check is None:
+            raise ValueError("observation mode needs check=, with q and dq tolerances above 0 "
+                             "(docs/observations.md)")
+        if estimator is not None and not callable(estimator):
+            raise TypeError("estimator must be callable: estimator(record) -> Checkpoint or None")
         if on_error not in ("stop", "continue"):
             raise ValueError(f"on_error must be 'stop' or 'continue', not {on_error!r}")
         if planner is not None and not callable(planner):
@@ -230,7 +423,13 @@ class Mpc:
             max_decisions=0 if max_decisions is None else max_decisions,
             max_ticks=0 if max_ticks is None else max_ticks, clock=clock, delay=delays,
             default_delay=default_delay, executor_cpu=executor_cpu, terminate=terminate,
-            trace=trace, bodies=bodies, faults=_faults)
+            trace=trace, bodies=bodies, faults=_faults,
+            observe=(observe or ObservationModel())._native(controller.panda.model, dt)
+            if observing else _ObservationModel(),
+            policy=(policy or ObservationPolicy())._native(dt, observe) if observing
+            else _ObservationPolicy(),
+            observation_log=observation_log)
+        self._estimator = estimator
         self._planner, self._stop_on_error = planner, on_error == "stop"
         self._errors = []
         self._thread = None
@@ -244,7 +443,7 @@ class Mpc:
         if self._planner is not None:
             self._thread = threading.Thread(
                 target=_plan, args=(self._native.handle(), self._planner, self._stop_on_error,
-                                    self._errors),
+                                    self._errors, self._estimator),
                 name="mj_franka.Mpc planner", daemon=True)
             self._thread.start()
 
@@ -268,7 +467,11 @@ class Mpc:
         if self._planner is not None:
             raise RuntimeError("requests() is for a run without planner=")
         while True:
-            got, request = self._native.next_request(timeout)
+            try:
+                got, request = _request(self._native, self._estimator, timeout)
+            except _EstimateError as e:
+                self._native.fail(e.decision, f"{type(e.error).__name__}: {e.error}", False)
+                raise e.error
             if got == RequestStatus.ENDED:
                 return
             if request is not None:
@@ -339,6 +542,18 @@ class Mpc:
         wall_request_ns, wall_answer_ns, answer (MpcAnswer), length (executable commands), q, dq
         and contact (predicted at T) and running."""
         return self._native.decisions()
+
+    def observations(self):
+        """Observation mode: every ObservationRecord and camera entry (arm False, one frame in
+        bodies) as it arrived since the last call, with its verdict (ACCEPTED, SUPERSEDED, CLOCK).
+        ObservationModel.recorded takes them back."""
+        return self._native.observations()
+
+    def oracle(self):
+        """Observation mode, once the run has ended (RuntimeError before): the executor's exact
+        checkpoints, (decision, tick, Checkpoint): x(k) when each request was issued and x(T) at
+        each handoff. For evaluation only (docs/observations.md, "The oracle")."""
+        return self._native.oracle()
 
     def final_checkpoint(self):
         """Once the run has ended: the executor's state where it stopped. A parent for a new run
