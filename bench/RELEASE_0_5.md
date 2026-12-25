@@ -754,7 +754,8 @@ Everything else in amendment 6 stands, including its predictions and rules.
 
 ## #100's qualification results (2026-12-24)
 
-There were two complete runs on siddh before amendment 6:
+There were two complete runs on siddh before amendment 6, and amendment 6's Q2 run decided Q2
+(below):
 - **The full run,** `20261224T140417Z`, candidate 666d66b.
   - Its log ends `EXIT=0`, with every stage complete and every process count exact.
   - The host was quiet throughout: every process was the run's own, except one 21-day-old single-threaded job of another project. That job was also present for the baseline and the #99 gate run. Load was 1.1–3.3 between stages, and up to 9.4 during the run's own 16-worker stages.
@@ -824,3 +825,31 @@ No gate was relaxed, and no limit or prediction was moved after measuring.
 - **Noise near the gate.** At 5 pairs, the 95% intervals on c from `bench/pygap/refit.py` have median widths of 1.84 ns (full run) and 2.74 ns (re-run) on Python, and 0.62 and 0.53 ns natively. The gate could not resolve its own threshold, so amendment 6 runs Q2 once at 20 pairs.
 
 **The other misses** are predictions that were too pessimistic about the candidate (G1 capture, G2 at 16 workers, Q3d), or too tight for the instrument (Q2's 0.3 ns and the native repeat, Pool's Python c). None touches a gate.
+
+### Amendment 6's Q2 run (2026-12-25)
+
+**The run.** siddh `20261224T233206Z`, with the stages `setup digests q0 q1 q2`.
+- **Candidate:** commit 067bece, whose library and wheel are ce079f3's. The wheel's sha256 is c677de84….
+- **Points:** 20 pairs, the fit horizons only, 3,000 of 3,000 processes.
+- **The log** ends `EXIT=0`, and the results are complete: `results/release_0_5_q100_a6.json`.
+- **The host:** load 0.2 before the run, and at most 9.8 during the run's own 16-worker stage. The other project's job had ended before the quiet wait.
+- **Before the run:** the smoke `20261224T232049Z-a6smoke` ended `EXIT=0`. An earlier smoke had ended `EXIT=2` (amendment 6's second correction).
+
+**Gates:**
+- **Q0:** pass. Its summary is byte-identical to the re-run's (sha256 501cb2a5…), as expected on the same wheel.
+- **Q1:** pass.
+- **Q2: pass.**
+  - Every gated series has c ≤ 1 ns. The largest is 0.543 ns, `joint_position` in Python. The largest native c is 0.312 ns.
+  - No gated series' 95% interval reaches above 1 ns.
+  - The float32 controls fail it, as they must, at 12.0–27.6 ns.
+
+Q2 is satisfied for the merged candidate. The two earlier failures stay in this record.
+
+**Predictions, scored:**
+1. **Q2 passes: hit.**
+2. **Median of traced minus untraced Python c in [0.2, 0.7] ns: miss,** at 0.196 ns over 11 series. The traced excess is smaller at 20 pairs than the 5-pair runs suggested, at 0.663 and 0.457 ns. Natively, traced minus untraced is about 0.2–0.3 ns on every series, which is the native trace's own cost on the calling thread.
+3. **Median interval width:** Python 1.10 ns, against at most 1.4, **hit**; native 0.13 ns, against at most 0.4, **hit**.
+4. **Every native gated c ≤ 0.7 ns: hit** (at most 0.312 ns).
+5. **The controls fail as before: hit.**
+
+**What the miss changes:** nothing about a gate. The prediction assumed the 5-pair runs' traced excess. At 20 pairs that excess is near the floor of what the run resolves. #169 keeps the T = 4000 page-fault step, which is measured directly and does not depend on this fit.
