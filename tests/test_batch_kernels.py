@@ -2639,6 +2639,150 @@ def cause_checks(arm):
           f"{float(r.cause_value[0]):.6g}")
 
 
+def fault_named(b, i, want, index):
+    r = b.terminal
+    return bool(b.status[i] == RS.FAULT and r.cause[i] == want and r.cause_index[i] == index)
+
+
+def cause_text(b, i):
+    r = b.terminal
+    return (f"{RS(int(b.status[i])).name.lower()} at {int(b.periods[i])}, "
+            f"{RC(int(r.cause[i])).name} {int(r.cause_index[i])} {float(r.cause_value[i]):.6g}")
+
+
+def fault_cause_checks(arm, low):
+    """The fault causes the raw candidates do not plant (docs/api.md, the fault causes), each
+    with its answer known in advance, through a batch where the batch API reaches it:
+    - joint 1's position target walked smoothly 5 cm past its upper limit over 3000 periods (raw
+      joint position): FAULT_JOINT_POSITION on joint index 0, value the target past the limit;
+    - joint 2's position target stepped by 0.8 a_max dt^2 at period 50 (raw): its acceleration
+      0.8 a_max is inside the limit, its jerk 0.8 a_max / dt is past it: FAULT_JOINT_JERK on
+      index 1 with that jerk;
+    - a twist stepped by 0.8 a_max dt along z at period 50 (raw twist): FAULT_CARTESIAN_JERK on
+      the translation (0) with jerk 0.8 a_max / dt;
+    - with the elbow (raw pose): the elbow stepped 0.01 rad (FAULT_ELBOW, velocity 0, 10 rad/s);
+      the rotation scaled by 1.01, no transformation (FAULT_INVALID_COMMAND); the elbow's sign 0.5
+      (FAULT_INVALID_COMMAND); the elbow's sign flipped (FAULT_ELBOW_SIGN on q4, index 3, the
+      solution's q4);
+    - a torque law with infinite stiffness (MotionPool, JointImpedanceLaw): its torque is not
+      finite: FAULT_NON_FINITE, -1, 0.
+    And where only a standalone control reaches it (fault_cause):
+    - a non-finite torque (TorqueControl: FAULT_NON_FINITE, -1), joint 3's desired position NaN
+      (JointImpedance: index 2, the NaN) and joint 4's command inf (Motion: index 3, inf): every
+      batch refuses non-finite inputs before any worker is touched, so a batch's FAULT_NON_FINITE
+      is only a law's torque;
+    - Motion.stop() with max_stop_periods 1 while moving: FAULT_STOP_NOT_AT_REST (no kernel calls
+      stop());
+    and restore() clears fault_cause (a checkpoint does not hold it)."""
+    sec, pc, T_ = arm.robot, arm.panda.config, T
+    raw = Mot(arm, "joint position").variant(raw=True)
+    cp, qt = raw.parent(False)
+    n = 3000
+    hi = arm.model.jnt_range[:7, 1]
+    q = np.repeat(qt[None, None], 1, 0).repeat(n, 1).copy()
+    q[0, :, 0] = qt[0] + (hi[0] + 0.05 - qt[0]) * smooth(np.arange(n), n)
+    b = raw.pool(2).rollout(cp, q, np.array([n], np.int32))
+    check("cause", f"{sec} MotionPool (joint position): joint 1 walked past its limit: "
+          "FAULT_JOINT_POSITION on index 0, past the limit", fault_named(b, 0, RC.FAULT_JOINT_POSITION, 0)
+          and b.terminal.cause_value[0] > hi[0], cause_text(b, 0))
+    j = 1
+    q = np.repeat(qt[None, None], 1, 0).repeat(T_, 1).copy()
+    q[0, 50:, j] += 0.8 * pc.max_acceleration[j] * 1e-6
+    jerk = 0.8 * pc.max_acceleration[j] * 1e3
+    b = raw.pool(2).rollout(cp, q, np.full(1, T_, np.int32))
+    check("cause", f"{sec} MotionPool (joint position): an acceleration inside the limit whose "
+          "jerk is past it: FAULT_JOINT_JERK on index 1", jerk > pc.max_jerk[j]
+          and fault_named(b, 0, RC.FAULT_JOINT_JERK, j) and b.periods[0] == 51
+          and abs(b.terminal.cause_value[0] - jerk) < 1e-3 * jerk, cause_text(b, 0))
+    twist = Cart(low, "twist", True).variant(raw=True)
+    tcp, held = twist.parent(False)
+    cmds, elbows, finish = twist.commands(tcp, held, ["smooth"])
+    cmds = np.zeros_like(cmds)
+    acc = 13.0 if arm.robot == "panda" else 9.0  # generator_checks.hpp's translational limits
+    cmds[0, 50:, 2] += 0.8 * acc * 1e-3
+    b = twist.rollout(twist.pool(2), tcp, (cmds, elbows, finish))
+    check("cause", f"{sec} CartesianMotionPool (twist): an acceleration inside the limit whose "
+          "jerk is past it: FAULT_CARTESIAN_JERK on the translation",
+          fault_named(b, 0, RC.FAULT_CARTESIAN_JERK, 0) and b.periods[0] == 51
+          and abs(b.terminal.cause_value[0] - 0.8 * acc * 1e3) < 1e-3 * acc * 1e3, cause_text(b, 0))
+    pose = Cart(low, "pose with the elbow", False, elbow=True).variant(raw=True)
+    pcp, (P0, e0) = pose.parent(False)
+    m = 4
+    cm = np.repeat(P0[None, None], m, 0).repeat(T_, 1).copy()
+    els = np.repeat(e0[None, None], m, 0).repeat(T_, 1).copy()
+    els[0, 50:, 0] += 0.01
+    cm[1, 50:, :3, :3] *= 1.01
+    els[2, 50:, 1] = 0.5
+    els[3, 50:, 1] = -els[3, 50:, 1]
+    b = pose.rollout(pose.pool(2), pcp, (cm, els, np.zeros(m, bool)))
+    r = b.terminal
+    ok = (fault_named(b, 0, RC.FAULT_ELBOW, 0) and abs(r.cause_value[0] - 10.0) < 0.01
+          and fault_named(b, 1, RC.FAULT_INVALID_COMMAND, -1) and r.cause_value[1] == 0.0
+          and fault_named(b, 2, RC.FAULT_INVALID_COMMAND, -1)
+          and fault_named(b, 3, RC.FAULT_ELBOW_SIGN, 3) and abs(r.cause_value[3] - r.q[3, 3]) < 0.01
+          and all(b.periods == 51))
+    check("cause", f"{sec} CartesianMotionPool (pose with the elbow): an elbow jump, a pose that "
+          "is no transformation, an elbow sign 0.5 and a flipped one: FAULT_ELBOW (velocity), "
+          "FAULT_INVALID_COMMAND twice, FAULT_ELBOW_SIGN on q4", ok,
+          "; ".join(cause_text(b, i) for i in range(m)))
+    law = MotLaw(arm, "joint position")
+    lp, lqt = law.parent(False)
+    infinite = mj_franka.hardware.JointImpedanceLaw(stiffness=np.full(7, np.inf))
+    b = law.rollout(mj_franka.MotionPool(arm.panda, law.config, 2, laws=infinite), lp,
+                    law.commands(lp, lqt, ["free"]))
+    check("cause", f"{sec} MotionPool with a JointImpedanceLaw of infinite stiffness: the law's "
+          "torque is not finite: FAULT_NON_FINITE, -1, 0 at the first period",
+          fault_named(b, 0, RC.FAULT_NON_FINITE, -1) and b.terminal.cause_value[0] == 0.0
+          and b.periods[0] == 1, cause_text(b, 0))
+
+    nan = np.full(7, np.nan)
+    d = arm.home()
+    tc = mj_franka.TorqueControl(arm.panda, mj_franka.TorqueConfig())
+    tc.start(d)
+    tc.step(d, nan)
+    ji = mj_franka.JointImpedance(arm.panda)
+    d = arm.home()
+    ji.start(d)
+    qd = d.qpos[:7].copy()
+    qd[2] = np.nan
+    ji.step(d, qd, np.zeros(7))
+    mo = mj_franka.Motion(arm.panda, mj_franka.MotionConfig())
+    d = arm.home()
+    mo.start(d)
+    qd = d.qpos[:7].copy()
+    qd[3] = np.inf
+    mo.step(d, qd)
+    c1, c2, c3 = tc.fault_cause, ji.fault_cause, mo.fault_cause
+    ok = (c1 == (RC.FAULT_NON_FINITE, -1, 0.0) and c2[:2] == (RC.FAULT_NON_FINITE, 2)
+          and np.isnan(c2[2]) and c3 == (RC.FAULT_NON_FINITE, 3, np.inf))
+    check("cause", f"{sec} standalone: a non-finite torque, desired position and command: "
+          "FAULT_NON_FINITE (-1; joint 3, NaN; joint 4, inf)", ok, f"{c1} {c2} {c3}")
+    config = mj_franka.MotionConfig()
+    config.max_stop_periods = 1
+    mo = mj_franka.Motion(arm.panda, config)
+    d = arm.home()
+    mo.start(d)
+    qd = d.qpos[:7].copy()
+    for k in range(200):
+        qd[0] += 0.0005 * min(1.0, k / 100)
+        mo.step(d, qd)
+    mo.stop()
+    for _ in range(5):
+        if mo.status == mj_franka.MotionStatus.RUNNING:
+            mo.step(d, qd)
+    faulted = mo.fault_cause
+    restored = mj_franka.Motion(arm.panda, config)
+    restored.restore(mujoco.MjData(arm.model), mo.capture(d))
+    ok = (faulted == (RC.FAULT_STOP_NOT_AT_REST, -1, 0.0)
+          and restored.status == mj_franka.MotionStatus.FAULT
+          and restored.reason == "fault" and mo.reason != "fault"
+          and restored.fault_cause == (RC.NONE, -1, 0.0))
+    check("cause", f"{sec} standalone Motion: stop() not at rest within max_stop_periods: "
+          "FAULT_STOP_NOT_AT_REST; restoring its checkpoint keeps the fault status and clears "
+          "fault_cause", ok, f"{faulted}, restored {restored.status} {restored.reason!r} "
+          f"{restored.fault_cause}")
+
+
 # ---------------- application termination (docs/outcomes.md, PR 4 of #101) ----------------
 
 NEVER = dict(lower=[100.0] * 3, upper=[101.0] * 3)  # a box no body reaches
@@ -2832,7 +2976,10 @@ def precedence_checks(arm, te):
     """A robot stop and the callback at the same step: the robot's status wins, and the callback's
     code is terminal.app_reason. The downstream callback's step budget (code 3) is set to the
     step at which the reflex stops a deep press: Pool (inside a tick) and JointImpedancePool. With
-    the budget one step shorter the callback stops first, with its own status."""
+    the budget one step shorter the callback stops first, with its own status. On that same step
+    the cause fields are the robot's, as without the callback, for the reflex (Pool and
+    JointImpedancePool) and Pool's planted jerk limit; a fault rejects its period's command
+    before any step, so the callback is not consulted on a faulting period."""
     m = arm.model
     nothing = dict(goal_body=m.body("hand").id, goal_lower=[100.0] * 3, goal_upper=[101.0] * 3,
                    forbidden_a=[arm.table], forbidden_b=[arm.table])  # never: a geom and itself
@@ -2869,6 +3016,45 @@ def precedence_checks(arm, te):
               and jearly.periods[0] == S - 1)
     check("terminate", f"{arm.robot} JointImpedancePool: the reflex and the callback at the same "
           "step: reflex, with the callback's code as app_reason", ok, f"reflex at period {S}")
+    check("cause", f"{arm.robot} Pool and JointImpedancePool: the reflex and the callback at the "
+          "same step: the cause fields are the reflex's, app_reason the callback's",
+          robot_cause_wins(base, same, RC.REFLEX) and robot_cause_wins(jbase, jsame, RC.REFLEX),
+          f"{cause_text(same, 0)}; {cause_text(jsame, 0)}")
+    a = planted(arm, max_jerk=np.where(np.arange(7) == 4, 100.0,
+                                       mj_franka.models.config(arm.robot).max_jerk))
+    parent, q = tick_parent(a)
+    targets = np.repeat(q[None, None], 1, 0).repeat(10, 1)
+    targets[0, :, 4] += 0.001
+    lpool, ticks = mj_franka.Pool(a.panda, 4), np.array([10], np.int32)
+    lbase = lpool.rollout(parent, targets, ticks)
+    lsame = lpool.rollout(parent, targets, ticks, terminate=te.forbidden_contact(
+        m, budgets={0: int(lbase.steps[0])}, **nothing))
+    raw = Mot(arm, "joint position").variant(raw=True)
+    cp, qt = raw.parent(False)
+    q = np.repeat(qt[None, None], 1, 0).repeat(T, 1).copy()
+    q[0, 50:, 1] += 0.8 * arm.panda.config.max_acceleration[1] * 1e-6
+    fpool, n = raw.pool(2), np.full(1, T, np.int32)
+    fbase = fpool.rollout(cp, q, n)
+    fsame = fpool.rollout(cp, q, n, terminate=te.forbidden_contact(
+        m, budgets={0: int(fbase.periods[0])}, **nothing))
+    check("cause", f"{arm.robot} Pool: the planted jerk limit and the callback at the tick's last "
+          "step: the limit's cause fields, app_reason the callback's",
+          robot_cause_wins(lbase, lsame, RC.LIMIT_REFERENCE_JERK), cause_text(lsame, 0))
+    check("cause", f"{arm.robot} MotionPool (joint position): a raw jerk fault and the callback's "
+          "budget at its period: the faulting period runs no step, so the callback is never "
+          "consulted there: the batch is the fault's, app_reason 0",
+          bool(fbase.terminal.cause[0] == RC.FAULT_JOINT_JERK and same_batch(fsame, fbase)
+               and fsame.terminal.app_reason[0] == 0), cause_text(fsame, 0))
+
+def robot_cause_wins(base, same, cause):
+    """same is base with the callback stopping candidate 0 on the robot's own stopping step: the
+    robot's status and cause fields (cause, its index and value: base's, which has no callback),
+    and the callback's code 3 as app_reason (docs/api.md, the terminal record)."""
+    r, s = base.terminal, same.terminal
+    return bool(r.cause[0] == cause and r.app_reason[0] == 0 and s.app_reason[0] == 3
+                and same.status[0] == base.status[0] and same.reason[0] == base.reason[0]
+                and s.cause[0] == r.cause[0] and s.cause_index[0] == r.cause_index[0]
+                and np.array_equal(s.cause_value[0], r.cause_value[0]))
 
 
 def downstream_checks(arm, te):
@@ -3512,6 +3698,7 @@ def main():
         law_gains_make_pool(low)
         terminate_checks(arm, te)
         cause_checks(arm)
+        fault_cause_checks(arm, Arm(robot, drop=0.02))
         switch_checks(robot)
 
     REPORT["failures"] = FAILURES
