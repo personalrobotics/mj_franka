@@ -9,7 +9,8 @@ wheel into a fresh venv and activates it). A comment on the line before a fenced
                                    directory; with "repo" after NAME, in this repository's root
                                    (for files of the checkout, such as examples/)
   <!-- check: python NAME -->      a program, saved to an empty temporary directory and run with
-                                   this python
+                                   this python there; with "repo" after NAME, run in this
+                                   repository's root (to import a helper from examples/)
   <!-- check: output NAME -->      what NAME must print, byte for byte
 --output NAME=FILE compares FILE, made outside (the C++ example's output), with output NAME.
 Every output must have exactly one source. Exits 1 on the first difference, with both texts.
@@ -65,7 +66,7 @@ def main():
                 else:
                     script = Path(tmp) / f"{name}.py"
                     script.write_text(body)
-                    got = run([sys.executable, "-I", str(script)], tmp)
+                    got = run([sys.executable, "-I", str(script)], ROOT if repo else tmp)
         if got != want:
             sys.exit(f"FAIL {name} ({doc}): the output differs from the document\n"
                      f"--- document\n{want}--- got\n{got}")
