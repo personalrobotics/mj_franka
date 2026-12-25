@@ -2785,7 +2785,7 @@ void bind_mpc_control(nb::module_ &m) {
           [](P &p, double timeout_s) -> nb::object {
             RequestStatus got;
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               got = p.mpc->next_observation(p.buffer, timeout_s);
             }
             if (got != RequestStatus::kReady) return nb::make_tuple(got, nb::none());
@@ -2801,7 +2801,7 @@ void bind_mpc_control(nb::module_ &m) {
               throw nb::value_error("predict the request next_observation returned last");
             RequestStatus got;
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               got = p.mpc->predict(p.buffer, estimate);
             }
             if (got != RequestStatus::kReady) return nb::make_tuple(got, nb::none());
@@ -2813,7 +2813,7 @@ void bind_mpc_control(nb::module_ &m) {
            [](P &p) {
              std::vector<ObservationRecord> r;
              {
-               nb::gil_scoped_release release;
+               gil_release release;
                r = p.mpc->observations();
              }
              return r;
