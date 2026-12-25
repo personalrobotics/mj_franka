@@ -73,3 +73,9 @@ add_executable(branch_again branch_again.cpp)
 target_link_libraries(branch_again PRIVATE mj_franka::mj_franka)
 target_compile_definitions(branch_again PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(branch_again)
+
+# Selection natively (docs/outcomes.md, "Selection", #101) on cases from stdin;
+# tests/test_selection.py compares its lines with Python's RolloutBatch.rank and select.
+add_executable(select_cases select_cases.cpp)
+target_link_libraries(select_cases PRIVATE mj_franka::mj_franka)
+mjf_link_mujoco(select_cases)
