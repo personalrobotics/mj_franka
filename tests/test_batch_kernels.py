@@ -170,6 +170,34 @@ Checks, for each arm and kernel:
                reference to the control. Refused: a Panda, a pool and None (TypeError, naming the
                supported controls), and a motion whose law is defined in Python (ValueError); a
                control's panda and law properties are the objects it was built with
+Mode switch (docs/rollout.md, "Switching modes from a child"), for each arm, over 14 modes: the
+12 above (MotionPool in joint position and velocity, each also under the internal Cartesian
+controller, and in joint position with JointImpedanceLaw; CartesianMotionPool in pose and twist,
+each also under the internal Cartesian controller, and in pose with CartesianImpedanceLaw;
+TorquePool; JointImpedancePool) and Pool's and ImpedancePool's, all in the scene with the table 2 cm
+below. Each mode's parent is its control started (Pool: Controller.reset with the measured
+joints) at one world state in contact (JointImpedancePool's contact parent's), and its batch of 300
+periods (Pool: 30 ticks) gives its children: hold (complete), push (stopped: the reflex, or for
+CartesianImpedanceLaw a fault) and, for a motion, hold finished at its last period (finished). Two
+different things are checked apart:
+  continuation (same layout) hold split at its half, the half's child the parent of a batch that
+               runs the rest, equals the uninterrupted run, bitwise. A switch is not one: the hold
+               child restarted in its own mode (start() at its world) equals a fresh start there,
+               has the child's world, and differs from the child, and so does its continuation:
+               none of the old control's history carries over
+  new parent   for every ordered pair of modes of distinct layouts (164 per arm) and every child of
+               the first: the child given to the second mode's pool is refused, naming its layout,
+               before any worker is touched; the switch (the child's world set on a reused
+               scratch mjData, mj_forward, a new control's start(), capture) equals bitwise the
+               second mode's control started from a fresh mjData given that world state; and a
+               batch from it (hold and push for 100 periods, Pool: hold and a 0.01 rad press over
+               10 ticks) equals its standalone continuation: child, periods and status (a Pool
+               child the limit monitor stopped has every block but its status, limit, as
+               Checkpoint.capture gives it)
+  planted      a switch that keeps the old control's state (the second mode's control
+               restored from its own hold child, then given the child's world, not started) and
+               one that skips start() (a new control given the world and captured) each differ
+               from the fresh start on every switch
 Writes the report (digests and pass flags, no timings) and exits 1 if any check failed. Running it
 twice gives the same report.
 """
@@ -2382,6 +2410,367 @@ def motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd
         check("checkpoint", f"{sec}: refuses {name}", ok, msg)
 
 
+# ---------------- mode switch (docs/rollout.md, "Switching modes from a child") ----------------
+
+SW_N, SW_L = 300, 100  # periods of a source batch, of a continuation (Pool: a tenth, in ticks)
+
+
+def ramp_to(k, n):
+    return np.minimum(1.0, np.asarray(k, dtype=float) / n)
+
+
+class SwitchMode:
+    """One of the 14 modes, uniformly, for the mode switch: its control, kernel and the commands
+    of two candidates from any parent (hold, and push, which drives the hand into the table),
+    which give a complete and a stopped child; a motion's third candidate holds and finishes."""
+
+    def __init__(self, arm, name, layout, kind, config=None, law=None):
+        self.arm, self.name, self.layout, self.kind = arm, name, layout, kind
+        self.config, self.law = config, law
+        self.finishes = kind in ("joint", "velocity", "pose", "twist")
+        self.tick = kind == "tick"
+
+    def control(self):
+        p, c = self.arm.panda, self.config
+        k = self.kind
+        if k == "tick":
+            return mj_franka.Controller(p)
+        if k == "impedance":
+            return mj_franka.CartesianImpedance(p, c)
+        if k == "torque":
+            return mj_franka.TorqueControl(p, c)
+        if k == "joint_impedance":
+            return mj_franka.JointImpedance(p)
+        if k in ("joint", "velocity"):
+            return mj_franka.Motion(p, c, self.law) if self.law else mj_franka.Motion(p, c)
+        return (mj_franka.CartesianMotion(p, c, self.law) if self.law
+                else mj_franka.CartesianMotion(p, c))
+
+    def pool(self, workers):
+        p, c, k = self.arm.panda, self.config, self.kind
+        if k == "tick":
+            return mj_franka.Pool(p, workers)
+        if k == "impedance":
+            return mj_franka.ImpedancePool(p, c, workers)
+        if k == "torque":
+            return mj_franka.TorquePool(p, c, workers)
+        if k == "joint_impedance":
+            return mj_franka.JointImpedancePool(p, workers)
+        if k in ("joint", "velocity"):
+            return mj_franka.MotionPool(p, c, workers, laws=self.law)
+        return mj_franka.CartesianMotionPool(p, c, workers, laws=self.law)
+
+    def start(self, ctl, d):
+        """start(), or for the tick Controller reset with the measured joints."""
+        if self.tick:
+            ctl.reset(d.qpos[:7].copy())
+        else:
+            ctl.start(d)
+
+    def capture(self, ctl, d):
+        return mj_franka.Checkpoint.capture(self.arm.panda, d, ctl) if self.tick else ctl.capture(d)
+
+    def restore(self, ctl, d, cp):
+        if self.tick:
+            cp.restore(self.arm.panda, d, ctl)
+        else:
+            ctl.restore(d, cp)
+
+    def commands(self, cp, names, n):
+        """Per candidate name (hold, push, finish) n periods from parent cp: (commands, extra), the
+        extra being dq_d, law targets or None. finish is hold, finished at its last period."""
+        q = world_q(self.arm, cp)
+        k = np.arange(n, dtype=float)
+        rows, extra = [], []
+        for name in names:
+            push = name == "push"
+            kind = self.kind
+            if kind in ("tick", "joint", "joint_impedance") or kind == "velocity":
+                qs = np.repeat(q[None], n, 0)
+                if push:
+                    qs[:, 1] += 0.4 * ramp_to(k + 1, 5 if kind == "tick" else 50)
+                elif name == "press":  # Pool's continuation: within the limit monitor's limits
+                    qs[:, 1] += 0.01 * (1 - np.cos(np.pi * ramp_to(k + 1, 10))) / 2
+                if kind == "velocity":
+                    v = np.zeros((n, 7))
+                    if push:
+                        v[:, 1] = 0.5
+                    rows.append(v)
+                elif kind == "joint_impedance":
+                    dq = np.diff(np.vstack([q[None], qs]), axis=0) / 0.001
+                    rows.append(qs)
+                    extra.append(dq)
+                else:
+                    rows.append(qs)
+                if self.law is not None:
+                    extra.append(np.zeros((n, 7)))
+            elif kind == "torque":
+                tau = np.zeros((n, 7))
+                if push:
+                    tau[:, 1] = 20.0 * ramp_to(k, 50)
+                rows.append(tau)
+            else:  # impedance, pose, twist: the end effector down at up to 0.1 m/s
+                P = self.arm.ee.forward(q)
+                # ImpedancePool and CartesianImpedanceLaw comply: they push at up to 0.5 m/s
+                top = 1.0 if kind == "impedance" else 0.5 if self.law is not None else 0.1
+                vz = -top * (1 - np.cos(np.pi * ramp_to(k, 100))) / 2 if push else np.zeros(n)
+                if kind == "twist":
+                    v = np.zeros((n, 6))
+                    v[:, 2] = vz
+                    rows.append(v)
+                else:
+                    poses = np.repeat(P[None], n, 0)
+                    poses[:, 2, 3] += np.cumsum(vz) * 0.001
+                    rows.append(poses)
+                    if self.law is not None:
+                        extra.append(np.ascontiguousarray(np.swapaxes(poses, 1, 2)).reshape(n, 16))
+        cmd = np.ascontiguousarray(np.stack(rows))
+        ext = np.ascontiguousarray(np.stack(extra)) if extra else None
+        finish = np.array([name == "finish" for name in names])
+        return cmd, ext, finish
+
+    def rollout(self, pool, cp, cmds, periods=None):
+        cmd, ext, finish = cmds
+        k = self.kind
+        if k == "tick":
+            return pool.rollout(cp, cmd, periods)
+        if k == "impedance":
+            return pool.rollout(cp, cmd, periods)
+        if k == "torque":
+            return pool.rollout(cp, cmd, periods)
+        if k == "joint_impedance":
+            return pool.rollout(cp, q_d=cmd, dq_d=ext, periods=periods)
+        if k in ("joint", "velocity"):
+            return pool.rollout(cp, cmd, periods, finish=finish, law_targets=ext)
+        return pool.rollout(cp, cmd, periods, finish=finish, law_targets=ext)
+
+    def standalone(self, cp, cmds, i, n):
+        """Candidate i's n periods run alone from cp: (child, periods, status)."""
+        cmd, ext, finish = cmds
+        d, ctl = mujoco.MjData(self.arm.model), self.control()
+        self.restore(ctl, d, cp)
+        k = self.kind
+        if k == "tick":
+            for t in range(n):
+                r = ctl.tick(d, cmd[i, t])
+                use = ctl.limit_use(d)
+                if r.reflex:
+                    return self.capture(ctl, d), t + 1, RS.REFLEX
+                if use > 1.0:
+                    return self.capture(ctl, d), t + 1, RS.LIMIT
+            return self.capture(ctl, d), n, RS.COMPLETE
+        t = 0
+        while t < n and ctl.status == mj_franka.MotionStatus.RUNNING:
+            fin = bool(finish[i]) and t == n - 1
+            if k in ("impedance", "torque"):
+                ctl.step(d, cmd[i, t])
+            elif k == "joint_impedance":
+                ctl.step(d, cmd[i, t], ext[i, t])
+            elif k in ("joint", "velocity"):
+                if ext is None:
+                    ctl.step(d, cmd[i, t], fin)
+                else:
+                    ctl.step(d, cmd[i, t], fin, ext[i, t])
+            elif ext is None:
+                ctl.step(d, cmd[i, t], None, fin)
+            else:
+                ctl.step(d, cmd[i, t], None, fin, ext[i, t])
+            t += 1
+        return self.capture(ctl, d), t, ROLLOUT_OF[ctl.status]
+
+
+def same_child(child, alone, status):
+    """child (a batch's) equals alone (the standalone capture), bitwise. A Pool child stopped by
+    the limit monitor records that status in its control block, which Checkpoint.capture cannot
+    give: there every other block is compared, and the status is limit."""
+    if child.layout == "tick" and status == RS.LIMIT:
+        return (all(getattr(child, f).tobytes() == getattr(alone, f).tobytes()
+                    for f in ("world", "controller", "extra"))
+                and child.control.tobytes() == np.array([float(RS.LIMIT)]).tobytes())
+    return child == alone
+
+
+def world_q(arm, cp):
+    """The joints of a checkpoint's world state."""
+    d = mujoco.MjData(arm.model)
+    mujoco.mj_setState(arm.model, d, cp.world, mujoco.mjtState.mjSTATE_INTEGRATION)
+    return d.qpos[:7].copy()
+
+
+def set_world(arm, d, world):
+    mujoco.mj_setState(arm.model, d, world, mujoco.mjtState.mjSTATE_INTEGRATION)
+    mujoco.mj_forward(arm.model, d)
+
+
+def switch_modes(arm):
+    """The 14 modes: the 12 of #100 and Pool's and ImpedancePool's."""
+    mc = mj_franka.MotionConfig
+    cc = mj_franka.CartesianConfig
+    IC = mj_franka.InternalController.CARTESIAN_IMPEDANCE
+
+    def motion(velocity=False, internal=False, external=False):
+        c = mc()
+        if velocity:
+            c.type = mj_franka.MotionType.JOINT_VELOCITY
+        if internal:
+            c.controller = IC
+        c.external_torque = external
+        return c
+
+    def cart(twist=False, internal=False, external=False):
+        c = cc(mj_franka.CartesianType.VELOCITY if twist else mj_franka.CartesianType.POSE)
+        if internal:
+            c.controller = IC
+        c.external_torque = external
+        return c
+
+    hw = mj_franka.hardware
+    return [
+        SwitchMode(arm, "Pool", "tick", "tick"),
+        SwitchMode(arm, "ImpedancePool", "torque", "impedance", mj_franka.ImpedanceConfig()),
+        SwitchMode(arm, "TorquePool", "torque", "torque", mj_franka.TorqueConfig()),
+        SwitchMode(arm, "JointImpedancePool", "joint_impedance", "joint_impedance"),
+        SwitchMode(arm, "MotionPool (joint position)", "motion_joint_impedance", "joint", motion()),
+        SwitchMode(arm, "MotionPool (joint velocity)", "motion_joint_impedance", "velocity",
+                   motion(velocity=True)),
+        SwitchMode(arm, "MotionPool (joint position, internal Cartesian)", "motion", "joint",
+                   motion(internal=True)),
+        SwitchMode(arm, "MotionPool (joint velocity, internal Cartesian)", "motion", "velocity",
+                   motion(velocity=True, internal=True)),
+        SwitchMode(arm, "MotionPool (joint position, JointImpedanceLaw)", "motion", "joint",
+                   motion(external=True), hw.JointImpedanceLaw()),
+        SwitchMode(arm, "CartesianMotionPool (pose)", "cartesian_motion", "pose", cart()),
+        SwitchMode(arm, "CartesianMotionPool (twist)", "cartesian_motion", "twist", cart(True)),
+        SwitchMode(arm, "CartesianMotionPool (pose, internal Cartesian)",
+                   "cartesian_motion_external", "pose", cart(internal=True)),
+        SwitchMode(arm, "CartesianMotionPool (twist, internal Cartesian)",
+                   "cartesian_motion_external", "twist", cart(True, internal=True)),
+        SwitchMode(arm, "CartesianMotionPool (pose, CartesianImpedanceLaw)",
+                   "cartesian_motion_external", "pose", cart(external=True),
+                   hw.CartesianImpedanceLaw()),
+    ]
+
+
+def switch(mode, child, ctl, d):
+    """docs/rollout.md's switch: a running parent of mode's layout from child's world state."""
+    set_world(mode.arm, d, child.world)
+    mode.start(ctl, d)
+    return mode.capture(ctl, d)
+
+
+def switch_checks(robot):
+    """Two different things, checked apart. A continuation stays in one layout: a child restored
+    continues bitwise as the uninterrupted run. A switch is not a continuation: it initializes a
+    control at the child's physical state, as a fresh standalone start() there, with none of the
+    old control's history; and a child is never a parent of another layout."""
+    arm = Arm(robot, drop=0.02)
+    sec, cont_sec, plant_sec = "mode switch: new parent", "mode switch: continuation", \
+        "mode switch: planted"
+    world0 = JointImp(arm).parent(True)[0].world  # a parent in contact: the hand on the table
+    modes = switch_modes(arm)
+    scratch = mujoco.MjData(arm.model)  # the switch's data, reused throughout
+    for m in modes:
+        m.pool2 = m.pool(2)
+        m.periods = SW_N // 10 if m.tick else SW_N
+        d = mujoco.MjData(arm.model)
+        set_world(arm, d, world0)
+        ctl = m.control()
+        m.start(ctl, d)
+        m.parent = m.capture(ctl, d)
+        names = ["hold", "push"] + (["finish"] if m.finishes else [])
+        b = m.rollout(m.pool2, m.parent, m.commands(m.parent, names, m.periods))
+        m.children = [(names[i], RS(int(b.status[i])).name.lower(), b.children[i])
+                      for i in range(len(names))]
+        got = {name: st for name, st, _ in m.children}
+        want = {"hold": "complete", "push": "reflex", "finish": "finished"}
+        check(sec, f"{robot}: {m.name}'s children from the contact parent",
+              all(got[x] == want[x] or x == "push" and got[x] == "fault" for x in got),
+              ", ".join(f"{x} {got[x]}" for x in names))
+        # continuation, same layout: hold split at half its periods, the half's child restored by
+        # the kernel and run on, equals the uninterrupted run, bitwise
+        hold = m.commands(m.parent, ["hold"], m.periods)
+        half = m.periods // 2
+        head = m.rollout(m.pool2, m.parent, hold, np.array([half], np.int32))
+        tail = (np.ascontiguousarray(hold[0][:, half:]),
+                None if hold[1] is None else np.ascontiguousarray(hold[1][:, half:]), hold[2])
+        rest = m.rollout(m.pool2, head.children[0], tail)
+        ok = bool(rest.children[0] == b.children[0] and rest.status[0] == b.status[0]
+                  and head.periods[0] + rest.periods[0] == b.periods[0])
+        check(cont_sec, f"{robot}: {m.name}: hold split at {half} and continued from its child "
+              "equals the uninterrupted run", ok)
+        # a switch into the same mode is still not a continuation: start() at the hold child's
+        # world gives a fresh start's parent, the same world, and none of the child's history
+        child = m.children[0][2]
+        new = switch(m, child, m.control(), scratch)
+        d = mujoco.MjData(arm.model)
+        set_world(arm, d, child.world)
+        fresh = m.control()
+        m.start(fresh, d)
+        again = m.commands(child, ["hold"], SW_L // 10 if m.tick else SW_L)
+        ok = bool(new == m.capture(fresh, d) and new.world.tobytes() == child.world.tobytes()
+                  and not new == child
+                  and not (m.rollout(m.pool2, new, again).children[0]
+                           == m.rollout(m.pool2, child, again).children[0]))
+        check(cont_sec, f"{robot}: {m.name}: restarted at its hold child's world, a fresh start's "
+              "parent with the child's world, not a continuation: its blocks and its "
+              "continuation differ from the child's", ok)
+    plants = {"keeps the old control's state": 0, "skips start()": 0}
+    switches = pairs = 0
+    for a in modes:
+        for b in modes:
+            if a.layout == b.layout:
+                continue
+            ok, detail = True, []
+            for cname, cstatus, child in a.children:
+                L = SW_L // 10 if b.tick else SW_L
+                cmds = b.commands(child, ["hold", "press" if b.tick else "push"], L)
+                # refused before any worker is touched: the pool's next batch is checked below
+                r_ok, msg = refused(lambda: b.rollout(b.pool2, child, cmds),
+                                    f"a {a.layout} checkpoint", f"not a {b.layout}")
+                new = switch(b, child, b.control(), scratch)
+                d = mujoco.MjData(arm.model)
+                set_world(arm, d, child.world)
+                fresh = b.control()
+                b.start(fresh, d)
+                oracle = b.capture(fresh, d)
+                p_ok = new == oracle and new.layout == b.layout
+                # planted: the target control restored from its own hold child (its filter,
+                # limiter, previous command and desired state after 300 periods), given the
+                # world, not started
+                d = mujoco.MjData(arm.model)
+                old = b.control()
+                b.restore(old, d, b.children[0][2])
+                set_world(arm, d, child.world)
+                plants["keeps the old control's state"] += not b.capture(old, d) == oracle
+                # planted: start() skipped
+                d = mujoco.MjData(arm.model)
+                set_world(arm, d, child.world)
+                plants["skips start()"] += not b.capture(b.control(), d) == oracle
+                switches += 1
+                cont = b.rollout(b.pool2, new, cmds)
+                c_ok = True
+                outs = []
+                for i in range(2):
+                    sc, n, st = b.standalone(new, cmds, i, L)
+                    c_ok = c_ok and bool(same_child(cont.children[i], sc, st)
+                                         and cont.periods[i] == n
+                                         and cont.status[i] == st)
+                    outs.append(RS(int(cont.status[i])).name.lower())
+                ok = ok and r_ok and p_ok and c_ok
+                detail.append(f"{cname} ({cstatus}): refused {r_ok}, parent {p_ok}, "
+                              f"continuation {c_ok} ({'/'.join(outs)})")
+                if not r_ok:
+                    detail.append(msg)
+            check(sec, f"{robot}: {a.name} -> {b.name}", ok, "; ".join(detail))
+            pairs += 1
+    check(sec, f"{robot}: every ordered pair of distinct layouts",
+          pairs == 164 and len(modes) == 14,
+          f"{pairs} pairs of {len(modes)} modes")
+    for name, caught in plants.items():
+        check(plant_sec, f"{robot}: a switch that {name} fails every switch",
+              caught == switches, f"{caught} of {switches}")
+
+
 def main():
     for robot in ("panda", "fr3"):
         arm, other = Arm(robot), Arm(robot, table_dx=0.01)
@@ -2441,6 +2830,7 @@ def main():
         trace_refusals(arm)
         body_reference_point(robot)
         law_gains_make_pool(low)
+        switch_checks(robot)
 
     REPORT["failures"] = FAILURES
     REPORT["mujoco"] = mujoco.__version__
