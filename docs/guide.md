@@ -10,6 +10,9 @@ Start with [one joint](#move-one-joint) or [compare three motions](../README.md#
 6. Cartesian pose and velocity commands, in simulation;
 7. where simulation ends and the real robot begins.
 
+To simulate many candidate futures, stop them for your own reasons, score them and branch again,
+see [futures.md](futures.md).
+
 Every program here runs as shown, and CI checks its output. The full reference is
 [api.md](api.md). What a tick does, exactly, is [contract.md](contract.md), and how fast it runs is
 [benchmark.md](benchmark.md).

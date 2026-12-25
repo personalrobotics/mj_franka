@@ -164,6 +164,8 @@ bitwise, and the executed ticks are the winner's rollout trace, bitwise. A real 
 will not match a prediction exactly; what it should accept there is for the hardware trials
 (#7).
 
+The task-independent form of this machinery is designed in [async_mpc.md](async_mpc.md) (#102).
+
 [examples/downstream/mpc_handoff.cpp](../examples/downstream/mpc_handoff.cpp) checks these rules
 on the deterministic clock and writes a JSON log. CI runs it, and two runs on one host give the
 same log byte for byte:
@@ -247,7 +249,8 @@ planner.join();
   fallback), `reflex` or `fault` (the robot), `error` (`fail`), or `timeout` (the deterministic
   clock's wait for the planner, after `deterministic_timeout_s`).
 - **Shutdown does not need the planner.** `stop()`, `wait()` and the destructor end and join the
-  executor alone, whatever the planner is doing. The executor checks the stop flag at the start
+  executor alone, whatever the planner is doing. `next_request` also checks for the end before
+  each period of its prediction and before returning a request. The executor checks the stop flag at the start
   of each tick and again when the real-time clock wakes for it, so no command is applied after a
   `stop()` that returned before the tick began.
 - **Ownership and lifetime.**
@@ -313,7 +316,9 @@ scripted planner, without rollouts:
   both clocks, and so does destruction. A `next_request` in progress returns `kEnded`, and so
   do later calls. The planner signals that it is inside `next_request` (a test hook) before
   destruction begins, so no sleep orders the two, and the destructor returns only after that
-  call has left. A stuck planner's request is whole after the `Mpc` is destroyed. The deterministic wait ends `timeout`. A stop planted while the executor
+  call has left. A stuck planner's request is whole after the `Mpc` is destroyed. A stop while
+  `next_request` predicts (held inside a period by a test hook) returns `kEnded` at once, with no
+  further period predicted and no request returned. The deterministic wait ends `timeout`. A stop planted while the executor
   waits for tick 60 ends the run after exactly 60 ticks.
 - **Refusals.** `submit` refuses an empty, too long or non-finite plan.
 - **A busy answer.** With every slot planted full, a submission and a decline each return `busy`,
