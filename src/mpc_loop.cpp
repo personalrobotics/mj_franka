@@ -19,6 +19,7 @@
 
 #include "checkpoint_access.hpp"
 #include "mj_franka/mpc.hpp"
+#include "mpc_access.hpp"
 #include "mpc_log.hpp"
 
 namespace mj_franka {
@@ -124,7 +125,10 @@ struct Mpc<Control>::Core {
   std::atomic<bool> stop{false}, done{false}, started{false};
   std::atomic<MpcStatus> status{MpcStatus::kIdle};
   std::atomic<int> calls{0};  // planner calls in progress (the destructor waits for them)
-  std::atomic<std::int64_t> dropped{0};
+  std::atomic<std::int64_t> dropped{0}, dropped_ticks{0}, dropped_events{0};
+  detail::MpcAccess::EndCheck end_check;  // library-internal (SphereMpc's goal)
+  MpcStatus end_status = MpcStatus::kStopped;
+  bool plan_after_end = false;  // library-internal (SphereMpc's records): see MpcAccess
   Clock::time_point t0;
   detail::Log<TickEntry> ticks;
   detail::Log<MpcEvent> events;
@@ -181,8 +185,10 @@ void Mpc<Control>::Core::executor() {
   auto event = [&](MpcEventKind kind, const Plan &p, std::int64_t tick, double qe, double dqe) {
     if (!events.push([&](MpcEvent &e) {
           e = {kind, p.decision, tick, p.handoff, p.delivered, qe, dqe};
-        }))
+        })) {
       dropped.fetch_add(1);
+      dropped_events.fetch_add(1);
+    }
   };
   // A decision is resolved (switched, refused, declined or failed): the next request may be
   // issued from this tick, and no earlier than period after the last.
@@ -278,6 +284,11 @@ void Mpc<Control>::Core::executor() {
       }
       pending = nullptr;
     }
+    // 4b. The library's own end check (SphereMpc's goal), if any.
+    if (end_check && end_check(active->decision, row.data())) {
+      end = end_status;
+      break;
+    }
     // 5. The tick budget.
     if (o.max_ticks > 0 && tick >= o.max_ticks) {
       end = MpcStatus::kExhausted;
@@ -338,8 +349,10 @@ void Mpc<Control>::Core::executor() {
     if (!ticks.push([&](TickEntry &k) {
           k.record = {tick, wall, active->decision, index, flags};
           k.row = row;
-        }))
+        })) {
       dropped.fetch_add(1);
+      dropped_ticks.fetch_add(1);
+    }
     ++index;
     if (ms != MotionStatus::kRunning) {
       end = ms == MotionStatus::kReflex ? MpcStatus::kReflex : MpcStatus::kFault;
@@ -527,8 +540,10 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   const auto until = Clock::now() + std::chrono::duration_cast<Clock::duration>(
                                         std::chrono::duration<double>(std::max(timeout_s, 0.0)));
   for (int spins = 0;; pause(spins)) {
-    if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
-    if (c.snap.seq.load(std::memory_order_acquire) > c.handed) break;
+    const bool issued = c.snap.seq.load(std::memory_order_acquire) > c.handed;
+    if (c.done.load(std::memory_order_acquire) && !(issued && c.plan_after_end))
+      return RequestStatus::kEnded;
+    if (issued) break;
     if (spins == 0 && c.o.faults.on_request_wait) c.o.faults.on_request_wait();
     if (timeout_s >= 0 && Clock::now() >= until) return RequestStatus::kTimeout;
   }
@@ -550,13 +565,13 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   bool stepped = false;
   if (c.o.prediction == MpcPrediction::kExact)
     for (int j = 0; j < c.o.lead && c.predictor.status() == MotionStatus::kRunning; ++j) {
-      if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
+      if (!c.plan_after_end && c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
       c.predictor.step(c.pd, sn.committed.data() + Core::W * j);
       stepped = true;
       if (c.o.faults.on_prediction_step) c.o.faults.on_prediction_step(n, j);
     }
   // Nor is a request returned once the run has ended: its submission could only be kEnded.
-  if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
+  if (!c.plan_after_end && c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
   out.running = c.predictor.status() == MotionStatus::kRunning;
   c.predictor.capture_into(c.pd, out.predicted);
   RolloutOutcome &s = out.start;
@@ -678,5 +693,28 @@ RolloutResult Mpc<Control>::final_result() const {
 }
 
 template class Mpc<CartesianImpedance>;
+
+void detail::MpcAccess::set_end_check(Mpc<CartesianImpedance> &mpc, EndCheck check,
+                                      MpcStatus status) {
+  if (mpc.core_->started.load()) throw std::logic_error("Mpc: an end check is set before start");
+  mpc.core_->end_check = std::move(check);
+  mpc.core_->end_status = status;
+}
+void detail::MpcAccess::plan_after_end(Mpc<CartesianImpedance> &mpc) {
+  if (mpc.core_->started.load()) throw std::logic_error("Mpc: plan_after_end is set before start");
+  mpc.core_->plan_after_end = true;
+}
+std::int64_t detail::MpcAccess::now_ns(const Mpc<CartesianImpedance> &mpc) {
+  return since(mpc.core_->t0);
+}
+std::int64_t detail::MpcAccess::snapshot_wall_ns(const Mpc<CartesianImpedance> &mpc) {
+  return mpc.core_->snap.wall;
+}
+std::int64_t detail::MpcAccess::dropped_ticks(const Mpc<CartesianImpedance> &mpc) {
+  return mpc.core_->dropped_ticks.load();
+}
+std::int64_t detail::MpcAccess::dropped_events(const Mpc<CartesianImpedance> &mpc) {
+  return mpc.core_->dropped_events.load();
+}
 
 }  // namespace mj_franka
