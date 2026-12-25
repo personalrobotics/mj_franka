@@ -700,7 +700,25 @@ the two apart in one seam:
 
 This design implements none of #103: no estimator, no observation record, no hardware.
 
-The #103 design, for review, is in [observations.md](observations.md).
+The #103 design is in [observations.md](observations.md), approved on #180.
+
+### Extensions approved for #103
+
+#103 extends this contract in observation mode only (`prediction="observed"`). Exact mode and
+`prediction="none"` keep every rule above unchanged.
+- **The handoff check with a delay.** The executor compares the newest *fresh* record, measured at
+  m_T with m < m_T ≤ T (m: the record the estimate was built from) and no older than `max_age`,
+  against the predicted state at m_T, not at T. No state is ever compared with a prediction at
+  another tick. Without a fresh record the plan is refused as `stale`. With zero delay, m_T = T.
+- **`HandoffCheck.contact`** compares the thresholded `joint_contact` flag of the record with the
+  same rule applied to the prediction, not MuJoCo's geometric arm contact.
+- **`PlanRequest` gains** `record` (the record used), `history` (the commands applied over
+  [m, k)) and `estimate` (the checkpoint at m). `observed` is absent: `None` in Python, an empty
+  `Checkpoint` in C++. The other fields keep their meanings.
+- **`MpcStatus` gains** `unobserved` (the executable prefix ran out with no valid record) and
+  `mismatch` (consecutive drift refusals); both end the run through the control's stop.
+- **The prediction runs `lead + age` periods,** from m through [m, k) and then [k, T), inside
+  `next_request` or `predict`, and so inside the planning budget.
 
 ## Three examples
 

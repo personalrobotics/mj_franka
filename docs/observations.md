@@ -1,9 +1,15 @@
 # Replanning from timestamped observations (0.5, #103)
 
-Status: **design, for review.** Nothing here is implemented. Names marked *proposed* do not exist
-yet. `Mpc`, `PlanRequest`, `HandoffCheck`, `MpcPrediction` and their fields are #102's approved
-design ([async_mpc.md](async_mpc.md)), being implemented from #179. Every other name is in the code
-today.
+Status: **design, approved on #180 (2026-12-25)** with its 17 recommended defaults, the five
+proposed extensions to #102 (the resolved open questions below, recorded in
+[async_mpc.md](async_mpc.md#extensions-approved-for-103)), and two amendments: the timing of
+evidence at the handoff, and two PRs ("Amendments from review"). Nothing here is implemented yet.
+Names marked *proposed* do not exist yet. `Mpc`, `PlanRequest`, `HandoffCheck`, `MpcPrediction`
+and their fields are #102's, on `main`.
+
+**Lean by intent.** The application estimates state; mj_franka predicts forward from that estimate,
+reusing the `Mpc` executor, its checkpoints and the rollout machinery. Nothing is added beyond what
+the rules below need.
 
 This design builds on:
 - #102's executor, request, prediction and handoff check ([async_mpc.md](async_mpc.md)), whose
@@ -254,7 +260,22 @@ Changing one after outcomes are seen makes a new study.
 a delay, nothing measured at T exists at T. The executor therefore compares the newest valid record
 y(m_T), with m_T ≤ T and age T − m_T ≤ `max_age`, against the predicted trajectory at m_T, under the
 same `HandoffCheck` fields and tolerances. With zero delay, m_T = T and this is #102's rule exactly.
-(Open question 1.)
+(Open question 1, approved.)
+
+**Every comparison is between a measurement and the prediction at that measurement's own tick.**
+Two states at different timestamps are never compared. The predicted trajectory covers [m, T],
+where m is the measured tick of the record the estimate was built from.
+
+**Fresh and repeated evidence.** A record measured after m is **fresh** evidence: it was not used to
+build the estimate, so agreeing with the prediction tells something. The record at m itself is
+**repeated** evidence: the prediction starts from it, so it can only confirm itself.
+- The handoff check uses fresh evidence only: the newest valid record with m < m_T ≤ T and age
+  T − m_T ≤ `max_age`.
+- **With no fresh evidence, the plan is refused,** as `stale`, and the committed commands continue.
+  This is the default, and there is no option to accept repeated evidence.
+- Every handoff event records the kind of evidence it had: `fresh`, `repeated` (only the estimate's
+  own record was available) or `none` (no valid record within `max_age`), with the record's id and
+  measured tick.
 
 - **The check has no default in observation mode.** Exact equality would refuse every plan under
   noise, so `check=` is required, with nonzero q and dq tolerances. Its values are derived before
@@ -262,15 +283,23 @@ same `HandoffCheck` fields and tolerances. With zero delay, m_T = T and this is 
 - **`contact` compares the thresholded flag** (any `joint_contact`) on both sides: the record's, and
   the same rule applied to the predicted load. It is not MuJoCo's geometric contact, which no robot
   reports. (Open question 2.)
-- **Bodies** compare the record's body estimate, if it is valid and within `body_max_age`, against
-  the predicted values at that estimate's own tick.
+- **Bodies** compare the newest valid body estimate, measured at a tick b, against the predicted
+  values at b, only when b is inside the predicted trajectory and after the estimate's own body
+  input: m < b ≤ T, and T − b ≤ `body_max_age`.
+- **A body estimate outside the predicted trajectory** (b ≤ m: it predates the prediction, or is the
+  estimate's own input) has no predicted state at its own tick, and is **not compared**. The handoff
+  is then decided on the arm and on the bodies that have fresh estimates. The event says so: it
+  counts the bodies not compared (`bodies_unchecked`), and a body never counts as agreeing. This is
+  the lean default: refusing instead would refuse nearly every plan under a camera slower than the
+  lead, and the body's age at the estimate is already bounded by `body_max_age`. An application
+  that needs a body checked at every handoff declares a camera period and delay inside the lead.
 
 ### What continues and what stops
 
 | Rejection | Where | What continues | What stops |
 |---|---|---|---|
 | **drift**: the record at m_T differs from the prediction beyond the check | handoff | the committed commands, then the active plan; the next request at that tick, from the newest valid record | the refused plan, which never becomes active |
-| **stale at handoff**: no valid record within `max_age` at T | handoff | as drift | the refused plan |
+| **stale at handoff**: no fresh record (measured after the estimate's) within `max_age` at T | handoff | as drift | the refused plan |
 | **stale at request**: no valid record within `max_age` when a request is due | request | the active plan; the request is deferred to the first tick with a valid record | nothing yet |
 | **unobserved exhaustion**: the active plan's executable prefix runs out while no valid record exists | executor | nothing | the run ends `unobserved` through the control's own stop, whatever `fallback` says: holding a command blind is not a declared fallback |
 | **clock**: an inconsistent timestamp | record | everything; the record is discarded | that record |
@@ -589,23 +618,36 @@ Deterministic, on every CI runner, from the installed wheel, on both profiles:
 The replay study's measures are reported, not gated, and timing keeps #102's gates. No new
 performance gate.
 
-## Implementation, as small PRs
+## Implementation, as two PRs
 
-Each depends on #102's PRs 1–4 (the executor, Python, scene bodies and every control). Each carries
-its own tests and documentation, and is reviewed before the next starts.
+Both build on #102 as merged (`Mpc` on all six controls, Python's `mf.Mpc`, `HandoffCheck`
+bodies). Each carries its own tests, and is merged once they and CI pass.
 
 | PR | Contents | Acceptance |
 |---|---|---|
-| **1. The record and `estimate`** | `ObservationRecord`, `estimate` in C++ and Python, `observations_from_trace` | `estimate`'s row; arm B's block equality from records captured offline; a recorded session trace converts and its open-loop predictions run |
-| **2. Observation mode, C++** | `ObservationModel` (delay, noise, drop, clock, recorded), `ObservationPolicy`, `kObserved`, `next_observation`, `predict`, the predicted trajectory, the delayed handoff check, events with reasons and ids, `observations()`, `oracle()`, the two statuses | non-interference, canary, withheld, schedule rules, ids, executor rows; both profiles |
-| **3. Python** | `prediction="observed"`, `estimator=`, the records in Python, the stale-state case as a CI check | the stale-state case; GIL; the Python non-interference pair |
-| **4. Bodies, contact and mismatch** | camera bodies with their own rate and delay, unmodeled forces on the truth, `truth=` | the body handoff and estimate rules; a mismatched truth ends `mismatch` as declared |
-| **5. The replay study** | the study script, its predeclared configuration and tolerances, the report | the numerical checks; the measures reported for both tasks, both profiles, every arm and corruption; the report written twice, byte for byte |
-| **6. Documentation** | this page as the contract, a guide question ("How do I plan from observations?"), the integration hand-off noted on #7 and #18 | links and examples run from the installed wheel |
+| **A. The observation path, C++ and Python** | `ObservationRecord`, `estimate`, the sensor (delay, noise, drop, clock, camera bodies, recorded records, unmodeled forces), `ObservationPolicy`, `MpcPrediction::kObserved`, `next_observation` and `predict`, the predicted trajectory, the handoff on fresh evidence at the record's own tick, the body timing rule, events with reasons, evidence and ids, `observations()`, `oracle()`, `unobserved` and `mismatch`; Python's `prediction="observed"`, `observe=`, `policy=`, `estimator=` and the records | in deterministic CI on both profiles: exact mode unchanged; `estimate`'s row; non-interference, canary and withheld rows; every schedule rule, including fresh and repeated evidence and a body outside the trajectory; ids in every rejection; the Python planner with a Python estimator and the native executor; key checks shown to fail on planted defects |
+| **B. Qualification and documentation** | the replay study (both tasks, both profiles, arms A–E, every corruption), its predeclared configuration and tolerances, the numerical replay checks apart from the estimation measures, the stale-state failure and recovery case as a CI check, the GIL row, open-loop replay of recorded observations, this page as the contract, a guide question, the integration hand-off to #7 and #18 | the numerical checks gate; the measures reported per task, arm and profile; the stale-state case caught and recovered; each report written twice, byte for byte |
+
+Every acceptance criterion of #103 is in one of the two: replay with controlled delay, noise,
+missing frames, timestamp jumps and unmodeled contact on both profiles, and the hidden-state proof
+(A, then B's study); predeclared tolerances and invalidation rules, logged with record and command
+ids (A); the comparison of exact, zero-delay and delayed observations with its measures, and
+numerical replay apart from estimation error (B); the stale-state case and the Python API with the
+native executor (A's mechanism, B's case); the integration hand-off with no hardware claim (B).
+
+## Amendments from review (2026-12-25)
+
+1. **Evidence at its own tick.** Every handoff comparison is between a measurement and the
+   prediction at that measurement's tick. A body estimate older than the predicted trajectory is not
+   compared, and the event counts it ("The handoff check in observation mode").
+2. **Fresh, not repeated, evidence.** The handoff uses only records measured after the estimate's
+   own record. Without one, the plan is refused as `stale`, and the event records the evidence kind.
+3. **Two PRs,** A (the working path) and B (qualification and documentation), above, with every
+   acceptance criterion of #103 kept.
 
 ## Decisions
 
-Each has a recommended default, for review.
+Approved on #180 with their recommended defaults.
 
 1. **The seam.** Observation mode is a third `prediction` source, `"observed"`, of the same `Mpc`,
    not a second executor. *Default: yes; #102 reserved it.*
@@ -642,9 +684,10 @@ Each has a recommended default, for review.
 17. **Gates.** The numerical checks and the deterministic rules gate; the study's measures are
     reported; no new performance gate. *Default: yes.*
 
-## Open questions
+## Open questions (resolved: the proposed extensions, approved)
 
-These touch #102's approved records or rules. Each lists the proposed resolution.
+These touch #102's approved records or rules, and are recorded in
+[async_mpc.md](async_mpc.md#extensions-approved-for-103).
 
 1. **The handoff check with a delay.** #102 compares the state measured at T. Observation mode
    compares the newest valid record at T, measured at m_T ≤ T, against the prediction at m_T.
