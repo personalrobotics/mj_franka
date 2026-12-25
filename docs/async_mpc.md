@@ -109,7 +109,7 @@ What a researcher supplies, and where:
 | Any supported controller | the configured control `make_pool` takes; `Mpc` reads the same configuration | no |
 | A candidate generator, including a learned policy | `plan(request)`: any Python | no |
 | An arbitrary scoring function | NumPy over `RolloutBatch`, or C++ | no |
-| Application termination during rollouts | `pool.rollout(..., terminate=...)` (#101 PR 4, #173) | built-ins: no; your own: a C++ `Terminate` |
+| Application termination during rollouts | `pool.rollout(..., terminate=...)` (#101 PR 4, #173, merged) | built-ins: no; your own: a C++ `Terminate` |
 | Application termination of the run | `Mpc(..., terminate=...)`: the same `Terminate` objects, run on the executor | as above |
 | Validity of a plan at handoff | `HandoffCheck` (*proposed*): tolerances on the measured state at T | no |
 | Planning frequency, execution horizon, handoff timing | `period`, `execute`, `lead`, `horizon` | no |
@@ -346,7 +346,7 @@ stopped. The executor writes it into a preallocated buffer as its last act. `fin
 |---|---|---|---|
 | `stop()`, `max_ticks`, `max_decisions`, a planner error or a timeout | `complete` | at the tick boundary | yes |
 | an executor `Terminate` at a period boundary (PR 5) | `judge`, `reason` its code | at the period boundary | yes |
-| an executor `Terminate` inside `Pool`'s 10 ms tick (PR 5, needs #173) | `judge_step` | after the stopping physics step, not at a tick boundary | **no** |
+| an executor `Terminate` inside `Pool`'s 10 ms tick (PR 5, with #173) | `judge_step` | after the stopping physics step, not at a tick boundary | **no** |
 | the collision reflex | `reflex` | after the stopping step (inside `Pool`'s tick: a partial tick) | no |
 | a monitored limit, `Controller` | `limit` | at the tick's end | no |
 | a rejected command | `fault` | where it was rejected, before that period's physics step | no |
@@ -677,7 +677,7 @@ This design implements none of #103: no estimator, no observation record, no har
 ## Three examples
 
 Each is complete against the proposed API. Names marked *proposed* in the API section are the only
-new ones. `terminate=`, `stop_on_contact` and `stop_in_region` are #101's PR 4 (#173), open now.
+new ones. `terminate=`, `stop_on_contact` and `stop_in_region` are #101's PR 4 (#173), merged.
 
 ### 1. Sphere avoidance: #52's demonstration
 
@@ -1072,8 +1072,8 @@ Each PR carries its own tests and documentation. Each is reviewed before the nex
 | **6. Examples and documentation** | the three Python examples, the C++ sphere with `GoalReached`, the README link, `docs/futures.md`'s question, this page as the contract | PR 1–5 and #173 | every example runs from the installed wheel in CI; deterministic outputs recorded |
 | **7. Timing** | `bench/mpc_timing.cpp` over `Mpc`, Python cases | PR 1–6 | #76's thresholds on siddh; the reported measures |
 
-Each PR promises only tests and examples that use what exists by then. PR 5 waits for #173; PRs 1–4
-do not.
+Each PR promises only tests and examples that use what exists by then. PR 5 needs #173, which
+has merged; PRs 1–4 do not.
 
 ## Decisions
 
