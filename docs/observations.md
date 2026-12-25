@@ -3,9 +3,11 @@
 Status: **design, approved on #180 (2026-12-25)** with its 17 recommended defaults, the five
 proposed extensions to #102 (the resolved open questions below, recorded in
 [async_mpc.md](async_mpc.md#extensions-approved-for-103)), and two amendments: the timing of
-evidence at the handoff, and two PRs ("Amendments from review"). **PR A, the observation path,
-is implemented**; where it differs from the text, "Amendments from implementation (PR A)" governs.
-Names marked *proposed* that PR A did not add do not exist. `Mpc`, `PlanRequest`, `HandoffCheck`,
+evidence at the handoff, and two PRs ("Amendments from review"). **Implemented in 0.5**: PR A,
+the observation path, and PR B, its qualification. This page is observation mode's contract;
+where the text differs from what was built, the two amendment sections at its end govern,
+"Amendments from implementation (PR A)" and "Amendments from qualification (PR B)". Names marked
+*proposed* that neither PR added do not exist. `Mpc`, `PlanRequest`, `HandoffCheck`,
 `MpcPrediction` and their fields are #102's, on `main`.
 
 **Lean by intent.** The application estimates state; mj_franka predicts forward from that estimate,
@@ -514,11 +516,14 @@ the Coriolis difference ([hardware.md](hardware.md#the-command-per-1-ms-control-
 libfranka's own filter and limiter. Those are measured in #7 and #18, and the record format is
 what their traces are converted into.
 
-**Recorded observations, open loop.** A trace from a session, simulated today and recorded on a
-robot later, becomes records through `mf.observations_from_trace` (*proposed*, Python only). Its
-predictions are checked open loop, with no executor: `estimate` at each m, then `pool.rollout` with
-the recorded commands c[m, m + lead), against the record at m + lead. That is the comparison #18
-asks for ("exercise the callback on recorded observations"), and needs no new native code.
+**Recorded observations, open loop.** Recorded records are checked open loop, with no executor:
+the application's estimate at each m, then `pool.rollout` with the recorded commands
+c[m, m + lead), against the record at m + lead. That is the comparison #18 asks for ("exercise the
+callback on recorded observations"), and it needs no new native code. In 0.5 the records are the
+ones `Mpc.observations()` recorded, with the commands from the tick log
+([examples/observation_study.py](../examples/observation_study.py)). Turning an external or
+hardware trace into records is not in 0.5: it needs records the application can write, follow-up
+work for #7 and #18 ("Amendments from qualification (PR B)").
 
 ## Proposed API
 
@@ -537,8 +542,6 @@ class ObservationPolicy:                   # proposed
                  max_invalid=3): ...       # clock_tolerance None: one period
 
 def estimate(controller, record, *, joints=None, mocap=None, extra=None): ...   # proposed
-
-def observations_from_trace(trace): ...    # proposed: a session trace's rows as records
 
 # Mpc gains keywords (proposed); its other arguments and methods are #102's:
 #   prediction="observed", observe=ObservationModel, policy=ObservationPolicy,
@@ -596,7 +599,7 @@ Checkpoint estimate(const PandaModel &panda, const ObservationRecord &record,
 
 | Reused unchanged | New |
 |---|---|
-| `Mpc`'s schedule, slots, acceptance order, fallbacks, shutdown and logs; the predictor; `HandoffCheck`'s fields; `Checkpoint`, `make_pool`, every kernel, `RolloutBatch`, `select`, `Terminate`; #101's body values | `ObservationRecord`, `ObservationModel`, `ObservationPolicy`, `estimate`, `observations_from_trace`, `MpcPrediction::kObserved`, `next_observation`, `predict`, `ObservationRequest`, `observations()`, `oracle()`, the request's `record`, `history`, `estimate`, the events' reason and ids, two `MpcStatus` values |
+| `Mpc`'s schedule, slots, acceptance order, fallbacks, shutdown and logs; the predictor; `HandoffCheck`'s fields; `Checkpoint`, `make_pool`, every kernel, `RolloutBatch`, `select`, `Terminate`; #101's body values | `ObservationRecord`, `ObservationModel`, `ObservationPolicy`, `estimate`, `MpcPrediction::kObserved`, `next_observation`, `predict`, `ObservationRequest`, `observations()`, `oracle()`, the request's `record`, `history`, `estimate`, the events' reason and ids, two `MpcStatus` values |
 
 ## Qualification
 
@@ -691,8 +694,8 @@ contract.
     too. The oracle holds x(k) at each request and x(T) at each handoff, up to twice
     `decision_log` entries.
 12. **Noise** is on `q`, `dq` and the camera's values, not on the load.
-13. **The trace converter** (`observations_from_trace`) is not a library function: it belongs with
-    the open-loop replay of PR B.
+13. **The trace converter** is not a library function: it belongs with the open-loop replay of
+    PR B (which then left it out of 0.5; see PR B's amendment 1).
 
 The checks are `tests/test_observations.py` (CI, twice, byte-identical): `estimate`'s purity,
 refusals and equality with the oracle; ideal and delayed runs (fresh evidence, the applied
@@ -703,6 +706,103 @@ glitch and a persistent step ending `unobserved`; three drift refusals ending `m
 of every refusal; and a `requests()` loop. Planted defects in the library (repeated evidence
 accepted, `observed` leaked, the history ignored, a stale record used for a request) each fail at
 least one check.
+
+## Amendments from qualification (PR B)
+
+PR B adds the replay study ([examples/observation_study.py](../examples/observation_study.py)),
+the stale-state case ([examples/observation_stale.py](../examples/observation_stale.py)), the GIL
+row (`tests/test_observations.py`), the C++ schedule program
+([examples/downstream/mpc_observe.cpp](../examples/downstream/mpc_observe.cpp)) and the guide's
+[question 11](futures.md#11-how-do-i-plan-from-measurements-instead-of-the-simulators-state). It
+changes no library code. CI runs each of them twice on both profiles and compares the reports byte
+for byte. Where the text above differs, these govern:
+
+1. **No trace converter in 0.5.** A record's fields cannot be written from Python, and a record
+   has no constructor from values, so turning a session or hardware trace into records needs a
+   library change. Open-loop replay therefore uses the records `Mpc.observations()` recorded, with
+   the tick log's commands. Writable records are follow-up work for #7 and #18.
+2. **The declared configuration** was fixed before the measures were read:
+   - noise per joint and tick: σ 1e-4 rad on q and 1e-3 rad/s on dq;
+   - the camera: σ 0.5 mm and 5 mm/s, every 33 ms, 0 ms late for C and 50 ms late for D; for B,
+     every tick, not late;
+   - `max_age`: the delay plus 10 ms;
+   - the check: q 2e-3 rad, dq 5e-2 rad/s, and for the plate 3 mm and 0.02 rad;
+   - one seed per profile, task and delay.
+3. **The conversion bound is fixed from arm B**, as "The replay study" requires: q 1e-7 rad, dq
+   2e-6 rad/s, and the plate's slide 1e-9 m and 1e-6 m/s. The cold warm start costs up to
+   2.3e-8 rad and 3.6e-7 rad/s on the sphere (a 100 ms lead, in contact), and 7e-16 rad and
+   4e-14 rad/s on the plate. PR A's tests keep 1e-9 and 1e-6 on the plate.
+4. **The plate's body measure is its slide joint** (m, m/s), the plate's only degree of freedom.
+5. **The estimation error is not separated per decision.** Arms C, D and E report the total error.
+   Its numerical part, bounded by arm B, stays below 1e-7 rad; the totals are about 1e-4 rad.
+6. **The corruptions are placed by D5's handoffs H**, after the sphere's 3.5 s approach:
+   - missing records: runs ending at H − 5 at every fifth handoff;
+   - timestamp faults: the glitch at H₂ − 5, and the step from H₄ − 5;
+   - unmodeled contact: 20 N over [H₂, H₂ + 500) on the plate (on the hand for the sphere), and a
+     30 N strike on the hand during H₃ − 1;
+   - model mismatch: a 0.5 kg payload, 4.9 N down on the hand from H₀.
+   The plate's stiffness 25 % high is not run: the executor and the planner keep one model (PR A's
+   amendment 8), and a force that depends on position is not an `MpcFaults` force.
+7. **Contact at T is compared in the observed arms only.** Exact mode's predicted flag is the exact
+   check's own contact flag, not the load-threshold rule. The truth is the tick log's load at
+   T − 1, against the policy's thresholds.
+8. **The stale-state case's failure arm** has `max_age` 1 s and no check of the plate's frame. The
+   fresh-evidence rule cannot be turned off, so in both arms the handoff inside the gap is refused
+   (stale, none).
+   - In the lax arm, decision 6's handoff compares the record measured at 325 (25 ms old, fresh
+     against its estimate's 300) and switches.
+   - Decision 7 is then issued at 350 from the pre-push record and switches at 400.
+   - The push is 20 N: 40 N trips the FR3's reflex in the truth.
+   - The force errors that follow differ little (RMS over [400, 500): Panda 1.171 N with the policy
+     against 1.216 N without, FR3 2.186 against 2.194 N). The case shows the mechanism, not a large
+     cost.
+9. **The GIL row** runs on the real-time clock, in `tests/test_observations.py`, and reports pass
+   or fail only.
+10. **The C++ program** checks the schedule rules from the public headers on the packaged Panda,
+    with a scripted planner: fresh evidence at the record's own tick with the history, repeated
+    and absent evidence, deferral, a camera frame outside the trajectory, `unobserved`, `mismatch`,
+    the ids, and zero allocations on the executor thread.
+
+### Results (reported, not gated)
+
+Each cell gives the largest q error at T (rad), the decisions switched / declined, and the
+outcome: for the sphere, the goal or the run's end status; for the plate, the force error RMS, with
+"short" when the tool did not slide its 15 cm within 4 s. The E rows are predictions only.
+
+| Arm | Sphere, Panda | Sphere, FR3 | Plate, Panda | Plate, FR3 |
+|---|---|---|---|---|
+| A | exact; 53 / 0; goal | exact; 61 / 0; goal | exact; 79 / 0; 0.20 N | exact; 79 / 0; 0.40 N |
+| B | 2.3e-08; 53 / 0; goal | 2.2e-08; 61 / 0; goal | 4.4e-16; 79 / 0; 0.20 N | 6.7e-16; 79 / 0; 0.40 N |
+| C | 3.9e-04; 53 / 0; goal | 5.2e-04; 65 / 0; goal | 2.5e-04; 10 / 69; 0.44 N, short | 2.6e-04; 11 / 68; 0.46 N, short |
+| D1 | 6.4e-04; 53 / 0; goal | 8.2e-04; 72 / 0; goal | 3.2e-04; 12 / 67; 0.32 N, short | 3.5e-04; 14 / 65; 0.49 N |
+| D5 | 4.2e-04; 53 / 0; goal | 6.3e-04; 61 / 0; goal | 1.8e-04; 5 / 74; 0.53 N, short | 3.0e-04; 17 / 62; 0.41 N |
+| D20 | 6.3e-04; 53 / 0; goal | 1.5e-03; 62 / 0; goal | 2.7e-04; 11 / 68; 0.43 N | 2.9e-04; 6 / 73; 0.72 N, short |
+| E1 | 5.7e-04 | 6.8e-04 | 3.9e-04 | 3.5e-04 |
+| E5 | 2.1e-03 | 2.3e-03 | 1.2e-03 | 8.9e-04 |
+| E20 | 7.4e-03 | 7.5e-03 | 8.9e-03 | 3.1e-03 |
+| D5, missing 1 | 4.2e-04; 53 / 0; goal | 6.2e-04; 60 / 0; goal | 1.8e-04; 8 / 71; 0.46 N, short | 3.0e-04; 17 / 62; 0.41 N |
+| D5, missing 10 | 4.7e-04; 53 / 0; goal | 6.2e-04; 60 / 0; goal | 2.3e-04; 5 / 74; 0.51 N, short | 3.0e-04; 15 / 64; 0.41 N |
+| D5, missing 50 | 1.2e-04; 0 / 0; unobserved | 1.6e-04; 0 / 0; unobserved | 1.8e-04; 1 / 19; unobserved | 2.8e-04; 17 / 61; 0.41 N |
+| D5, glitch | 4.2e-04; 53 / 0; goal | 6.3e-04; 61 / 0; goal | 1.8e-04; 5 / 74; 0.53 N, short | 3.0e-04; 17 / 62; 0.41 N |
+| D5, step | 3.6e-04; 5 / 0; unobserved | 2.6e-04; 5 / 0; unobserved | 1.8e-04; 1 / 24; unobserved | 2.6e-04; 7 / 17; unobserved |
+| D5, push | 1.4e-02; 3 / 0; mismatch | 2.0e-02; 3 / 0; mismatch | 2.4e-04; 7 / 72; 0.83 N, short | 2.2e-04; 14 / 65; 0.93 N, short |
+| D5, strike | 4.5e-04; 53 / 0; goal | 7.3e-04; 66 / 0; goal | 1.8e-04; 5 / 74; 0.53 N, short | 3.3e-04; 17 / 62; 0.42 N |
+| D5, payload | 4.6e-03; 1 / 0; mismatch | 6.4e-03; 1 / 0; mismatch | 4.2e-04; 5 / 74; 3.82 N, short | 3.3e-04; 15 / 64; 4.06 N |
+
+What they show:
+- **Arm B makes the decisions of arm A,** with the same events and outcomes on both tasks and
+  profiles.
+- **On the sphere, the declared noise costs little.** Every decision switches and every run
+  reaches the goal.
+- **On the plate it is decisive.** 62 to 74 of the 79 decisions are declined, because the
+  prediction from a noisy estimate ends in a reflex. In the plate's stiff contact, a 1e-4 rad
+  error in q is a large contact force. A robot integration must filter the arm's state before it
+  estimates in contact, or plan with thresholds that allow for it (#7, #18).
+- **Ignoring the applied history** (E) multiplies the error at T by 2 to 25 at 5 and 20 ms.
+- **Missing records and a clock step lead to refusals, deferrals and `unobserved`**: the plan runs
+  out with no valid record. An unmodeled push or payload on the sphere's hand ends the run in
+  `mismatch` after three drifts. On the plate, whose camera frames are 50 ms late and so are not
+  compared, the same faults raise the force error instead.
 
 ## Decisions
 

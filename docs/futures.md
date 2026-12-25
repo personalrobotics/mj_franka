@@ -646,6 +646,25 @@ and CI checks its output. [async_mpc.md](async_mpc.md) is the contract: the requ
 and prediction, the handoff, the logs and the six controls. The examples below run it on the
 sphere, the plate and a learned policy.
 
+## 11. How do I plan from measurements instead of the simulator's state?
+
+On a robot the planner never sees the executor's world. It sees timestamped measurements, late,
+noisy and sometimes missing. `mjf.Mpc(prediction="observed", observe=, policy=, estimator=)`
+plans that way in simulation. Each request carries the newest valid `request.record`, measured
+at tick m before the request's k, and the camera's newest frames. Your `estimator(record)`
+returns a checkpoint built from what you estimate, through `mjf.estimate(controller, record,
+joints=...)`, or None to decline. mj_franka advances that estimate through the commands applied
+since m and the committed ones to the handoff, with the same predictor, kernels and checkpoints
+as above. At the handoff the plan switches only on a fresh measurement that agrees with the
+prediction at that measurement's own tick. The executor's exact state, `mpc.oracle()`, is
+available only after the run, for evaluation.
+
+The division of labor stays the same: the application estimates the state, and mj_franka
+predicts forward from it. [observations.md](observations.md) is the contract: the record, the
+estimate, the timing rules, the refusals with their record and command ids, and what a robot
+integration must provide. Its replay study compares exact, ideal, noisy and delayed observations
+on the sphere and the plate.
+
 ## Examples
 
 Each program runs from the installed wheel, writes a report, and CI runs it twice and compares the
@@ -662,6 +681,8 @@ import; it ships with the package as illustrative code, outside the API's compat
 | [examples/plate_slide.py](../examples/plate_slide.py) | contact-rich MPC on both arms with the reflex on: hold a force while sliding along a sprung plate, branching in contact every 50 ms, with an all-rejected decision; [plate.md](plate.md) declares its measures and records them |
 | [examples/async_mpc_sphere.py](../examples/async_mpc_sphere.py) | question 10 on the sphere, both arms: #38's arcs, score and stall rejection in NumPy, planned through `mjf.Mpc` while the arm moves, ended by `stop_near` at the goal; every executed tick equals its plan's rollout bitwise |
 | [examples/plate_mpc.py](../examples/plate_mpc.py) | question 10 on the plate, both arms, reflex on: [plate.md](plate.md)'s force-holding slide through `mjf.Mpc`, with a late decision and an all-rejected one, checked against the C++ consumer |
+| [examples/observation_study.py](../examples/observation_study.py) | question 11 on the sphere and the plate, both arms: [observations.md](observations.md)'s replay study, exact against ideal, noisy and delayed records, the corruptions, open-loop replay of the recorded observations, and the numerical checks that gate apart from the reported estimation error |
+| [examples/observation_stale.py](../examples/observation_stale.py) | question 11's failure case: a sensing gap while the plate is pushed, deferred and recovered under the policy, and planned on the pre-push state without it, with the decision, record and command ids of each step |
 | [examples/async_mpc_policy.py](../examples/async_mpc_policy.py) | question 10 for a learned policy: 64 joint position proposals per decision from a NumPy stub with `children=False`, 150 ms of each executable, `fallback="stop"` |
 | [examples/policy_batch.py](../examples/policy_batch.py) | a learned policy's 4096 proposals with `children=False`, an illustrative NumPy value function, and only the chosen one rerun for its child |
 | [examples/downstream/terminate.cpp](../examples/downstream/terminate.cpp), [terminate.py](../examples/downstream/terminate.py) | your own C++ stop, built with CMake against the installed wheel and used from Python through the capsule |
