@@ -114,8 +114,8 @@ out-of-tree program.
   and the run's end is a checkpoint with a rollout's status:
   [mpc.md](mpc.md#the-executor-without-the-sphere). Python's `Mpc(controller, lead=, horizon=,
   fallback=, planner=)` takes seconds and plans with a `planner=` callable or with `requests()`,
-  `submit` and `decline`, on `CartesianImpedance`, without scene bodies or a `Terminate` for now:
-  [from Python](mpc.md#from-python).
+  `submit` and `decline`, on the same six controls, with `check=HandoffCheck(bodies=...)`,
+  `terminate=` and the tick log's `trace=` and `bodies=`: [from Python](mpc.md#from-python).
 - **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
   TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation
   with `run_simulated` or on a robot with `FrankaRobot::run`. A `TorqueLaw` is your own law in

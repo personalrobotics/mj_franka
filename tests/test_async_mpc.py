@@ -21,11 +21,32 @@ Deterministic correctness (the deterministic clock):
   planner    planner='s answers: None declines (no_winner, the next request at that tick); an
              exception with on_error="stop" ends the run error and wait() re-raises it; with
              "continue" the decision is error and the next request, at that tick, switches. Times
-             that are not whole periods, a missing fallback and another control are refused.
+             that are not whole periods, a missing fallback and a real-time delay are refused.
   ownership  requests(), submit and decline from the caller's thread: changing a submitted array
              after submit changes nothing (each switched plan executes the rollout of the
              commands as submitted, bitwise); every request is unchanged after its decision
              resolved and after the Mpc is destroyed, and its checkpoint is still a parent.
+Every control, on the Panda and the FR3 (each model with a table under the hand and a free box
+that touches nothing):
+  controls   on Controller, Motion, CartesianMotion, TorqueControl, JointImpedance and
+             CartesianImpedance, three decisions switch at their handoffs, each plan a smooth
+             continuation of the committed commands in the control's Python form; every executed
+             tick (a trace of every group the kernel has, with the bodies group) equals its
+             plan's rollout row bitwise, on make_pool's pool from request.checkpoint, and the tick
+             log's columns are the rollout's. The executor's control was restored once, at start,
+             and never at a switch (a count the binding exposes for this check).
+  precedence a press onto the table ends the run reflex (not on CartesianImpedance, which
+             mpc_checks covers). terminate=stop_in_region on the hand, entered first at the
+             reflex's step, loses to it: reflex, reason 0, as many ticks; entered at the tick
+             before, it ends the run terminated there, reason 7, final_result judge.
+  bodies     HandoffCheck(bodies=...) with the tests' force on the box in the executor's world
+             alone: mpc_controls' push and strike cases, from Python (invalid with the box
+             checked, its position error reported; switched without it or within tolerances; a
+             strike invalid with velocity compared, switched without).
+  refusals   hold with TorqueControl, Motion and CartesianMotion and a motion with an external
+             torque at construction; under hold, a JointImpedance plan ending with dq_d not zero
+             at submit (the run is then the same as without it) and at start; a wrong shape; a
+             non-control (TypeError).
 Shutdown without the planner, on both clocks:
   abandoned  a planner= blocked in plan(): stop() and wait(1.0) end the executor; nothing it then
              submits becomes active, its thread ends, and its request is whole after the Mpc is
@@ -59,6 +80,7 @@ import mujoco
 import numpy as np
 
 import mj_franka as mf
+from mj_franka import hardware
 
 
 FAILURES = []
@@ -329,11 +351,6 @@ def check_planner(w):
             refused.append(False)
         except (ValueError, TypeError):
             refused.append(True)
-    try:
-        mf.Mpc(mf.Controller(w.panda), lead=0.05, horizon=0.3, fallback="hold")
-        refused.append(False)
-    except TypeError:
-        refused.append(True)
     out["refusals"] = check(all(refused), f"planner: refusals {refused}")
     return out
 
@@ -509,6 +526,7 @@ import threading
 import mujoco
 import numpy as np
 import mj_franka as mf
+from mj_franka import hardware
 
 panda = mf.Panda(mujoco.MjModel.from_xml_path(str(mf.models.path("panda"))),
                  mf.models.config("panda"))
@@ -629,6 +647,338 @@ def check_gil(w):
     return bool(ok)
 
 
+# ---- every control, both arms (PR 4's checks, through mf.Mpc) ----
+
+CONTROLS = ("Controller", "Motion", "CartesianMotion", "TorqueControl", "JointImpedance",
+            "CartesianImpedance")
+TRACE, TRACED = ["t", "q", "dq", "ee", "ee_rotation", "contact", "load", "command", "bodies"], \
+    ["box", "hand"]
+# The groups only some kernels have: the applied torque and the motion generators' desired state.
+EXTRA = {"Motion": ["tau", "desired"], "CartesianMotion": ["tau", "desired"],
+         "TorqueControl": ["tau"], "JointImpedance": ["tau"], "CartesianImpedance": ["tau"]}
+BOX = [0.0, 0.8, 0.4]
+
+
+class Arm:
+    """An arm's packaged model with a table under the hand (contype 1, conaffinity 2, as the
+    sphere's) and a free box, gravity compensated and touching nothing, at the home keyframe."""
+
+    def __init__(self, robot):
+        self.robot = robot
+        spec = mujoco.MjSpec.from_file(str(mf.models.path(robot)))
+        g = spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                    size=[0.1, 0.1, 0.01], pos=[0.6, 0.0, 0.44])
+        g.contype, g.conaffinity = 1, 2
+        box = spec.worldbody.add_body(name="box", pos=BOX, gravcomp=1.0)
+        box.add_freejoint()
+        bg = box.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.03] * 3, mass=0.1)
+        bg.contype = bg.conaffinity = 0
+        for key in spec.keys:
+            if len(key.qpos):
+                key.qpos = list(key.qpos) + BOX + [1, 0, 0, 0]
+            if len(key.qvel):
+                key.qvel = list(key.qvel) + [0] * 6
+        self.model = spec.compile()
+        self.panda = mf.Panda(self.model, mf.models.config(robot))
+        self.box = self.model.body("box").id
+
+    def home(self):
+        data = mujoco.MjData(self.model)
+        mujoco.mj_resetDataKeyframe(self.model, data, self.model.key("home").id)
+        mujoco.mj_forward(self.model, data)
+        return data
+
+    def control(self, kind):
+        """The control, started at home, and its parent checkpoint."""
+        data = self.home()
+        if kind == "Controller":
+            c = mf.Controller(self.panda)
+            c.reset(data.qpos[:7].copy())
+            return c, mf.Checkpoint.capture(self.panda, data, c), data
+        c = {"Motion": lambda: mf.Motion(self.panda, mf.MotionConfig(mf.MotionType.JOINT_POSITION)),
+             "CartesianMotion": lambda: mf.CartesianMotion(self.panda, mf.CartesianConfig()),
+             "TorqueControl": lambda: mf.TorqueControl(self.panda),
+             "JointImpedance": lambda: mf.JointImpedance(self.panda),
+             "CartesianImpedance": lambda: mf.CartesianImpedance(self.panda)}[kind]()
+        c.start(data)
+        return c, c.capture(data), data
+
+
+def smooth(x):
+    """0 to 1 with zero velocity and acceleration at both ends (x clipped to [0, 1])."""
+    x = np.clip(x, 0.0, 1.0)
+    return x * x * x * (10 + x * (-15 + 6 * x))
+
+
+def dsmooth(x):
+    inside = (x > 0) & (x < 1)
+    return np.where(inside, 30 * x * x * (1 - x) ** 2, 0.0)
+
+
+class Bumps:
+    """A control's commands at ticks t: its value at home plus smooth bumps, each from a handoff
+    (so a plan continues the committed commands in value, velocity and acceleration)."""
+
+    def __init__(self, kind, control, data, dt):
+        self.kind, self.dt, self.bumps = kind, dt, []
+        self.q0 = data.qpos[:7].copy()
+        if kind in ("CartesianMotion", "CartesianImpedance"):
+            self.T0 = control.pose(data)
+
+    def add(self, n, start):
+        """Decision n's bump, from tick start, over 60 periods: 4 mrad on a joint, 1 mm sideways
+        (a pose), or 0.5 N m on a joint (a torque)."""
+        sign = (-1) ** n
+        if self.kind == "TorqueControl":
+            v = np.zeros(7)
+            v[n % 7] = 0.5 * sign
+        elif self.kind in ("CartesianMotion", "CartesianImpedance"):
+            v = np.array([0.0, 0.001 * sign, 0.0005])
+        else:
+            v = np.zeros(7)
+            v[[1, 3, 5][n % 3]] = 0.004 * sign
+        self.bumps.append((start, v))
+
+    def __call__(self, ticks):
+        x = np.zeros((len(ticks), len(self.bumps[0][1]) if self.bumps else 7))
+        dx = np.zeros_like(x)
+        for start, v in self.bumps:
+            s = (ticks - start) / 60.0
+            x += smooth(s)[:, None] * v
+            dx += (dsmooth(s) / (60.0 * self.dt))[:, None] * v
+        if self.kind == "TorqueControl":
+            return x if self.bumps else np.zeros((len(ticks), 7))
+        if self.kind in ("CartesianMotion", "CartesianImpedance"):
+            poses = np.tile(self.T0, (len(ticks), 1, 1))
+            if self.bumps:
+                poses[:, :3, 3] += x[:, :3]
+            return poses
+        q = self.q0 + x
+        if self.kind == "JointImpedance":
+            return {"q_d": q, "dq_d": dx}
+        return q
+
+
+def groups(kind):
+    return TRACE + EXTRA.get(kind, [])
+
+
+def rollout(pool, kind, parent, commands):
+    """One candidate's rollout with the tick log's trace."""
+    if kind == "JointImpedance":
+        return pool.rollout(parent, q_d=commands["q_d"][None], dq_d=commands["dq_d"][None],
+                            trace=groups(kind), bodies=TRACED)
+    return pool.rollout(parent, commands[None], trace=groups(kind), bodies=TRACED)
+
+
+def check_controls(arm, kind):
+    """Three decisions switch at their handoffs, each plan a smooth continuation of the committed
+    commands; every executed tick equals its plan's rollout row bitwise, on the control's own pool
+    from request.checkpoint; the tick log's columns are the rollout's; the executor's control was
+    restored once, at start (docs/async_mpc.md, "Controller continuity across plan switches")."""
+    control, parent, data = arm.control(kind)
+    dt = arm.model.opt.timestep * (arm.panda.config.substeps if kind == "Controller" else 1)
+    path = Bumps(kind, control, data, dt)
+    pool = mf.make_pool(control, workers=1, pin=False)
+    lead, H, L0 = 20, 80, 100
+    plans = {}
+
+    def plan(request):
+        path.add(request.decision, request.handoff)
+        commands = path(np.arange(request.handoff, request.handoff + H))
+        if kind == "JointImpedance":  # the hold rule: the last command at rest
+            commands["dq_d"][-1] = 0.0
+        plans[request.decision] = (request.checkpoint, commands)
+        return commands
+
+    hold = kind in ("Controller", "JointImpedance", "CartesianImpedance")
+    mpc = mf.Mpc(control, planner=plan, lead=lead * dt, horizon=H * dt,
+                 fallback="hold" if hold else "stop", clock=DET, delay=10 * dt, max_decisions=3,
+                 trace=groups(kind), bodies=TRACED)
+    initial = path(np.arange(L0))
+    if kind == "JointImpedance":
+        initial["dq_d"][-1] = 0.0
+    mpc.start(parent, initial)
+    T, E, D = drain(mpc)
+    name = f"controls ({arm.robot}, {kind})"
+    switched = [(int(n), int(t)) for k, n, t, h in
+                zip(E["kind"], E["decision"], E["tick"], E["handoff"]) if k == int(K.SWITCHED) and t == h]
+    bad, columns = [], True
+    for n, t in switched:
+        checkpoint, commands = plans[n]
+        batch = rollout(pool, kind, checkpoint, commands)
+        columns &= list(batch.trace_columns) == list(mpc.trace_columns)
+        if not executed_equal(T, n, t, batch.trace[0]):
+            bad.append(n)
+    restores = mpc._native._executor_restores
+    result = mpc.final_result()
+    ok = check(len(switched) == 3 and len(E["kind"]) == 3 and not bad and columns and
+               restores == 1 and mpc.status == mf.MpcStatus.EXHAUSTED and
+               result.status == mf.RolloutStatus.COMPLETE,
+               f"{name}: {len(switched)} of {len(E['kind'])} switched at T, executed ticks differ "
+               f"from the rollout for {bad}, columns equal {columns}, the executor's control "
+               f"restored {restores} times, {mpc.status.name.lower()}, "
+               f"{result.status.name.lower()}")
+    return {"ticks": len(T["tick"]), "switched": len(switched), "digest": digest(T),
+            "restores": restores, "bitwise": not bad, "ok": ok}
+
+
+def check_precedence(arm, kind):
+    """A press onto the table ends the run reflex at tick r. A Terminate (stop_in_region on the
+    hand, entered first at the reflex's step) at the same step loses to it: reflex, reason 0, as
+    many ticks. One entered at tick r - 1 ends the run terminated there, judge, reason 7."""
+    control, parent, data = arm.control(kind)
+    dt = arm.model.opt.timestep * (arm.panda.config.substeps if kind == "Controller" else 1)
+    n = int(round(2.0 / dt))
+    s = smooth(np.arange(1, n + 1) * dt / 1.5)
+    q = data.qpos[:7] + s[:, None] * np.array([0, 0.3, 0, 0, 0, 0, 0])
+    if kind == "TorqueControl":
+        press = np.zeros((n, 7))
+        press[:, 1] = 6.0 * s
+    elif kind == "CartesianMotion":
+        press = np.tile(control.pose(data), (n, 1, 1))
+        press[:, 2, 3] -= 0.15 * s
+    elif kind == "JointImpedance":
+        press = {"q_d": q, "dq_d": np.gradient(q, dt, axis=0)}
+    else:
+        press = q
+    hand = mf.Mpc(control, lead=dt, horizon=dt, fallback="stop", trace=["bodies"],
+                  bodies=["hand"]).trace_columns.index("hand.z")
+
+    def run(terminate):
+        mpc = mf.Mpc(control, planner=lambda r: None, lead=10 * dt, horizon=10 * dt,
+                     fallback="stop", clock=DET, delay=dt, max_ticks=n, terminate=terminate,
+                     trace=["bodies"], bodies=["hand"])
+        mpc.start(parent, press)
+        T, E, D = drain(mpc)
+        return mpc, T
+
+    plain, T = run(None)
+    name = f"precedence ({arm.robot}, {kind})"
+    reflexed = plain.status == mf.MpcStatus.REFLEX and len(T["tick"]) > 2
+    if not check(reflexed, f"{name}: the press ended {plain.status.name.lower()}"):
+        return {"ok": False}
+    z = T["row"][:, hand]
+    r = len(z) - 1
+    descending = bool(z[r - 1] > z[r] + 1e-6 and z[r - 2] > z[r - 1] + 1e-6)
+    lo = [-np.inf] * 3
+
+    def region(top):
+        return mf.stop_in_region(arm.model, "hand", lo, [np.inf, np.inf, top], reason=7)
+
+    same, Ts = run(region(z[r] + 1e-9))
+    before, Tb = run(region(z[r - 1] + 1e-9))
+    fs, fb = same.final_result(), before.final_result()
+    ok = check(descending and same.status == mf.MpcStatus.REFLEX and same.reason == 0 and
+               fs.status == mf.RolloutStatus.REFLEX and len(Ts["tick"]) == len(T["tick"]) and
+               before.status == mf.MpcStatus.TERMINATED and before.reason == 7 and
+               fb.status == mf.RolloutStatus.JUDGE and fb.reason == 7 and
+               len(Tb["tick"]) == len(T["tick"]) - 1,
+               f"{name}: hand descending {descending}; at the reflex's step "
+               f"{same.status.name.lower()} reason {same.reason} after {len(Ts['tick'])} ticks "
+               f"(reflex alone {len(T['tick'])}); a step before {before.status.name.lower()} "
+               f"reason {before.reason}, {fb.status.name.lower()}, after {len(Tb['tick'])}")
+    return {"reflex_tick": r, "same_step": same.status.name.lower(),
+            "step_before": before.status.name.lower(), "final": fb.status.name.lower(), "ok": ok}
+
+
+def check_bodies(arm):
+    """The scene body at handoff, through HandoffCheck(bodies=["box"]): one decision (k 30,
+    T 50), the box pushed by the tests' force on the executor's world alone (mpc_controls' cases).
+    The arm is unchanged up to rounding (the solver iterates over the box's dofs too), so the arm
+    is compared within 1e-9."""
+    control, parent, data = arm.control("CartesianImpedance")
+    T0 = control.pose(data)
+    cases = (("push, box checked", ["box"], 0, 0, None, 35, 40, 0.2, K.INVALID),
+             ("push, box not checked", None, 0, 0, None, 35, 40, 0.2, K.SWITCHED),
+             ("push, below position tolerance", [arm.box], 1e-3, 1e-3, None, 35, 40, 0.2,
+              K.SWITCHED),
+             ("strike at T-1, velocity checked", ["box"], 1e-3, 1e-3, (0.005, 0.05), 49, 50, 1.0,
+              K.INVALID),
+             ("strike at T-1, velocity not checked", ["box"], 1e-3, 1e-3, None, 49, 50, 1.0,
+              K.SWITCHED))
+    out = {}
+    for name, bodies, pos, ori, vel, t0, t1, force, want in cases:
+        check_ = mf.HandoffCheck(q=1e-9, dq=1e-9, bodies=bodies, position=pos, orientation=ori,
+                                 velocity=vel)
+        mpc = mf.Mpc(control, planner=lambda r: np.tile(T0, (60, 1, 1)), lead=0.02, horizon=0.06,
+                     fallback="hold", check=check_, clock=DET, delay=0.01, max_decisions=1,
+                     max_ticks=60, _faults=(arm.box, (0.0, force, 0.0), t0, t1))
+        mpc.start(parent, np.tile(T0, (50, 1, 1)))
+        T, E, D = drain(mpc)
+        e = {k: E[k][0] for k in E} if len(E["kind"]) else None
+        ok = e is not None and K(int(e["kind"])) == want and e["tick"] == 50 and \
+            e["q_error"] <= 1e-9 and e["dq_error"] <= 1e-9 and \
+            ((e["position_error"] > 0) if bodies else (e["position_error"] == 0)) and \
+            (e["velocity_error"][0] > vel[0] if vel else e["velocity_error"][0] == 0) and \
+            (pos == 0 or (e["position_error"] < pos and e["orientation_error"] < ori))
+        ok = check(ok, f"bodies ({arm.robot}, {name}): {None if e is None else e}")
+        out[name] = {"event": K(int(e["kind"])).name.lower() if e is not None else None,
+                     "position_error": float(e["position_error"]) if e is not None else None,
+                     "velocity_error": [float(v) for v in e["velocity_error"]]
+                     if e is not None else None, "ok": ok}
+    return out
+
+
+def check_refusals(arm):
+    """The C++ refusals, from Python: hold with TorqueControl, Motion and CartesianMotion, and a
+    motion with an external torque, at construction; under hold, a JointImpedance plan ending with
+    dq_d not zero at submit (nothing changed: the run equals one without it) and at start; a
+    wrong command shape; a non-control."""
+    def refused(f, errors=(ValueError,)):
+        try:
+            f()
+            return False
+        except errors:
+            return True
+
+    out = {}
+    for kind in ("TorqueControl", "Motion", "CartesianMotion"):
+        control, _, _ = arm.control(kind)
+        out[f"hold, {kind}"] = refused(lambda: mf.Mpc(control, lead=0.01, horizon=0.1,
+                                                      fallback="hold"))
+    law = hardware.JointImpedanceLaw()
+    config = mf.MotionConfig(mf.MotionType.JOINT_POSITION)
+    config.external_torque = True
+    external = mf.Motion(arm.panda, config, law)
+    out["external torque"] = refused(lambda: mf.Mpc(external, lead=0.01, horizon=0.1,
+                                                    fallback="stop"))
+    out["not a control"] = refused(lambda: mf.Mpc(arm.panda, lead=0.01, horizon=0.1,
+                                                  fallback="stop"), (TypeError,))
+    control, parent, data = arm.control("JointImpedance")
+    q0 = data.qpos[:7].copy()
+    rest = {"q_d": np.tile(q0, (60, 1)), "dq_d": np.zeros((60, 7))}
+    moving = {"q_d": rest["q_d"].copy(), "dq_d": rest["dq_d"].copy()}
+    moving["dq_d"][-1, 0] = 0.01
+
+    def run(first):
+        answers = []
+        mpc = mf.Mpc(control, lead=0.02, horizon=0.06, fallback="hold", clock=DET, delay=0.01,
+                     max_decisions=2, max_ticks=150)
+
+        def loop():
+            for request in mpc.requests():
+                if first and request.decision == 1:
+                    answers.append(refused(lambda: mpc.submit(request, moving)))
+                answers.append(mpc.submit(request, rest))
+
+        thread = threading.Thread(target=loop, daemon=True)
+        mpc.start(parent, rest)
+        thread.start()
+        T, E, D = drain(mpc)
+        thread.join(5.0)
+        return answers, digest(T)
+
+    answers, with_refusal = run(True)
+    _, without = run(False)
+    out["dq_d at submit"] = answers[:1] == [True] and with_refusal == without
+    m = mf.Mpc(control, lead=0.02, horizon=0.06, fallback="hold")
+    out["dq_d at start"] = refused(lambda: m.start(parent, moving)) and m.status == mf.MpcStatus.IDLE
+    out["shape"] = refused(lambda: m.start(parent, np.zeros((10, 7))))
+    check(all(out.values()), f"refusals ({arm.robot}): {out}")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("report", type=Path)
@@ -643,6 +993,16 @@ def main():
     report["abandoned"] = {c.name.lower(): check_abandoned(w, c) for c in (RT, DET)}
     report["exit"] = {c.name.lower(): check_exit(c) for c in (RT, DET)}
     report["gil"] = check_gil(w)
+    for robot in ("panda", "fr3"):
+        before = len(FAILURES)
+        arm = Arm(robot)
+        report[f"controls {robot}"] = {k: check_controls(arm, k) for k in CONTROLS}
+        report[f"precedence {robot}"] = {k: check_precedence(arm, k) for k in CONTROLS
+                                         if k != "CartesianImpedance"}
+        report[f"bodies {robot}"] = check_bodies(arm)
+        report[f"refusals {robot}"] = check_refusals(arm)
+        print(f"{robot}: every control's continuity and restores, precedence, scene bodies and "
+              f"refusals: {len(FAILURES) - before} failed checks")
     report["failures"] = FAILURES
     args.report.write_text(json.dumps(report, indent=1) + "\n")
     print(f"{'FAIL' if FAILURES else 'PASS'}: {len(FAILURES)} failed checks; report "
