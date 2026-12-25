@@ -27,6 +27,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -140,6 +141,23 @@ enum class MpcEventKind : int {
   kNoWinner = 4,    // every candidate was rejected (Mpc: the planner declined)
   kError = 5,       // Mpc: the planner failed this decision (fail())
   kCancelled = 6,   // Mpc: the run ended with this plan pending: discarded
+  kDeferred = 7,    // Mpc, observation mode: a request was due, with no valid record within max_age
+};
+
+// Observation mode (docs/observations.md, #103): why a plan was refused or a request deferred.
+enum class MpcReason : int {
+  kNone = 0,
+  kDrift = 1,     // the fresh record differs from the prediction at its own tick
+  kStale = 2,     // no fresh record within max_age (at a handoff), or none valid (a request)
+  kMismatch = 3,  // a drift refusal that made max_invalid in a row: the run ends kMismatch
+};
+// Observation mode: the evidence a handoff had (docs/observations.md, "Fresh and repeated
+// evidence"). kExact outside observation mode.
+enum class MpcEvidence : int {
+  kExact = 0,
+  kFresh = 1,     // a record measured after the estimate's, within max_age
+  kRepeated = 2,  // only the estimate's own record: it can only confirm itself
+  kNone = 3,      // no valid record within max_age
 };
 
 struct MpcEvent {
@@ -151,6 +169,14 @@ struct MpcEvent {
   // the bodies, and with velocity compared, the largest linear (m/s) and angular (rad/s) ones.
   double position_error = 0.0, orientation_error = 0.0;
   std::array<double, 2> velocity_error{};
+  // Observation mode (docs/observations.md): the reason, the evidence, the record compared (its
+  // id and measured tick; -1: none), the command executing at the event's tick, and the check's
+  // bodies with no estimate inside the predicted trajectory (not compared).
+  MpcReason reason = MpcReason::kNone;
+  MpcEvidence evidence = MpcEvidence::kExact;
+  std::int64_t record = -1, measured = -1;
+  std::int64_t command_decision = 0, command_index = 0;
+  int bodies_unchecked = 0;
 };
 
 // One planner decision.
@@ -184,6 +210,8 @@ enum class MpcStatus : int {
   kFault = 7,       // Mpc: the control refused a command, or a monitored limit
   kError = 8,       // Mpc: the planner failed a decision with stop (fail())
   kTimeout = 9,     // Mpc: the deterministic clock's wait for the planner ran out
+  kUnobserved = 10, // Mpc, observation mode: the executable prefix ran out with no valid record
+  kMismatch = 11,   // Mpc, observation mode: max_invalid drift refusals in a row
 };
 const char *to_string(MpcStatus s);
 const char *to_string(MpcEventKind k);
@@ -242,6 +270,106 @@ enum class MpcFallback : int {
 enum class MpcPrediction : int {
   kExact = 0,  // the request's predicted state: the observation advanced through c[k, T)
   kNone = 1,   // the stale baseline: the observation itself; no handoff check applies
+  // Observation mode (docs/observations.md, #103): the request is built from records only. Its
+  // checkpoint is the application's estimate at the record's tick m, advanced through the commands
+  // applied over [m, k) and the committed ones over [k, T). The handoff compares a fresh record
+  // with the prediction at that record's own tick.
+  kObserved = 2,
+};
+
+// One camera frame of one body (docs/observations.md, "The observation record"): its 13 body
+// values (position, quaternion w x y z, linear and angular velocity; world frame, after
+// integration, as HandoffCheck's bodies), measured at the start of tick `tick`.
+struct BodyEstimate {
+  int body = -1;               // body id
+  std::int64_t tick = -1;      // measured tick (the source's clock), in periods since start()
+  std::int64_t arrival = 0;    // the first tick at which the executor uses it
+  std::array<double, kBodyValues> values{};
+  bool valid = false;
+};
+
+enum class ObservationVerdict : int {
+  kAccepted = 0,    // consistent, and newer than every record before it: the newest valid record
+  kSuperseded = 1,  // consistent, but not newer than the newest valid record
+  kClock = 2,       // its source tick is after its arrival, or off the declared latency
+};
+
+// One record of the arm (docs/observations.md, "The observation record"): what was measured at
+// the start of tick `tick`, before that tick's command. Records are the only state observation
+// mode gives the planner.
+struct ObservationRecord {
+  std::int64_t id = 0;       // increasing per source
+  std::int64_t tick = 0;     // m: the measured tick, from the source's clock
+  std::int64_t arrival = 0;  // the first tick at which the executor uses it
+  double time = 0.0;         // s: the source's simulated time at m
+  std::array<double, 7> q{}, dq{};                 // rad, rad/s
+  std::array<double, 2> finger_q{}, finger_dq{};   // the hand's joints (zero without a hand)
+  std::array<double, 13> load{};  // the reflex's load over the period before m (docs/fci.md negates it)
+  std::array<bool, 13> contact{}; // |load| above ObservationPolicy::contact
+  bool stopped = false;           // the control had stopped (a reflex or fault) before m
+  // The command applied during tick m - 1, by (decision, index); index -1: none yet.
+  std::int64_t command_decision = 0, command_index = -1;
+  // The host-side blocks at m: the controller, control, law and extra blocks the host computed
+  // itself, with its identity. Its world block is zero: estimate() fills it.
+  Checkpoint host;
+  // In a request: the newest valid camera frame per body of ObservationModel::bodies (invalid:
+  // none yet). In observations(): empty for an arm record; one frame for a camera entry (arm false).
+  std::vector<BodyEstimate> bodies;
+  bool arm = true;  // false: a camera entry of observations(), which carries no arm values
+  ObservationVerdict verdict = ObservationVerdict::kAccepted;
+};
+
+// The simulated sensor (docs/observations.md, "The sensor"), run on the executor thread at the
+// start of each tick. Per-tick arrays are indexed by the measured tick; ticks past their end take
+// the default. It draws no random numbers: noise is the caller's.
+struct ObservationModel {
+  int delay = 0;                    // periods from a record's tick to its arrival
+  std::vector<int> delays;          // per tick, overriding delay
+  std::vector<double> noise;        // per tick: 14 values added to q, then dq
+  std::vector<std::uint8_t> drop;          // per tick: nonzero, the record never arrives
+  std::vector<std::int64_t> clock;  // per tick: periods added to the record's source tick and time
+  std::vector<int> bodies;          // the camera's bodies
+  int body_period = 33, body_delay = 50;  // periods; frame f is measured at tick f x body_period
+  std::vector<double> body_noise;   // per frame: bodies.size() x 13 values added
+  std::vector<std::uint8_t> body_drop;     // per frame: nonzero, the frame never arrives
+  // Non-empty: deliver these (observations() of an earlier run) at their arrivals instead of
+  // measuring; every record and frame unchanged.
+  std::vector<ObservationRecord> recorded;
+};
+
+// Declared tolerances and invalidation (docs/observations.md, "Predeclared tolerances").
+struct ObservationPolicy {
+  int max_age = 10;        // periods: the oldest record a request or a handoff uses
+  int body_max_age = 100;  // periods: the oldest camera frame a handoff compares
+  int latency = 0;         // periods: a record's declared arrival - tick
+  int clock_tolerance = 1; // periods: |arrival - tick - latency| allowed
+  int max_invalid = 3;     // drift refusals in a row that end the run kMismatch
+  std::vector<double> contact;  // 13 load thresholds; empty: PandaConfig::reflex_thresholds
+};
+
+// A scene joint the application estimates: its qpos and qvel (sizes as its type: 7 and 6 free, 4
+// and 3 ball, 1 and 1 slide or hinge).
+struct JointEstimate {
+  int joint = -1;
+  std::vector<double> qpos, qvel;
+};
+
+// The estimate x~(m) (docs/observations.md, "From an observation to a checkpoint"): a checkpoint of
+// the record's control, from the record and the application's inputs alone. Its world: the model's
+// defaults (qpos0, zero velocity, zero warm start, zero applied forces, ctrl zero), then the arm's
+// and the hand's joints from the record, each given joint, and the record's time. Its other blocks
+// are the record's host blocks, with extra replaced when given (same size). Throws
+// std::invalid_argument for a record of another model, a joint of the arm or the hand, a bad size
+// or a non-finite value, before anything is built.
+Checkpoint estimate(const PandaModel &panda, const ObservationRecord &record,
+                    std::span<const JointEstimate> joints = {},
+                    std::span<const double> extra = {});
+
+// One exact checkpoint of the executor, for evaluation (docs/observations.md, "The oracle"): x(k)
+// when decision n's request was issued, and x(T) at its handoff.
+struct MpcOracle {
+  std::int64_t decision = 0, tick = 0;
+  Checkpoint state;
 };
 
 // The handoff check at T: the measured state against the plan's prediction (docs/async_mpc.md,
@@ -310,6 +438,10 @@ struct MpcOptions {
   int tick_log = 1 << 17, event_log = 1024, decision_log = 1024;  // bounded: a full log drops
   MpcFaults faults{};
   std::function<void()> on_executor_start;  // on the executor thread, before its first tick
+  // Observation mode (prediction kObserved): the sensor, the policy, and the observations() log.
+  ObservationModel observe{};
+  ObservationPolicy policy{};
+  int observation_log = 1 << 12;
 };
 
 // One decision's request: the observation x(k) at the start of tick k, the commands committed
@@ -331,6 +463,12 @@ struct PlanRequest {
   std::vector<double> committed;    // lead x command_width()
   RolloutOutcome start;             // the arm at the predicted T: time, q, dq, O_T_EE, load, arm_contact
   bool running = true;              // false: the committed commands end in a robot stop
+  // Observation mode (docs/observations.md): observed is empty. The record the estimate is built
+  // from (its bodies: the newest valid camera frame per body at k), the commands applied over
+  // [m, k) ((k - m) x command_width()), and the estimate x~(m) that predicted starts from.
+  ObservationRecord record;
+  std::vector<double> history;
+  Checkpoint estimate;
 };
 
 enum class SubmitStatus : int {
@@ -449,6 +587,16 @@ class Mpc {
   // The planner's side, from one thread at a time. kEnded also when the run ends while the
   // request's prediction is computed (out is then unspecified).
   RequestStatus next_request(PlanRequest &out, double timeout_s);
+  // Observation mode only (docs/observations.md, "The C++ planner's view"): next_observation
+  // fills out's decision, ticks, times, record, history and committed, but not its estimate or
+  // prediction; predict then advances the application's estimate (a checkpoint of this control
+  // at the record's tick, usually from estimate()) through history and committed, fills estimate,
+  // predicted and start, and returns kReady (kEnded if the run ended meanwhile). next_request is
+  // the two with estimate(record) between. Both throw std::logic_error outside observation mode,
+  // and predict for a decision next_observation did not hand out last; predict throws
+  // std::invalid_argument for an estimate this control cannot restore.
+  RequestStatus next_observation(PlanRequest &out, double timeout_s);
+  RequestStatus predict(PlanRequest &out, const Checkpoint &estimate);
   // Copies commands (n x command_width(), 1 <= n <= horizon, finite, and under the hold fallback
   // a JointImpedance plan's last executable dq_d zero: else std::invalid_argument before any slot
   // changes); never waits.
@@ -469,6 +617,11 @@ class Mpc {
   std::vector<MpcEvent> events();
   std::vector<MpcRecord> decisions();
   std::int64_t dropped() const;  // entries dropped from full logs
+  // Observation mode: every record and camera frame as it arrived, with its verdict. The tick
+  // log's rows (ticks(&rows)) and oracle() are withheld until the run has ended (std::logic_error
+  // before): they hold the executor's own state.
+  std::vector<ObservationRecord> observations();
+  std::vector<MpcOracle> oracle();
 
   const char *error() const;  // the last fail()'s message, or empty
   // Once the run has ended: the executor's state where it stopped, and its result as a

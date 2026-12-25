@@ -2245,7 +2245,9 @@ void bind_mpc(nb::module_ &m) {
       .value("TERMINATED", MpcStatus::kTerminated)
       .value("FAULT", MpcStatus::kFault)
       .value("ERROR", MpcStatus::kError)
-      .value("TIMEOUT", MpcStatus::kTimeout);
+      .value("TIMEOUT", MpcStatus::kTimeout)
+      .value("UNOBSERVED", MpcStatus::kUnobserved)
+      .value("MISMATCH", MpcStatus::kMismatch);
   nb::enum_<MpcEventKind>(m, "MpcEventKind", nb::is_arithmetic())
       .value("SWITCHED", MpcEventKind::kSwitched)
       .value("LATE", MpcEventKind::kLate)
@@ -2253,7 +2255,8 @@ void bind_mpc(nb::module_ &m) {
       .value("INVALID", MpcEventKind::kInvalid)
       .value("NO_WINNER", MpcEventKind::kNoWinner)
       .value("ERROR", MpcEventKind::kError)
-      .value("CANCELLED", MpcEventKind::kCancelled);
+      .value("CANCELLED", MpcEventKind::kCancelled)
+      .value("DEFERRED", MpcEventKind::kDeferred);
 
   nb::class_<SphereTask>(m, "SphereTask", "#38's sphere reach: scene, candidates and scoring.")
       .def(nb::init<>())
@@ -2457,9 +2460,12 @@ struct PyMpc {
 struct PyPlanRequest {
   std::int64_t decision = 0, tick = 0, handoff = 0;
   double observed_time = 0.0, handoff_time = 0.0;
-  Checkpoint observed, predicted;
+  nb::object observed;  // None in observation mode
+  Checkpoint predicted;
   nb::object committed, start;
   bool running = true;
+  // Observation mode (docs/observations.md): None otherwise.
+  nb::object record = nb::none(), history = nb::none(), estimate = nb::none();
 };
 
 // HandoffCheck in Python: bodies as rollout's bodies= takes them (names or ids), resolved against
@@ -2590,6 +2596,27 @@ nb::object tick_columns(const TraceLayout &layout, const std::vector<std::string
   return b.trace_columns;
 }
 
+// A request copied out for Python (predicted: with its checkpoint and start).
+template <class P>
+nb::object request_out(P &p, bool predicted) {
+  const PlanRequest &r = p.buffer;
+  PyPlanRequest out;
+  out.decision = r.decision, out.tick = r.tick, out.handoff = r.handoff;
+  out.observed_time = r.observed_time, out.handoff_time = r.handoff_time;
+  out.observed = r.observed.empty() ? nb::none() : nb::cast(r.observed);
+  if (predicted) out.predicted = r.predicted;
+  const int W = p.mpc->command_width();
+  out.committed = commands_out(p.shared->commands, r.committed, W);
+  out.start = predicted ? outcome_of(r.start) : nb::none();
+  out.running = r.running;
+  if (p.mpc->options().prediction == MpcPrediction::kObserved) {
+    out.record = nb::cast(r.record);
+    out.history = commands_out(p.shared->commands, r.history, W);
+    out.estimate = predicted ? nb::cast(r.estimate) : nb::none();
+  }
+  return nb::cast(std::move(out));
+}
+
 template <class Control>
 void bind_mpc_control(nb::module_ &m) {
   using B = MpcBinding<Control>;
@@ -2602,7 +2629,8 @@ void bind_mpc_control(nb::module_ &m) {
              MpcFallback fallback, MpcPrediction prediction, const PyHandoffCheck &check,
              int max_decisions, std::int64_t max_ticks, MpcClock clock, std::vector<int> delay,
              int default_delay, std::optional<int> executor_cpu, nb::object terminate,
-             nb::object trace, nb::object bodies, nb::object faults) {
+             nb::object trace, nb::object bodies, nb::object faults, ObservationModel observe,
+             ObservationPolicy policy, int observation_log) {
             const mjModel *model = controller.panda->panda.model();
             MpcOptions o;
             o.lead = lead, o.period = period, o.horizon = horizon, o.execute = execute;
@@ -2611,6 +2639,8 @@ void bind_mpc_control(nb::module_ &m) {
             o.check.bodies = bodies_of(check.bodies, model, unused);
             o.max_decisions = max_decisions, o.max_ticks = max_ticks, o.clock = clock;
             o.delay = std::move(delay), o.default_delay = default_delay;
+            o.observe = std::move(observe), o.policy = std::move(policy);
+            o.observation_log = observation_log;
             nb::object terminate_owner;
             o.terminate = terminate_of(terminate, terminate_owner);
             bool on = false;
@@ -2659,6 +2689,8 @@ void bind_mpc_control(nb::module_ &m) {
           "prediction"_a, "check"_a, "max_decisions"_a, "max_ticks"_a, "clock"_a, "delay"_a,
           "default_delay"_a, "executor_cpu"_a = nb::none(), "terminate"_a = nb::none(),
           "trace"_a = true, "bodies"_a = nb::none(), "faults"_a = nb::none(),
+          "observe"_a = ObservationModel{}, "policy"_a = ObservationPolicy{},
+          "observation_log"_a = 1 << 12,
           "Periods, as the C++ MpcOptions. Use mj_franka.Mpc, which takes seconds. faults, for "
           "the tests: (body, force, from, to), MpcFaults' force on the executor's world alone.")
       .def("handle",
@@ -2687,17 +2719,54 @@ void bind_mpc_control(nb::module_ &m) {
               got = p.mpc->next_request(p.buffer, timeout_s);
             }
             if (got != RequestStatus::kReady) return nb::make_tuple(got, nb::none());
-            const PlanRequest &r = p.buffer;
-            PyPlanRequest out;
-            out.decision = r.decision, out.tick = r.tick, out.handoff = r.handoff;
-            out.observed_time = r.observed_time, out.handoff_time = r.handoff_time;
-            out.observed = r.observed, out.predicted = r.predicted;
-            out.committed = commands_out(p.shared->commands, r.committed, p.mpc->command_width());
-            out.start = outcome_of(r.start);
-            out.running = r.running;
-            return nb::make_tuple(got, nb::cast(std::move(out)));
+            return nb::make_tuple(got, request_out(p, true));
           },
           "timeout_s"_a, "(RequestStatus, PlanRequest or None). Releases the GIL while waiting.")
+      .def(
+          "next_observation",
+          [](P &p, double timeout_s) -> nb::object {
+            RequestStatus got;
+            {
+              nb::gil_scoped_release release;
+              got = p.mpc->next_observation(p.buffer, timeout_s);
+            }
+            if (got != RequestStatus::kReady) return nb::make_tuple(got, nb::none());
+            return nb::make_tuple(got, request_out(p, false));
+          },
+          "timeout_s"_a,
+          "Observation mode: (RequestStatus, PlanRequest or None), without estimate or prediction "
+          "(checkpoint None). Releases the GIL while waiting.")
+      .def(
+          "predict",
+          [](P &p, std::int64_t decision, const Checkpoint &estimate) -> nb::object {
+            if (decision != p.buffer.decision)
+              throw nb::value_error("predict the request next_observation returned last");
+            RequestStatus got;
+            {
+              nb::gil_scoped_release release;
+              got = p.mpc->predict(p.buffer, estimate);
+            }
+            if (got != RequestStatus::kReady) return nb::make_tuple(got, nb::none());
+            return nb::make_tuple(got, request_out(p, true));
+          },
+          "decision"_a, "estimate"_a,
+          "Observation mode: the request with estimate advanced to its handoff. Releases the GIL.")
+      .def("observations",
+           [](P &p) {
+             std::vector<ObservationRecord> r;
+             {
+               nb::gil_scoped_release release;
+               r = p.mpc->observations();
+             }
+             return r;
+           })
+      .def("oracle",
+           [](P &p) {
+             nb::list out;
+             for (const MpcOracle &o : p.mpc->oracle())
+               out.append(nb::make_tuple(o.decision, o.tick, o.state));
+             return out;
+           })
       .def(
           "submit",
           [](P &p, std::int64_t decision, In commands) {
@@ -2768,6 +2837,10 @@ void bind_mpc_control(nb::module_ &m) {
              auto handoff = owned<std::int64_t>({n}), delivered = owned<std::int64_t>({n});
              auto qe = owned<double>({n}), dqe = owned<double>({n});
              auto pe = owned<double>({n}), oe = owned<double>({n}), ve = owned<double>({n, 2});
+             auto reason = owned<int>({n}), evidence = owned<int>({n});
+             auto record = owned<std::int64_t>({n}), measured = owned<std::int64_t>({n});
+             auto command = owned<std::int64_t>({n, 2});
+             auto unchecked = owned<int>({n});
              for (size_t i = 0; i < n; ++i) {
                kind.data()[i] = static_cast<int>(e[i].kind);
                decision.data()[i] = e[i].generation, tick.data()[i] = e[i].tick;
@@ -2776,11 +2849,19 @@ void bind_mpc_control(nb::module_ &m) {
                pe.data()[i] = e[i].position_error, oe.data()[i] = e[i].orientation_error;
                ve.data()[2 * i] = e[i].velocity_error[0];
                ve.data()[2 * i + 1] = e[i].velocity_error[1];
+               reason.data()[i] = static_cast<int>(e[i].reason);
+               evidence.data()[i] = static_cast<int>(e[i].evidence);
+               record.data()[i] = e[i].record, measured.data()[i] = e[i].measured;
+               command.data()[2 * i] = e[i].command_decision;
+               command.data()[2 * i + 1] = e[i].command_index;
+               unchecked.data()[i] = e[i].bodies_unchecked;
              }
              nb::dict o;
              o["kind"] = kind, o["decision"] = decision, o["tick"] = tick, o["handoff"] = handoff;
              o["delivered"] = delivered, o["q_error"] = qe, o["dq_error"] = dqe;
              o["position_error"] = pe, o["orientation_error"] = oe, o["velocity_error"] = ve;
+             o["reason"] = reason, o["evidence"] = evidence, o["record"] = record;
+             o["measured"] = measured, o["command"] = command, o["bodies_unchecked"] = unchecked;
              return o;
            })
       .def("decisions",
@@ -2821,7 +2902,115 @@ void bind_async_mpc(nb::module_ &m) {
       .value("STOP", MpcFallback::kStop);
   nb::enum_<MpcPrediction>(m, "MpcPrediction", nb::is_arithmetic())
       .value("EXACT", MpcPrediction::kExact)
-      .value("NONE", MpcPrediction::kNone);
+      .value("NONE", MpcPrediction::kNone)
+      .value("OBSERVED", MpcPrediction::kObserved);
+  nb::enum_<MpcReason>(m, "MpcReason", nb::is_arithmetic(),
+                       "Observation mode: why a plan was refused or a request deferred "
+                       "(docs/observations.md).")
+      .value("NONE", MpcReason::kNone)
+      .value("DRIFT", MpcReason::kDrift)
+      .value("STALE", MpcReason::kStale)
+      .value("MISMATCH", MpcReason::kMismatch);
+  nb::enum_<MpcEvidence>(m, "MpcEvidence", nb::is_arithmetic(),
+                         "Observation mode: the evidence a handoff had (docs/observations.md).")
+      .value("EXACT", MpcEvidence::kExact)
+      .value("FRESH", MpcEvidence::kFresh)
+      .value("REPEATED", MpcEvidence::kRepeated)
+      .value("NONE", MpcEvidence::kNone);
+  nb::enum_<ObservationVerdict>(m, "ObservationVerdict", nb::is_arithmetic())
+      .value("ACCEPTED", ObservationVerdict::kAccepted)
+      .value("SUPERSEDED", ObservationVerdict::kSuperseded)
+      .value("CLOCK", ObservationVerdict::kClock);
+  auto vec = [](const auto &a) {
+    auto out = owned<double>({a.size()});
+    std::copy(a.begin(), a.end(), out.data());
+    return nb::cast(out);
+  };
+  nb::class_<BodyEstimate>(m, "BodyEstimate",
+                           "One camera frame of one body (docs/observations.md): its 13 body values "
+                           "(position, quaternion w x y z, linear and angular velocity; world frame) "
+                           "measured at the start of tick `tick`.")
+      .def_ro("body", &BodyEstimate::body)
+      .def_ro("tick", &BodyEstimate::tick)
+      .def_ro("arrival", &BodyEstimate::arrival)
+      .def_ro("valid", &BodyEstimate::valid)
+      .def_prop_ro("values", [vec](const BodyEstimate &b) { return vec(b.values); })
+      .def_prop_ro("position", [vec](const BodyEstimate &b) {
+        return vec(std::array<double, 3>{b.values[0], b.values[1], b.values[2]});
+      })
+      .def_prop_ro("quaternion", [vec](const BodyEstimate &b) {
+        return vec(std::array<double, 4>{b.values[3], b.values[4], b.values[5], b.values[6]});
+      })
+      .def_prop_ro("velocity", [vec](const BodyEstimate &b) {
+        return vec(std::array<double, 6>{b.values[7], b.values[8], b.values[9], b.values[10],
+                                         b.values[11], b.values[12]});
+      });
+  nb::class_<ObservationRecord>(
+      m, "ObservationRecord",
+      "One record of the arm, measured at the start of tick `tick` (docs/observations.md, \"The "
+      "observation record\"). The ids and ticks are writable, so a test can make a timestamp "
+      "fault in a recorded stream.")
+      .def(nb::init<const ObservationRecord &>(), "other"_a)
+      .def_rw("id", &ObservationRecord::id)
+      .def_rw("tick", &ObservationRecord::tick)
+      .def_rw("arrival", &ObservationRecord::arrival)
+      .def_rw("time", &ObservationRecord::time)
+      .def_prop_ro("q", [vec](const ObservationRecord &r) { return vec(r.q); })
+      .def_prop_ro("dq", [vec](const ObservationRecord &r) { return vec(r.dq); })
+      .def_prop_ro("finger_q", [vec](const ObservationRecord &r) { return vec(r.finger_q); })
+      .def_prop_ro("finger_dq", [vec](const ObservationRecord &r) { return vec(r.finger_dq); })
+      .def_prop_ro("load", [vec](const ObservationRecord &r) { return vec(r.load); })
+      .def_prop_ro("contact",
+                   [](const ObservationRecord &r) {
+                     auto out = owned<bool>({13});
+                     std::copy(r.contact.begin(), r.contact.end(), out.data());
+                     return nb::cast(out);
+                   })
+      .def_ro("stopped", &ObservationRecord::stopped)
+      .def_prop_ro("command",
+                   [](const ObservationRecord &r) {
+                     return nb::make_tuple(r.command_decision, r.command_index);
+                   })
+      .def_ro("host", &ObservationRecord::host)
+      .def_ro("bodies", &ObservationRecord::bodies)
+      .def_ro("arm", &ObservationRecord::arm)
+      .def_ro("verdict", &ObservationRecord::verdict);
+  nb::class_<ObservationModel>(m, "_ObservationModel",
+                               "mpc.hpp's ObservationModel, in periods: use mj_franka.ObservationModel.")
+      .def(nb::init<>())
+      .def_rw("delay", &ObservationModel::delay)
+      .def_rw("delays", &ObservationModel::delays)
+      .def_rw("noise", &ObservationModel::noise)
+      .def_rw("drop", &ObservationModel::drop)
+      .def_rw("clock", &ObservationModel::clock)
+      .def_rw("bodies", &ObservationModel::bodies)
+      .def_rw("body_period", &ObservationModel::body_period)
+      .def_rw("body_delay", &ObservationModel::body_delay)
+      .def_rw("body_noise", &ObservationModel::body_noise)
+      .def_rw("body_drop", &ObservationModel::body_drop)
+      .def_rw("recorded", &ObservationModel::recorded);
+  nb::class_<ObservationPolicy>(m, "_ObservationPolicy",
+                                "mpc.hpp's ObservationPolicy, in periods: use "
+                                "mj_franka.ObservationPolicy.")
+      .def(nb::init<>())
+      .def_rw("max_age", &ObservationPolicy::max_age)
+      .def_rw("body_max_age", &ObservationPolicy::body_max_age)
+      .def_rw("latency", &ObservationPolicy::latency)
+      .def_rw("clock_tolerance", &ObservationPolicy::clock_tolerance)
+      .def_rw("max_invalid", &ObservationPolicy::max_invalid)
+      .def_rw("contact", &ObservationPolicy::contact);
+  m.def(
+      "_estimate",
+      [](Panda &p, const ObservationRecord &record, std::vector<int> joints,
+         std::vector<std::vector<double>> qpos, std::vector<std::vector<double>> qvel,
+         std::vector<double> extra) {
+        std::vector<JointEstimate> e(joints.size());
+        for (size_t i = 0; i < joints.size(); ++i)
+          e[i] = {joints[i], std::move(qpos[i]), std::move(qvel[i])};
+        return estimate(p.panda, record, e, extra);
+      },
+      "panda"_a, "record"_a, "joints"_a, "qpos"_a, "qvel"_a, "extra"_a,
+      "mpc.hpp's estimate(): use mj_franka.estimate.");
   nb::enum_<SubmitStatus>(m, "SubmitStatus", nb::is_arithmetic(),
                           "An answer's fate (docs/async_mpc.md).")
       .value("QUEUED", SubmitStatus::kQueued)
@@ -2901,7 +3090,16 @@ void bind_async_mpc(nb::module_ &m) {
           "checkpoint", [](const PyPlanRequest &r) { return r.predicted; },
           "x̂(T), the state predicted at the handoff: the parent for rollouts (x(k) with "
           "prediction=\"none\")")
-      .def_ro("observed", &PyPlanRequest::observed, "x(k), the checkpoint the executor captured")
+      .def_ro("observed", &PyPlanRequest::observed,
+              "x(k), the checkpoint the executor captured; None in observation mode")
+      .def_ro("record", &PyPlanRequest::record,
+              "observation mode: the ObservationRecord the estimate is built from (its bodies: "
+              "the newest valid camera frame per body at k); None otherwise")
+      .def_ro("history", &PyPlanRequest::history,
+              "observation mode: c[m, k), the commands applied since the record, in the "
+              "control's layout; None otherwise")
+      .def_ro("estimate", &PyPlanRequest::estimate,
+              "observation mode: x~(m), the checkpoint the prediction started from; None otherwise")
       .def_ro("committed", &PyPlanRequest::committed,
               "c[k, T): the commands that execute whatever the planner decides, lead of them in "
               "the control's layout (poses lead x 4 x 4; joint values lead x 7; twists lead x 6; "

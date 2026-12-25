@@ -701,7 +701,8 @@ the two apart in one seam:
 
 This design implements none of #103: no estimator, no observation record, no hardware.
 
-The #103 design is in [observations.md](observations.md), approved on #180.
+The #103 design is in [observations.md](observations.md), approved on #180; its observation path
+(`prediction="observed"`) is implemented, as amended there.
 
 ### Extensions approved for #103
 

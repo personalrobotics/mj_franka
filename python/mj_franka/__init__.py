@@ -47,6 +47,11 @@ from ._core import (
     MotionStatus,
     MotionType,
     Panda,
+    BodyEstimate,
+    MpcEvidence,
+    MpcReason,
+    ObservationRecord,
+    ObservationVerdict,
     PlanRequest,
     Pool,
     RequestStatus,
@@ -89,7 +94,7 @@ from ._core import (
 )
 from . import models
 from .cpp import get_cmake_dir, get_include, get_library
-from .mpc import Mpc, sphere_scene
+from .mpc import Mpc, ObservationModel, ObservationPolicy, estimate, sphere_scene
 
 __all__ = [
     "MOTION_FILTERED",
@@ -124,6 +129,11 @@ __all__ = [
     "MotionStatus",
     "MotionType",
     "Panda",
+    "BodyEstimate",
+    "MpcEvidence",
+    "MpcReason",
+    "ObservationRecord",
+    "ObservationVerdict",
     "PlanRequest",
     "Pool",
     "RequestStatus",
@@ -151,6 +161,8 @@ __all__ = [
     "MPC_SNAPSHOT",
     "MPC_SWITCH",
     "Mpc",
+    "ObservationModel",
+    "ObservationPolicy",
     "MpcAnswer",
     "MpcClock",
     "MpcConfig",
@@ -161,6 +173,7 @@ __all__ = [
     "SphereTask",
     "branchable",
     "compliance_gains",
+    "estimate",
     "model_id",
     "get_cmake_dir",
     "get_include",

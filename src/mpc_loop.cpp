@@ -40,6 +40,40 @@ bool finite(const double *x, size_t n) {
   return true;
 }
 
+// One body's handoff test (mpc.hpp, HandoffCheck): x measured against y predicted, 13 values
+// each. A tolerance of 0 compares the values bitwise; a NaN never passes. The errors are raised to
+// this body's.
+bool body_agrees(const HandoffCheck &check, const double *x, const double *y, double &position,
+                 double &orientation, std::array<double, 2> &velocity) {
+  auto equal = [](const double *a, const double *b, int n) {
+    for (int i = 0; i < n; ++i)
+      if (!(a[i] == b[i])) return false;  // NaN: never equal
+    return true;
+  };
+  auto dist = [](const double *a, const double *b) {
+    const double u = a[0] - b[0], v = a[1] - b[1], w = a[2] - b[2];
+    return std::sqrt(u * u + v * v + w * w);
+  };
+  auto within = [&](double err, double tol, const double *a, const double *b, int n) {
+    return tol == 0 ? equal(a, b, n) : err <= tol;  // a NaN error fails err <= tol
+  };
+  const double e = dist(x, y);
+  const double dot = std::abs(x[3] * y[3] + x[4] * y[4] + x[5] * y[5] + x[6] * y[6]);
+  const double a = 2.0 * std::acos(std::min(1.0, dot));
+  position = std::max(position, e);
+  orientation = std::max(orientation, std::isnan(dot) ? dot : a);
+  bool same = within(e, check.position, x, y, 3) &&
+              within(std::isnan(dot) ? dot : a, check.orientation, x + 3, y + 3, 4);
+  if (check.velocity) {
+    const double v = dist(x + 7, y + 7), w = dist(x + 10, y + 10);
+    velocity[0] = std::max(velocity[0], v);
+    velocity[1] = std::max(velocity[1], w);
+    same = same && within(v, (*check.velocity)[0], x + 7, y + 7, 3) &&
+           within(w, (*check.velocity)[1], x + 10, y + 10, 3);
+  }
+  return same;
+}
+
 // Spin briefly, then sleep: the waits below notice their condition within about 0.1 ms.
 void pause(int &spins) {
   if (++spins < 64)
@@ -73,6 +107,64 @@ const char *to_string(RequestStatus s) {
 // (mpc.hpp, ~Mpc: "Lifetime"). The executor thread holds a raw pointer to it, and is always joined
 // before it is freed. A planner call counts itself in calls while it runs; the destructor waits
 // for that count to reach 0 after the join.
+// docs/observations.md, "From an observation to a checkpoint".
+Checkpoint estimate(const PandaModel &panda, const ObservationRecord &record,
+                    std::span<const JointEstimate> joints, std::span<const double> extra) {
+  auto bad = [](const std::string &what) {
+    throw std::invalid_argument("estimate: " + what);
+  };
+  const mjModel *m = panda.model();
+  if (!record.arm) bad("a camera entry has no arm values");
+  if (record.host.empty() || record.host.model_id() != panda.model_id())
+    bad("the record's host blocks are not of this model");
+  if (!finite(record.q.data(), 7) || !finite(record.dq.data(), 7) ||
+      !finite(record.finger_q.data(), 2) || !finite(record.finger_dq.data(), 2) ||
+      !std::isfinite(record.time))
+    bad("a record value is not finite");
+  if (!extra.empty() && extra.size() != size_t(record.host.extra_size()))
+    bad("extra has " + std::to_string(extra.size()) + " values, the record's " +
+        std::to_string(record.host.extra_size()));
+  if (!finite(extra.data(), extra.size())) bad("an extra value is not finite");
+  std::vector<char> robot(size_t(m->njnt), 0);
+  for (int j = 0; j < 7; ++j) robot[size_t(m->actuator_trnid[2 * panda.actuators[j]])] = 1;
+  for (int f = 0; f < 2; ++f)
+    if (panda.fingers[f] >= 0) robot[size_t(m->actuator_trnid[2 * panda.fingers[f]])] = 1;
+  for (const JointEstimate &e : joints) {
+    if (e.joint < 0 || e.joint >= m->njnt) bad("joint " + std::to_string(e.joint) + " is not one of the model's");
+    if (robot[size_t(e.joint)]) bad("the arm's and the hand's joints come from the record");
+    const int t = m->jnt_type[e.joint];
+    const size_t nq = t == mjJNT_FREE ? 7 : t == mjJNT_BALL ? 4 : 1;
+    const size_t nv = t == mjJNT_FREE ? 6 : t == mjJNT_BALL ? 3 : 1;
+    if (e.qpos.size() != nq || e.qvel.size() != nv)
+      bad("joint " + std::to_string(e.joint) + " takes " + std::to_string(nq) + " qpos and " +
+          std::to_string(nv) + " qvel values");
+    if (!finite(e.qpos.data(), nq) || !finite(e.qvel.data(), nv)) bad("a joint value is not finite");
+  }
+  mjData *s = mj_makeData(m);
+  if (!s) throw std::runtime_error("estimate: mj_makeData failed");
+  mj_resetData(m, s);  // qpos0, zero velocity, warm start, applied forces and ctrl
+  s->time = record.time;
+  for (int j = 0; j < 7; ++j) {
+    s->qpos[panda.qadr[j]] = record.q[j];
+    s->qvel[panda.dadr[j]] = record.dq[j];
+  }
+  for (int f = 0; f < 2; ++f)
+    if (panda.fingers[f] >= 0) {
+      const int jnt = m->actuator_trnid[2 * panda.fingers[f]];
+      s->qpos[m->jnt_qposadr[jnt]] = record.finger_q[f];
+      s->qvel[m->jnt_dofadr[jnt]] = record.finger_dq[f];
+    }
+  for (const JointEstimate &e : joints) {
+    std::copy(e.qpos.begin(), e.qpos.end(), s->qpos + m->jnt_qposadr[e.joint]);
+    std::copy(e.qvel.begin(), e.qvel.end(), s->qvel + m->jnt_dofadr[e.joint]);
+  }
+  Checkpoint out = record.host;
+  mj_getState(m, s, detail::CheckpointAccess::world(out).data(), mjSTATE_INTEGRATION);
+  mj_deleteData(s);
+  if (!extra.empty()) std::copy(extra.begin(), extra.end(), out.extra().begin());
+  return out;
+}
+
 template <class Control>
 struct Mpc<Control>::Core {
   using Plant = detail::MpcPlant<Control>;
@@ -90,6 +182,11 @@ struct Mpc<Control>::Core {
     std::array<double, 7> q{}, dq{};
     std::vector<double> commands;  // capacity x W
     std::vector<double> bodies;    // the check's bodies predicted at T: nb x kBodyValues
+    // Observation mode: the predicted trajectory over ticks [from, from + traj_n), S values per
+    // tick (q, dq, the joint-contact flag, the check's bodies).
+    std::int64_t from = 0;
+    int traj_n = 0;
+    std::vector<double> traj;
   };
 
   // The executor's snapshot for one decision: x(k) and the committed commands over [k, k + lead).
@@ -100,6 +197,11 @@ struct Mpc<Control>::Core {
     std::array<double, 13> load{};  // the last period's load before k
     Checkpoint state;
     std::vector<double> committed;  // lead x W
+    // Observation mode: the newest valid record at k (bodies: the newest frame per camera body)
+    // and the commands applied over [m, k).
+    ObservationRecord record;
+    std::vector<double> history;  // capacity R x W
+    int history_n = 0;
   };
 
   struct TickEntry {
@@ -152,6 +254,45 @@ struct Mpc<Control>::Core {
   std::int64_t planted_full = 0;  // the newest decision the full-slots fault has refused
   std::vector<double> record_bodies;  // the handed request's predicted bodies (the check's)
   char error[256] = {};
+  // Observation mode (docs/observations.md). S doubles per predicted tick; R ticks of applied
+  // commands kept (max_age + 1).
+  bool observing = false;
+  double period_sec = 0.0;
+  int S = 0, R = 0, nc = 0, traj_cap = 0;
+  std::array<double, 13> thresholds{};
+  std::vector<int> check_camera;  // per check body: its index among the camera's bodies
+  // The executor's: the applied commands by tick (t % R) and their ids; the records and frames
+  // not yet arrived (id 0: a free entry); the newest valid record and frame per camera body.
+  std::vector<double> applied;
+  std::vector<std::array<std::int64_t, 2>> applied_id;
+  std::vector<ObservationRecord> arm_wait;
+  std::vector<BodyEstimate> body_wait;
+  std::vector<double> frame;  // a camera frame's values, nc x kBodyValues
+  ObservationRecord latest;
+  bool have_latest = false;
+  std::vector<BodyEstimate> latest_bodies;
+  size_t next_arm = 0, next_body = 0;  // recorded: the next to deliver
+  std::vector<size_t> recorded_arms;    // recorded's arm records, by arrival
+  std::vector<std::pair<size_t, size_t>> recorded_frames;  // (record, frame), by arrival
+  detail::Log<ObservationRecord> observations;
+  detail::Log<MpcOracle> oracle;
+  // The planner's: the handed request's trajectory and whether it was predicted; estimate()'s
+  // scratch for next_request.
+  std::vector<double> traj;
+  int traj_n = 0;
+  std::int64_t traj_from = 0;
+  bool predicted_handed = true;
+  bool contact_over(const std::array<double, 13> &load) const {
+    for (int i = 0; i < 7; ++i)
+      if (std::abs(load[i]) > thresholds[i]) return true;
+    return false;
+  }
+  void measure(std::int64_t t, const std::array<double, 13> &load,
+               const std::array<std::int64_t, 2> &command);
+  void deliver(std::int64_t t);
+  void accept(const ObservationRecord &r);
+  void frame_arrives(const BodyEstimate &b);
+  RequestStatus prediction(PlanRequest &out, const Checkpoint &estimate);
   // The end: written by the executor before done.
   Checkpoint end_state;
   RolloutResult result;
@@ -196,11 +337,30 @@ void Mpc<Control>::Core::executor() {
     double position = 0, orientation = 0;
     std::array<double, 2> velocity{};
   };
+  // Observation mode: what an event says beyond #102's fields.
+  struct Observed {
+    MpcReason reason = MpcReason::kNone;
+    MpcEvidence evidence = MpcEvidence::kExact;
+    int unchecked = 0;
+  };
+  std::array<std::int64_t, 2> executing{0, 0};  // the command applied at this tick: decision, index
+  std::array<std::int64_t, 2> last_applied{0, -1};  // the command applied at the previous tick
+  int drift = 0;           // drift refusals in a row (observation mode)
+  bool deferring = false;  // a request is due with no valid record (logged once)
+  MpcStatus stop_as = MpcStatus::kExhausted;  // how a control's stop ends the run, once at rest
   auto event = [&](MpcEventKind kind, const Plan &p, std::int64_t tick, double qe, double dqe,
-                   const BodyErrors &b) {
+                   const BodyErrors &b, const Observed &x = {}) {
     if (!events.push([&](MpcEvent &e) {
           e = {kind, p.decision, tick, p.handoff, p.delivered, qe, dqe,
                b.position, b.orientation, b.velocity};
+          if (observing) {
+            e.reason = x.reason;
+            e.evidence = x.evidence;
+            e.record = have_latest ? latest.id : -1;
+            e.measured = have_latest ? latest.tick : -1;
+            e.command_decision = executing[0], e.command_index = executing[1];
+            e.bodies_unchecked = x.unchecked;
+          }
         })) {
       dropped.fetch_add(1);
       dropped_events.fetch_add(1);
@@ -248,6 +408,13 @@ void Mpc<Control>::Core::executor() {
         break;
       }
     }
+    // 2b. Observation mode: the sensor measures the start of this tick, and the records and camera
+    // frames due by now arrive.
+    if (observing) {
+      measure(tick, load, last_applied);
+      deliver(tick);
+    }
+    executing = {active->decision, index};
     // 3. New plans.
     bool failed = false;
     for (Plan &p : slots) {
@@ -277,7 +444,75 @@ void Mpc<Control>::Core::executor() {
       end = MpcStatus::kError;
       break;
     }
-    // 4. The handoff: switch if the state measured at T is the one predicted.
+    // 4. The handoff: switch if the state measured at T is the one predicted. Observation mode
+    // (docs/observations.md): a fresh record, against the prediction at its own tick.
+    if (pending && pending->handoff == tick && observing) {
+      Observed x;
+      x.evidence = !have_latest || tick - latest.tick > o.policy.max_age ? MpcEvidence::kNone
+                   : latest.tick <= pending->from                         ? MpcEvidence::kRepeated
+                                                                          : MpcEvidence::kFresh;
+      double qe = 0.0, dqe = 0.0;
+      BodyErrors be;
+      bool same = x.evidence == MpcEvidence::kFresh;
+      if (same && latest.tick - pending->from >= pending->traj_n) same = false;  // stopped early
+      if (same) {
+        const double *y = pending->traj.data() + size_t(latest.tick - pending->from) * S;
+        for (int j = 0; j < 7; ++j) {
+          const double eq = std::abs(latest.q[j] - y[j]), edq = std::abs(latest.dq[j] - y[7 + j]);
+          qe = std::max(qe, eq);
+          dqe = std::max(dqe, edq);
+          same = same && eq <= o.check.q && edq <= o.check.dq;
+        }
+        bool touching = false;
+        for (int j = 0; j < 7; ++j) touching = touching || latest.contact[j];
+        if (o.check.contact) same = same && touching == (y[14] != 0.0);
+        for (int i = 0; i < nb; ++i) {
+          const BodyEstimate &e = latest_bodies[size_t(check_camera[i])];
+          if (e.valid && e.tick > pending->from && e.tick <= tick &&
+              tick - e.tick <= o.policy.body_max_age && e.tick - pending->from < pending->traj_n)
+            same = body_agrees(o.check, e.values.data(),
+                               pending->traj.data() + size_t(e.tick - pending->from) * S + 15 +
+                                   size_t(i) * kBodyValues,
+                               be.position, be.orientation, be.velocity) &&
+                   same;
+          else
+            ++x.unchecked;  // no prediction at its own tick: not compared
+        }
+      }
+      resolve(*pending, tick);
+      if (!oracle.push([&](MpcOracle &r) {
+            r.decision = pending->decision, r.tick = tick;
+            control.capture_into(d, r.state);
+          }))
+        dropped.fetch_add(1);
+      bool mismatch = false;
+      if (same) {
+        drift = 0;
+        event(MpcEventKind::kSwitched, *pending, tick, qe, dqe, be, x);
+        free_slot(*active);
+        active = pending;
+        active->state.store(Plan::kActive, std::memory_order_release);
+        index = 0;
+        flags |= kMpcSwitch;
+        executing = {active->decision, index};
+      } else {
+        x.reason = x.evidence == MpcEvidence::kFresh ? MpcReason::kDrift : MpcReason::kStale;
+        if (x.reason == MpcReason::kDrift && ++drift >= o.policy.max_invalid)
+          x.reason = MpcReason::kMismatch, mismatch = true;
+        event(MpcEventKind::kInvalid, *pending, tick, qe, dqe, be, x);
+        free_slot(*pending);
+      }
+      pending = nullptr;
+      if (mismatch && !stopping) {  // through the control's own stop, whatever the fallback
+        control.halt();
+        stopping = true;
+        stop_as = MpcStatus::kMismatch;
+        if (!control.decelerates()) {
+          end = MpcStatus::kMismatch;
+          break;
+        }
+      }
+    }
     if (pending && pending->handoff == tick) {
       double qe = 0.0, dqe = 0.0;
       bool same = !o.check.contact || arm_contact(d) == pending->contact;
@@ -314,8 +549,32 @@ void Mpc<Control>::Core::executor() {
     };
     // 6. The next request: none outstanding, and its earliest tick reached. Under the stop
     // fallback, none whose committed window would run past the active plan.
-    if (awaited < 0 && !pending && (o.max_decisions == 0 || requested < o.max_decisions) &&
-        tick >= next_k && (!stop_fallback || active->length - index >= o.lead)) {
+    bool due = awaited < 0 && !pending && (o.max_decisions == 0 || requested < o.max_decisions) &&
+               tick >= next_k && (!stop_fallback || active->length - index >= o.lead) &&
+               !(observing && stopping);
+    if (due && observing) {  // only from a valid record within max_age; else deferred, logged once
+      if (!have_latest || tick - latest.tick > o.policy.max_age) {
+        if (!deferring) {
+          Plan none;
+          none.decision = requested + 1, none.handoff = tick + o.lead;
+          Observed x;
+          x.reason = MpcReason::kStale, x.evidence = MpcEvidence::kNone;
+          event(MpcEventKind::kDeferred, none, tick, 0, 0, {}, x);
+        }
+        deferring = true;
+        due = false;
+      } else {
+        deferring = false;
+        snap.record = latest;
+        snap.record.bodies.assign(latest_bodies.begin(), latest_bodies.end());
+        snap.history_n = static_cast<int>(tick - latest.tick);
+        for (int j = 0; j < snap.history_n; ++j) {
+          const double *a = applied.data() + size_t((latest.tick + j) % R) * W;
+          std::copy(a, a + W, snap.history.begin() + size_t(W) * j);
+        }
+      }
+    }
+    if (due) {
       control.capture_into(d, snap.state);
       for (int j = 0; j < o.lead; ++j)
         std::copy(command(index + j), command(index + j) + W, snap.committed.begin() + W * j);
@@ -324,6 +583,11 @@ void Mpc<Control>::Core::executor() {
       awaited = ++requested;
       last_k = tick;
       delivery = tick + delay(awaited);
+      if (observing && !oracle.push([&](MpcOracle &r) {
+            r.decision = awaited, r.tick = tick;
+            r.state = snap.state;
+          }))
+        dropped.fetch_add(1);
       snap.seq.store(awaited, std::memory_order_release);
       flags |= kMpcSnapshot;
     }
@@ -335,6 +599,18 @@ void Mpc<Control>::Core::executor() {
     // 7. The command, or the fallback's. Under stop, the control's own stop: a halt ends the run
     // here; a motion's stop() decelerates to rest over the next periods, its commands ignored.
     if (index >= active->length) {
+      // Observation mode: run out with no valid record, the control stops whatever the fallback.
+      const bool blind =
+          observing && (!have_latest || tick - latest.tick > o.policy.max_age) && !stopping;
+      if (blind) {
+        control.halt();
+        stopping = true;
+        stop_as = MpcStatus::kUnobserved;
+        if (!control.decelerates()) {
+          end = MpcStatus::kUnobserved;
+          break;
+        }
+      }
       if (stop_fallback && !stopping) {
         control.halt();  // a short reason: no allocation
         stopping = true;
@@ -346,6 +622,11 @@ void Mpc<Control>::Core::executor() {
       flags |= kMpcExhausted;
     }
     const double *c = command(index);
+    if (observing) {  // the applied commands, for the next requests' history
+      std::copy(c, c + W, applied.begin() + size_t(tick % R) * W);
+      applied_id[size_t(tick % R)] = {active->decision, index};
+      last_applied = {active->decision, index};
+    }
     if (tick == o.faults.from || tick == o.faults.to) {
       const bool on = tick == o.faults.from;
       for (int i = 0; i < 3; ++i) d->xfrc_applied[6 * o.faults.body + i] = on ? o.faults.force[i] : 0;
@@ -373,7 +654,7 @@ void Mpc<Control>::Core::executor() {
     ++index;
     if (!running) {  // the robot's stop wins over the application's
       const RolloutStatus rs = control.status();
-      end = stopping && rs == RolloutStatus::kStopForce ? MpcStatus::kExhausted  // at rest
+      end = stopping && rs == RolloutStatus::kStopForce ? stop_as  // at rest
             : rs == RolloutStatus::kReflex             ? MpcStatus::kReflex
                                                        : MpcStatus::kFault;
       stop_step = pp.steps;
@@ -412,41 +693,166 @@ void Mpc<Control>::Core::executor() {
 template <class Control>
 bool Mpc<Control>::Core::compare_bodies(const Plan &p, double &position, double &orientation,
                                         std::array<double, 2> &velocity) {
-  const mjModel *m = panda.model();
-  detail::body_block(m, d, kin, o.check.bodies, measured.data());
-  auto equal = [](const double *a, const double *b, int n) {
-    for (int i = 0; i < n; ++i)
-      if (!(a[i] == b[i])) return false;  // NaN: never equal
-    return true;
-  };
-  auto dist = [](const double *a, const double *b) {
-    const double x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
-    return std::sqrt(x * x + y * y + z * z);
-  };
-  auto within = [&](double err, double tol, const double *a, const double *b, int n) {
-    return tol == 0 ? equal(a, b, n) : err <= tol;  // a NaN error fails err <= tol
-  };
-  const bool velocities = o.check.velocity.has_value();
+  detail::body_block(panda.model(), d, kin, o.check.bodies, measured.data());
   bool same = true;
-  for (int i = 0; i < nb; ++i) {
-    const double *x = measured.data() + size_t(i) * kBodyValues;
-    const double *y = p.bodies.data() + size_t(i) * kBodyValues;
-    const double e = dist(x, y);
-    const double dot = std::abs(x[3] * y[3] + x[4] * y[4] + x[5] * y[5] + x[6] * y[6]);
-    const double a = 2.0 * std::acos(std::min(1.0, dot));
-    position = std::max(position, e);
-    orientation = std::max(orientation, std::isnan(dot) ? dot : a);
-    same = same && within(e, o.check.position, x, y, 3) &&
-           within(std::isnan(dot) ? dot : a, o.check.orientation, x + 3, y + 3, 4);
-    if (velocities) {
-      const double v = dist(x + 7, y + 7), w = dist(x + 10, y + 10);
-      velocity[0] = std::max(velocity[0], v);
-      velocity[1] = std::max(velocity[1], w);
-      same = same && within(v, (*o.check.velocity)[0], x + 7, y + 7, 3) &&
-             within(w, (*o.check.velocity)[1], x + 10, y + 10, 3);
+  for (int i = 0; i < nb; ++i)
+    same = body_agrees(o.check, measured.data() + size_t(i) * kBodyValues,
+                       p.bodies.data() + size_t(i) * kBodyValues, position, orientation,
+                       velocity) &&
+           same;
+  return same;
+}
+
+// The sensor (mpc.hpp, ObservationModel; docs/observations.md, "The sensor"): the record of the
+// start of tick t, and the camera's frame when t is one of its ticks, each held until its arrival.
+// Recorded records are delivered by deliver() instead.
+template <class Control>
+void Mpc<Control>::Core::measure(std::int64_t t, const std::array<double, 13> &load,
+                                 const std::array<std::int64_t, 2> &command) {
+  const ObservationModel &om = o.observe;
+  if (!om.recorded.empty()) return;
+  const size_t i = static_cast<size_t>(t);
+  const std::int64_t off = i < om.clock.size() ? om.clock[i] : 0;
+  if (!(i < om.drop.size() && om.drop[i])) {
+    ObservationRecord *r = nullptr;
+    for (ObservationRecord &w : arm_wait)
+      if (w.id == 0) {
+        r = &w;
+        break;
+      }
+    if (!r) {
+      dropped.fetch_add(1);  // more records in flight than the delays allow: never for valid delays
+    } else {
+      r->id = t + 1;
+      r->tick = t + off;
+      r->arrival = t + (i < om.delays.size() ? om.delays[i] : om.delay);
+      r->time = d->time + static_cast<double>(off) * period_sec;
+      const double *noise = 14 * (i + 1) <= om.noise.size() ? om.noise.data() + 14 * i : nullptr;
+      for (int j = 0; j < 7; ++j) {
+        r->q[j] = d->qpos[panda.qadr[j]] + (noise ? noise[j] : 0.0);
+        r->dq[j] = d->qvel[panda.dadr[j]] + (noise ? noise[7 + j] : 0.0);
+      }
+      const mjModel *m = panda.model();
+      for (int f = 0; f < 2; ++f) {
+        const int a = panda.fingers[f];
+        const int jnt = a >= 0 ? m->actuator_trnid[2 * a] : -1;
+        r->finger_q[f] = jnt >= 0 ? d->qpos[m->jnt_qposadr[jnt]] : 0.0;
+        r->finger_dq[f] = jnt >= 0 ? d->qvel[m->jnt_dofadr[jnt]] : 0.0;
+      }
+      r->load = load;
+      for (int j = 0; j < 13; ++j) r->contact[j] = std::abs(load[j]) > thresholds[j];
+      r->stopped = !control.running();
+      r->command_decision = command[0], r->command_index = command[1];
+      control.capture_into(d, r->host);
+      std::span<double> w = detail::CheckpointAccess::world(r->host);
+      std::fill(w.begin(), w.end(), 0.0);  // the world is the estimate's to fill
+      r->arm = true;
     }
   }
-  return same;
+  if (nc > 0 && t % om.body_period == 0) {
+    const size_t f = static_cast<size_t>(t / om.body_period);
+    if (f < om.body_drop.size() && om.body_drop[f]) return;
+    detail::body_block(panda.model(), d, kin, om.bodies, frame.data());
+    const size_t V = size_t(nc) * kBodyValues;
+    const double *noise = V * (f + 1) <= om.body_noise.size() ? om.body_noise.data() + V * f : nullptr;
+    for (int b = 0; b < nc; ++b) {
+      BodyEstimate *e = nullptr;
+      for (BodyEstimate &w : body_wait)
+        if (w.body < 0) {
+          e = &w;
+          break;
+        }
+      if (!e) {
+        dropped.fetch_add(1);
+        continue;
+      }
+      e->body = om.bodies[size_t(b)];
+      e->tick = t, e->arrival = t + om.body_delay, e->valid = true;
+      for (int v = 0; v < kBodyValues; ++v)
+        e->values[size_t(v)] = frame[size_t(b) * kBodyValues + v] +
+                               (noise ? noise[size_t(b) * kBodyValues + v] : 0.0);
+    }
+  }
+}
+
+// A record arrives: its verdict, then the log. Consistent (its source tick no later than its
+// arrival, and |arrival - tick - latency| <= clock_tolerance) and newer than the newest valid
+// record: it becomes the newest valid record.
+template <class Control>
+void Mpc<Control>::Core::accept(const ObservationRecord &r) {
+  const ObservationPolicy &pol = o.policy;
+  ObservationVerdict v = ObservationVerdict::kAccepted;
+  if (r.tick < 0 || r.tick > r.arrival ||
+      std::abs(r.arrival - r.tick - pol.latency) > pol.clock_tolerance)
+    v = ObservationVerdict::kClock;
+  else if (have_latest && r.tick <= latest.tick)
+    v = ObservationVerdict::kSuperseded;
+  if (v == ObservationVerdict::kAccepted) {
+    latest = r;
+    latest.bodies.clear();
+    latest.verdict = v;
+    have_latest = true;
+  }
+  if (!observations.push([&](ObservationRecord &x) {
+        x = r;
+        x.bodies.clear();
+        x.verdict = v;
+      }))
+    dropped.fetch_add(1);
+}
+
+// A camera frame arrives: the newest per body is kept, and every frame is logged.
+template <class Control>
+void Mpc<Control>::Core::frame_arrives(const BodyEstimate &b) {
+  for (int i = 0; i < nc; ++i)
+    if (o.observe.bodies[size_t(i)] == b.body) {
+      BodyEstimate &l = latest_bodies[size_t(i)];
+      if (!l.valid || b.tick > l.tick) l = b;
+    }
+  if (!observations.push([&](ObservationRecord &x) {
+        x.id = 0, x.tick = b.tick, x.arrival = b.arrival, x.arm = false;
+        x.verdict = ObservationVerdict::kAccepted;
+        x.bodies.assign(1, b);
+      }))
+    dropped.fetch_add(1);
+}
+
+// Everything due by tick t arrives, records in order of arrival, then of tick.
+template <class Control>
+void Mpc<Control>::Core::deliver(std::int64_t t) {
+  const ObservationModel &om = o.observe;
+  if (!om.recorded.empty()) {
+    for (; next_arm < recorded_arms.size() && om.recorded[recorded_arms[next_arm]].arrival <= t;
+         ++next_arm)
+      accept(om.recorded[recorded_arms[next_arm]]);
+    for (; next_body < recorded_frames.size(); ++next_body) {
+      const auto [r, f] = recorded_frames[next_body];
+      const BodyEstimate &b = om.recorded[r].bodies[f];
+      if (b.arrival > t) break;
+      frame_arrives(b);
+    }
+    return;
+  }
+  for (;;) {
+    ObservationRecord *next = nullptr;
+    for (ObservationRecord &w : arm_wait)
+      if (w.id != 0 && w.arrival <= t &&
+          (!next || w.arrival < next->arrival || (w.arrival == next->arrival && w.id < next->id)))
+        next = &w;
+    if (!next) break;
+    accept(*next);
+    next->id = 0;
+  }
+  for (;;) {
+    BodyEstimate *next = nullptr;
+    for (BodyEstimate &w : body_wait)
+      if (w.body >= 0 && w.arrival <= t &&
+          (!next || w.arrival < next->arrival || (w.arrival == next->arrival && w.tick < next->tick)))
+        next = &w;
+    if (!next) break;
+    frame_arrives(*next);
+    next->body = -1;
+  }
 }
 
 // A free slot other than other, or nullptr. Only the planner's thread takes a free slot (the
@@ -467,6 +873,11 @@ void Mpc<Control>::Core::publish(Plan &p, std::int64_t decision, MpcAnswer kind,
   p.contact = record.contact, p.q = record.q, p.dq = record.dq;
   if (commands) std::copy(commands, commands + static_cast<size_t>(W) * length, p.commands.begin());
   std::copy(record_bodies.begin(), record_bodies.end(), p.bodies.begin());
+  if (observing) {
+    p.validate = true;
+    p.from = traj_from, p.traj_n = traj_n;
+    std::copy(traj.begin(), traj.begin() + size_t(traj_n) * S, p.traj.begin());
+  }
   p.state.store(Plan::kReady, std::memory_order_release);
 }
 
@@ -480,6 +891,8 @@ SubmitStatus Mpc<Control>::Core::answer(std::int64_t decision, MpcAnswer kind,
   if (done.load(std::memory_order_acquire)) return SubmitStatus::kEnded;
   if (decision != handed || decision <= answered.load(std::memory_order_relaxed))
     return SubmitStatus::kObsolete;
+  if (observing && kind == MpcAnswer::kSubmitted && !predicted_handed)
+    throw std::logic_error("Mpc: in observation mode, predict() comes before submit()");
   // A republished copy of the previous plan (an injected fault) goes first, so the executor sees
   // it no later than this decision's; it needs a slot of its own.
   const auto &r = o.faults.republish_after;
@@ -548,6 +961,33 @@ Mpc<Control>::Mpc(const PandaModel &panda, MpcOptions o, Config config, bool che
     bad("deterministic delays must be at least 1 period");
   if (!(o.deterministic_timeout_s > 0)) bad("deterministic_timeout_s must be positive");
   const mjModel *m = panda.model();
+  if (o.prediction == MpcPrediction::kObserved) {
+    const ObservationModel &om = o.observe;
+    const ObservationPolicy &pol = o.policy;
+    if (pol.max_age < 0 || pol.body_max_age < 0 || pol.latency < 0 || pol.clock_tolerance < 0 ||
+        pol.max_invalid < 1)
+      bad("the observation policy's ages, latency and tolerance cannot be negative, and "
+          "max_invalid is at least 1");
+    if (!pol.contact.empty() && pol.contact.size() != 13)
+      bad("the observation policy's contact thresholds are 13 values");
+    if (om.delay < 0 || std::any_of(om.delays.begin(), om.delays.end(), [](int x) { return x < 0; }))
+      bad("observation delays cannot be negative");
+    if (om.body_period < 1 || om.body_delay < 0) bad("the camera's period is at least 1, its delay >= 0");
+    if (om.noise.size() % 14 != 0) bad("observation noise is 14 values (q, dq) per tick");
+    if (om.body_noise.size() % (std::max<size_t>(om.bodies.size(), 1) * kBodyValues) != 0)
+      bad("camera noise is bodies x 13 values per frame");
+    detail::check_bodies(m, om.bodies);
+    for (int b : o.check.bodies)
+      if (std::find(om.bodies.begin(), om.bodies.end(), b) == om.bodies.end())
+        bad("in observation mode, a handoff check's body must be one the camera sees");
+    if (!(o.check.q > 0) || !(o.check.dq > 0))
+      bad("in observation mode, the handoff check needs q and dq tolerances above 0 "
+          "(docs/observations.md)");
+    for (const ObservationRecord &r : om.recorded)
+      if (!r.arm && r.bodies.size() != 1) bad("a recorded camera entry holds one frame");
+  } else if (!o.observe.recorded.empty() || !o.observe.bodies.empty()) {
+    bad("an observation model needs prediction kObserved");
+  }
   detail::check_bodies(m, o.check.bodies);
   detail::check_bodies(m, o.trace.bodies);
   const MpcFaults &f = o.faults;
@@ -589,6 +1029,55 @@ Mpc<Control>::Mpc(const PandaModel &panda, MpcOptions o, Config config, bool che
   c.ticks.init(c.o.tick_log, shape);
   c.events.init(c.o.event_log, MpcEvent{});
   c.decisions.init(c.o.decision_log, MpcRecord{});
+  c.period_sec = m->opt.timestep * c.control.substeps();
+  if (c.o.prediction == MpcPrediction::kObserved) {
+    const ObservationModel &om = c.o.observe;
+    c.observing = true;
+    c.nc = static_cast<int>(om.bodies.size());
+    c.S = 15 + c.nb * kBodyValues;
+    c.R = c.o.policy.max_age + 1;
+    c.traj_cap = c.o.lead + c.o.policy.max_age + 1;
+    const std::vector<double> &t = c.o.policy.contact;
+    for (int i = 0; i < 13; ++i)
+      c.thresholds[size_t(i)] = t.empty() ? panda.config().reflex_thresholds[size_t(i)] : t[size_t(i)];
+    for (int b : c.o.check.bodies)
+      c.check_camera.push_back(static_cast<int>(
+          std::find(om.bodies.begin(), om.bodies.end(), b) - om.bodies.begin()));
+    c.applied.assign(size_t(c.R) * W, 0.0);
+    c.applied_id.assign(size_t(c.R), {0, -1});
+    c.snap.history.assign(size_t(c.R) * W, 0.0);
+    c.traj.assign(size_t(c.traj_cap) * c.S, 0.0);
+    for (auto &p : c.slots) p.traj.assign(size_t(c.traj_cap) * c.S, 0.0);
+    c.frame.assign(size_t(c.nc) * kBodyValues, 0.0);
+    // A record's shape: the host blocks of this control's checkpoint.
+    ObservationRecord shape_r;
+    shape_r.host = c.control.capture(c.d);
+    int max_delay = om.delay;
+    for (int x : om.delays) max_delay = std::max(max_delay, x);
+    c.arm_wait.assign(size_t(max_delay) + 2, shape_r);
+    for (auto &w : c.arm_wait) w.id = 0;
+    c.body_wait.assign(size_t(c.nc) * (size_t(om.body_delay / om.body_period) + 2), BodyEstimate{});
+    c.latest = shape_r;
+    c.latest_bodies.assign(size_t(c.nc), BodyEstimate{});
+    for (int i = 0; i < c.nc; ++i) c.latest_bodies[size_t(i)].body = om.bodies[size_t(i)];
+    c.snap.record = shape_r;
+    c.snap.record.bodies.assign(size_t(c.nc), BodyEstimate{});
+    c.observations.init(c.o.observation_log, shape_r);
+    c.observations.prepare([](ObservationRecord &x) { x.bodies.reserve(1); });
+    MpcOracle shape_o;
+    shape_o.state = c.control.capture(c.d);
+    c.oracle.init(c.o.decision_log * 2, shape_o);
+    for (size_t i = 0; i < om.recorded.size(); ++i) {
+      if (om.recorded[i].arm) c.recorded_arms.push_back(i);
+      else c.recorded_frames.push_back({i, 0});
+    }
+    std::stable_sort(c.recorded_arms.begin(), c.recorded_arms.end(), [&](size_t a, size_t b) {
+      return om.recorded[a].arrival < om.recorded[b].arrival;
+    });
+    std::stable_sort(c.recorded_frames.begin(), c.recorded_frames.end(), [&](auto a, auto b) {
+      return om.recorded[a.first].bodies[0].arrival < om.recorded[b.first].bodies[0].arrival;
+    });
+  }
 }
 
 template <class Control>
@@ -666,6 +1155,11 @@ void Mpc<Control>::start(const Checkpoint &parent, const double *initial, int n)
 template <class Control>
 RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   Core &c = *core_;
+  if (c.observing) {  // next_observation, the estimate from the record alone, and predict
+    const RequestStatus got = next_observation(out, timeout_s);
+    if (got != RequestStatus::kReady) return got;
+    return predict(out, estimate(c.panda, out.record));
+  }
   const Call call(c.calls);
   if (!c.started.load(std::memory_order_acquire))
     throw std::logic_error("Mpc: next_request before start");
@@ -724,6 +1218,102 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   r.delivered = c.o.clock == MpcClock::kDeterministic ? sn.tick + c.delay(n) : 0;
   r.wall_snapshot_ns = sn.wall, r.wall_request_ns = since(c.t0);
   r.q = s.q, r.dq = s.dq, r.contact = s.arm_contact, r.running = out.running;
+  return RequestStatus::kReady;
+}
+
+template <class Control>
+RequestStatus Mpc<Control>::next_observation(PlanRequest &out, double timeout_s) {
+  Core &c = *core_;
+  const Call call(c.calls);
+  if (!c.observing) throw std::logic_error("Mpc: next_observation is observation mode's");
+  if (!c.started.load(std::memory_order_acquire))
+    throw std::logic_error("Mpc: next_observation before start");
+  const auto until = Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                        std::chrono::duration<double>(std::max(timeout_s, 0.0)));
+  for (int spins = 0;; pause(spins)) {
+    const bool issued = c.snap.seq.load(std::memory_order_acquire) > c.handed;
+    if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
+    if (issued) break;
+    if (spins == 0 && c.o.faults.on_request_wait) c.o.faults.on_request_wait();
+    if (timeout_s >= 0 && Clock::now() >= until) return RequestStatus::kTimeout;
+  }
+  const typename Core::Snapshot &sn = c.snap;
+  const std::int64_t n = sn.seq.load(std::memory_order_acquire);
+  c.handed = n;
+  c.predicted_handed = false;
+  out.decision = n, out.tick = sn.tick, out.handoff = sn.handoff;
+  out.observed_time = out.handoff_time = sn.time;
+  for (int j = 0; j < c.o.lead * c.control.substeps(); ++j)
+    out.handoff_time += c.panda.model()->opt.timestep;
+  out.observed = Checkpoint{};  // hidden: the planner sees records only
+  out.record = sn.record;
+  out.history.assign(sn.history.begin(), sn.history.begin() + size_t(sn.history_n) * c.W);
+  out.committed.assign(sn.committed.begin(), sn.committed.end());
+  out.estimate = Checkpoint{};
+  out.predicted = Checkpoint{};
+  out.start = RolloutOutcome{};
+  out.running = true;
+  if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
+  return RequestStatus::kReady;
+}
+
+// Observation mode's prediction (docs/observations.md, "Advancing the estimate to the handoff"):
+// the estimate at the record's tick m, through the applied history and the committed commands,
+// recording the trajectory the handoff compares against at each tick of [m, T].
+template <class Control>
+RequestStatus Mpc<Control>::predict(PlanRequest &out, const Checkpoint &estimate) {
+  Core &c = *core_;
+  const Call call(c.calls);
+  if (!c.observing) throw std::logic_error("Mpc: predict is observation mode's");
+  if (out.decision != c.handed || c.predicted_handed)
+    throw std::logic_error("Mpc: predict the request next_observation handed out last, once");
+  c.predictor.restore(c.pd, estimate);  // refuses a checkpoint of another control or model
+  const mjModel *m = c.panda.model();
+  const int h = static_cast<int>(out.history.size() / size_t(c.W));
+  auto put = [&](int j, const std::array<double, 13> &load) {
+    double *y = c.traj.data() + size_t(j) * c.S;
+    for (int i = 0; i < 7; ++i) {
+      y[i] = c.pd->qpos[c.panda.qadr[i]];
+      y[7 + i] = c.pd->qvel[c.panda.dadr[i]];
+    }
+    y[14] = c.contact_over(load) ? 1.0 : 0.0;
+    if (c.nb > 0) detail::body_block(m, c.pd, c.pkin, c.o.check.bodies, y + 15);
+  };
+  put(0, out.record.load);
+  int j = 0;
+  bool stepped = false;
+  for (; j < h + c.o.lead && c.predictor.running(); ++j) {
+    if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
+    const double *cmd = j < h ? out.history.data() + size_t(c.W) * j
+                              : out.committed.data() + size_t(c.W) * (j - h);
+    c.predictor.step(c.pd, cmd, nullptr, nullptr, 0, j);
+    stepped = true;
+    put(j + 1, c.predictor.load(true));
+  }
+  if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
+  c.traj_n = j + 1;
+  c.traj_from = out.record.tick;
+  c.predicted_handed = true;
+  out.estimate = estimate;
+  out.running = c.predictor.running() && !out.record.stopped;
+  c.predictor.capture_into(c.pd, out.predicted);
+  RolloutOutcome &s = out.start;
+  s = RolloutOutcome{};
+  s.time = c.pd->time;
+  for (int i = 0; i < 7; ++i) {
+    s.q[i] = c.pd->qpos[c.panda.qadr[i]];
+    s.dq[i] = c.pd->qvel[c.panda.dadr[i]];
+  }
+  s.O_T_EE = c.predictor.pose(s.q);
+  s.load = stepped ? c.predictor.load(true) : out.record.load;
+  s.arm_contact = c.arm_contact(c.pd);
+  MpcRecord &r = c.record;
+  r = MpcRecord{};
+  r.decision = out.decision, r.tick = out.tick, r.handoff = out.handoff;
+  r.delivered = c.o.clock == MpcClock::kDeterministic ? out.tick + c.delay(out.decision) : 0;
+  r.wall_snapshot_ns = c.snap.wall, r.wall_request_ns = since(c.t0);
+  r.q = s.q, r.dq = s.dq, r.contact = c.traj[size_t(c.traj_n - 1) * c.S + 14] != 0.0;
+  r.running = out.running;
   return RequestStatus::kReady;
 }
 
@@ -790,6 +1380,10 @@ RolloutStatus Mpc<Control>::robot_status() const {
 
 template <class Control>
 std::vector<MpcTickRecord> Mpc<Control>::ticks(std::vector<double> *rows) {
+  if (rows && core_->observing && core_->layout.row > 0 && !core_->done.load(std::memory_order_acquire))
+    throw std::logic_error(
+        "Mpc: in observation mode the tick log's rows (the executor's state) are withheld until "
+        "the run has ended");
   const auto entries = core_->ticks.drain();
   std::vector<MpcTickRecord> out(entries.size());
   const size_t R = static_cast<size_t>(core_->layout.row);
@@ -799,6 +1393,19 @@ std::vector<MpcTickRecord> Mpc<Control>::ticks(std::vector<double> *rows) {
     if (rows) std::copy(entries[i].row.begin(), entries[i].row.end(), rows->begin() + R * i);
   }
   return out;
+}
+
+template <class Control>
+std::vector<ObservationRecord> Mpc<Control>::observations() {
+  return core_->observations.drain();
+}
+
+template <class Control>
+std::vector<MpcOracle> Mpc<Control>::oracle() {
+  if (!core_->observing) throw std::logic_error("Mpc: oracle() is observation mode's");
+  if (!core_->done.load(std::memory_order_acquire))
+    throw std::logic_error("Mpc: the oracle is withheld until the run has ended");
+  return core_->oracle.drain();
 }
 
 template <class Control>
