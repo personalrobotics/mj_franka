@@ -6,7 +6,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(mj_franka_fr3_hardware LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
-find_package(mj_franka 0.4 REQUIRED COMPONENTS hardware)
+find_package(mj_franka 0.5 REQUIRED COMPONENTS hardware)
 
 add_executable(fr3_consumer consumer.cpp)
 target_link_libraries(fr3_consumer PRIVATE mj_franka::mj_franka_hardware)
