@@ -289,6 +289,10 @@ Both kernels return one `RolloutBatch` object with attributes:
 - `status`, `reason`, `periods`, `steps` and `stop_step`, each an int array;
 - `trace` and `valid`, or None.
 
+#101's first PR adds `terminal`, `start` and `ids`, and the keywords `ids=`, `terminal=` and
+`children=` (`children=False` gives `children` None), on every kernel. [outcomes.md](outcomes.md)
+owns them; [api.md](api.md#checkpoints) lists them.
+
 `periods` is int32. Another integer dtype is range-checked, then cast. Whole-number floats are
 0.4's form and warn `DeprecationWarning`. `RolloutStatus` holds the status constants
 (`COMPLETE`, ..., `FAULT`). `period_s`, `steps_per_period` and `trace_columns` are properties of

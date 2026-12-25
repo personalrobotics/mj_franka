@@ -1,7 +1,9 @@
 # Evaluate multiple futures: termination, outcomes and selection (0.5, #101)
 
 Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
-to be implemented in the six PRs below; nothing here is implemented yet. It builds on the rollout and
+to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`) is
+implemented, with the amendments under "Amendments from implementation (PR 1)"; nothing from PRs
+2–6 is. It builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
 - the checkpoint and its identity;
@@ -634,6 +636,43 @@ The accepted decisions:
 - **E13, no new performance gates.** #105's protections stay; the new costs are reported.
 - **E14, `pose(data)` on every control** (proposed): the end effector's pose in O, 4 × 4.
   Today examples compute it from `link7`. The README's example needs it to stay self-contained.
+
+## Amendments from implementation (PR 1)
+
+PR 1 implements "The terminal record", "Candidate identifiers", "Children" and E14, and differs
+from the text above in these points:
+1. **The record's fields.** `RolloutOutcome` has `time`, `q`, `dq`, `O_T_EE`, `load`,
+   `arm_contact` and `message`. `cause`, `cause_index`, `cause_value` and `app_reason` are left out
+   until something fills them: `app_reason` comes with application termination (PR 4); `cause`
+   has no PR yet. The body block is PR 3's, with the trace groups.
+2. **C++ takes the record as an optional trailing argument.** Every kernel's `RolloutResult` form
+   ends with `RolloutOutcome *outcomes = nullptr` (n records, written by the workers), and an
+   empty `children` span asks for no children. The 0.4 forms are unchanged.
+3. **Ids are Python's** until PR 4's `StepView` carries them into a callback. The binding checks
+   them (int64-convertible integers, one per candidate, distinct) before any worker is touched,
+   and copies them into `batch.ids`, read-only. C++ needs no ids: item i is candidate i.
+4. **The starting point** is `parent_outcome(parent)` on every kernel, which `batch.start` calls.
+   It restores the parent on a scratch `mjData` the kernel makes on first use, with the
+   checkpoint's own composition (`mj_resetData`, `mj_setState`, `mj_forward`), not
+   `mj_kinematics`, so its contacts are the parent's. Its load is zero and its message empty.
+   `batch.start` is one record without the candidate axis: `time` a float, `q` (7,), `ee` (4, 4).
+5. **`terminal=False`** (implemented with `ids` and `children`, E1) leaves `batch.terminal` and
+   `batch.start` `None`, and computes neither.
+6. **A zero-period candidate's record** is computed on its worker by restoring the parent there.
+   It equals `batch.start`.
+7. **Python's names** are `ee` and `contact` for C++'s `O_T_EE` and `arm_contact`; the Python
+   class of `batch.start` is `RolloutOutcome`.
+8. **`message`** is a fault's reason only, as each control's `reason()`; `Pool` never faults, so
+   its messages are empty.
+9. **The end effector** is the configured one (`F_T_NE`, `NE_T_EE`) for `MotionPool`,
+   `CartesianMotionPool` and `ImpedancePool`, as for their trace. `Pool`, `TorquePool` and
+   `JointImpedancePool`, whose configurations have no end effector, use the Franka Hand's, as do
+   `Controller.pose`, `TorqueControl.pose` and `JointImpedance.pose`.
+10. **E14** is Python's `pose(data)` on the six controls, the configured end effector's pose in O
+    (4 × 4, row-major), from the robot model's kinematics of `data`'s joints. C++ already has
+    `PandaModel`'s kinematics; no control gains a method.
+11. **Contacts after a physics step** are the contacts that step applied, as the trace's `contact`
+    column: the record does not run `mj_forward` again on the child.
 
 ## Open questions (resolved: the proposed defaults)
 

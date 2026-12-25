@@ -46,7 +46,7 @@ PASS
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H | — | `find_package(mj_franka)` or the wheel's CMake dir | supported | `tests/branching.cpp` (siddh only); `examples/downstream/press.cpp` (`examples`) | — |
-| Python | Panda, FR3 | H, B, T | — | the wheel | supported | `tests/test_profiles.py::siblings` (`examples`); `tests/test_models.py::config` (`examples`); `tests/test_self_collision.py::tool` (`examples`); `tests/test_python.py::pool` (siddh only) | #114 |
+| Python | Panda, FR3 | H, B, T | — | the wheel | supported | `tests/test_profiles.py::siblings` (`examples`); `tests/test_models.py::config` (`examples`); `tests/test_self_collision.py::tool` (`examples`); `tests/test_python.py::pool` (siddh only); `tests/test_batch_kernels.py::outcomes` (`examples`) | #114 |
 | `fci.Arm` | — | — | — | — | not offered | — | — |
 | Served clients | — | — | — | — | not offered | — | — |
 | `FrankaRobot` `Session` | Panda | H | libfranka 0.9.2 | `-DMJF_LIBFRANKA=ON` | supported offline, never connected | `tests/hardware.cpp::setup` (siddh only); `tests/test_python.py::hardware` (siddh only) | #7 |
@@ -62,7 +62,7 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H | against libfranka 0.9.2 (Panda) and 0.21.3 (FR3) | — | supported | `tests/motion_libfranka/main.cpp` (`examples`); `examples/downstream/joint_motion.cpp` (`examples`) | — |
 | Python | Panda, FR3 | H | — | — | supported | `tests/test_motion.py::reference` (`examples`); `tests/test_motion.py::refusals` (`examples`); `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::checkpoint` (`examples`) | — |
-| Batch: `MotionPool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::finish` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
+| Batch: `MotionPool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::finish` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only); `tests/test_batch_kernels.py::outcomes` (`examples`) | — |
 | `fci.Arm` | Panda, FR3 | H | — | — | supported | `tests/test_fci_checks.py::agree` (`examples`) | — |
 | franky 2.1.0 | FR3 | H | franky-control 2.1.0, libfranka 0.21.3 | Linux x86-64 | supported | `tests/test_fci_franky_sim_cartesian.py::FX` (`fci-franky-sim`) | #127 |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | franky's v5 build | Linux x86-64 | supported | `tests/test_fci_franky_sim_panda.py::E5 modes` (`fci-franky-sim`) | #127, #128 |
@@ -81,7 +81,7 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H | against libfranka 0.9.2 (Panda) and 0.21.3 (FR3) | — | supported | `tests/motion_libfranka/main.cpp` (`examples`); `examples/downstream/cartesian_motion.cpp` (`examples`) | — |
 | Python | Panda, FR3 | H, T | — | — | supported | `tests/test_cartesian.py::elbow` (`examples`); `tests/test_cartesian.py::refusals` (`examples`); `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::checkpoint` (`examples`); `tests/test_batch_kernels.py::qualify` (`examples`) | — |
-| Batch: `CartesianMotionPool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::finish` (`examples`); `tests/test_batch_kernels.py::elbow` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
+| Batch: `CartesianMotionPool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::finish` (`examples`); `tests/test_batch_kernels.py::elbow` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only); `tests/test_batch_kernels.py::outcomes` (`examples`) | — |
 | `fci.Arm` | Panda, FR3 | H | — | — | supported | `tests/test_fci_checks.py::elbow sign` (`examples`) | — |
 | franky 2.1.0 | FR3 | H | franky-control 2.1.0 | Linux x86-64 | supported | `tests/test_fci_franky_sim_cartesian.py::ee_frame` (`fci-franky-sim`) | #127 |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | franky's v5 build | Linux x86-64 | supported | `tests/test_fci_franky_sim_panda.py::E5 modes` (`fci-franky-sim`) | #127, #128 |
@@ -109,7 +109,7 @@ PASS
 | `FrankaRobot` `TorqueSession` | Panda | H, T | libfranka 0.9.2 types, offline | `-DMJF_LIBFRANKA=ON`; laws are C++ (`TorqueLaw`) | supported offline, never connected | `tests/test_torque_session.py::lifecycle` (`examples`); `tests/franka_adapters/main.cpp` (`examples`) | #7 |
 | `FrankaRobot` `TorqueSession` | FR3 | H | libfranka 0.21.3 against the served FR3 | the pinned `.deb` | supported | `tests/fr3_hardware/e2e.py::shaping` (`fr3-libfranka`) | #18 |
 | `FrankyRun` | Panda | H | franky 2.1.0+libfranka.0.9.2 | — | not offered beyond `Session` (timed targets, above) | — | — |
-| Batch: `TorquePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
+| Batch: `TorquePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only); `tests/test_batch_kernels.py::outcomes` (`examples`) | — |
 
 ## External Cartesian impedance (`CartesianImpedance`, `CartesianImpedanceLaw`)
 
@@ -118,7 +118,7 @@ PASS
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|
 | C++ | Panda | H, T | — | the same compiled code, checked through Python | supported | `tests/test_impedance_native.py::same state` (`examples`) | — |
-| Python | Panda | H, T | `CartesianImpedance`, `ImpedancePool` | — | supported | `tests/test_impedance_native.py::closed loop` (`examples`); `tests/test_impedance_native.py::batch` (`examples`); `tests/test_impedance_frame.py::neg90` (`examples`); `examples/cartesian_impedance_modes.py` (`examples`) | — |
+| Python | Panda | H, T | `CartesianImpedance`, `ImpedancePool` | — | supported | `tests/test_impedance_native.py::closed loop` (`examples`); `tests/test_impedance_native.py::batch` (`examples`); `tests/test_impedance_frame.py::neg90` (`examples`); `examples/cartesian_impedance_modes.py` (`examples`); `tests/test_batch_kernels.py::outcomes` (`examples`) | — |
 | `fci.Arm` | Panda, FR3 | H | the client's law, sent as torque | — | supported (as torque) | `tests/test_fci_core.py::reflex` (`examples`) | — |
 | franky 2.1.0 | FR3 | H | franky's `CartesianImpedanceMotion` | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | — |
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | the same | Linux x86-64 | supported | `tests/test_fci_franky_sim_contact.py::franky` (`fci-franky-sim`) | #128 |
@@ -178,7 +178,7 @@ PASS
 | franky 2.1.0+libfranka.0.9.2 | Panda | H | the same | Linux x86-64 | supported | `tests/test_fci_impedance.py::native` (`fci-franky-sim`); `tests/test_fci_impedance.py::K reflex` (`fci-franky-sim`) | #128 |
 | pylibfranka, libfranka C++ | — | — | — | — | untested | — | — |
 | `FrankaRobot`, `FrankyRun` | — | — | — | — | not offered: simulation only | — | — |
-| Batch: `JointImpedancePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only) | — |
+| Batch: `JointImpedancePool` (#100) | Panda, FR3 | H | — | C++ and Python | supported | `tests/test_batch_kernels.py::standalone` (`examples`); `tests/test_batch_kernels.py::aba` (`examples`); `tests/test_batch_kernels.py::stops` (`examples`); `tests/batch_kernels.cpp::planted` (siddh only); `tests/alloc.cpp` (siddh only); `tests/test_batch_kernels.py::outcomes` (`examples`) | — |
 
 ## A batch kernel from its control (`make_pool`, #100)
 
@@ -224,6 +224,7 @@ server aborts the Move with no step), and each has a test.
 | A control `make_pool` does not know (any type but the six controls) | `make_pool` | `TypeError`, naming the type and the supported controls, before any pool is built | `tests/test_batch_kernels.py::make_pool` (`examples`) |
 | A checkpoint from another model, profile or control, or of another layout ([docs/rollout.md](rollout.md)) | `Controller`, `Motion`, `JointImpedance`, `TorqueControl` | `ValueError` | `tests/test_profiles.py::refused` (`examples`); `tests/test_self_collision.py::identity` (`examples`); `tests/test_joint_impedance.py::restore` (`examples`); `tests/test_rollout_contract.py::layouts` (`examples`); `tests/test_batch_kernels.py::checkpoint` (`examples`) |
 | A batch's parent of another model, layout or control configuration, or one that may not be branched from; periods outside [0, T]; malformed or nonfinite targets, commands, elbows or gains ([docs/rollout.md](rollout.md)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool`, `MotionPool`, `CartesianMotionPool` | `std::invalid_argument` / `ValueError`, before any worker is touched | `tests/test_rollout_contract.py::refusals` (`examples`); `tests/test_batch_kernels.py::refusals` (`examples`) |
+| Candidate ids that repeat, number other than one per candidate, or are not integers ([docs/outcomes.md](outcomes.md)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool`, `MotionPool`, `CartesianMotionPool` (Python) | `ValueError` / `TypeError`, before any worker is touched | `tests/test_batch_kernels.py::refusals` (`examples`) |
 
 ## Settings accepted with no effect and constant feedback fields
 
