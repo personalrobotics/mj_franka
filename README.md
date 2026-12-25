@@ -166,7 +166,8 @@ the parent of the next rollouts.
 
 In the example below, a fixed sphere stands between the hand and a goal. From one checkpoint, 25
 reaches run in parallel, each an arc that bulges down or up by its own offset and moves the tool
-at 10 cm/s, so a wide arc is still on its way when the 3.5 s horizon ends.
+at a nominal average speed of 10 cm/s, so a wide arc is still on its way when the 3.5 s horizon
+ends.
 [`mj_franka.examples.sphere_reaches`](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/examples/sphere_reaches.py)
 builds the scene and the arcs, so the program shows only the calls you make. It ships with the
 package as illustrative code, outside the API's

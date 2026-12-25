@@ -937,8 +937,8 @@ that text, or makes it precise, in these points:
 PR 6 writes "Documentation and examples", and differs from the text above in these points:
 1. **The README's scene.** The draft's reach from the home pose ran over the default sphere, which
    lies under the hand there. The example moves the sphere between the hand and the goal
-   (`task.center, task.half = [0.55, 0.2, 0.45], 0.15`), and each arc moves the tool at 10 cm/s
-   for 3.5 s instead of reaching the goal in 1.5 s: with equal durations every clear arc arrived,
+   (`task.center, task.half = [0.55, 0.2, 0.45], 0.15`), and each arc moves the tool at a nominal
+   average speed of 10 cm/s for 3.5 s instead of reaching the goal in 1.5 s: with equal durations every clear arc arrived,
    so distance never traded against contact. Now a wide arc is still on its way at the horizon's
    end. With the draft's weights, measured from the scene: 0.002 m/N selects a slide (+2.5 cm,
    13 N peak), 0.2 m/N a clear arc (+10 cm). The example also prints the second selection.

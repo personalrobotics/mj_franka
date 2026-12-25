@@ -37,9 +37,11 @@ def scene():
 
 def reaches(pose, goal, offsets=OFFSETS, periods=3500):
     """Cartesian targets, len(offsets) x periods x 4 x 4: from pose's position to goal, each an
-    arc that bulges in z by its offset (m) at its middle. Each moves the tool along its arc at
-    10 cm/s, one target per 1 ms period, and then holds the goal; a wider arc is longer, so it is
-    still on its way when the 3.5 s horizon ends. The orientation stays pose's."""
+    arc that bulges in z by its offset (m) at its middle. Its parameter advances uniformly, one
+    target per 1 ms period, at a nominal average speed of 10 cm/s along the arc (its length over
+    the time to traverse it; the speed varies along the arc), and then holds the goal. A wider arc
+    is longer, so it is still on its way when the 3.5 s horizon ends. The orientation stays
+    pose's."""
     start = pose[:3, 3]
     targets = np.tile(pose, (len(offsets), periods, 1, 1))
     for i, b in enumerate(offsets):
@@ -47,6 +49,6 @@ def reaches(pose, goal, offsets=OFFSETS, periods=3500):
             return start + s * (goal - start) + np.sin(np.pi * s) * [0, 0, b]
         points = arc(np.linspace(0, 1, 201)[:, None])
         length = np.linalg.norm(np.diff(points, axis=0), axis=1).sum()   # m, along the arc
-        s = np.minimum(np.arange(1, periods + 1) * 1e-4 / length, 1)   # 1e-4 m per 1 ms: 10 cm/s
+        s = np.minimum(np.arange(1, periods + 1) * 1e-4 / length, 1)   # 1e-4 m of length per 1 ms
         targets[i, :, :3, 3] = arc(s[:, None])
     return targets
