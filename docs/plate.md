@@ -8,8 +8,9 @@ enabled on both arms. No hardware and no assembly code are involved.
 This page has two parts. The first, below, runs the task on the batch API that `main` already
 offers (#99–#101): `make_pool`, `pool.rollout` with `trace=`, `terminate=` and `children=`,
 `RolloutBatch.select`. Its planner is synchronous: it plans from the state the arm is in, then
-executes. The second part ("Through the executor, from C++") drives the same task through #102's
-executor (`Mpc`), which plans from the state predicted at the handoff while the arm keeps moving.
+executes. The second part ("Through the executor", from C++ and from Python) drives the same
+task through #102's executor (`Mpc`), which plans from the state predicted at the handoff while
+the arm keeps moving.
 
 ```sh
 python examples/plate_slide.py                 # the Panda
@@ -278,6 +279,39 @@ byte-identical across two runs.
 - **Against the batch-API program.** The scene and the press are the same bitwise: the press's
   first-contact and final forces equal plate_slide.py's. The slides differ as their planners do,
   with RMS errors of 0.196 and 0.203 N on the Panda, and 0.371 and 0.334 N on the FR3.
+
+## Through the executor, from Python
+
+[examples/plate_mpc.py](../examples/plate_mpc.py) is the C++ consumer's run in Python, through
+`mf.Mpc` with `planner=`: the executor is the same native one, and the planner is a Python
+function called on the executor's planning thread. It imports only the installed package and
+`mj_franka.examples.plate`:
+
+```sh
+python examples/plate_mpc.py --robot panda --out panda.json
+python examples/plate_mpc.py --robot fr3 --cpp fr3-cpp.json   # also compare with plate_mpc.cpp's report
+```
+
+| | C++ (plate_mpc.cpp) | Python (plate_mpc.py) |
+|---|---|---|
+| The planner | a thread of the program's: `next_request`, `submit`, `decline` | `plan(request)`, passed as `planner=`: returns the winner's targets, or `None` to decline |
+| Times | ticks: `lead` 50, `period` 50, delay 1 tick (decision 10: 51) | seconds: `lead` 0.05, `period` 0.05, `delay` 0.001 s (decision 10: 0.051 s) |
+| Where candidates branch | `request.predicted` | `request.checkpoint` |
+| The tick log | `ticks(&rows)` | `ticks()["row"]`, with the pool's `trace=True` columns (`Mpc.trace_columns`) |
+
+Everything else (the clock, the initial commands, `max_ticks`, the candidates, objective and
+selection) is the C++ consumer's.
+
+### Its measures, declared before its results
+
+The C++ consumer's eight checks, with the same definitions and thresholds, and one more:
+
+| Check | Passes when |
+|---|---|
+| `same_as_cpp` | (with `--cpp`) the C++ consumer's report for the same arm has the same events, run status, ticks and end tick, press, force maximum, settled maximum and least force, and the same decisions (tick, handoff, family, event, winner, its height change, candidate statuses), bitwise; the RMS error and each winner's score, which the two programs sum in different orders, agree to 1e-12 |
+
+CI runs it twice per arm, with 8 and 3 rollout workers, against the previous step's C++ report,
+and compares the two copies byte for byte.
 
 ## Where you customize the task, and when you need C++
 

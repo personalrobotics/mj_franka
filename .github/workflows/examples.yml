@@ -230,6 +230,23 @@ jobs:
           cmp plate-mpc-fr3-1.json plate-mpc-fr3-2.json
           cmp mpc-sphere-wheel-1.json mpc-sphere-wheel-2.json
 
+      - name: "The plate task through mf.Mpc from Python, both arms, twice, against the C++ consumer (#104)"
+        # docs/plate.md: examples/plate_mpc.py imports only the installed package. It exits 1
+        # unless every declared check passes, including same_as_cpp against the previous step's
+        # plate_mpc report for the same arm. Each report is written twice (8 and 3 rollout
+        # workers) and must be byte-identical.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/plate"
+          for robot in panda fr3; do
+            for k in 1 2; do
+              python -I "$GITHUB_WORKSPACE/examples/plate_mpc.py" --robot "$robot" \
+                --workers "$([ "$k" = 1 ] && echo 8 || echo 3)" --cpp "plate-mpc-$robot-1.json" \
+                --out "plate-py-$robot-$k.json" | tee "plate-py-$robot-$k.txt"
+            done
+            cmp "plate-py-$robot-1.json" "plate-py-$robot-2.json"
+          done
+
       - name: Check the command and feedback matrix's tests and jobs (#98)
         # docs/matrix.md: every test it names exists and is run by the job it names; doc_check
         # runs tests/check_matrix.py through the page's own block.
