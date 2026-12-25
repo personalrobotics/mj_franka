@@ -186,7 +186,8 @@ Checks, for each arm and kernel:
                branchable; checked only at each tick's end it is missed, bitwise; JointImpedancePool
                stops with judge at that period, and its child continues exactly. stop_in_region on
                MotionPool stops at the first period whose integrated pose is past a plane, one
-               before mjData's stale xpos would. A reflex and the callback at the same step (the
+               before mjData's stale xpos would. stop_near with radius 0 at the traced end
+               effector of a period stops MotionPool at that period. A reflex and the callback at the same step (the
                downstream callback's step budget set to the reflex's step): the reflex's status,
                the callback's code in app_reason (Pool, inside a tick, and JointImpedancePool); one
                step earlier the callback stops. The downstream ForbiddenContact on Pool: distinct
@@ -2978,6 +2979,32 @@ def region_checks(arm):
           f"{k_stale + 1}")
 
 
+def near_checks(arm):
+    """stop_near (docs/async_mpc.md, decision 10) reads the control's end effector as its pool's
+    ee trace does: with radius 0 around the traced end effector at period 150 of the lift, it stops
+    MotionPool at that period exactly (judge, its code), the trace before it unchanged. Refused:
+    a Panda (TypeError) and a negative radius (ValueError)."""
+    sec = f"{arm.robot} MotionPool (joint position)"
+    kernel = Mot(arm, "joint position")
+    parent, qt = kernel.parent(False)
+    cmd = kernel.commands(parent, qt, ["lift"])
+    pool = kernel.pool(4)
+    base = kernel.rollout(pool, parent, cmd, trace=["ee"])
+    point = base.series("ee")[0, 150].copy()
+    stop = mj_franka.stop_near(kernel.control(), point, 0.0, reason=3)
+    b = kernel.rollout(pool, parent, cmd, trace=["ee"], terminate=stop)
+    refused_type, _ = refused(lambda: mj_franka.stop_near(arm.panda, point, 0.0), "stop_near takes",
+                              kind=TypeError)
+    refused_radius, _ = refused(lambda: mj_franka.stop_near(kernel.control(), point, -1.0),
+                                "radius")
+    ok = bool(b.status[0] == RS.JUDGE and b.reason[0] == 3 and b.periods[0] == 151
+              and np.array_equal(b.trace[0, :151], base.trace[0, :151])
+              and stop.kind == "stop_near" and refused_type and refused_radius)
+    check("terminate", f"{sec}: stop_near with radius 0 at the traced end effector of period 150 "
+          "stops at that period; a Panda and a negative radius are refused", ok,
+          f"stops after period {int(b.periods[0])}, status {int(b.status[0])}")
+
+
 def precedence_checks(arm, te):
     """A robot stop and the callback at the same step: the robot's status wins, and the callback's
     code is terminal.app_reason. The downstream callback's step budget (code 3) is set to the
@@ -3266,6 +3293,7 @@ def clone_failure_checks(arm, te):
 def terminate_checks(arm, te):
     transient_checks(arm.robot)
     region_checks(arm)
+    near_checks(arm)
     precedence_checks(arm, te)
     downstream_checks(arm, te)
     clone_failure_checks(arm, te)

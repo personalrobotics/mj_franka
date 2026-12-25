@@ -1,14 +1,36 @@
-"""The sphere scene of SphereMpc (docs/mpc.md): the C++ library's sphere_scene, in Python.
+"""Model-predictive control while the arm moves: the sphere scene of SphereMpc (docs/mpc.md), and
+Mpc, the task-independent executor with a planner in Python (docs/async_mpc.md, #102).
 
     task = mj_franka.SphereTask()
     model = mj_franka.sphere_scene(task)
     mpc = mj_franka.SphereMpc(mj_franka.Panda(model, mj_franka.models.config("panda")))
+
+    mpc = mj_franka.Mpc(controller, planner=plan, lead=0.1, horizon=3.5, fallback="hold")
+    mpc.start(controller.capture(data), initial)
+    while not mpc.wait(0.05):
+        ticks, events = mpc.ticks(), mpc.events()
 """
+
+import atexit
+import threading
+import time
+import weakref
 
 import mujoco
 
 from . import models
-from ._core import SphereTask
+from ._core import (
+    CartesianImpedance,
+    HandoffCheck,
+    MpcClock,
+    MpcFallback,
+    MpcPrediction,
+    MpcStatus,
+    RequestStatus,
+    SphereTask,
+    SubmitStatus,
+    _MpcCartesianImpedance,
+)
 
 
 def sphere_scene(task=None, robot="panda"):
@@ -25,3 +47,232 @@ def sphere_scene(task=None, robot="panda"):
     g.solref = [0.05, 1.0]
     g.friction = [0.1, 0.005, 0.0001]
     return spec.compile()
+
+
+# The native executor for each control: one instantiation each (docs/async_mpc.md, "Proposed API").
+_NATIVE = {CartesianImpedance: _MpcCartesianImpedance}
+_FALLBACKS = {"hold": MpcFallback.HOLD, "stop": MpcFallback.STOP}
+_PREDICTIONS = {"exact": MpcPrediction.EXACT, "none": MpcPrediction.NONE}
+
+# Every executor not yet destroyed, for the atexit hook below.
+_LIVE = weakref.WeakSet()
+
+
+@atexit.register
+def _shutdown():
+    """At interpreter exit, stop and join every executor still running (docs/async_mpc.md, "A
+    planner that never returns"). The joins release the GIL; an abandoned daemon planner is then
+    frozen by the interpreter at finalization, as every daemon thread is."""
+    live = [m._native for m in list(_LIVE) if m._native.status != MpcStatus.IDLE]
+    for native in live:
+        native.stop()
+    for native in live:
+        native.wait()
+
+
+def _periods(name, seconds, period_s):
+    """seconds as a whole number of periods (within 1e-9 s), else ValueError."""
+    n = round(seconds / period_s)
+    if abs(n * period_s - seconds) > 1e-9:
+        raise ValueError(f"{name} must be a whole number of {period_s} s periods, not {seconds}")
+    return int(n)
+
+
+def _plan(handle, planner, stop_on_error, errors):
+    """planner='s thread: each request to plan(request), its answer to the executor. It holds only
+    a handle, never the Mpc, so the Mpc can be destroyed while plan() runs; its later answers are
+    then ENDED and discarded."""
+    while True:
+        got, request = handle.next_request(0.1)  # releases the GIL while waiting
+        if got == RequestStatus.ENDED:
+            return
+        if request is None:
+            continue
+        if not request.running:  # the committed commands end in a robot stop before T
+            handle.decline(request.decision)
+            continue
+        try:
+            commands = planner(request)
+            if commands is None:
+                handle.decline(request.decision)
+            else:
+                while handle.submit(request.decision, commands) == SubmitStatus.BUSY:
+                    time.sleep(0.001)  # never with one outstanding request; changes nothing
+        except Exception as e:  # the planner's error, or commands submit refused
+            if stop_on_error:
+                errors.append(e)
+            handle.fail(request.decision, f"{type(e).__name__}: {e}", stop_on_error)
+
+
+class Mpc:
+    """The native executor of docs/async_mpc.md for a configured control, with your planner.
+
+    controller is a control make_pool takes (CartesianImpedance in this release); Mpc reads its
+    Panda and configuration, as make_pool does, and builds its own executor and predictor: your
+    control and data are never touched. Times are seconds, each a whole number of the control's
+    periods (ValueError otherwise):
+
+        lead      T - k: from a request's observation to its handoff, the bound on planning time
+        horizon   the longest plan (its slots are preallocated)
+        period    the least time between observations; 0: as soon as the last decision resolved
+        execute   the longest prefix of a plan to execute; None: all of it
+        delay     DETERMINISTIC clock only: when after k each decision's plan is delivered, one
+                  value or one per decision (None: one period)
+
+    fallback ("hold" or "stop") is required: what the executor does once the active plan's
+    executable commands run out. With planner=, a daemon thread calls planner(request) for each
+    request and submits what it returns (commands, n x 4 x 4 poses) or declines None. If it
+    raises, the decision fails: with on_error="stop" the run then ends ERROR and wait()
+    re-raises; with "continue" the run goes on. Without planner=, plan on your own thread with
+    requests(), submit and decline. check is a HandoffCheck (None: q, dq and contact, exactly);
+    prediction="none" is the stale baseline. max_ticks and max_decisions bound the run;
+    executor_cpu pins the executor thread (Linux).
+
+    The executor is native and never takes the GIL. stop(), wait() and destruction end it
+    without the planner's cooperation; at interpreter exit an atexit hook stops and joins every
+    executor still running."""
+
+    def __init__(self, controller, *, lead, horizon, fallback, period=0, execute=None,
+                 planner=None, on_error="stop", check=None, prediction="exact",
+                 max_decisions=None, max_ticks=None, clock=MpcClock.REAL_TIME, delay=None,
+                 executor_cpu=None):
+        native = _NATIVE.get(type(controller))
+        if native is None:
+            raise TypeError(f"Mpc takes a {', '.join(t.__name__ for t in _NATIVE)}, "
+                            f"not a {type(controller).__name__}")
+        if fallback not in _FALLBACKS:
+            raise ValueError(f"fallback must be 'hold' or 'stop', not {fallback!r}")
+        if prediction not in _PREDICTIONS:
+            raise ValueError(f"prediction must be 'exact' or 'none', not {prediction!r}")
+        if on_error not in ("stop", "continue"):
+            raise ValueError(f"on_error must be 'stop' or 'continue', not {on_error!r}")
+        if planner is not None and not callable(planner):
+            raise TypeError("planner must be callable: plan(request) -> commands or None")
+        dt = controller.panda.model.opt.timestep
+        delays, default_delay = [], 1
+        if delay is not None:
+            if clock != MpcClock.DETERMINISTIC:
+                raise ValueError("delay is the DETERMINISTIC clock's")
+            if isinstance(delay, (int, float)):
+                default_delay = _periods("delay", delay, dt)
+            else:
+                delays = [_periods("delay", d, dt) for d in delay]
+        self._native = native(
+            controller, lead=_periods("lead", lead, dt), period=_periods("period", period, dt),
+            horizon=_periods("horizon", horizon, dt),
+            execute=0 if execute is None else _periods("execute", execute, dt),
+            fallback=_FALLBACKS[fallback], prediction=_PREDICTIONS[prediction],
+            check=HandoffCheck() if check is None else check,
+            max_decisions=0 if max_decisions is None else max_decisions,
+            max_ticks=0 if max_ticks is None else max_ticks, clock=clock, delay=delays,
+            default_delay=default_delay, executor_cpu=executor_cpu)
+        self._planner, self._stop_on_error = planner, on_error == "stop"
+        self._errors = []
+        self._thread = None
+        _LIVE.add(self)
+
+    def start(self, parent, initial):
+        """Start the executor from parent (a running Checkpoint of the control, as
+        controller.capture(data) gives) with the initial commands (n x 4 x 4), decision 0. Once.
+        With planner=, start its thread."""
+        self._native.start(parent, initial)
+        if self._planner is not None:
+            self._thread = threading.Thread(
+                target=_plan, args=(self._native.handle(), self._planner, self._stop_on_error,
+                                    self._errors),
+                name="mj_franka.Mpc planner", daemon=True)
+            self._thread.start()
+
+    def stop(self):
+        """End the run at the next tick boundary. Returns at once."""
+        self._native.stop()
+
+    def wait(self, timeout=None):
+        """Wait for the executor to end, and join it (None: no bound; it never waits for the
+        planner). True once it has ended. Releases the GIL. Re-raises the planner's exception
+        if it ended the run (on_error="stop")."""
+        ended = self._native.wait(timeout)
+        if ended and self._errors and self._native.status == MpcStatus.ERROR:
+            raise self._errors[0]
+        return ended
+
+    def requests(self, timeout=0.1):
+        """Without planner=: yield each PlanRequest as the executor issues it, until the run
+        ends. The GIL is released while waiting. Answer each with submit or decline, from this
+        one thread."""
+        if self._planner is not None:
+            raise RuntimeError("requests() is for a run without planner=")
+        while True:
+            got, request = self._native.next_request(timeout)
+            if got == RequestStatus.ENDED:
+                return
+            if request is not None:
+                yield request
+
+    def submit(self, request, commands):
+        """Answer request with commands (1 to horizon of them, n x 4 x 4), copied: your array may
+        change once this returns. Never waits. Returns a SubmitStatus: QUEUED, OBSOLETE (not the
+        outstanding decision), ENDED (the run is over: discarded) or BUSY (never for a correct
+        planner; nothing changed)."""
+        return self._native.submit(request.decision, commands)
+
+    def decline(self, request):
+        """Answer request with no plan (NO_WINNER): the active plan continues."""
+        return self._native.decline(request.decision)
+
+    @property
+    def status(self):
+        """The run's MpcStatus: RUNNING, then how it ended."""
+        return self._native.status
+
+    @property
+    def robot_status(self):
+        """The control's status at the end, as a rollout's (RolloutStatus)."""
+        return self._native.robot_status
+
+    @property
+    def error(self):
+        """The message of the last failed decision, or ''."""
+        return self._native.error
+
+    @property
+    def period_s(self):
+        return self._native.period_s
+
+    @property
+    def trace_columns(self):
+        """The names of a tick's row (ticks()['row']): the control's trace row after the period."""
+        return self._native.trace_columns
+
+    @property
+    def dropped(self):
+        """Entries dropped from full logs."""
+        return self._native.dropped
+
+    def ticks(self):
+        """The ticks logged since the last call, oldest first, as arrays: tick, wall_ns (since
+        start), decision (the active plan's; 0: the initial commands), index (into its commands),
+        flags (MPC_*) and row (n x len(trace_columns))."""
+        return self._native.ticks()
+
+    def events(self):
+        """The plan events since the last call, as arrays: kind (MpcEventKind), decision, tick
+        (the executor acted on it), handoff, delivered, q_error and dq_error (at T)."""
+        return self._native.events()
+
+    def decisions(self):
+        """The decisions answered since the last call, as arrays: decision, tick (k), handoff (T),
+        delivered (the deterministic clock's declared tick; 0 in real time), wall_snapshot_ns,
+        wall_request_ns, wall_answer_ns, answer (MpcAnswer), length (executable commands), q, dq
+        and contact (predicted at T) and running."""
+        return self._native.decisions()
+
+    def final_checkpoint(self):
+        """Once the run has ended: the executor's state where it stopped. A parent for a new run
+        when branchable(final_result().status)."""
+        return self._native.final_checkpoint()
+
+    def final_result(self):
+        """Once the run has ended: its RolloutResult (status as #101's, periods attempted,
+        physics steps, stop_step)."""
+        return self._native.final_result()

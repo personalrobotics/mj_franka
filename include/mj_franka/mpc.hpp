@@ -1,6 +1,7 @@
 // Model-predictive control while the arm moves (docs/mpc.md, issue #52). Simulation only.
 //
-// SphereMpc runs #38's sphere reach (examples/mpc_sphere.py) with two native threads:
+// SphereMpc runs #38's sphere reach (examples/mpc_sphere.py) on Mpc<CartesianImpedance> (below),
+// with #38's planner as its application, so two native threads:
 //   - the executor steps its own simulated arm (CartesianImpedance on its own mjData) every 1 ms
 //     tick, applying the committed target;
 //   - the planner replans continuously: for each decision it takes the executor's snapshot at
@@ -28,10 +29,18 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
+#include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/checkpoint.hpp"
+#include "mj_franka/controller.hpp"
 #include "mj_franka/impedance.hpp"
+#include "mj_franka/joint_impedance.hpp"
+#include "mj_franka/motion.hpp"
+#include "mj_franka/terminate.hpp"
+#include "mj_franka/torque.hpp"
+#include "mj_franka/trace.hpp"
 
 namespace mj_franka {
 
@@ -138,6 +147,10 @@ struct MpcEvent {
   std::int64_t generation = 0, tick = 0;  // the tick the executor acted on it
   std::int64_t handoff = 0, delivered = 0;
   double q_error = 0.0, dq_error = 0.0;  // measured at T against the prediction (switched, invalid)
+  // Mpc, with HandoffCheck::bodies: the largest position (m) and orientation (rad) errors over
+  // the bodies, and with velocity compared, the largest linear (m/s) and angular (rad/s) ones.
+  double position_error = 0.0, orientation_error = 0.0;
+  std::array<double, 2> velocity_error{};
 };
 
 // One planner decision.
@@ -163,11 +176,11 @@ struct MpcDecision {
 enum class MpcStatus : int {
   kIdle = 0,
   kRunning = 1,
-  kReached = 2,    // the tool was within goal_tolerance at a handoff tick
+  kReached = 2,    // SphereMpc: the tool within goal_tolerance after a step of an executed plan
   kExhausted = 3,  // max_decisions handoffs passed
   kReflex = 4,
   kStopped = 5,  // stop()
-  kTerminated = 6,  // Mpc: the application's Terminate on the executor (docs/async_mpc.md, PR 5)
+  kTerminated = 6,  // Mpc: the application's Terminate on the executor (MpcOptions::terminate)
   kFault = 7,       // Mpc: the control refused a command, or a monitored limit
   kError = 8,       // Mpc: the planner failed a decision with stop (fail())
   kTimeout = 9,     // Mpc: the deterministic clock's wait for the planner ran out
@@ -190,14 +203,14 @@ class SphereMpc {
   void stop();
   // Wait for the run to end (timeout_s < 0: forever). True if it ended.
   bool wait(double timeout_s = -1.0);
-  MpcStatus status() const { return status_.load(std::memory_order_acquire); }
+  MpcStatus status() const;
 
   // Copy out what has been logged since the last call, oldest first.
   std::vector<MpcTick> ticks();
   std::vector<MpcEvent> events();
   std::vector<MpcDecision> decisions();
-  std::int64_t dropped_ticks() const { return tick_dropped_.load(); }
-  std::int64_t dropped_events() const { return event_dropped_.load(); }
+  std::int64_t dropped_ticks() const;
+  std::int64_t dropped_events() const;
   std::int64_t dropped_decisions() const { return decision_dropped_.load(); }
 
   // The candidate targets for reference r0 (n x horizon x 16, column-major poses), as
@@ -205,21 +218,15 @@ class SphereMpc {
   std::vector<double> candidates(const std::array<double, 3> &r0) const;
 
  private:
-  struct Plan;
-  struct Snapshot;
-  struct Impl;
-  void executor();
+  struct Impl;  // Mpc<CartesianImpedance> and the sphere's planner (src/mpc.cpp)
   void planner();
-  bool arm_contact(const mjData *d) const;
   int delay(int n) const;
 
   const PandaModel &panda_;
   MpcConfig c_;
   std::unique_ptr<Impl> s_;
-  std::atomic<MpcStatus> status_{MpcStatus::kIdle};
-  std::atomic<bool> stop_{false};
-  std::atomic<std::int64_t> tick_dropped_{0}, event_dropped_{0}, decision_dropped_{0};
-  std::thread executor_, planner_;
+  std::atomic<std::int64_t> decision_dropped_{0};
+  std::thread planner_;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -237,11 +244,19 @@ enum class MpcPrediction : int {
   kNone = 1,   // the stale baseline: the observation itself; no handoff check applies
 };
 
-// The handoff check at T: the measured state against the plan's prediction. A tolerance is the
-// largest absolute difference per joint; 0 is bitwise equality, and a NaN never passes.
+// The handoff check at T: the measured state against the plan's prediction (docs/async_mpc.md,
+// "The handoff check"). For q and dq a tolerance is the largest absolute difference per joint.
+// For each body in bodies, its body frame's position, orientation and, when velocity is given, its
+// linear and angular velocity (the bodies trace group's 13 values, after integration): the
+// distance between origins, the rotation angle 2 acos(|<q_hat, q>|), and the norms of the
+// velocity differences. A tolerance of 0 is bitwise equality of the compared values, and a NaN
+// never passes.
 struct HandoffCheck {
   double q = 0.0, dq = 0.0;  // rad, rad/s
   bool contact = true;       // the arm-contact flags must agree
+  std::vector<int> bodies;   // body ids (TraceSpec::bodies'); none: no body compared
+  double position = 0.0, orientation = 0.0;       // m, rad
+  std::optional<std::array<double, 2>> velocity;  // m/s, rad/s; none: not compared
 };
 
 // Injected faults, for tests: decisions whose submission is preceded by a republished copy of
@@ -272,6 +287,17 @@ struct MpcOptions {
   std::optional<MpcFallback> fallback;  // required: the constructor throws without one
   MpcPrediction prediction = MpcPrediction::kExact;
   HandoffCheck check{};
+  // The tick log's rows: the groups and bodies of a rollout's trace (docs/outcomes.md, "Selective
+  // traces"), for this control's kernel; the default is its kernel's trace=True row. The bodies
+  // are copied at construction. terminal_bodies and rows are not used.
+  TraceSpec trace{};
+  // The application's stop condition for the run (docs/async_mpc.md, "How a run ends"), or none.
+  // The caller's: cloned once at start(), on the calling thread, which then needs it no longer.
+  // The executor's copy gets begin(0) then, and check() after each physics step, after the
+  // robot's own checks, with StepView::id the active plan's decision (candidate 0, period the
+  // tick). A nonzero code ends the run kTerminated with that reason, unless the robot stopped at
+  // the same step: the robot's status wins.
+  const Terminate *terminate = nullptr;
   int max_decisions = 0;       // 0: no limit
   std::int64_t max_ticks = 0;  // 0: no limit; else the run ends exhausted after this many ticks
   MpcClock clock = MpcClock::kRealTime;
@@ -343,15 +369,44 @@ struct MpcRecord {
   bool contact = false, running = true;
 };
 
-// Per control: its configuration and command width. CartesianImpedance in this release.
+// The configuration of a control that has none.
+struct MpcNoConfig {};
+
+// Per control: its configuration, as its kernel takes it. A command is the kernel's per-period
+// input, in its C++ layout (command_width() doubles): Controller's, Motion's and TorqueControl's 7
+// joint values; JointImpedance's q_d then dq_d (14); CartesianImpedance's column-major pose (16);
+// CartesianMotion's pose (16) or twist (6), by its configuration. A Motion or CartesianMotion with
+// an external torque is refused.
 template <class Control>
 struct MpcControl;
 template <>
 struct MpcControl<CartesianImpedance> {
   using Config = ImpedanceConfig;
-  static constexpr int kCommandWidth = 16;  // a column-major pose
-  static constexpr int kRowWidth = kImpedanceTraceWidth;
 };
+template <>
+struct MpcControl<Controller> {
+  using Config = MpcNoConfig;
+};
+template <>
+struct MpcControl<Motion> {
+  using Config = MotionConfig;
+};
+template <>
+struct MpcControl<CartesianMotion> {
+  using Config = CartesianConfig;
+};
+template <>
+struct MpcControl<TorqueControl> {
+  using Config = TorqueConfig;
+};
+template <>
+struct MpcControl<JointImpedance> {
+  using Config = MpcNoConfig;
+};
+
+namespace detail {
+struct MpcAccess;  // the library's own uses (src/mpc_access.hpp)
+}  // namespace detail
 
 template <class Control>
 class Mpc {
@@ -359,7 +414,12 @@ class Mpc {
   using Config = typename MpcControl<Control>::Config;
   // The PandaModel and its mjModel must outlive the object, and so every shared handle to it.
   // Throws std::invalid_argument for invalid options, including a missing fallback.
+  // The hold fallback is refused for TorqueControl, Motion and CartesianMotion (docs/async_mpc.md,
+  // "When the executable prefix runs out").
   Mpc(const PandaModel &panda, MpcOptions options, Config config = {});
+  // TorqueControl: with its torque rate check as TorqueControl's check_rate (on by default).
+  Mpc(const PandaModel &panda, MpcOptions options, Config config, bool check_rate)
+    requires std::is_same_v<Control, TorqueControl>;
   // Stops the executor and joins it, without the planner (docs/async_mpc.md, "Shutdown").
   //
   // Lifetime. The Mpc owns the executor thread and the state it shares with the planner's calls;
@@ -376,20 +436,22 @@ class Mpc {
   Mpc &operator=(const Mpc &) = delete;
 
   const MpcOptions &options() const;
-  int command_width() const { return MpcControl<Control>::kCommandWidth; }
-  int row_width() const { return MpcControl<Control>::kRowWidth; }
-  double period_s() const;
+  int command_width() const;  // doubles per command
+  int row_width() const;      // doubles per tick log row (the trace layout's)
+  double period_s() const;    // the control's period: 1 ms, or Controller's tick
 
   // Start the executor from parent (a running checkpoint of this control) with the initial
   // commands (n x command_width()), decision 0. Once. Throws std::invalid_argument for n < 1, a
-  // non-finite command or an incompatible parent.
+  // non-finite command, an incompatible parent, or a terminate built for another model (or whose
+  // clone() returns null); clone()'s own exception reaches the caller, and the run is not started.
   void start(const Checkpoint &parent, const double *initial, int n);
 
   // The planner's side, from one thread at a time. kEnded also when the run ends while the
   // request's prediction is computed (out is then unspecified).
   RequestStatus next_request(PlanRequest &out, double timeout_s);
-  // Copies commands (n x command_width(), 1 <= n <= horizon, finite: else std::invalid_argument
-  // before any slot changes); never waits.
+  // Copies commands (n x command_width(), 1 <= n <= horizon, finite, and under the hold fallback
+  // a JointImpedance plan's last executable dq_d zero: else std::invalid_argument before any slot
+  // changes); never waits.
   SubmitStatus submit(std::int64_t decision, const double *commands, int n);
   SubmitStatus decline(std::int64_t decision);
   // A planner error: the decision resolves as kError; with stop, the run then ends kError.
@@ -399,6 +461,7 @@ class Mpc {
   // Wait for the executor to end, and join it (timeout_s < 0: no bound). True once it has.
   bool wait(double timeout_s = -1.0);
   MpcStatus status() const;
+  int reason() const;  // kTerminated: the Terminate's code; otherwise 0
   RolloutStatus robot_status() const;  // the control's status at the end, as a rollout's
 
   // Copy out what has been logged since the last call, oldest first; rows: row_width() each.
@@ -409,16 +472,24 @@ class Mpc {
 
   const char *error() const;  // the last fail()'s message, or empty
   // Once the run has ended: the executor's state where it stopped, and its result as a
-  // rollout's (status and branchability as #101's, periods attempted, physics steps).
+  // rollout's (status and branchability as #101's, periods attempted, physics steps). A
+  // Terminate's end is kJudge with its code as reason, at the period boundary: branchable.
   Checkpoint final_checkpoint() const;
   RolloutResult final_result() const;
 
  private:
+  friend struct detail::MpcAccess;
+  Mpc(const PandaModel &panda, MpcOptions options, Config config, bool check_rate, int);
   struct Core;  // shared by the executor and the planner's calls (src/mpc_loop.cpp)
   std::shared_ptr<Core> core_;
   std::thread executor_;
 };
 
 extern template class Mpc<CartesianImpedance>;
+extern template class Mpc<Controller>;
+extern template class Mpc<Motion>;
+extern template class Mpc<CartesianMotion>;
+extern template class Mpc<TorqueControl>;
+extern template class Mpc<JointImpedance>;
 
 }  // namespace mj_franka

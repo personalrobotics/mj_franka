@@ -1,4 +1,5 @@
-// The built-in application stops (docs/outcomes.md, E6): ContactStop and RegionStop, written with
+// The built-in application stops (docs/outcomes.md, E6; docs/async_mpc.md, decision 10): ContactStop,
+// RegionStop and NearStop, written with
 // the public Terminate interface only, as a downstream callback is.
 #include "mj_franka/terminate.hpp"
 
@@ -8,6 +9,7 @@
 #include <string>
 
 #include "mj_franka/model.hpp"
+#include "panda_kinematics.hpp"
 #include "trace_rows.hpp"
 
 namespace mj_franka {
@@ -95,6 +97,36 @@ int RegionStop::check(const StepView &v) noexcept {
     if (!(p.pos[size_t(i)] >= lower_[size_t(i)] && p.pos[size_t(i)] <= upper_[size_t(i)]))
       return 0;
   return reason_;
+}
+
+namespace pk = panda_kinematics;
+
+NearStop::NearStop(const PandaModel &panda, const std::array<double, 16> &F_T_NE,
+                   const std::array<double, 16> &NE_T_EE, const std::array<double, 3> &point,
+                   double radius, int reason, bool every_step)
+    : qadr_(panda.qadr),
+      F_T_EE_(pk::to_array(pk::from_array(F_T_NE) * pk::from_array(NE_T_EE))),
+      point_(point), radius_(radius), reason_(reason), every_step_(every_step),
+      model_id_(panda.model_id()) {
+  check_reason(reason);
+  for (double x : point)
+    if (!std::isfinite(x)) throw std::invalid_argument("a near stop's point must be finite");
+  if (!(radius >= 0) || !std::isfinite(radius))
+    throw std::invalid_argument("a near stop's radius must be finite and at least 0");
+  for (double x : F_T_EE_)
+    if (!std::isfinite(x)) throw std::invalid_argument("a near stop's end effector must be finite");
+}
+
+std::unique_ptr<Terminate> NearStop::clone() const { return std::make_unique<NearStop>(*this); }
+
+// The control's forward(q) (CartesianImpedance::forward: the same kinematics and arithmetic), and
+// the distance as the sphere's goal check computes it.
+int NearStop::check(const StepView &v) noexcept {
+  std::array<double, 7> q;
+  for (int j = 0; j < 7; ++j) q[size_t(j)] = v.data->qpos[qadr_[size_t(j)]];
+  const std::array<double, 16> T = pk::to_array(pk::forward(q, pk::from_array(F_T_EE_)));
+  const double d[3] = {T[12] - point_[0], T[13] - point_[1], T[14] - point_[2]};
+  return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= radius_ ? reason_ : 0;
 }
 
 }  // namespace mj_franka

@@ -5,11 +5,12 @@
 //   mpc_sphere [--out report.json] [<panda.xml>]
 //
 // Each of mpc_handoff's four deterministic runs (nominal, schedule, stale, perturbed) runs twice in
-// this process: once with SphereMpc, once with Mpc<CartesianImpedance> and the planner below.
-// Mpc ends at SphereMpc's goal tick through max_ticks (the goal check as a Terminate comes later).
+// this process: once with SphereMpc, once with Mpc<CartesianImpedance> and the planner below,
+// ended by the application's Terminate at the goal (GoalReached, over the built-in NearStop).
 // Declared checks (exit 1 on any failure):
-//   - the two runs end with the same status after the same ticks, and every tick is the same:
-//     its plan, its index into it, its flags and its trace row, bitwise;
+//   - the two runs end after the same ticks, SphereMpc reached and Mpc terminated with the goal's
+//     code (its final result judge, branchable), or both with the same other status; every tick is
+//     the same: its plan, its index into it, its flags and its trace row, bitwise;
 //   - every event is the same: kind, decision, tick, handoff, delivery and state errors;
 //   - every resolved decision has the same observation and handoff ticks, the same predicted
 //     state (the whole world, and q, dq and contact), and the same winner;
@@ -18,6 +19,7 @@
 #include <mj_franka/impedance.hpp>
 #include <mj_franka/mpc.hpp>
 #include <mj_franka/select.hpp>
+#include <mj_franka/terminate.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -140,6 +142,23 @@ void sphere_cost(const mjf::SphereTask &task, const double *start, const std::ve
   }
 }
 
+// The application's run termination: the tool within goal_tolerance of the goal after a physics
+// step, once a decision has been executed (not during the approach), as SphereMpc's goal.
+constexpr int kGoal = 1;  // its reason code
+class GoalReached final : public mjf::Terminate {
+ public:
+  GoalReached(const mjf::PandaModel &panda, const mjf::ImpedanceConfig &c, const mjf::SphereTask &task)
+      : near_(panda, c.F_T_NE, c.NE_T_EE, task.goal(), task.goal_tolerance, kGoal) {}
+  std::unique_ptr<mjf::Terminate> clone() const override {
+    return std::make_unique<GoalReached>(*this);
+  }
+  int check(const mjf::StepView &v) noexcept override { return v.id > 0 ? near_.check(v) : 0; }
+  std::uint64_t model_id() const noexcept override { return near_.model_id(); }
+
+ private:
+  mjf::NearStop near_;
+};
+
 struct Runs {
   std::string name;
   // SphereMpc's
@@ -149,6 +168,7 @@ struct Runs {
   std::vector<mjf::MpcDecision> sdecisions;
   // Mpc's
   mjf::MpcStatus status = mjf::MpcStatus::kIdle;
+  int reason = 0;
   std::vector<mjf::MpcTickRecord> ticks;
   std::vector<double> rows;
   std::vector<mjf::MpcEvent> events;
@@ -182,9 +202,8 @@ void run_mpc(Runs &r, const mjf::PandaModel &panda, const mjf::MpcConfig &c) {
   o.delay = c.delay;
   o.max_decisions = c.timing.max_decisions;
   o.prediction = c.stale ? mjf::MpcPrediction::kNone : mjf::MpcPrediction::kExact;
-  // SphereMpc ends at its goal check; Mpc, here, at the same tick.
-  if (r.sphere_status == mjf::MpcStatus::kReached)
-    o.max_ticks = static_cast<std::int64_t>(r.sticks.size());
+  const GoalReached goal(panda, c.impedance, task);
+  o.terminate = &goal;  // cloned at start
   for (int d : c.republish_stale_after) o.faults.republish_after.push_back(d + 1);
   o.faults.body = mj_name2id(m, mjOBJ_BODY, "link7");
   o.faults.force = c.perturb_force, o.faults.from = c.perturb_from, o.faults.to = c.perturb_to;
@@ -265,6 +284,7 @@ void run_mpc(Runs &r, const mjf::PandaModel &panda, const mjf::MpcConfig &c) {
   planner.join();  // next_request has returned kEnded
   drain();
   r.status = ended ? mpc.status() : mjf::MpcStatus::kTimeout;
+  r.reason = mpc.reason();
   r.allocations = g_allocations.load();
   r.dropped = mpc.dropped();
   r.final = mpc.final_result();
@@ -296,10 +316,14 @@ Compared compare(const Runs &r) {
   constexpr int Wt = mjf::kImpedanceTraceWidth;
   check(r.allocations == 0, n + "the Mpc executor allocated " + std::to_string(r.allocations));
   check(r.dropped == 0, n + "a log dropped entries");
-  const mjf::MpcStatus want =
-      r.sphere_status == mjf::MpcStatus::kReached ? mjf::MpcStatus::kExhausted : r.sphere_status;
-  check(r.status == want, n + "ended " + mjf::to_string(r.status) + ", SphereMpc " +
-                              mjf::to_string(r.sphere_status));
+  const bool reached = r.sphere_status == mjf::MpcStatus::kReached;
+  const mjf::MpcStatus want = reached ? mjf::MpcStatus::kTerminated : r.sphere_status;
+  check(r.status == want && r.reason == (reached ? kGoal : 0),
+        n + "ended " + mjf::to_string(r.status) + " (reason " + std::to_string(r.reason) +
+            "), SphereMpc " + mjf::to_string(r.sphere_status));
+  check(!reached || (r.final.status == mjf::RolloutStatus::kJudge && r.final.reason == kGoal &&
+                     r.final.stop_step == 1 && mjf::branchable(r.final.status)),
+        n + "the goal's final result is not judge with its code, branchable");
   out.ticks = r.ticks.size() == r.sticks.size() && r.rows.size() == r.ticks.size() * Wt;
   for (size_t i = 0; out.ticks && i < r.ticks.size(); ++i) {
     const auto &a = r.ticks[i];
@@ -431,18 +455,18 @@ int main(int argc, char **argv) {
       const Runs &r = runs[i];
       const Compared &c = results[i];
       std::fprintf(f,
-                   "%s\n    \"%s\": {\"sphere_status\": \"%s\", \"status\": \"%s\", \"ticks\": %zu, "
+                   "%s\n    \"%s\": {\"sphere_status\": \"%s\", \"status\": \"%s\", \"reason\": %d, \"ticks\": %zu, "
                    "\"digest\": \"%016llx\", \"events\": %zu, \"resolved\": %d, \"cancelled\": %d, "
                    "\"ticks_equal\": %s, \"events_equal\": %s, \"decisions_equal\": %s, "
                    "\"executor_allocations\": %lld, \"final\": {\"status\": \"%s\", "
-                   "\"branchable\": %s, \"periods\": %d, \"steps\": %lld}}",
+                   "\"branchable\": %s, \"reason\": %d, \"periods\": %d, \"steps\": %lld}}",
                    i ? "," : "", r.name.c_str(), mjf::to_string(r.sphere_status),
-                   mjf::to_string(r.status), r.ticks.size(),
+                   mjf::to_string(r.status), r.reason, r.ticks.size(),
                    static_cast<unsigned long long>(c.digest), r.events.size(), c.resolved, c.cancelled,
                    c.ticks ? "true" : "false", c.events ? "true" : "false",
                    c.decisions ? "true" : "false", static_cast<long long>(r.allocations),
                    mjf::to_string(r.final.status), mjf::branchable(r.final.status) ? "true" : "false",
-                   r.final.periods, r.final.steps);
+                   r.final.reason, r.final.periods, r.final.steps);
     }
     std::fprintf(f, "\n  },\n  \"failures\": %d\n}\n", failures);
     std::fclose(f);
