@@ -342,9 +342,10 @@ busy in its own code, is abandoned:
   library, it gets `ended`, and whatever it computed is discarded;
 - **at interpreter exit,** an `atexit` hook that mj_franka registers stops and joins every executor
   still running. It releases the GIL while it joins, and the executor never needs the GIL. An
-  abandoned daemon planner is then frozen by the interpreter at finalization, as Python freezes
-  every daemon thread. No native thread of the library runs after finalization, and the exit
-  status is the program's own.
+  abandoned daemon planner is then frozen at finalization: by the interpreter in Python code, as
+  Python freezes every daemon thread, and in the library's native calls by the library, which
+  parks any thread but the exiting one before it takes the GIL back. No native thread of the
+  library runs after finalization, and the exit status is the program's own.
 
 **Nothing dangles.** The executor's buffers are separate from what a stalled planner can still reach:
 - **The core:** the snapshot, the predictor, the plan slots and the logs are held by shared
@@ -1199,6 +1200,13 @@ only in PR 5. Until then, each is a library-internal hook (`src/mpc_access.hpp`,
   including threads whose `Mpc` was already destroyed. A daemon thread still inside `plan()` at
   finalization otherwise leaves the objects it holds alive, which nanobind reports as leaks. A
   planner that never returns still costs the subprocess at most this second.
+- **The library parks a daemon thread at exit.** CPython ends a daemon thread that takes the GIL
+  back during finalization (`pthread_exit`, before 3.14); on Linux that unwinds the binding's
+  native frames and calls `std::terminate`, so a planner still in a rollout at exit aborted the
+  process (exit 134). The extension registers a second `atexit` hook, run after the first, that
+  closes a gate: every native call that released the GIL then parks its thread, on any thread but
+  the exiting one, instead of taking the GIL back. The exit check runs a planner looping on
+  rollouts through finalization.
 
 ## Qualification
 

@@ -53,7 +53,10 @@ Shutdown without the planner, on both clocks:
              destroyed. Destruction alone ends the executor within 1 s while plan() is blocked. A
              requests() loop blocked likewise gets ENDED from its late submit, and its loop ends.
   exit       a subprocess whose planner= never returns, with no stop(), exits 0 within 10 s of its
-             last statement, and the executor has ended (stopped) by then: the atexit hook.
+             last statement, and the executor has ended (stopped) by then: the atexit hook. The
+             planner blocks in Python, or loops on one-period rollouts (each releases the GIL and
+             takes it back) through finalization, which then releases the GIL to flush stdout:
+             exit 0 with no "terminate called" on stderr, three times.
 GIL independence (the real-time clock; functional, whatever the host's speed):
   gil        a Python thread holds the GIL for 1 s while the planner plans decision 3. The
              executor ticks through the stall; decision 3 is refused as late at its delivery,
@@ -514,12 +517,19 @@ EXIT_SCRIPT = """
 import atexit, sys, time
 state = {}
 
-def after():  # registered before mj_franka's hook, so it runs after it
+def after():  # registered before mj_franka's hooks, so it runs after them
     try:
         m = state["mpc"]
         print("after exit hook:", m.status.name.lower(), m._native.wait(0.0), flush=True)
     except BaseException as e:
         print("after exit hook failed:", repr(e), flush=True)
+    # Keep the GIL for 50 ms, so a planner between native calls is waiting to take it back, and
+    # leave a line unflushed: finalization releases the GIL to write it.
+    sys.setswitchinterval(100.0)
+    t = time.perf_counter()
+    while time.perf_counter() - t < 0.05:
+        pass
+    print("flushed at finalization")
 
 atexit.register(after)
 import threading
@@ -538,8 +548,14 @@ control = mf.CartesianImpedance(panda)
 control.start(data)
 entered = threading.Event()
 
+pool = mf.make_pool(control, workers=1)
+pose = np.tile(control.pose(data), (1, 1, 1, 1))
+
 def never(request):
     entered.set()
+    if {native}:  # one-period rollouts, each releasing the GIL and taking it back
+        while True:
+            pool.rollout(request.checkpoint, pose)
     threading.Event().wait()
 
 clock = mf.MpcClock.{clock}
@@ -553,8 +569,13 @@ print("planner called:", planned, flush=True)
 
 
 def check_exit(clock):
-    name = clock.name.lower()
-    p = subprocess.Popen([sys.executable, "-I", "-c", EXIT_SCRIPT.replace("{clock}", clock.name)],
+    return all([exit_once(clock, False)] + [exit_once(clock, True) for _ in range(3)])
+
+
+def exit_once(clock, native):
+    name = f"{clock.name.lower()}, planner {'in rollouts' if native else 'blocked'}"
+    script = EXIT_SCRIPT.replace("{clock}", clock.name).replace("{native}", str(native))
+    p = subprocess.Popen([sys.executable, "-I", "-c", script],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     first = b""  # unbuffered, a byte at a time: communicate() reads the rest from the pipe itself
     while not first.endswith(b"\n") and (c := p.stdout.read(1)):
@@ -572,7 +593,8 @@ def check_exit(clock):
     notes = "\n".join(line for line in err.splitlines() if not line.startswith(
         ("nanobind: leaked", " - ", "nanobind: this is likely", "See https://nanobind")))
     ok = check(first.strip() == "last statement" and code == 0 and took <= 10.0 and
-               "planner called: True" in rest and "after exit hook: stopped True" in rest,
+               "planner called: True" in rest and "after exit hook: stopped True" in rest and
+               "flushed at finalization" in rest and "terminate called" not in err,
                f"exit ({name}): exit status {code} {took:.2f} s after the last statement; "
                f"output {first + rest!r}; stderr {notes!r}")
     print(f"exit ({name}): a planner= that never returns, no stop(): exit status {code} "
