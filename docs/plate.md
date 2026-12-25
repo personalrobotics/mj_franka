@@ -17,6 +17,15 @@ python examples/plate_slide.py --robot fr3     # the FR3
 python examples/plate_slide.py --out run.json  # also every decision, as JSON
 ```
 
+Each step of the README's "How it works" appears here, on a task of its own:
+
+| README figure | In this task |
+|---|---|
+| [1. Propose motions](../README.md#1-propose-motions) | 31 height changes along the slide, as Cartesian impedance targets |
+| [2. Simulate many futures](../README.md#2-simulate-many-futures) | every candidate branches from one checkpoint taken in contact, and runs its own reflex |
+| [3. Evaluate and select](../README.md#3-evaluate-and-select) | the RMS force error, and `select` among the complete candidates |
+| [4. Execute and observe](../README.md#4-execute-and-observe) | 50 periods of the winner, then plan again from the state they reached; through `Mpc`, the switch at T |
+
 ## The task
 
 A tool presses on a plate and slides 15 cm along it, holding a 10 N vertical contact force.
