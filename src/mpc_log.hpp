@@ -22,6 +22,12 @@ class Log {
     written_.store(w + 1, std::memory_order_release);
     return true;
   }
+  // Apply f to every entry once, after init (e.g. to reserve capacity, so that push allocates no
+  // more).
+  template <class F>
+  void prepare(F &&f) {
+    for (T &x : buf_) f(x);
+  }
   std::vector<T> drain() {
     const std::int64_t r = read_.load(std::memory_order_relaxed);
     const std::int64_t w = written_.load(std::memory_order_acquire);

@@ -116,6 +116,13 @@ out-of-tree program.
   fallback=, planner=)` takes seconds and plans with a `planner=` callable or with `requests()`,
   `submit` and `decline`, on the same six controls, with `check=HandoffCheck(bodies=...)`,
   `terminate=` and the tick log's `trace=` and `bodies=`: [from Python](mpc.md#from-python).
+- **Observation mode** (`MpcPrediction::kObserved`, Python `prediction="observed"`) builds every
+  request from timestamped `ObservationRecord`s alone, never the executor's state: a simulated
+  sensor (`ObservationModel`: delay, noise, missing records, timestamp faults, a camera on scene
+  bodies, or recorded records), declared rules (`ObservationPolicy`), the application's estimate
+  of the unobserved state (`estimate()`, `estimator=`), the commands applied since the record
+  advanced by the predictor, and a handoff on fresh evidence at the record's own tick:
+  [observations.md](observations.md).
 - **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
   TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation
   with `run_simulated` or on a robot with `FrankaRobot::run`. A `TorqueLaw` is your own law in
