@@ -666,7 +666,9 @@ Every control has **`pose(data)`** in Python: its end effector's pose in O at `d
 
 ```python
 batch = pool.rollout(parent, targets, children=False)  # no child checkpoints
-best = int(np.argmin(np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1)))
+best = batch.select(np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1))
+if best is None:
+    raise SystemExit("every candidate stopped: replan")
 print(batch.ids[best], batch.terminal.time[best] - batch.start.time)
 ```
 

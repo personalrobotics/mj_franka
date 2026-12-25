@@ -968,8 +968,9 @@ PR 6 writes "Documentation and examples", and differs from the text above in the
    an installed package in any directory, as `tests/doc_check.py` runs it.
 8. **No selection is indexed before it is checked.** `select` returns None and `rank` an empty
    array when no candidate qualifies; every example and documented program handles that case
-   before it indexes a result. The draft above printed `offsets[best]` before its check; it now
-   prints inside it.
+   before it indexes a result, and api.md's `children=False` snippet selects with `batch.select`
+   instead of an unchecked `argmin`. The draft above printed `offsets[best]` before its check; it
+   now prints inside it.
 
 ## Open questions (resolved: the proposed defaults)
 
