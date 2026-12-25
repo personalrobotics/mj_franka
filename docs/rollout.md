@@ -180,7 +180,7 @@ caller saved: `world`, `controller` and `extra`.
 | gains | ImpedancePool only: `const ImpedanceGains *`, n values or null | `stiffness`, `damping`: `n × 6 × 6` or None |
 | children | `std::span<Checkpoint>`, at least n | returned |
 | results | `RolloutResult *`, n values or null | returned |
-| trace | ImpedancePool only (Pool's is #101): `double *`, stride per candidate | `trace=True` |
+| trace | `double *`, stride per candidate; groups and bodies by `TraceSpec` (#101) | `trace=True` or a list of groups ([outcomes.md](outcomes.md#selective-traces)) |
 
 - **Shapes and units.**
   - Joint targets are in rad.
@@ -281,6 +281,8 @@ of #100 follow the rule from the start.
   - an arm-contact flag;
   - the reflex's load (13).
 - Python returns `trace` (n × T × width) and `valid` (n × T).
+- #101 adds trace groups, `bodies=`, `batch.series` and `Pool`'s trace
+  ([outcomes.md](outcomes.md#selective-traces)); `trace=True` keeps these 25 columns.
 
 ## Python
 
@@ -465,8 +467,8 @@ static std::span<const char *const> trace_columns();
     #101 gives it a block, a kernel refuses a law with state (D4, under [Decisions](#decisions-2026-12-24)).
 - **Traces.** Every 1 ms kernel's trace has `ImpedancePool`'s 25 columns, with the same meaning
   and the same `valid` mask: t, q (7), the end effector's position (3), arm contact, and the
-  reflex's load (13). Per-mode columns (the desired state, the published command, flags) are
-  #101's, with Pool's trace.
+  reflex's load (13). Per-mode columns (`tau`, `command`, `desired`) are #101's trace groups,
+  with Pool's trace ([outcomes.md](outcomes.md#selective-traces)).
 - **A finished or stopped child is not a parent for the same command** (the branching table). To
   start a new command from it, restore it into a standalone control, call `start()`, capture, and
   branch from that running checkpoint. The kernels take no `start` option.

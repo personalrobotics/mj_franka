@@ -1,9 +1,10 @@
 # Evaluate multiple futures: termination, outcomes and selection (0.5, #101)
 
 Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
-to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`) and PR 2
-(selection) are implemented, with the amendments under "Amendments from implementation (PR 1)"
-and "(PR 2)"; nothing from PRs 3–6 is. It builds on the rollout and
+to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`), PR 2
+(selection) and PR 3 (selective traces and bodies) are implemented, with the amendments under
+"Amendments from implementation (PR 1)", "(PR 2)" and "(PR 3)"; nothing from PRs 4–6 is. It
+builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
 - the checkpoint and its identity;
@@ -704,6 +705,62 @@ PR 2 implements "Selection", and differs from the text above in these points:
    `tests/test_selection.py` compares with Python's.
 7. **The guide's section** ("How do I select a motion and branch again?") waits for PR 6, which
    writes `docs/futures.md`; `docs/api.md` has the reference.
+
+## Amendments from implementation (PR 3)
+
+PR 3 implements "Selective traces", the body block of "The terminal record" and E9, and differs
+from the text above in these points:
+1. **Which kernel has which group.** Every kernel has `t`, `q`, `dq`, `ee`, `ee_rotation`,
+   `contact`, `load` and `command`. `Pool` has no `tau` or `desired`. `TorquePool`,
+   `JointImpedancePool` and `ImpedancePool` have no `desired`. Asking for a group the kernel has
+   not is a `ValueError` naming the kernel and the group.
+2. **`command`** is the period's input as the caller laid it out: 7 joint targets (`Pool`, one row
+   per tick), torques, `q_d` then `dq_d` (`JointImpedancePool`, 14), joint positions or
+   velocities, a pose (16, row-major from Python) or a twist (6), and `ImpedancePool`'s target
+   (16, row-major from Python).
+3. **`desired`** is `MotionPool`'s `q_d`, `dq_d` and `ddq_d` (21) and `CartesianMotionPool`'s
+   `O_T_EE_c` (16, row-major from Python), `O_dP_EE_c` (6) and `O_ddP_EE_c` (6), 28 in all. The
+   elbow is not in it.
+4. **`tau`** is the step's own torque: `TorqueStep::applied`, `JointImpedanceStep::tau`,
+   `MotionPeriod::tau`, `CartesianPeriod::tau`, and `ImpedancePool`'s `TorqueStep::applied`.
+   **`dq`** is `mjData`'s `qvel` after the period. **`ee_rotation`** is the rotation of the same
+   pose as `ee`, row-major.
+5. **The default `ee` was already post-integration.** The 25 default columns' end effector is the
+   robot model's kinematics (`PandaModel`, not `mj_kinematics`) of the joints measured after the
+   period's physics step, so it describes the integrated state. It is unchanged, bitwise, and
+   `ee_rotation` uses the same pose. Only the bodies use `mj_kinematics`.
+6. **Bodies.** Each requested body has 13 values: `xpos`, `xquat` (w, x, y, z), then
+   `mj_objectVelocity`'s world-frame velocity (`flg_local` 0) as linear then angular, at the
+   body's origin. They are computed by `mj_kinematics`, `mj_comPos` and `mj_comVel` on each
+   worker's own scratch `mjData`, from the candidate's `qpos`, `qvel` and mocap; the candidate's
+   own `mjData` is never recomputed. The velocity is always included (open question 3). Ids
+   follow the requested order. MuJoCo's body names are
+   unique, so a name cannot be ambiguous; an unnamed body's columns are named `body<id>`.
+7. **The body blocks need `terminal=True`.** `batch.terminal.bodies` and `batch.start.bodies` are
+   `RolloutBodies` objects (`ids`, `pos`, `quat`, `vel`), or None without `bodies=`. A
+   zero-period candidate's bodies are the parent's. `batch.start.bodies` is computed on the
+   kernel's scratch with the parent's composition (PR 1's amendment 4), whose `mj_forward` gives
+   the same kinematics. With `terminal=False`, `bodies=` is still checked and feeds only the
+   `bodies` trace group.
+8. **`batch.series(group)`** returns the n × T × width view of the group in `batch.trace`, with
+   the `bodies` group's 13 columns per body not reshaped. `batch.groups` (each group's offset
+   and width) and `batch.trace_columns` (the column names) are new, and None without a trace.
+9. **`Pool`'s trace** has one row per tick, after the tick and its closing `mj_forward`, so its
+   `contact` column is that `mj_forward`'s contact list. A tick the reflex stops has its row at
+   the stopping step. `Pool.trace_columns` is now the 25 default names (empty
+   before). With a trace, `Pool` runs one tick at a time; its physics is bitwise the same.
+10. **Elapsed time** is as "Timestamps and elapsed time" states. It is tested on `Pool`'s reflex
+    inside a tick and on the 1 ms kernels' zero-step faults.
+11. **C++.** `include/mj_franka/trace.hpp` has `TraceGroup`, the `TraceColumns` bit set
+    (`trace_bit`, `kDefaultTrace`), `TraceSpec` (columns, bodies, the terminal body block, and
+    `rows`: above 0, rows past a candidate's end are NaN) and `TraceLayout`. Every kernel's
+    `RolloutResult` form takes a trailing `const TraceSpec *spec`. `Pool`'s takes
+    `trace, trace_stride, spec` after `outcomes`. `trace_layout(columns, bodies)` gives the row's
+    offsets and width, and `parent_outcome(parent, bodies, block)` also writes the parent's
+    bodies. Each worker's kinematics scratch is made on the calling thread by the first batch with
+    bodies.
+12. **`trace=`** stays positional on the kernels that already took it. On `Pool`, where it is new,
+    it is keyword-only.
 
 ## Open questions (resolved: the proposed defaults)
 
