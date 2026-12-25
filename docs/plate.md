@@ -251,7 +251,8 @@ The report holds no wall time. CI writes it twice per arm and compares the copie
 
 ### Its results
 
-716320a with the largest error's tick added to the report, macOS arm64, MuJoCo 3.14.0, built against the wheel's CMake package (`get_cmake_dir()`),
+716320a, with the largest error's tick added to the report and the approach rounded as NumPy
+rounds it, macOS arm64, MuJoCo 3.14.0, built against the wheel's CMake package (`get_cmake_dir()`),
 from a directory outside the checkout. Every check passes on both arms, and each arm's report is
 byte-identical across two runs.
 
@@ -274,10 +275,9 @@ byte-identical across two runs.
   declined, the arm continued decision 19's plan, and decision 21 switched at 1101.
 - **The FR3's largest error,** at tick 203, is the dip as its arm starts to slide, which the
   batch-API run shows at period 204.
-- **Against the batch-API program,** the forces agree to within the planning differences: an RMS
-  error of 0.196 against 0.203 N on the Panda, and 0.371 against 0.334 N on the FR3. The press's
-  forces agree within 4e-10 N. The two programs compute the scene's placement and tilt
-  separately, so their runs are close but not bitwise equal.
+- **Against the batch-API program.** The scene and the press are the same bitwise: the press's
+  first-contact and final forces equal plate_slide.py's. The slides differ as their planners do,
+  with RMS errors of 0.196 and 0.203 N on the Panda, and 0.371 and 0.334 N on the FR3.
 
 ## Where you customize the task, and when you need C++
 

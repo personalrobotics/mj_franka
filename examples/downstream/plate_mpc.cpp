@@ -248,7 +248,7 @@ int main(int argc, char **argv) {
   };
   for (int k = 1; k <= kApproach; ++k) {
     const double s = std::sin(std::numbers::pi / 2 * k / kApproach);
-    push(reach * s * s);
+    push(reach * (s * s));  // as NumPy rounds reach * sin(...) ** 2
   }
   for (int k = 0; k < kSettle; ++k) push(reach);
   const int n_press = static_cast<int>(std::lround((depth - reach) / kPressSpeed / kDt));
