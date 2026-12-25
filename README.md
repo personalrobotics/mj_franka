@@ -158,7 +158,9 @@ moving arm is predicted to be in 100 ms, when the next plan can take over. Each 
 runs Cartesian impedance control at 1 kHz for up to 3.5 seconds. You can also hold the target path fixed and vary the
 stiffness and damping to compare how the arm responds to contact.
 
-Use `Pool` for batches of timed joint targets and `ImpedancePool` for Cartesian impedance.
+Each command mode has a batch kernel. `Pool` takes timed joint targets and `ImpedancePool` Cartesian
+impedance. `TorquePool`, `JointImpedancePool`, `MotionPool` (joint position and velocity) and
+`CartesianMotionPool` (pose and twist) take the other command modes ([rollout.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/rollout.md)).
 For any control, `mj_franka.make_pool(control, workers=8)` builds its batch kernel:
 [examples/make_pool_branching.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/make_pool_branching.py)
 branches across two command modes with it.
