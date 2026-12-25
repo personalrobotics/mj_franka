@@ -98,7 +98,9 @@ if q:
             res["verdicts"][k] = v[k]
 rt = load(o / "realtime" / "report.json")
 if rt is not None and read(o / "realtime" / "status") == "complete":
-    res["verdicts"]["#76 real-time thresholds (tests/test_mpc.py --timing mandatory)"] = (
+    # The thresholds' own verdict, and the program's (its deterministic and functional checks too).
+    res["verdicts"]["#76 real-time thresholds"] = not rt.get("timing", {}).get("failed", ["?"])
+    res["verdicts"]["tests/test_mpc.py --timing mandatory, every check"] = (
         read(o / "realtime" / "test_mpc.exit") == "0")
     res["reported"]["#76 measured"] = {
         "gil.max_gap_ms": rt.get("gil", {}).get("max_gap_ms"),
@@ -186,7 +188,7 @@ run() { "$@" >> "$O/$CUR/stage.log" 2>&1; }  # a command's output into the stage
   tmux ls 2>/dev/null || echo "no tmux sessions"
 
   begin setup
-  W=$HOME/code/mj_franka-wt-${C:0:7}-final
+  W=$(dirname "$M")/mj_franka-wt-${C:0:7}-final  # beside the clone: ~/code on siddh
   [ -d "$W" ] || git -C "$M" worktree add -q --detach "$W" "$C" || die "worktree $C"
   [ "$(git -C "$W" rev-parse HEAD)" = "$(git -C "$M" rev-parse "$C")" ] || die "$W is not at $C"
   [ "$(git -C "$W" status --porcelain | wc -l | tr -d ' ')" = 0 ] || die "$W is dirty"

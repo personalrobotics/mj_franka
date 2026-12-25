@@ -62,7 +62,7 @@ for SAN in $SANS; do
   export TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
   { echo "{"; first=1
     for P in $PROGRAMS; do
-      say "$SAN: run $P"
+      say "$SAN: run $P" >&2
       t0=$(date +%s)
       "$S/build-downstream/$P" --out "$S/$P.json" > "$S/$P.log" 2>&1
       rc=$?
