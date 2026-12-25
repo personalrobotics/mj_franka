@@ -25,6 +25,7 @@
 //     deterministic wait ends kTimeout at its bound;
 //   - submit refuses an empty, too long or non-finite plan and answers obsolete for a decision
 //     that is not outstanding;
+//   - a stop that arrives while the executor waits for a tick applies no further command;
 //   - a busy answer (a planted full slot table) changes nothing: the same answer retried is
 //     queued, and the run equals one without the fault;
 //   - a request's times, from a parent at a nonzero simulated time: observed_time is the
@@ -768,6 +769,27 @@ int main(int argc, char **argv) {
           "timeout: the run did not end at the delivery tick");
     common(r, s, o.faults);
     report(r);
+  }
+
+  // 11b. A stop that arrives while the executor waits for tick 60 (planted after its first stop
+  // check, before the real-time clock's wait): no command is applied after it, on both clocks.
+  for (const mjf::MpcClock clock : {mjf::MpcClock::kDeterministic, mjf::MpcClock::kRealTime}) {
+    const bool rt = clock == mjf::MpcClock::kRealTime;
+    mjf::MpcOptions o = base;
+    o.clock = clock;
+    o.faults.stop_in_wait = 60;
+    const Run r = run(rt ? "stop in the wait, real time" : "stop in the wait, deterministic", s, o,
+                      initial, [](Mpc &mpc, const mjf::PlanRequest &q, Run &) { mpc.decline(q.decision); });
+    common(r, s, o.faults);
+    const bool ok = r.status == mjf::MpcStatus::kStopped && r.ticks.size() == 60 &&
+                    r.final.periods == 60 && r.final.status == mjf::RolloutStatus::kComplete;
+    check(ok, r.name + ": a command was applied after the stop, or the run did not end stopped");
+    if (g_report)  // no events: on the real-time clock they depend on the planner's timing
+      std::fprintf(g_report,
+                   ",\n    \"%s\": {\"status\": \"%s\", \"ticks\": %zu, \"periods\": %d, "
+                   "\"executor_allocations\": %lld}",
+                   r.name.c_str(), mjf::to_string(r.status), r.ticks.size(), r.final.periods,
+                   static_cast<long long>(r.allocations));
   }
 
   // 12b. A busy answer is a transaction. Decisions 2 (a submission) and 3 (a decline) find every

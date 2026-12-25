@@ -197,9 +197,12 @@ void Mpc<Control>::Core::executor() {
   std::int64_t tick = 0, periods = 0, steps = 0;
   int stop_step = 0;
   for (;; ++tick) {
-    // 1. Stop.
+    // 1. Stop: before the real-time clock's wait for the tick, and again once it wakes, so that
+    // a stop() during the wait applies no further command.
     if (stop.load(std::memory_order_acquire)) break;
+    if (tick == o.faults.stop_in_wait) stop.store(true, std::memory_order_release);
     if (!det) std::this_thread::sleep_until(t0 + std::chrono::nanoseconds(tick * period_ns));
+    if (stop.load(std::memory_order_acquire)) break;
     const std::int64_t wall = since(t0);
     std::uint32_t flags = 0;
     // 2. The deterministic clock: the outstanding decision arrives at its delivery tick, once

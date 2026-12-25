@@ -246,11 +246,13 @@ struct HandoffCheck {
 
 // Injected faults, for tests: decisions whose submission is preceded by a republished copy of
 // the previous submitted plan (an older id: stale); decisions whose first answer finds every
-// plan slot taken (kBusy, which changes nothing: the answer can be retried); and a force (N,
-// world frame) on one body of the executor's world alone over ticks [from, to).
+// plan slot taken (kBusy, which changes nothing: the answer can be retried); a tick at whose
+// start a stop arrives after the executor's first stop check, while the real-time clock waits; and
+// a force (N, world frame) on one body of the executor's world alone over ticks [from, to).
 struct MpcFaults {
   std::vector<std::int64_t> republish_after;
   std::vector<std::int64_t> full_slots;
+  std::int64_t stop_in_wait = -1;
   int body = -1;
   std::array<double, 3> force{0, 0, 0};
   std::int64_t from = -1, to = -1;
