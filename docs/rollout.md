@@ -35,7 +35,16 @@ slot that `Pool` reserves for the caller's generator state. They tell each other
 0.5 keeps both kernels, which are specialized and allocation-free. It gives them one contract,
 below, and keeps every 0.4 call working as a tested, deprecated form through 0.5 (the
 compatibility section). #100 adds the remaining command modes under the same contract. #101 adds
-scoring and full traces.
+outcomes, application termination, selective traces and selection.
+
+#101's design is in [outcomes.md](outcomes.md). It separates three responsibilities:
+- robot termination, which mj_franka always applies;
+- application termination, an optional compiled callback;
+- scoring, the application's own code after the batch.
+
+It adds a terminal record with requested body poses, candidate ids, selective traces,
+deterministic selection, `children=False`, and a checkpoint block for a stateful law's state,
+which lifts D4's refusal.
 
 ## Terms
 
