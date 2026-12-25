@@ -116,7 +116,8 @@ class JointImpedancePool {
   void rollout(const Checkpoint &parent, const double *q_d, size_t q_d_stride, const double *dq_d,
                size_t dq_d_stride, const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, double *trace = nullptr,
-               size_t trace_stride = 0, RolloutOutcome *outcomes = nullptr);
+               size_t trace_stride = 0, RolloutOutcome *outcomes = nullptr,
+               const TraceSpec *spec = nullptr);
 
   // The command period: 1 ms, one physics step.
   double period_s() const { return panda_.model()->opt.timestep; }
@@ -126,14 +127,20 @@ class JointImpedancePool {
   // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
   // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
   // its identity.
-  RolloutOutcome parent_outcome(const Checkpoint &parent);
+  // With bodies and body_block, also body_block (bodies.size() x kBodyValues) := the parent's
+  // bodies, as TraceSpec::terminal_bodies.
+  RolloutOutcome parent_outcome(const Checkpoint &parent, std::span<const int> bodies = {},
+                                double *body_block = nullptr);
+  // The trace's layout for columns, following bodies bodies (TraceSpec, docs/outcomes.md): each
+  // group's offset and the row's width. std::invalid_argument for a group it has not.
+  TraceLayout trace_layout(TraceColumns columns, int bodies = 0) const;
 
  private:
   friend struct detail::KernelAccess;
   void run(const Checkpoint &parent, const double *q_d, size_t q_d_stride, const double *dq_d,
            size_t dq_d_stride, const int *periods, int n, std::span<Checkpoint> children,
-           RolloutResult *results, double *trace, size_t trace_stride, int trace_rows,
-           RolloutOutcome *outcomes);
+           RolloutResult *results, double *trace, size_t trace_stride, RolloutOutcome *outcomes,
+           const TraceSpec &spec);
 
   const PandaModel &panda_;
   Pool pool_;

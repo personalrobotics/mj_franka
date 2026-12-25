@@ -24,8 +24,13 @@
 #include "mj_franka/controller.hpp"
 #include "mj_franka/outcome.hpp"
 #include "mj_franka/rollout.hpp"
+#include "mj_franka/trace.hpp"
 
 namespace mj_franka {
+
+namespace detail {
+struct PoolAccess;  // the batch kernels' shared loop (src/pool_access.hpp)
+}
 
 // One batch. Strides are in doubles between consecutive items; a stride of 0 shares one parent
 // across all items (the siblings of an expansion). Output pointers may be null.
@@ -97,22 +102,32 @@ class Pool {
   // children span asks for none (docs/outcomes.md, children=False): no child is captured. The
   // parent is only read. outcomes, if given, gets each candidate's terminal record
   // (docs/outcomes.md): the state its child is captured from, the end effector the Franka Hand's;
-  // a zero-period candidate's is the parent's (parent_outcome()).
+  // a zero-period candidate's is the parent's (parent_outcome()). trace, if given, gets ticks[i]
+  // rows from trace + i * trace_stride, one per tick, of spec's groups (TorquePool's, torque.hpp;
+  // trace_layout() gives their offsets), after the tick (and its closing mj_forward): t the
+  // simulated time, q and dq mjData's, the end effector the Franka Hand's, contact mjData's
+  // contact list, load the tick's last step's, command the tick's 7 targets; no tau or desired.
+  // A tick the reflex stops ends early: its row is at the step it stopped at. The
+  // physics, children and results are the same with a trace or without.
   template <class Judge>
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *ticks, int n, std::span<Checkpoint> children, RolloutResult *results,
-               const Judge &judge, bool forward = true, RolloutOutcome *outcomes = nullptr) {
+               const Judge &judge, bool forward = true, RolloutOutcome *outcomes = nullptr,
+               double *trace = nullptr, size_t trace_stride = 0,
+               const TraceSpec *spec = nullptr) {
     branch(parent, targets, targets_stride, ticks, n, children, judge, forward, outcomes,
            [results](int i, const RunResult &r) {
              if (results) results[i] = rollout_result(r);
-           });
+           },
+           trace, trace_stride, spec ? *spec : TraceSpec{});
   }
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *ticks, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, bool forward = true,
-               RolloutOutcome *outcomes = nullptr) {
+               RolloutOutcome *outcomes = nullptr, double *trace = nullptr,
+               size_t trace_stride = 0, const TraceSpec *spec = nullptr) {
     rollout(parent, targets, targets_stride, ticks, n, children, results,
-            [](const mjData *) { return 0; }, forward, outcomes);
+            [](const mjData *) { return 0; }, forward, outcomes, trace, trace_stride, spec);
   }
   // 0.4's form, with RunResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
   // deduced, so a literal nullptr picks the RolloutResult form above.
@@ -139,8 +154,11 @@ class Pool {
   // The command period: one tick of steps_per_period() physics steps.
   double period_s() const { return p_.config().tick; }
   int steps_per_period() const { return p_.config().substeps; }
-  // The trace's columns: none yet (Pool's trace is #101's).
-  static std::span<const char *const> trace_columns() { return {}; }
+  // The default trace's columns: ImpedancePool's 25, one row per tick.
+  static std::span<const char *const> trace_columns();
+  // The trace's layout for columns, following bodies bodies (TraceSpec, docs/outcomes.md).
+  // std::invalid_argument for tau or desired, which Pool's trace has not.
+  TraceLayout trace_layout(TraceColumns columns, int bodies = 0) const;
 
   // A RunResult as the contract's result.
   static RolloutResult rollout_result(const RunResult &r);
@@ -149,7 +167,10 @@ class Pool {
   // its world restored as a worker restores it, on a scratch mjData the pool makes on first use,
   // with zero load. On the calling thread, between batches. Throws std::invalid_argument for a
   // parent of another model or layout, as rollout does.
-  RolloutOutcome parent_outcome(const Checkpoint &parent);
+  // With bodies and body_block, also body_block (bodies.size() x kBodyValues) := the parent's
+  // bodies, as TraceSpec::terminal_bodies.
+  RolloutOutcome parent_outcome(const Checkpoint &parent, std::span<const int> bodies = {},
+                                double *body_block = nullptr);
 
   // Run f(i, worker, data) for every item i in [0, n) on the pool's workers: worker is the
   // index (in [0, workers())) of the worker running the item, data its mjData over the pool's
@@ -169,22 +190,39 @@ class Pool {
   friend class JointImpedancePool;
   friend class MotionPool;
   friend class CartesianMotionPool;
+  friend struct detail::PoolAccess;
   mjData *scratch();  // made on first use
+  // Each worker's scratch mjData for post-integration body kinematics (TraceSpec::bodies), made
+  // on the calling thread, before the first batch that follows bodies.
+  void prepare_kinematics();
+  mjData *kinematics(int worker) const { return workers_[size_t(worker)]->kin; }
   struct Worker {
     Worker(const PandaModel &p, int index);
     ~Worker();
     mjData *data;
+    mjData *kin = nullptr;  // prepare_kinematics()'s
     Controller controller;
     int index;
   };
-  // The checks before a branch touches any worker, and the children's shapes.
+  // The checks before a branch touches any worker, and the children's shapes; with bodies, the
+  // workers' kinematics scratch.
   void prepare(const Checkpoint &parent, const double *targets, size_t targets_stride,
-               const int *ticks, int n, std::span<Checkpoint> children);
+               const int *ticks, int n, std::span<Checkpoint> children,
+               const TraceSpec &spec = {});
+  // A traced tick's row (rollout's trace), after the tick.
+  void trace_tick(Worker &w, const double *target, const TraceSpec &spec,
+                  const TraceLayout &layout, double *row) const;
+  // After item i: its rows from ticks to spec.rows NaN (row its next row, or null), and its
+  // terminal bodies (restore: the parent's world restored on the worker first).
+  void end_item(const Checkpoint &parent, int i, Worker &w, const TraceSpec &spec,
+                const TraceLayout &layout, double *row, int ticks, bool restore) const;
   template <class Judge, class Out>
   void branch(const Checkpoint &parent, const double *targets, size_t targets_stride,
               const int *ticks, int n, std::span<Checkpoint> children, const Judge &judge,
-              bool forward, RolloutOutcome *outcomes, const Out &out) {
-    prepare(parent, targets, targets_stride, ticks, n, children);
+              bool forward, RolloutOutcome *outcomes, const Out &out, double *trace = nullptr,
+              size_t trace_stride = 0, const TraceSpec &spec = {}) {
+    const TraceLayout layout = trace_layout(spec.columns, int(spec.bodies.size()));
+    prepare(parent, targets, targets_stride, ticks, n, children, spec);
     Batch b;
     b.size = n;
     b.parent_world = parent.world().data(), b.parent_world_stride = 0;
@@ -200,21 +238,43 @@ class Pool {
       Checkpoint *children;  // null: none (an empty span)
       RolloutOutcome *outcomes;
       const Out *out;
-    } ctx{this, &parent, &b, &judge, children.empty() ? nullptr : children.data(), outcomes, &out};
+      double *trace;
+      size_t trace_stride;
+      const TraceSpec *spec;
+      const TraceLayout *layout;
+    } ctx{this,     &parent,  &b,           &judge, children.empty() ? nullptr : children.data(),
+          outcomes, &out,     trace,        trace_stride, &spec, &layout};
     run_items(n, &ctx, [](void *p, int i, Worker &w) {
       const auto &c = *static_cast<Context *>(p);
       const Batch &b = *c.b;
+      const TraceSpec &spec = *c.spec;
+      double *row = c.trace ? c.trace + i * c.trace_stride : nullptr;
       if (b.ticks[i] == 0) {  // an identity rollout: the parent, bit for bit
         if (c.children) c.pool->copy_parent(*c.parent, c.children[i]);
         if (c.outcomes) c.pool->zero_outcome(*c.parent, w, c.outcomes[i]);
+        c.pool->end_item(*c.parent, i, w, spec, *c.layout, row, 0, !c.outcomes);
         (*c.out)(i, RunResult{});
         return;
       }
       c.pool->restore_item(b, i, w);
-      const RunResult r = w.controller.run(w.data, b.targets + i * b.targets_stride, b.ticks[i],
-                                           *c.judge, b.forward, /*fresh=*/true);
+      const double *targets = b.targets + i * b.targets_stride;
+      RunResult r;
+      if (!row) {
+        r = w.controller.run(w.data, targets, b.ticks[i], *c.judge, b.forward, /*fresh=*/true);
+      } else {  // tick by tick, as run() steps them, a row after each
+        for (int k = 0; k < b.ticks[i]; ++k) {
+          const RunResult t = w.controller.run(w.data, targets + 7 * size_t(k), 1, *c.judge,
+                                               b.forward, k == 0 ? true : b.forward);
+          r.ticks += t.ticks, r.steps += t.steps, r.stop_substep = t.stop_substep;
+          r.stop = t.stop, r.task_code = t.task_code;
+          c.pool->trace_tick(w, targets + 7 * size_t(k), spec, *c.layout, row);
+          row += c.layout->row;
+          if (t.stop != Stop::kNone) break;
+        }
+      }
       if (c.children) c.pool->save_child(w, r, c.children[i]);
       if (c.outcomes) c.pool->save_outcome(w, c.outcomes[i]);
+      c.pool->end_item(*c.parent, i, w, spec, *c.layout, row, r.ticks, false);
       (*c.out)(i, r);
     });
   }

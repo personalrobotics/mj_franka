@@ -15,6 +15,7 @@
 #include "impedance_law.hpp"
 #include "outcome.hpp"
 #include "panda_kinematics.hpp"
+#include "trace_rows.hpp"
 
 namespace mj_franka {
 
@@ -109,13 +110,23 @@ ImpedancePool::ImpedancePool(const PandaModel &panda, ImpedanceConfig config, in
   for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<CartesianImpedance>(panda, c_));
 }
 
-RolloutOutcome ImpedancePool::parent_outcome(const Checkpoint &parent) {
+RolloutOutcome ImpedancePool::parent_outcome(const Checkpoint &parent,
+                                             std::span<const int> bodies, double *body_block) {
   const TorqueControl &tc = ctl_[0]->torque_control();
   parent.check(detail::CheckpointAccess::one(tc), Layout::kTorque,
                detail::CheckpointAccess::config_id(tc));
   RolloutOutcome out;
-  detail::parent_outcome(panda_, pool_.scratch(), parent.world(), arm_, F_T_EE_, out);
+  mjData *d = pool_.scratch();
+  detail::parent_outcome(panda_, d, parent.world(), arm_, F_T_EE_, out);
+  if (body_block && !bodies.empty()) {
+    detail::check_bodies(panda_.model(), bodies);
+    detail::body_block(panda_.model(), d, d, bodies, body_block);
+  }
   return out;
+}
+
+TraceLayout ImpedancePool::trace_layout(TraceColumns columns, int bodies) const {
+  return detail::trace_layout("ImpedancePool", columns, 16, 0, true, bodies);
 }
 
 std::span<const char *const> ImpedancePool::trace_columns() {
@@ -130,18 +141,20 @@ void ImpedancePool::rollout(const Checkpoint &parent, const double *targets,
                             size_t targets_stride, const int *periods, int n,
                             std::span<Checkpoint> children, RolloutResult *results,
                             const ImpedanceGains *gains, double *trace, size_t trace_stride,
-                            RolloutOutcome *outcomes) {
+                            RolloutOutcome *outcomes, const TraceSpec *spec) {
   run(parent, targets, targets_stride, periods, n, children, results, nullptr, gains, trace,
-      trace_stride, outcomes);
+      trace_stride, outcomes, spec ? *spec : TraceSpec{});
 }
 
 void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t targets_stride,
                         const int *periods, int n, std::span<Checkpoint> children,
                         RolloutResult *results, ImpedanceResult *legacy,
                         const ImpedanceGains *gains, double *trace, size_t trace_stride,
-                        RolloutOutcome *outcomes, Form form) {
+                        RolloutOutcome *outcomes, const TraceSpec &spec, bool row_major) {
   // Every check before a worker is touched (docs/rollout.md).
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
+  const TraceLayout layout = trace_layout(spec.columns, int(spec.bodies.size()));
+  detail::check_bodies(panda_.model(), spec.bodies);
   const TorqueControl &tc = ctl_[0]->torque_control();
   parent.check(detail::CheckpointAccess::one(tc), Layout::kTorque,
                detail::CheckpointAccess::config_id(tc));
@@ -178,16 +191,28 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
   else
     for (int i = 0; i < n; ++i) check(i);
   const mjModel *m = panda_.model();
+  const size_t nb = spec.bodies.size();
+  if (nb) pool_.prepare_kinematics();
+  const int rows = trace ? spec.rows : 0;
   const auto nan_rows = [&](double *row, int from) {
-    if (row && from < form.trace_rows)
-      std::fill(row, row + size_t(form.trace_rows - from) * kImpedanceTraceWidth,
+    if (row && from < rows)
+      std::fill(row, row + size_t(rows - from) * size_t(layout.row),
                 std::numeric_limits<double>::quiet_NaN());
   };
+  static constexpr std::array<double, 13> kNoLoad{};
   pool_.each(n, [&](int i, int w, mjData *d) {
     double *row = trace ? trace + i * trace_stride : nullptr;
+    double *bodies = spec.terminal_bodies && nb
+                         ? spec.terminal_bodies + size_t(i) * nb * kBodyValues
+                         : nullptr;
+    mjData *kin = nb ? pool_.kinematics(w) : nullptr;
     if (periods[i] == 0) {  // an identity rollout: the parent, bit for bit
       if (keep) children[i] = parent;
       if (outcomes) detail::parent_outcome(panda_, d, parent.world(), arm_, F_T_EE_, outcomes[i]);
+      if (bodies) {
+        if (!outcomes) detail::restore_world(m, d, parent.world());
+        detail::body_block(m, d, kin, spec.bodies, bodies);
+      }
       if (results) results[i] = RolloutResult{};
       if (legacy) legacy[i] = {MotionStatus::kRunning, 0};
       nan_rows(row, 0);
@@ -204,7 +229,8 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
                            // is rejected (a fault) does not (docs/rollout.md, the result's fields)
     for (; k < periods[i] && ctl.status() == MotionStatus::kRunning; ++k) {
       const double *target = t + 16 * k;
-      if (form.row_major) {  // NumPy's 4 x 4 to the wire's column-major 16, exactly
+      const double *given = target;  // the command group's: as the caller laid it out
+      if (row_major) {  // NumPy's 4 x 4 to the wire's column-major 16, exactly
         for (int r = 0; r < 4; ++r)
           for (int c = 0; c < 4; ++c) cols[4 * c + r] = target[4 * r + c];
         target = cols.data();
@@ -214,28 +240,25 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
       stepped = d->time != t0;
       steps += stepped;
       if (row) {
-        row[0] = s.torque.time;
-        std::copy(s.torque.q.begin(), s.torque.q.end(), row + 1);
-        const std::array<double, 16> T = ctl.forward(s.torque.q);
-        std::copy(T.begin() + 12, T.begin() + 15, row + 8);
-        bool contact = false;
-        for (int c = 0; c < d->ncon && !contact; ++c)
-          contact = arm_[m->geom_bodyid[d->contact[c].geom[0]]] ||
-                    arm_[m->geom_bodyid[d->contact[c].geom[1]]];
-        row[11] = contact ? 1.0 : 0.0;
+        std::array<double, 16> T;
+        detail::RowValues v;
+        v.t = s.torque.time;
+        v.q = &s.torque.q;
+        if (layout.has(TraceGroup::kEe) || layout.has(TraceGroup::kEeRotation))
+          T = ctl.forward(s.torque.q), v.pose = &T;
         // A rejected period has no load of its own: its step row still holds the previous one's.
-        if (stepped)
-          std::copy(s.torque.load.begin(), s.torque.load.end(), row + 12);
-        else
-          std::fill(row + 12, row + kImpedanceTraceWidth, 0.0);
-        row += kImpedanceTraceWidth;
+        v.load = stepped ? &s.torque.load : &kNoLoad;
+        v.tau = s.torque.applied.data();
+        v.command = given;
+        detail::write_row(layout, panda_, d, kin, arm_, spec.bodies, v, row);
+        row += layout.row;
       }
     }
     nan_rows(row, k);
     if (keep) ctl.capture_into(d, children[i]);
     const MotionStatus st = ctl.status();
+    if (bodies) detail::body_block(m, d, kin, spec.bodies, bodies);
     if (outcomes) {  // a rejected period has no load of its own (as its trace row)
-      static constexpr std::array<double, 13> kNoLoad{};
       detail::write_outcome(panda_, d, arm_, F_T_EE_, stepped ? ctl.last().torque.load : kNoLoad,
                             st == MotionStatus::kFault ? ctl.reason().c_str() : nullptr,
                             outcomes[i]);

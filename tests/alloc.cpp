@@ -19,7 +19,10 @@
 // mju_user_malloc hook. Exits 1 with the counts if any allocation happens. Every checkpoint batch
 // also writes each candidate's terminal record (docs/outcomes.md, #101), and Pool, TorquePool and
 // JointImpedancePool also compute the parent's (parent_outcome). Pool's checkpoint batches are
-// also ranked and selected (eligible, rank, select) into the caller's buffers.
+// also ranked and selected (eligible, rank, select) into the caller's buffers. Pool, TorquePool,
+// JointImpedancePool, MotionPool and CartesianMotionPool also run with every trace group they have
+// and two bodies (docs/outcomes.md, "Selective traces"), with the terminal body block and the
+// parent's bodies.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -34,6 +37,7 @@
 #include "mj_franka/select.hpp"
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
+#include "mj_franka/trace.hpp"
 #include "support.hpp"
 
 namespace {
@@ -158,26 +162,42 @@ int main(int argc, char **argv) {
     std::vector<int> order(n);
     int ranked = 0, best = -1;
     Pool pool(panda, 4);
-    auto expansions = [&] {
-      for (int e = 0; e < 2; ++e)
-        pool.rollout(parents_cp[e], q.data() + static_cast<size_t>(e) * A * T * 7, T * 7,
-                     lens.data() + e * A, n, kids, kres.data(), judge, true, outs.data());
-      outs[0] = pool.parent_outcome(parents_cp[0]);  // batch.start's, on a scratch made once
-      // Selection over the last expansion (docs/outcomes.md, "Selection"): into caller buffers.
-      for (int i = 0; i < n; ++i) scores[i] = outs[i].O_T_EE[14];
-      eligible(kres, {ok.get(), size_t(n)});
-      ranked = rank(scores, ids, {ok.get(), size_t(n)}, order);
-      best = select(scores, ids, {ok.get(), size_t(n)}, true);
-    };
-    expansions();  // warmup: shapes the children
-    news = mallocs = 0;
-    counting = true;
-    for (int k = 0; k < 3; ++k) expansions();
-    counting = false;
-    std::printf("checkpoint pool, 4 workers: 2 expansions of %d x 3, each ranked (%d eligible, "
-                "best %d): %ld C++ and %ld MuJoCo allocations\n",
-                n, ranked, best, news.load(), mallocs.load());
-    failures += news != 0 || mallocs != 0;
+    // Every group Pool has, following two bodies (#101's selective traces).
+    const int followed[] = {mj_name2id(m, mjOBJ_BODY, "link4"), mj_name2id(m, mjOBJ_BODY, "link7")};
+    TraceSpec groups;
+    for (int g = 0; g < kTraceGroups; ++g)
+      if (g != int(TraceGroup::kTau) && g != int(TraceGroup::kDesired)) groups.columns |= 1u << g;
+    groups.bodies = followed;
+    const TraceLayout layout = pool.trace_layout(groups.columns, 2);
+    std::vector<double> rows(size_t(n) * T * layout.row), bodies(size_t(n) * 2 * kBodyValues);
+    std::vector<double> parent_bodies(2 * kBodyValues);
+    groups.terminal_bodies = bodies.data(), groups.rows = int(T);
+    for (bool traced : {false, true}) {
+      auto expansions = [&] {
+        for (int e = 0; e < 2; ++e)
+          pool.rollout(parents_cp[e], q.data() + static_cast<size_t>(e) * A * T * 7, T * 7,
+                       lens.data() + e * A, n, kids, kres.data(), judge, true, outs.data(),
+                       traced ? rows.data() : nullptr, size_t(T) * layout.row,
+                       traced ? &groups : nullptr);
+        outs[0] = traced ? pool.parent_outcome(parents_cp[0], groups.bodies, parent_bodies.data())
+                         : pool.parent_outcome(parents_cp[0]);  // batch.start's
+        // Selection over the last expansion (docs/outcomes.md, "Selection"): into caller buffers.
+        for (int i = 0; i < n; ++i) scores[i] = outs[i].O_T_EE[14];
+        eligible(kres, {ok.get(), size_t(n)});
+        ranked = rank(scores, ids, {ok.get(), size_t(n)}, order);
+        best = select(scores, ids, {ok.get(), size_t(n)}, true);
+      };
+      expansions();  // warmup: shapes the children
+      news = mallocs = 0;
+      counting = true;
+      for (int k = 0; k < 3; ++k) expansions();
+      counting = false;
+      std::printf("checkpoint pool, 4 workers, %s: 2 expansions of %d x 3, each ranked (%d "
+                  "eligible, best %d): %ld C++ and %ld MuJoCo allocations\n",
+                  traced ? "every group and 2 bodies" : "no trace", n, ranked, best, news.load(),
+                  mallocs.load());
+      failures += news != 0 || mallocs != 0;
+    }
 
     mjData *d = mj_makeData(m);
     Controller c(panda);
@@ -245,6 +265,21 @@ int main(int argc, char **argv) {
     std::unique_ptr<bool[]> ok(new bool[n]);
     std::vector<int> order(n);
     int ranked = 0, best = -1;
+    // Every group a kernel has, following two bodies (#101's selective traces): mode 2 below.
+    const int followed[] = {mj_name2id(pm, mjOBJ_BODY, "hand"),
+                            mj_name2id(pm, mjOBJ_BODY, "link4")};
+    constexpr int kWide = 128;  // at least every kernel's widest row with two bodies
+    std::vector<double> wide(size_t(n) * P * kWide), bodies(size_t(n) * 2 * kBodyValues);
+    std::vector<double> parent_bodies(2 * kBodyValues);
+    const auto every = [&](auto &kernel, bool desired) {
+      TraceSpec s;
+      for (int g = 0; g < kTraceGroups; ++g)
+        if (desired || g != int(TraceGroup::kDesired)) s.columns |= 1u << g;
+      s.bodies = followed, s.terminal_bodies = bodies.data(), s.rows = P;
+      if (kernel.trace_layout(s.columns, 2).row > kWide) std::abort();
+      return s;
+    };
+    const char *const kTraced[] = {"without trace", "with trace", "every group and 2 bodies"};
     TorqueControl tc(pp);
     tc.start(d);
     const std::array<double, 7> zero{};
@@ -269,25 +304,31 @@ int main(int argc, char **argv) {
     for (int workers : {1, 4}) {
       TorquePool torque(pp, TorqueConfig{}, true, workers);
       JointImpedancePool joint(pp, workers);
-      for (bool traced : {false, true}) {
-        double *t = traced ? trace.data() : nullptr;
+      const TraceSpec tspec = every(torque, false), jspec = every(joint, false);
+      for (int traced : {0, 1, 2}) {
+        double *t = traced == 2 ? wide.data() : traced ? trace.data() : nullptr;
+        const size_t stride = size_t(P) * (traced == 2 ? kWide : W);
+        const bool all = traced == 2;
         std::vector<Checkpoint> jkids(n);
         auto both = [&] {
           torque.rollout(torque_parent, tau.data(), size_t(P) * 7, periods.data(), n, kids,
-                         kres.data(), t, size_t(P) * W, outs.data());
+                         kres.data(), t, stride, outs.data(), all ? &tspec : nullptr);
           joint.rollout(ji_parent, q_d.data(), size_t(P) * 7, dq_d.data(), size_t(P) * 7,
-                        periods.data(), n, jkids, kres.data(), t, size_t(P) * W, outs.data());
-          outs[0] = torque.parent_outcome(torque_parent);
-          outs[1] = joint.parent_outcome(ji_parent);
+                        periods.data(), n, jkids, kres.data(), t, stride, outs.data(),
+                        all ? &jspec : nullptr);
+          outs[0] = all ? torque.parent_outcome(torque_parent, followed, parent_bodies.data())
+                        : torque.parent_outcome(torque_parent);
+          outs[1] = all ? joint.parent_outcome(ji_parent, followed, parent_bodies.data())
+                        : joint.parent_outcome(ji_parent);
         };
         both();  // warmup: shapes the children
         news = mallocs = 0;
         counting = true;
         for (int k = 0; k < 3; ++k) both();
         counting = false;
-        std::printf("TorquePool and JointImpedancePool, %d worker(s), %s trace: %d candidates x 3 "
+        std::printf("TorquePool and JointImpedancePool, %d worker(s), %s: %d candidates x 3 "
                     "batches each: %ld C++ and %ld MuJoCo allocations\n",
-                    workers, traced ? "with" : "without", n, news.load(), mallocs.load());
+                    workers, kTraced[traced], n, news.load(), mallocs.load());
         failures += news != 0 || mallocs != 0;
       }
     }
@@ -322,21 +363,25 @@ int main(int argc, char **argv) {
       const double *cmd = mode.type == MotionType::kJointPosition ? q_d.data() : dq_c.data();
       for (int workers : {1, 4}) {
         MotionPool pool(pp, mc, workers);
-        for (bool traced : {false, true}) {
-          double *t = traced ? trace.data() : nullptr;
+        const TraceSpec spec = every(pool, true);
+        for (int traced : {0, 1, 2}) {
+          double *t = traced == 2 ? wide.data() : traced ? trace.data() : nullptr;
+          const size_t stride = size_t(P) * (traced == 2 ? kWide : W);
           std::vector<Checkpoint> mkids(n);
           auto run = [&] {
             pool.rollout(motion_parent, cmd, size_t(P) * 7, periods.data(), n, mkids, kres.data(),
-                         nullptr, 0, finish, t, size_t(P) * W, outs.data());
+                         nullptr, 0, finish, t, stride, outs.data(),
+                         traced == 2 ? &spec : nullptr);
+            if (traced == 2) pool.parent_outcome(motion_parent, followed, parent_bodies.data());
           };
           run();  // warmup: shapes the children
           news = mallocs = 0;
           counting = true;
           for (int k = 0; k < 3; ++k) run();
           counting = false;
-          std::printf("MotionPool (%s), %d worker(s), %s trace: %d candidates x 3 batches: %ld "
+          std::printf("MotionPool (%s), %d worker(s), %s: %d candidates x 3 batches: %ld "
                       "C++ and %ld MuJoCo allocations\n",
-                      mode.name, workers, traced ? "with" : "without", n, news.load(),
+                      mode.name, workers, kTraced[traced], n, news.load(),
                       mallocs.load());
           failures += news != 0 || mallocs != 0;
         }
@@ -388,22 +433,26 @@ int main(int argc, char **argv) {
         }
       for (int workers : {1, 4}) {
         CartesianMotionPool pool(pp, cc, workers);
-        for (bool traced : {false, true}) {
-          double *t = traced ? trace.data() : nullptr;
+        const TraceSpec spec = every(pool, true);
+        for (int traced : {0, 1, 2}) {
+          double *t = traced == 2 ? wide.data() : traced ? trace.data() : nullptr;
+          const size_t stride = size_t(P) * (traced == 2 ? kWide : W);
           std::vector<Checkpoint> ckids(n);
           auto run = [&] {
             pool.rollout(cart_parent, cmds.data(), size_t(P) * width,
                          mode.elbow ? elbows.data() : nullptr, size_t(P) * 2, periods.data(), n,
-                         ckids, kres.data(), nullptr, 0, finish, t, size_t(P) * W, outs.data());
+                         ckids, kres.data(), nullptr, 0, finish, t, stride, outs.data(),
+                         traced == 2 ? &spec : nullptr);
+            if (traced == 2) pool.parent_outcome(cart_parent, followed, parent_bodies.data());
           };
           run();  // warmup: shapes the children
           news = mallocs = 0;
           counting = true;
           for (int k = 0; k < 3; ++k) run();
           counting = false;
-          std::printf("CartesianMotionPool (%s), %d worker(s), %s trace: %d candidates x 3 "
+          std::printf("CartesianMotionPool (%s), %d worker(s), %s: %d candidates x 3 "
                       "batches: %ld C++ and %ld MuJoCo allocations\n",
-                      mode.name, workers, traced ? "with" : "without", n, news.load(),
+                      mode.name, workers, kTraced[traced], n, news.load(),
                       mallocs.load());
           failures += news != 0 || mallocs != 0;
         }

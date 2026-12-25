@@ -53,13 +53,16 @@ void write_outcome(const PandaModel &panda, const mjData *d, const std::vector<c
   std::memset(out.message + n, 0, sizeof out.message - n);
 }
 
-void parent_outcome(const PandaModel &panda, mjData *d, std::span<const double> world,
-                    const std::vector<char> &arm, const std::array<double, 16> &F_T_EE,
-                    RolloutOutcome &out) {
-  const mjModel *m = panda.model();
+void restore_world(const mjModel *m, mjData *d, std::span<const double> world) {
   mj_resetData(m, d);
   mj_setState(m, d, world.data(), mjSTATE_INTEGRATION);
   mj_forward(m, d);
+}
+
+void parent_outcome(const PandaModel &panda, mjData *d, std::span<const double> world,
+                    const std::vector<char> &arm, const std::array<double, 16> &F_T_EE,
+                    RolloutOutcome &out) {
+  restore_world(panda.model(), d, world);
   write_outcome(panda, d, arm, F_T_EE, std::array<double, 13>{}, nullptr, out);
 }
 

@@ -149,12 +149,14 @@ class ImpedancePool {
   //
   // An empty children span asks for none (docs/outcomes.md, children=False). outcomes, if given,
   // gets each candidate's terminal record (docs/outcomes.md), its end effector the configuration's
-  // F_T_NE * NE_T_EE; a zero-period candidate's is the parent's (parent_outcome()).
+  // F_T_NE * NE_T_EE; a zero-period candidate's is the parent's (parent_outcome()). spec as
+  // TorquePool's: tau the applied torque, command the period's target (16, as the call lays it
+  // out); no desired.
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, const ImpedanceGains *gains = nullptr,
                double *trace = nullptr, size_t trace_stride = 0,
-               RolloutOutcome *outcomes = nullptr);
+               RolloutOutcome *outcomes = nullptr, const TraceSpec *spec = nullptr);
   // 0.4's form, with ImpedanceResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
   // deduced, so a literal nullptr picks the RolloutResult form above.
   template <class R, std::enable_if_t<std::is_same_v<R, ImpedanceResult>, int> = 0>
@@ -163,7 +165,7 @@ class ImpedancePool {
       int n, std::span<Checkpoint> children, R *results, const ImpedanceGains *gains = nullptr,
       double *trace = nullptr, size_t trace_stride = 0) {
     run(parent, targets, targets_stride, periods, n, children, nullptr, results, gains, trace,
-        trace_stride, nullptr);
+        trace_stride, nullptr, TraceSpec{});
   }
 
   // The command period: 1 ms, one physics step.
@@ -174,21 +176,24 @@ class ImpedancePool {
   // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
   // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
   // its identity.
-  RolloutOutcome parent_outcome(const Checkpoint &parent);
+  // With bodies and body_block, also body_block (bodies.size() x kBodyValues) := the parent's
+  // bodies, as TraceSpec::terminal_bodies.
+  RolloutOutcome parent_outcome(const Checkpoint &parent, std::span<const int> bodies = {},
+                                double *body_block = nullptr);
+  // The trace's layout for columns, following bodies bodies (TraceSpec, docs/outcomes.md): each
+  // group's offset and the row's width. std::invalid_argument for a group it has not.
+  TraceLayout trace_layout(TraceColumns columns, int bodies = 0) const;
 
  private:
   friend struct detail::ImpedancePoolAccess;
-  // How a batch's arrays are laid out. The C++ form: column-major targets, and trace rows past a
-  // candidate's end left as the caller wrote them. The Python binding's: row-major 4 x 4 targets,
-  // and every row from a candidate's end to trace_rows set to NaN, by its worker.
-  struct Form {
-    bool row_major;
-    int trace_rows;
-  };
+  // How a batch's arrays are laid out. The C++ form: column-major targets. The Python binding's:
+  // row-major 4 x 4 targets (row_major), and spec.rows set, so that every row from a candidate's
+  // end is NaN, set by its worker.
   void run(const Checkpoint &parent, const double *targets, size_t targets_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
            ImpedanceResult *legacy, const ImpedanceGains *gains, double *trace,
-           size_t trace_stride, RolloutOutcome *outcomes, Form form = {false, 0});
+           size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec,
+           bool row_major = false);
 
   const PandaModel &panda_;
   ImpedanceConfig c_;

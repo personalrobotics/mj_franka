@@ -3,8 +3,10 @@
 #include "cartesian_desired.hpp"
 #include "mj_franka/motion.hpp"
 #include "outcome.hpp"
+#include "trace_rows.hpp"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #ifdef __linux__
@@ -18,7 +20,16 @@ Pool::Worker::Worker(const PandaModel &p, int index)
     : data(mj_makeData(p.model())), controller(p), index(index) {
   if (!data) throw std::runtime_error("mj_makeData failed");
 }
-Pool::Worker::~Worker() { mj_deleteData(data); }
+Pool::Worker::~Worker() {
+  mj_deleteData(data);
+  if (kin) mj_deleteData(kin);
+}
+
+void Pool::prepare_kinematics() {
+  for (auto &w : workers_)
+    if (!w->kin && !(w->kin = mj_makeData(p_.model())))
+      throw std::runtime_error("mj_makeData failed");
+}
 
 Pool::Pool(const PandaModel &panda, int workers, bool pin)
     : p_(panda), nint_(mj_stateSize(panda.model(), mjSTATE_INTEGRATION)),
@@ -91,8 +102,10 @@ RolloutResult Pool::rollout_result(const RunResult &r) {
 }
 
 void Pool::prepare(const Checkpoint &parent, const double *targets, size_t targets_stride,
-                   const int *ticks, int n, std::span<Checkpoint> children) {
+                   const int *ticks, int n, std::span<Checkpoint> children,
+                   const TraceSpec &spec) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
+  detail::check_bodies(p_.model(), spec.bodies);
   parent.check(p_, Layout::kTick, 0);
   const RolloutStatus s = parent.status();
   if (!branchable(s))
@@ -118,6 +131,7 @@ void Pool::prepare(const Checkpoint &parent, const double *targets, size_t targe
       c = Checkpoint(p_, parent.extra_size());
     std::copy(parent.extra().begin(), parent.extra().end(), c.extra().begin());
   }
+  if (!spec.bodies.empty()) prepare_kinematics();
 }
 
 void Pool::copy_parent(const Checkpoint &parent, Checkpoint &child) const {
@@ -148,11 +162,57 @@ mjData *Pool::scratch() {
   return scratch_;
 }
 
-RolloutOutcome Pool::parent_outcome(const Checkpoint &parent) {
+RolloutOutcome Pool::parent_outcome(const Checkpoint &parent, std::span<const int> bodies,
+                                    double *body_block) {
   parent.check(p_, Layout::kTick, 0);
   RolloutOutcome out;
-  detail::parent_outcome(p_, scratch(), parent.world(), arm_, F_T_EE_, out);
+  mjData *d = scratch();
+  detail::parent_outcome(p_, d, parent.world(), arm_, F_T_EE_, out);
+  if (body_block && !bodies.empty()) {
+    detail::check_bodies(p_.model(), bodies);
+    detail::body_block(p_.model(), d, d, bodies, body_block);
+  }
   return out;
+}
+
+std::span<const char *const> Pool::trace_columns() {
+  static constexpr const char *kColumns[] = {
+      "t",     "q0",    "q1",    "q2",     "q3",     "q4",     "q5",     "q6",    "x",
+      "y",     "z",     "contact", "load0", "load1", "load2", "load3", "load4", "load5",
+      "load6", "load7", "load8", "load9",  "load10", "load11", "load12"};
+  return kColumns;
+}
+
+TraceLayout Pool::trace_layout(TraceColumns columns, int bodies) const {
+  return detail::trace_layout("Pool", columns, 7, 0, false, bodies);
+}
+
+void Pool::trace_tick(Worker &w, const double *target, const TraceSpec &spec,
+                      const TraceLayout &layout, double *row) const {
+  const mjData *d = w.data;
+  std::array<double, 7> q;
+  for (int j = 0; j < 7; ++j) q[j] = d->qpos[p_.qadr[j]];
+  std::array<double, 16> T;
+  detail::RowValues v;
+  v.t = d->time;
+  v.q = &q;
+  if (layout.has(TraceGroup::kEe) || layout.has(TraceGroup::kEeRotation))
+    T = detail::pose(p_, d, F_T_EE_), v.pose = &T;
+  v.load = &w.controller.last_tick().load;
+  v.command = target;
+  detail::write_row(layout, p_, d, w.kin, arm_, spec.bodies, v, row);
+}
+
+void Pool::end_item(const Checkpoint &parent, int i, Worker &w, const TraceSpec &spec,
+                    const TraceLayout &layout, double *row, int ticks, bool restore) const {
+  if (row && ticks < spec.rows)
+    std::fill(row, row + size_t(spec.rows - ticks) * size_t(layout.row),
+              std::numeric_limits<double>::quiet_NaN());
+  const size_t nb = spec.bodies.size();
+  if (!spec.terminal_bodies || !nb) return;
+  if (restore) detail::restore_world(p_.model(), w.data, parent.world());
+  detail::body_block(p_.model(), w.data, w.kin, spec.bodies,
+                     spec.terminal_bodies + size_t(i) * nb * kBodyValues);
 }
 
 void Pool::run_items(const Batch &b, void *context, Item item) {
