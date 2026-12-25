@@ -50,6 +50,20 @@ target_link_libraries(mpc_handoff PRIVATE mj_franka::mj_franka)
 target_compile_definitions(mpc_handoff PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(mpc_handoff)
 
+# The task-independent Mpc (docs/async_mpc.md, #102): #38's sphere as an application on its own
+# planning thread, against SphereMpc tick for tick; and the executor's rules on a cheap planner
+# (schedule, fallbacks, shutdown, the final checkpoint); offline.
+# No fused multiply-add, so that its targets round as SphereMpc's do.
+add_executable(mpc_sphere mpc_sphere.cpp)
+target_link_libraries(mpc_sphere PRIVATE mj_franka::mj_franka)
+target_compile_options(mpc_sphere PRIVATE -ffp-contract=off)
+target_compile_definitions(mpc_sphere PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(mpc_sphere)
+add_executable(mpc_checks mpc_checks.cpp)
+target_link_libraries(mpc_checks PRIVATE mj_franka::mj_franka)
+target_compile_definitions(mpc_checks PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(mpc_checks)
+
 # A packaged model edited with MuJoCo's mjSpec API before compiling (docs/api.md, issue #119);
 # offline. tests/test_model_editing.py checks it against mj_franka.models.spec().
 add_executable(spec_edit spec_edit.cpp)

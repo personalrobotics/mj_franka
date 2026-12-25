@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "mpc_log.hpp"
+
 namespace mj_franka {
 
 namespace {
@@ -18,35 +20,7 @@ std::int64_t since(Clock::time_point t0) {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t0).count();
 }
 
-// A single-producer, single-consumer log of preallocated entries: push never allocates (it copies
-// into an entry whose buffers already have their size) and never waits; a full log drops.
-template <class T>
-class Log {
- public:
-  void init(int n, const T &shape) { buf_.assign(static_cast<size_t>(n), shape); }
-  template <class F>
-  bool push(F &&fill) {
-    const std::int64_t w = written_.load(std::memory_order_relaxed);
-    if (w - read_.load(std::memory_order_acquire) >= static_cast<std::int64_t>(buf_.size()))
-      return false;
-    fill(buf_[w % buf_.size()]);
-    written_.store(w + 1, std::memory_order_release);
-    return true;
-  }
-  std::vector<T> drain() {
-    const std::int64_t r = read_.load(std::memory_order_relaxed);
-    const std::int64_t w = written_.load(std::memory_order_acquire);
-    std::vector<T> out;
-    out.reserve(static_cast<size_t>(w - r));
-    for (std::int64_t k = r; k < w; ++k) out.push_back(buf_[k % buf_.size()]);
-    read_.store(w, std::memory_order_release);
-    return out;
-  }
-
- private:
-  std::vector<T> buf_;
-  std::atomic<std::int64_t> written_{0}, read_{0};
-};
+using detail::Log;
 
 // The approach to the start (#38's): 1.5 s to the start, then 2 s holding it. Generation 0.
 constexpr int kApproach = 3500;
@@ -93,6 +67,10 @@ const char *to_string(MpcStatus s) {
     case MpcStatus::kExhausted: return "exhausted";
     case MpcStatus::kReflex: return "reflex";
     case MpcStatus::kStopped: return "stopped";
+    case MpcStatus::kTerminated: return "terminated";
+    case MpcStatus::kFault: return "fault";
+    case MpcStatus::kError: return "error";
+    case MpcStatus::kTimeout: return "timeout";
   }
   return "?";
 }
@@ -104,6 +82,8 @@ const char *to_string(MpcEventKind k) {
     case MpcEventKind::kStale: return "stale";
     case MpcEventKind::kInvalid: return "invalid";
     case MpcEventKind::kNoWinner: return "no_winner";
+    case MpcEventKind::kError: return "error";
+    case MpcEventKind::kCancelled: return "cancelled";
   }
   return "?";
 }

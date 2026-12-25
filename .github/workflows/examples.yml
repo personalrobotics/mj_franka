@@ -77,6 +77,16 @@ jobs:
           # docs/mpc.md#planning-while-the-arm-moves (#52): the handoff rules, deterministic clock.
           "$RUNNER_TEMP/build-downstream/mpc_handoff" --out "$RUNNER_TEMP/mpc-handoff.json" \
             | tee "$RUNNER_TEMP/mpc-handoff.txt"
+          # docs/mpc.md#the-executor-without-the-sphere (#102): the task-independent Mpc, against
+          # SphereMpc tick for tick, and its rules on a scripted planner. Each report twice.
+          for k in 1 2; do
+            "$RUNNER_TEMP/build-downstream/mpc_sphere" --out "$RUNNER_TEMP/mpc-sphere-cpp-$k.json" \
+              | tee "$RUNNER_TEMP/mpc-sphere-cpp-$k.txt"
+            "$RUNNER_TEMP/build-downstream/mpc_checks" --out "$RUNNER_TEMP/mpc-checks-$k.json" \
+              | tee "$RUNNER_TEMP/mpc-checks-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/mpc-sphere-cpp-1.json" "$RUNNER_TEMP/mpc-sphere-cpp-2.json"
+          cmp "$RUNNER_TEMP/mpc-checks-1.json" "$RUNNER_TEMP/mpc-checks-2.json"
           # docs/api.md#models (#119): an installed model edited with MuJoCo's mjSpec API in C++;
           # tests/test_model_editing.py compares it with mj_franka.models.spec().
           for robot in panda fr3; do
@@ -402,6 +412,8 @@ jobs:
             ${{ runner.temp }}/models/
             ${{ runner.temp }}/mpc-handoff.json
             ${{ runner.temp }}/mpc-handoff.txt
+            ${{ runner.temp }}/mpc-sphere-cpp-*
+            ${{ runner.temp }}/mpc-checks-*
             ${{ runner.temp }}/joint-motion-cpp.txt
             ${{ runner.temp }}/franky-report.json
             ${{ runner.temp }}/franky.txt
