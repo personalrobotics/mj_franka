@@ -188,6 +188,114 @@ reaches the sphere and slides over it; 19 of the 52 switched plans execute ticks
 reaches the goal within 10 mm at tick 8654 (8.65 s), 5.15 s after the first handoff. At 400 N/m
 the first decision selects a slide 9 cm wide; with `--w-contact 0.5`, a 16 cm detour.
 
+## The executor without the sphere
+
+`Mpc<CartesianImpedance>` ([mpc.hpp](../include/mj_franka/mpc.hpp), #102) is `SphereMpc`'s
+executor, snapshot, prediction, plan slots and handoff rules, without its task. The application
+plans on its own thread, from requests the executor issues:
+
+```cpp
+mjf::MpcOptions options;
+options.lead = 100, options.horizon = 3500, options.fallback = mjf::MpcFallback::kHold;
+mjf::Mpc<mjf::CartesianImpedance> mpc(panda, options, impedance_config);
+mpc.start(parent, initial.data(), n_initial);          // a running checkpoint, decision 0
+std::thread planner([&] {
+  mjf::PlanRequest request;
+  for (;;) {
+    const mjf::RequestStatus got = mpc.next_request(request, 0.1);
+    if (got == mjf::RequestStatus::kEnded) break;
+    if (got == mjf::RequestStatus::kTimeout) continue;  // the run goes on; ask again
+    const int best = plan(request);                     // branch at request.predicted, score
+    if (best < 0) mpc.decline(request.decision);
+    else mpc.submit(request.decision, commands(best), options.horizon);
+  }
+});
+if (!mpc.wait(120.0)) {                                 // bounded; a stuck run is stopped
+  mpc.stop();
+  mpc.wait(1.0);
+}
+planner.join();
+```
+
+- **A request** carries its decision id; the tick k of its observation and its handoff
+  T = k + `lead`; x(k) as `observed`; the commands committed over [k, T); and `predicted`, the
+  state at T from which candidates branch. `next_request` computes the prediction on the
+  planner's thread. It returns `kTimeout` when no request comes in time, and `kEnded` once the
+  run is over.
+- **The schedule.** The first request is issued `lead` ticks before the initial commands end.
+  Each later one is issued once the previous decision is resolved, and at least `period` ticks
+  after the last (default 0). One decision is outstanding at a time.
+- **Answers.** `submit` copies 1 to `horizon` commands and never waits. Only the first `execute`
+  run (default: all). `decline` answers with no plan, and `fail` reports an error: with `stop`,
+  the default, the run then ends `error`. An answer to a decision that is not outstanding is
+  `obsolete`; after the end, `ended`.
+- **Acceptance** is `SphereMpc`'s: a plan that arrives by T switches at T, if q, dq and the
+  contact flag equal the prediction. `HandoffCheck` can give tolerances; 0 means bitwise.
+  Otherwise the plan is `late`, `stale` or `invalid`, a declined decision is `no_winner`, and a
+  failed one is `error`. A plan still pending when the run ends is `cancelled`.
+- **The fallback is required.** `kHold` repeats the last command, flagging each such tick
+  exhausted. `kStop` halts the control and ends the run `exhausted`. Under it, no request is
+  issued whose committed window would run past the active plan.
+- **The run ends** `stopped` (`stop()`), `exhausted` (`max_ticks`, `max_decisions`, or the stop
+  fallback), `reflex` or `fault` (the robot), `error` (`fail`), or `timeout` (the deterministic
+  clock's wait for the planner, after `deterministic_timeout_s`).
+- **Shutdown does not need the planner.** `stop()`, `wait()` and the destructor end and join the
+  executor alone, whatever the planner is doing. A planner call in progress returns `kEnded`. A
+  planner thread is joined before the `Mpc` is destroyed, or holds a `std::shared_ptr` to it.
+- **The final checkpoint.** `final_checkpoint()` is the executor's state where the run ended.
+  `final_result()` gives its status as a rollout's (#101):
+  - after `stop()`, `max_ticks`, `max_decisions`, an error or a timeout it is `complete`, and so
+    branchable;
+  - after a reflex (`reflex`), a fault (`fault`) or the stop fallback's halt (`stop_force`) it is
+    not, and the kernels refuse it as a parent.
+
+  `periods` counts the ticks attempted and `steps` the physics steps. The elapsed simulated time
+  is `steps` × timestep.
+- **The logs** are `ticks(&rows)` (with `SphereMpc`'s trace row), `events()` and `decisions()`.
+  The executor's tick never allocates.
+
+Two programs check it on the deterministic clock. CI runs each twice, and the reports match byte
+for byte:
+
+```sh
+mpc_sphere --out mpc-sphere-cpp.json      # exits 1 on a failed check
+mpc_checks --out mpc-checks.json
+```
+
+[examples/downstream/mpc_sphere.cpp](../examples/downstream/mpc_sphere.cpp) is #38's sphere as
+an application: its candidate arcs, its scoring and `select` on its own planning thread. It runs
+each of `mpc_handoff`'s four runs with `SphereMpc` and with `Mpc`, in one process. `Mpc` ends at
+`SphereMpc`'s goal tick through `max_ticks`. Every tick (plan, index, flags and trace row),
+every event and every resolved decision (its ticks, its predicted state and its winner) must be
+equal, bitwise:
+
+| Run | macOS arm64 |
+|---|---|
+| nominal | 8717 ticks, 53 decisions switched: equal |
+| schedule | 9192 ticks; 20 switched, 4 late, 1 stale: equal |
+| stale | 8712 ticks, 53 switched: equal |
+| perturbed | 8727 ticks; 52 switched, 1 invalid: equal |
+
+[examples/downstream/mpc_checks.cpp](../examples/downstream/mpc_checks.cpp) runs the rules on a
+scripted planner, without rollouts:
+- **The schedule.** A plan on time, exactly at T, one tick late, a republished older one, a
+  decline, a failure, and a plan late enough that the active one runs out and is held. Each
+  request comes at the tick the previous decision resolved, or `period` later.
+- **Every tick.** A replay of the commands the tick log names, on a fresh control, reproduces
+  every trace row bitwise.
+- **The handoff check.** A push between k and T makes the plan `invalid`. With tolerances above
+  the push, it switches, and so it does without prediction, with the error reported.
+- **Both fallbacks and every end:** the final checkpoint's status and whether a kernel accepts
+  it as a parent. A restart from a `max_ticks` end continues bitwise.
+- **Shutdown.** With a planner that never returns, `stop()` and `wait(1.0)` end the executor on
+  both clocks, and so does destruction. A `next_request` in progress returns `kEnded`, and so
+  do later calls. The deterministic wait ends `timeout`.
+- **Refusals.** `submit` refuses an empty, too long or non-finite plan.
+- **Allocation.** The executor thread allocates nothing.
+
+Python, the other controls, scene bodies in the handoff check and an application `Terminate` on
+the executor come in later steps of #102.
+
 ## Checked from Python
 
 [tests/test_mpc.py](../tests/test_mpc.py) runs on the installed wheel in CI, after the C++
