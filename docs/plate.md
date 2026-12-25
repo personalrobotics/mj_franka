@@ -144,6 +144,48 @@ declared above.
 frame as (cos 5°, 0, −sin 5°). Nothing else changed: the task, the planner, the measures and
 their thresholds are as declared.
 
+## Results
+
+**Run 2** (fcec0bc, macOS arm64, MuJoCo 3.14.0, from a wheel built at the declaration's library
+code, in a fresh venv outside the checkout). Every check passes on both arms. Each arm's report
+was written twice, and the two copies are byte-identical. With 3 workers instead of 8 the Panda's
+report is identical too.
+
+| | Panda | FR3 |
+|---|---|---|
+| Press: first contact | 6.637 s, 5.72 N | 15.078 s, 9.54 N |
+| Press: final force, peak reflex use | 9.98 N, 0.499 | 9.68 N, 0.484 |
+| Slide: decisions, periods, end | 66, 3300, 15.11 cm, running | 71, 3550, 15.07 cm, running |
+| **Force error, RMS / max** | **0.203 / 0.354 N** | **0.334 / 1.756 N** |
+| Force error after 500 periods, RMS / max | 0.202 / 0.354 N | 0.124 / 0.276 N |
+| Least force | 9.65 N | 8.24 N |
+| Peak reflex use, press and slide | 0.517 | 0.514 |
+| Candidates stopped by the reflex, per default decision | 5–7 of 31 | 6–7 of 31 |
+| Candidates stopped by the forbidden contact | 0 | 0 |
+| Decisions refused | 20 only: 11 of 11 reflex, the plan's periods 50–100 executed | the same |
+| Executed periods equal to the plan's rollout, bitwise | every decision | every decision |
+| The plate's spring at the decisions | 0.422–0.452 mm | 0.357–0.449 mm |
+| Open loop: force error, RMS / max | 1.688 / 3.361 N | 3.495 / 5.284 N |
+
+- **The surface rises under the slide.** At the pressed depth, the open loop's force grows to
+  13.4 N on the Panda and 15.3 N on the FR3. The planner holds it by raising the target. The
+  winners on the Panda are Δ = 0 (33 decisions) and −5 mm (32). On the FR3 they are −5 mm (43),
+  0 (24), +5 mm (2) and −10 mm (1).
+- **The reflex removes candidates in contact at every decision.** The shallowest that trips it is
+  6 to 7 cm deeper than the last target, about 20 N. None is ever selected.
+- **The FR3 differs where its joint friction acts.** The packaged FR3 has Menagerie's identified
+  joint friction ([fr3.md](fr3.md)); the Panda has none. At 150 N/m its tool lags the approach,
+  so it meets the plate 8.4 s after the Panda does, about 1.7 cm further into the 2 mm/s press.
+  The first contact step carries 9.5 N, below the 20 N reflex. As the slide starts, the force
+  dips to 8.24 N (period 204, decision 4). That transient is the run's maximum error. After 500
+  periods the FR3 holds the force more closely than the Panda, whose largest error, 0.35 N, comes
+  at the end of the slide.
+- **The same program runs both arms.** Nothing was retuned between them.
+
+Reproduce: `python examples/plate_slide.py --robot panda --out a.json` twice, then `cmp`. The JSON
+holds every decision: its candidates' statuses, the winner, its height change and score, the
+shallowest reflex stop, the plate's spring, and whether the executed periods replayed the plan.
+
 ## Where you customize the task, and when you need C++
 
 Everything above is Python over the installed package:
