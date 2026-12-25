@@ -2851,11 +2851,62 @@ def terminate_refusals(arm, te):
           "; ".join(msgs))
 
 
+def cp_bytes(cp):
+    """The checkpoint's blocks as bytes (its controller block holds NaN while the robot runs)."""
+    return [np.asarray(x).tobytes() for x in (cp.world, cp.controller, cp.control, cp.extra)]
+
+
+def clone_failure_checks(arm, te):
+    """A callback whose clone() throws partway through a batch's per-worker copies (the downstream
+    module's clones=2, on 4 workers: two copies made, the third throws). The batch raises; the
+    parent's bytes are unchanged; the kernel keeps no copy: the next batch, without a callback and
+    with a working one, equals a fresh kernel's bitwise. Every candidate presses the hand into
+    the table, which the callback rejects (code 2), so a copy left on any worker would stop the
+    candidates it runs. On Pool and JointImpedancePool."""
+    m = arm.model
+    hand = [g for g in range(m.ngeom)
+            if m.body(m.geom_bodyid[g]).name in ("hand", "left_finger", "right_finger")]
+
+    def stop(**kw):
+        return te.forbidden_contact(m, m.body("hand").id, [100.0] * 3, [101.0] * 3, hand,
+                                    [arm.table], **kw)
+
+    d = arm.home()
+    ctl = mj_franka.Controller(arm.panda)
+    ctl.reset(d.qpos[:7].copy())
+    parent = mj_franka.Checkpoint.capture(arm.panda, d, ctl)
+    targets = presses(d.qpos[:7].copy(), [0.02] * 8)
+    periods = np.full(8, 60, np.int32)
+    kernel = JointImp(arm)
+    jparent, jqt = kernel.parent(False)
+    jcmd = kernel.commands(jparent, jqt, ["reflex"] * 8)
+    cases = [
+        ("Pool", parent, lambda w: mj_franka.Pool(arm.panda, w),
+         lambda pool, **kw: pool.rollout(parent, targets, periods, trace=True, **kw)),
+        ("JointImpedancePool", jparent, kernel.pool,
+         lambda pool, **kw: kernel.rollout(pool, jparent, jcmd, **kw)),
+    ]
+    for name, cp, make, roll in cases:
+        before = cp_bytes(cp)
+        pool = make(4)
+        ok, msg = refused(lambda: roll(pool, terminate=stop(clones=2)), "clone() failed",
+                          kind=RuntimeError)
+        ok = ok and before == cp_bytes(cp)
+        without, fresh = roll(pool), roll(make(4))
+        stopped = roll(make(4), terminate=stop())
+        ok = ok and same_batch(without, fresh) and bool((stopped.status != fresh.status).any())
+        ok = ok and same_batch(roll(pool, terminate=stop()), stopped)
+        check("terminate", f"{arm.robot} {name}: a clone() that throws after two of four copies "
+              "raises, leaves the parent's bytes and every worker as they were: the next batch "
+              "without a callback and with one equal a fresh kernel's", ok, msg)
+
+
 def terminate_checks(arm, te):
     transient_checks(arm.robot)
     region_checks(arm)
     precedence_checks(arm, te)
     downstream_checks(arm, te)
+    clone_failure_checks(arm, te)
     terminate_refusals(arm, te)
 
 

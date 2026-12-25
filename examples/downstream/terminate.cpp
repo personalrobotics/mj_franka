@@ -18,7 +18,9 @@
 //                                           forbidden_a, forbidden_b, budgets={id: steps})
 //   batch = pool.rollout(parent, targets, terminate=t)
 //
-// t is the "mj_franka.terminate.v1" capsule; it owns its callback. Build it with this directory's
+// t is the "mj_franka.terminate.v1" capsule; it owns its callback. clones=k (a test's knob) lets
+// clone() succeed k times and then throw std::runtime_error, as a callback whose copy runs out of
+// memory would: the kernel must stay as it was. Build it with this directory's
 // CMakeLists.txt (Python's development headers needed), and import it from the build directory.
 #include <Python.h>
 
@@ -26,6 +28,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -54,8 +57,11 @@ class ForbiddenContact final : public Terminate {
 
   // On the calling thread, once per worker per batch: this is the only place that allocates.
   std::unique_ptr<Terminate> clone() const override {
+    if (clones_ == 0) throw std::runtime_error("ForbiddenContact: clone() failed (clones=)");
+    if (clones_ > 0) --clones_;
     return std::make_unique<ForbiddenContact>(*this);
   }
+  void limit_clones(long long k) { clones_ = k; }
 
   // Before each candidate: its own budget, looked up without allocating, and a fresh count.
   void begin(std::int64_t id) noexcept override {
@@ -91,6 +97,7 @@ class ForbiddenContact final : public Terminate {
   std::vector<std::pair<std::int64_t, long long>> budgets_;  // sorted by id
   std::uint64_t model_id_;
   long long steps_ = 0, budget_ = -1;  // the candidate's
+  mutable long long clones_ = -1;      // clones left before clone() throws; -1: no limit
 };
 
 // The capsule owns its handle and its callback.
@@ -133,11 +140,13 @@ bool point(PyObject *seq, std::array<double, 3> &out, const char *what) {
 
 PyObject *forbidden_contact(PyObject *, PyObject *args, PyObject *kwargs) {
   static const char *names[] = {"model", "goal_body", "goal_lower", "goal_upper",
-                                "forbidden_a", "forbidden_b", "budgets", nullptr};
+                                "forbidden_a", "forbidden_b", "budgets", "clones", nullptr};
   PyObject *model, *lower_obj, *upper_obj, *a_obj, *b_obj, *budget_obj = nullptr;
   int goal;
-  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OiOOOO|O", const_cast<char **>(names), &model,
-                                   &goal, &lower_obj, &upper_obj, &a_obj, &b_obj, &budget_obj))
+  long long clones = -1;
+  if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OiOOOO|OL", const_cast<char **>(names), &model,
+                                   &goal, &lower_obj, &upper_obj, &a_obj, &b_obj, &budget_obj,
+                                   &clones))
     return nullptr;
   PyObject *address = PyObject_GetAttrString(model, "_address");  // mujoco.MjModel's pointer
   if (!address) return nullptr;
@@ -163,6 +172,7 @@ PyObject *forbidden_contact(PyObject *, PyObject *args, PyObject *kwargs) {
   }
   auto owned = std::make_unique<Owned>();
   owned->terminate = std::make_unique<ForbiddenContact>(m, goal, lower, upper, a, b, budgets);
+  owned->terminate->limit_clones(clones);
   owned->handle = {MJF_VERSION, owned->terminate.get()};
   PyObject *capsule = PyCapsule_New(owned.get(), mj_franka::kTerminateCapsule, release);
   if (capsule) owned.release();
@@ -173,8 +183,8 @@ PyMethodDef methods[] = {
     {"forbidden_contact", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(forbidden_contact)),
      METH_VARARGS | METH_KEYWORDS,
      "forbidden_contact(model, goal_body, goal_lower, goal_upper, forbidden_a, forbidden_b, "
-     "budgets=None): the mj_franka.terminate.v1 capsule of a ForbiddenContact callback (codes: "
-     "1 success, 2 rejected, 3 budget)."},
+     "budgets=None, clones=-1): the mj_franka.terminate.v1 capsule of a ForbiddenContact "
+     "callback (codes: 1 success, 2 rejected, 3 budget); clones=k: clone() throws after k."},
     {nullptr, nullptr, 0, nullptr}};
 
 PyModuleDef module = {PyModuleDef_HEAD_INIT, "terminate_example",
