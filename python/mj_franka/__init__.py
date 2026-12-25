@@ -178,7 +178,7 @@ def make_pool(controller, workers, pin=True):
     on the control or its law changes no batch of this pool; call make_pool again for a pool with
     the new gains. The pool keeps the control's Panda (and its model) alive, not the control.
     Raises TypeError for any other type, and the kernel's ValueError for a configuration it
-    cannot batch (a law with state, D4, or one defined in Python)."""
+    cannot batch (a law that leaves its state undeclared, D4, or one defined in Python)."""
     make = _POOLS.get(type(controller))
     if make is None:
         raise TypeError(

@@ -932,8 +932,8 @@ void bind_motion(nb::module_ &m) {
           "impedance controller, or with an external torque (config.external_torque, #97): then "
           "laws is one native law (JointImpedanceLaw or CartesianImpedanceLaw), of which each "
           "worker gets its own copy, taken now. config as Motion's. ValueError for laws without "
-          "external_torque, external_torque without laws, a law that declares state "
-          "(state_size other than 0, until #101) or one defined in Python.")
+          "external_torque, external_torque without laws, a law that leaves its state undeclared "
+          "(state_size -1, D4) or one defined in Python.")
       .def_prop_ro("workers", [](const PyMotionPool &p) { return p.pool.workers(); })
       .def_prop_ro("config", [](const PyMotionPool &p) { return p.pool.config(); })
       .def_prop_ro("period_s", [](const PyMotionPool &p) { return p.pool.period_s(); })
@@ -2686,7 +2686,11 @@ void bind_torque_session(nb::module_ &h) {
       .def_prop_ro("target_width", &TorqueLaw::target_width)
       .def_prop_ro("state_size", &TorqueLaw::state_size,
                    "The doubles of state the law keeps across periods: 0 none, -1 undeclared "
-                   "(docs/rollout.md, D4). A batch kernel takes only a law that declares 0.");
+                   "(docs/rollout.md, D4). A batch kernel refuses an undeclared law; a motion's "
+                   "checkpoints hold a declared state in their law block (docs/outcomes.md).")
+      .def_prop_ro("state_id", &TorqueLaw::state_id,
+                   "The identity of what the law's state means, which a checkpoint's law block "
+                   "records as its law_id: 0 for a law without state (docs/outcomes.md).");
   nb::class_<CartesianImpedanceLaw, TorqueLaw>(h, "CartesianImpedanceLaw")
       .def(
           "__init__",
@@ -3264,6 +3268,11 @@ NB_MODULE(_core, m) {
       .def_prop_ro("extra", [](const Checkpoint &c) { return copy_of(c.extra()); }, nb::rv_policy::move)
       .def_prop_ro("layout", [](const Checkpoint &c) { return std::string(to_string(c.layout())); })
       .def_prop_ro("control", [](const Checkpoint &c) { return copy_of(c.control()); }, nb::rv_policy::move)
+      .def_prop_ro("law", [](const Checkpoint &c) { return copy_of(c.law()); }, nb::rv_policy::move,
+                   "The law block, a copy: a stateful torque law's state (docs/outcomes.md, "
+                   "\"Stateful native laws\"); empty for every other checkpoint.")
+      .def_prop_ro("law_id", &Checkpoint::law_id,
+                   "The law block's identity, its law's state_id; 0 without a law block.")
       .def("__eq__", [](const Checkpoint &a, const Checkpoint &b) { return a == b; });
 
   nb::class_<PyPool>(m, "Pool")
