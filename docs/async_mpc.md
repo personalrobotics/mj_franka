@@ -700,6 +700,8 @@ the two apart in one seam:
 
 This design implements none of #103: no estimator, no observation record, no hardware.
 
+The #103 design, for review, is in [observations.md](observations.md).
+
 ## Three examples
 
 Each is complete against the proposed API. Names marked *proposed* in the API section are the only
