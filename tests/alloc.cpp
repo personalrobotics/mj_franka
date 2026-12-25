@@ -7,7 +7,9 @@
 // under the joint impedance controller, pose under the internal Cartesian one) on the packaged
 // Panda, with and without a trace, on candidates of 0, 150 and 300 periods into reused children.
 // The same for MotionPool and CartesianMotionPool with an external torque (one JointImpedanceLaw
-// per worker; #97), with the rate limiter on, and off with some candidates faulting on a jump.
+// per worker; #97), with the rate limiter on, and off with some candidates faulting on a jump; and
+// with a stateful law (an integral term, 7 doubles in each checkpoint's law block;
+// docs/outcomes.md, "Stateful native laws"), whose state each worker restores and captures.
 // And the stop paths, where the reason is written: TorquePool, MotionPool and CartesianMotionPool
 // (pose; twist under the internal Cartesian controller) with the filter and rate limiter off, on
 // batches where one candidate is rejected at its first period and one after 50; and
@@ -64,6 +66,30 @@ void operator delete[](void *p, size_t) noexcept { std::free(p); }
 
 namespace t = mjf_test;
 using namespace mj_franka;
+
+namespace {
+// examples/downstream/stateful_law.cpp's law: JointImpedanceLaw's gains toward q_d plus an integral
+// term, 7 doubles of declared state.
+class IntegralLaw final : public TorqueLaw {
+ public:
+  int target_width() const override { return 7; }
+  void torque(const TorqueObservation &o, const double *target, double *tau) noexcept override {
+    if (o.period_steps == 0) e_.fill(0.0);
+    for (int j = 0; j < 7; ++j) {
+      e_[j] += (o.q_d[j] - o.q[j]) * 0.001;
+      tau[j] = JointImpedanceLaw::kStiffness[j] * (o.q_d[j] - o.q[j]) -
+               JointImpedanceLaw::kDamping[j] * o.dq[j] + 100.0 * e_[j] + target[j];
+    }
+  }
+  int state_size() const override { return 7; }
+  void save_state(double *out) const noexcept override { std::copy(e_.begin(), e_.end(), out); }
+  void restore_state(const double *in) noexcept override { std::copy(in, in + 7, e_.begin()); }
+  std::uint64_t state_id() const override { return 0x1d7e9a1u; }
+
+ private:
+  std::array<double, 7> e_{};
+};
+}  // namespace
 
 int main(int argc, char **argv) {
   if (argc != 3) {
@@ -558,6 +584,68 @@ int main(int argc, char **argv) {
           failures += news != 0 || mallocs != 0 || (faulting && faults == 0);
         }
       }
+    }
+    // With a stateful law: IntegralLaw per worker, joint position commands or held poses; every
+    // child (and the parent) carries the law's 7 doubles.
+    {
+      const std::vector<double> zeros(size_t(n) * P * 7, 0.0);
+      MotionConfig mc;
+      mc.external_torque = true;
+      IntegralLaw parent_law;
+      Motion mo(pp, mc, parent_law);
+      mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+      mo.start(d);
+      for (int k = 0; k < 50; ++k) mo.step(d, q0.data(), zeros.data(), MotionFinish::kNone);
+      const Checkpoint motion_parent = mo.capture(d);
+      CartesianConfig cc;
+      cc.external_torque = true;
+      IntegralLaw cart_law;
+      CartesianMotion cm(pp, cc, cart_law);
+      mj_resetDataKeyframe(pm, d, mj_name2id(pm, mjOBJ_KEY, "home"));
+      cm.start(d);
+      const std::array<double, 16> pose0 = cm.O_T_EE_c();
+      for (int k = 0; k < 50; ++k)
+        cm.step(d, pose0.data(), nullptr, zeros.data(), MotionFinish::kNone);
+      const Checkpoint cart_parent = cm.capture(d);
+      std::vector<double> poses(size_t(n) * P * 16);
+      for (size_t at = 0; at < poses.size(); ++at) poses[at] = pose0[at % 16];
+      for (bool cartesian : {false, true})
+        for (int workers : {1, 4}) {
+          std::vector<IntegralLaw> laws(workers);
+          std::vector<TorqueLaw *> ptrs;
+          for (auto &l : laws) ptrs.push_back(&l);
+          std::unique_ptr<MotionPool> mp;
+          std::unique_ptr<CartesianMotionPool> cp;
+          if (cartesian) cp = std::make_unique<CartesianMotionPool>(pp, cc, ptrs);
+          else mp = std::make_unique<MotionPool>(pp, mc, ptrs);
+          for (bool traced : {false, true}) {
+            double *t = traced ? trace.data() : nullptr;
+            std::vector<Checkpoint> kids(n);
+            auto run = [&] {
+              if (cartesian)
+                cp->rollout(cart_parent, poses.data(), size_t(P) * 16, nullptr, 0, periods.data(),
+                            n, kids, kres.data(), zeros.data(), size_t(P) * 7, finish, t,
+                            size_t(P) * W, outs.data());
+              else
+                mp->rollout(motion_parent, q_d.data(), size_t(P) * 7, periods.data(), n, kids,
+                            kres.data(), zeros.data(), size_t(P) * 7, finish, t, size_t(P) * W,
+                            outs.data());
+            };
+            run();  // warmup: shapes the children
+            news = mallocs = 0;
+            counting = true;
+            for (int k = 0; k < 3; ++k) run();
+            counting = false;
+            bool blocks = true;
+            for (const Checkpoint &c : kids) blocks = blocks && c.law_size() == 7;
+            std::printf("%s (IntegralLaw, stateful), %d worker(s), %s trace: %d candidates x 3 "
+                        "batches: %ld C++ and %ld MuJoCo allocations%s\n",
+                        cartesian ? "CartesianMotionPool (pose)" : "MotionPool (joint position)",
+                        workers, traced ? "with" : "without", n, news.load(), mallocs.load(),
+                        blocks ? "" : "; FAIL: a child without the law block");
+            failures += news != 0 || mallocs != 0 || !blocks;
+          }
+        }
     }
     // The stop paths, where a worker writes the reason. The fault path: with the filter and rate
     // limiter off, a batch of four candidates of P periods, two of which fault: one rejected at
