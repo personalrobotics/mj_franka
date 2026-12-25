@@ -429,7 +429,7 @@ jobs:
               | tee "$RUNNER_TEMP/models/mounted-tool-$robot.txt"
           done
 
-      - name: Run the MPC demo around a sphere while the arm moves, and check it from Python (#38, #52)
+      - name: Run the MPC demo around a sphere while the arm moves, and check it from Python (#38, #52, #102)
         # docs/mpc.md: the demo exits 1 unless it reaches the goal, every switched plan executes its
         # scored trace bitwise (one or more in contact), a decision shows a reflex stop, a slide and
         # a clear, and every decision is on time. tests/test_mpc.py checks the native candidates and
@@ -455,6 +455,21 @@ jobs:
               --cpp "$RUNNER_TEMP/mpc-handoff.json" | tee "$RUNNER_TEMP/async-mpc-$k.txt"
           done
           cmp "$RUNNER_TEMP/async-mpc-1.json" "$RUNNER_TEMP/async-mpc-2.json"
+          # docs/async_mpc.md's examples 1 and 3 (#102), from the installed wheel: the sphere's arcs
+          # and score in NumPy, and a policy's 64 proposals per decision, through mf.Mpc. Each
+          # exits 1 unless it ends at its goal with every handoff switched (the sphere: every
+          # switched plan replayed bitwise, some in contact; the policy: no proposal faulted).
+          # Both arms, each report written twice and compared.
+          mkdir -p "$RUNNER_TEMP/async-mpc" && cd "$RUNNER_TEMP/async-mpc"
+          for robot in panda fr3; do
+            for example in sphere policy; do
+              for k in 1 2; do
+                python -I "$GITHUB_WORKSPACE/examples/async_mpc_$example.py" --robot "$robot" \
+                  --out "$example-$robot-$k.json" | tee "$example-$robot-$k.txt"
+              done
+              cmp "$example-$robot-1.json" "$example-$robot-2.json"
+            done
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
@@ -472,6 +487,7 @@ jobs:
             ${{ runner.temp }}/futures/*.json
             ${{ runner.temp }}/futures/*.txt
             ${{ runner.temp }}/plate/
+            ${{ runner.temp }}/async-mpc/
             ${{ runner.temp }}/spec-edit-*
             ${{ runner.temp }}/wheel-consumer.json
             ${{ runner.temp }}/wheel-consumer.txt

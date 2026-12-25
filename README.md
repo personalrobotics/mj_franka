@@ -244,6 +244,8 @@ python examples/mpc_sphere.py
 python examples/mpc_sphere.py --robot fr3
 python examples/mpc_sphere.py --stiffness 400
 python examples/mpc_sphere.py --w-contact 5
+python examples/async_mpc_sphere.py               # the planner in NumPy, through mf.Mpc
+python examples/async_mpc_sphere.py --robot fr3
 ```
 
 For the interactive [ssmjviser](https://pypi.org/project/ssmjviser/) viewer, install
@@ -317,6 +319,58 @@ For timed joint targets, [the same C++ controller](https://github.com/personalro
 interpolates the reference and computes joint torques from simulated or measured state.
 In the sphere demo, the arm follows the start of the winning trajectory while the planner
 uses the latest observation to choose the next one.
+
+`mj_franka.Mpc` runs that loop for any control. Its native executor steps the arm every 1 ms on
+its own thread. Each decision observes the arm, predicts its state at the handoff, and calls your
+`plan(request)` with that prediction as a checkpoint, while the arm keeps executing its committed
+targets. The executor switches to your plan at the handoff if it arrived in time and the arm is
+where the prediction said. Below, the planner is the futures example's:
+
+<!-- check: python async-mpc -->
+```python
+import numpy as np
+import mj_franka as mjf
+from mj_franka.examples.sphere_reaches import reaches, scene  # the scene, 25 arcs
+
+panda, data, goal = scene()
+controller = mjf.CartesianImpedance(panda)
+controller.start(data)
+pool = mjf.make_pool(controller, workers=8)
+
+
+def plan(request):                                  # on the planner's thread, while the arm moves
+    targets = reaches(request.committed[-1], goal)  # from the last committed target
+    batch = pool.rollout(request.checkpoint, targets, trace=["load"])  # at the predicted handoff
+    force = np.linalg.norm(batch.series("load")[..., 7:10], axis=-1)
+    peak = np.where(batch.valid, force, 0).max(axis=1)
+    left = np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1)
+    best = batch.select(left + 0.002 * peak, accept=batch.branchable())
+    return None if best is None else targets[best]  # None: keep executing the committed plan
+
+
+mpc = mjf.Mpc(controller, planner=plan, lead=0.1, horizon=3.5, fallback="hold",
+              terminate=mjf.stop_near(controller, goal, 0.01),   # end the run at the goal
+              clock=mjf.MpcClock.DETERMINISTIC, delay=0.04,      # 40 ms of planning, declared
+              max_ticks=20000)                                   # at most 20 s
+mpc.start(controller.capture(data), np.tile(controller.pose(data), (100, 1, 1)))  # 100 ms at rest
+mpc.wait()
+kinds = [mjf.MpcEventKind(int(k)).name.lower() for k in mpc.events()["kind"]]
+final = mpc.final_result().status
+print(f"{mpc.status.name.lower()} at the goal: {final.name.lower()}, "
+      f"branchable {mjf.branchable(final)}")
+print(f"every handoff switched: {kinds.count('switched') == len(kinds) > 0}")
+```
+
+<!-- check: output async-mpc -->
+```text
+terminated at the goal: judge, branchable True
+every handoff switched: True
+```
+
+The deterministic clock charges each decision its declared delay, so the run is the same on any
+host; the default clock measures the planner's real time.
+
+[Plan while the arm moves](https://github.com/personalrobotics/mj_franka/blob/main/docs/async_mpc.md) · [The sphere demo in Python](https://github.com/personalrobotics/mj_franka/blob/main/examples/async_mpc_sphere.py) · [Hold a force on a sprung plate](https://github.com/personalrobotics/mj_franka/blob/main/examples/plate_mpc.py) · [A learned policy's proposals](https://github.com/personalrobotics/mj_franka/blob/main/examples/async_mpc_policy.py)
 
 **Hardware status.** The [hardware adapters](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)
 use [libfranka](https://github.com/frankarobotics/libfranka) (0.9.2 for the Panda, 0.21.3 for the FR3)

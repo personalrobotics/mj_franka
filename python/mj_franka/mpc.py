@@ -72,20 +72,26 @@ _NATIVE = {
 _FALLBACKS = {"hold": MpcFallback.HOLD, "stop": MpcFallback.STOP}
 _PREDICTIONS = {"exact": MpcPrediction.EXACT, "none": MpcPrediction.NONE}
 
-# Every executor not yet destroyed, for the atexit hook below.
+# Every executor not yet destroyed, and every planner= thread still running (it can outlive
+# its Mpc), for the atexit hook below.
 _LIVE = weakref.WeakSet()
+_PLANNERS = weakref.WeakSet()
 
 
 @atexit.register
 def _shutdown():
     """At interpreter exit, stop and join every executor still running (docs/async_mpc.md, "A
-    planner that never returns"). The joins release the GIL; an abandoned daemon planner is then
-    frozen by the interpreter at finalization, as every daemon thread is."""
+    planner that never returns"), then give the planner= threads up to 1 s in all to return from
+    plan(). The joins release the GIL; a daemon planner still running is then frozen by the
+    interpreter at finalization, as every daemon thread is."""
     live = [m._native for m in list(_LIVE) if m._native.status != MpcStatus.IDLE]
     for native in live:
         native.stop()
     for native in live:
         native.wait()
+    deadline = time.monotonic() + 1.0
+    for thread in list(_PLANNERS):
+        thread.join(max(0.0, deadline - time.monotonic()))
 
 
 def _periods(name, seconds, period_s):
@@ -247,6 +253,7 @@ class Mpc:
                                     self._errors),
                 name="mj_franka.Mpc planner", daemon=True)
             self._thread.start()
+            _PLANNERS.add(self._thread)
 
     def stop(self):
         """End the run at the next tick boundary. Returns at once."""
