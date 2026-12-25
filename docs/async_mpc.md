@@ -1058,6 +1058,28 @@ only in PR 5. Until then, each is a library-internal hook (`src/mpc_access.hpp`,
 
 `mpc_handoff`'s report and printout are byte-identical to the previous build's.
 
+**Amended from PR 5's implementation.**
+- **The goal check is a `Terminate`.** `SphereMpc`'s goal is an executor `Terminate`, an internal
+  `GoalReached` over `NearStop` whose "once a decision has been executed" is `StepView::id > 0`.
+  The PR 2 hook is gone. The check now runs after tick t − 1's physics step, not at the start of
+  tick t after the poll and the handoff. It reads the same state, and the run executes as many
+  ticks. The two placements differ only when a poll or a handoff falls on the goal tick, which the
+  old one processed before ending. None of `mpc_handoff`'s four runs has one, and its report and
+  printout are byte-identical to the previous build's.
+- **`NearStop`** is `stop_near`'s C++ form, named as `ContactStop` and `RegionStop` are:
+  `NearStop(panda, F_T_NE, NE_T_EE, point, radius, reason = 1, every_step = true)`, with the end
+  effector of a configuration's `F_T_NE` and `NE_T_EE`. Python's `stop_near(controller, point,
+  radius)` reads them from the controller (the Franka Hand's for `Controller`, `TorqueControl` and
+  `JointImpedance`, as their pools' ee traces). The point is in the robot's base frame, the frame
+  of `O_T_EE` and of the ee trace.
+- **The executor's copy** of the `Terminate` gets `begin(0)` once, at `start()`, and its state
+  carries across plan switches. A `Terminate`'s end flags no tick. When the robot stops at the
+  same step, `reason()` is 0, as a rollout's `reason` is.
+- **`judge_step`** needs `Controller`'s 10 ms tick, which PR 4 adds. Its row of "The final
+  checkpoint" is checked there, and PR 5 checks `judge`.
+- **Python's `Mpc(..., terminate=)`** needs PR 3's `mf.Mpc`, so it comes with PR 4. PR 5 adds
+  `mf.stop_near`, which rollouts take now.
+
 ## Qualification
 
 `SphereMpc`'s recorded behavior is the reference. Checks keep #76's three kinds.
