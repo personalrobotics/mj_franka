@@ -125,3 +125,13 @@ if(Python_Development.Module_FOUND)
 else()
   message(STATUS "terminate_example: no Python development headers; not built")
 endif()
+
+# The sprung-plate task (docs/plate.md, issue #104) through Mpc<CartesianImpedance>: the scene,
+# candidates, objective and rollout termination are the application's; both arms; offline.
+# No fused multiply-add, so that its candidates round as examples/plate_slide.py's do.
+add_executable(plate_mpc plate_mpc.cpp)
+target_link_libraries(plate_mpc PRIVATE mj_franka::mj_franka)
+target_compile_options(plate_mpc PRIVATE -ffp-contract=off)
+target_compile_definitions(plate_mpc PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}"
+  MJF_FR3_XML="${mj_franka_FR3_XML}")
+mjf_link_mujoco(plate_mpc)
