@@ -99,12 +99,14 @@ def scene(robot, home):
     tool.add_geom(name="tool", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[TOOL_RADIUS, 0, 0],
                   density=0, contype=4, conaffinity=0, **CONTACT)
     # The plate: its surface GAP below the tool at home, tilted about the y axis through the
-    # point under the tool, from 15 cm behind it to 35 cm ahead; it slides along x on a spring.
+    # point under the tool, from 15 cm behind it to 35 cm ahead. It slides along world x on a
+    # spring: the joint's axis is in the plate's tilted frame.
     x0, top = home[0, 3], home[2, 3] - TOOL_RADIUS - GAP
     q = np.zeros(4)
     mujoco.mju_axisAngle2Quat(q, [0, 1, 0], -TILT)
     plate = spec.worldbody.add_body(name="plate", pos=[x0, 0.0, top], quat=q)
-    plate.add_joint(name="plate_x", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[1, 0, 0],
+    plate.add_joint(name="plate_x", type=mujoco.mjtJoint.mjJNT_SLIDE,
+                    axis=[np.cos(TILT), 0.0, -np.sin(TILT)],
                     stiffness=PLATE_STIFFNESS, damping=PLATE_DAMPING)
     plate.add_geom(name="plate", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.25, 0.15, 0.01],
                    pos=[0.1, 0.0, -0.01], mass=PLATE_MASS, contype=1, conaffinity=2 | 4,

@@ -31,12 +31,12 @@ A tool presses on a plate and slides 15 cm along it, holding a 10 N vertical con
 | The tool | a 1 cm sphere on its own massless body on `link7`, 3 cm below the hand's end effector (the flange, 0.107 m, then the hand's 0.1034 m). The controller's end effector is the sphere's center (`NE_T_EE`). It collides only with the plate |
 | The plate | a 50 × 30 × 2 cm box of 2 kg, its surface 3 cm below the tool at home, from 15 cm behind the tool to 35 cm ahead of it |
 | Its tilt | 5° about y, through the point under the tool at home: the surface rises 1.3 cm along the slide |
-| Its spring | a slide joint along x, 2000 N/m and 40 N·s/m, at rest at the home keyframe |
+| Its spring | a slide joint along world x (horizontal), 2000 N/m and 40 N·s/m, at rest at the home keyframe |
 | The contact | #29's ([impedance.md](impedance.md)): frictionless (`condim` 1), with the packaged arm's `solref` and `solimp` |
 
 The planner is told neither the tilt nor the spring. The tilted surface pushes the plate along
-its spring by the force's horizontal component, about 0.9 N at 10 N, so the plate moves whenever
-the force does.
+its spring by the contact force's horizontal component, about 0.9 N at 10 N, or 0.44 mm of
+spring; the plate moves whenever the force does.
 
 **Why frictionless.** With friction (`condim` 3, μ = 0.2), the tool chattered once it slid:
 contact made and broke every few physics steps, at micrometres of travel, with per-step forces
@@ -129,6 +129,20 @@ Reported, not judged: the number of candidates stopped by the reflex at each dec
 forbidden-contact callback over the run.
 
 **Determinism.** The `--out` report is written twice per arm in CI and compared byte for byte.
+
+## Run 1 and its amendment
+
+**Run 1** (79fe78e, macOS arm64, MuJoCo 3.14.0): every declared check passed on both arms, and the
+two reports per arm were byte-identical. Its decision records showed the plate's spring at
+−0.855 mm at every decision. The slide joint's axis had been given in the plate's tilted frame
+as (1, 0, 0), so the plate slid along its own surface: gravity held it 0.855 mm downhill
+(2 kg × 9.81 m/s² × sin 5° / 2000 N/m), and a frictionless contact's force, normal to that
+surface, has no component along it. The spring took no part in the task, contrary to the scene
+declared above.
+
+**Amendment** (before run 2): the joint's axis is world x, as declared, written in the plate's
+frame as (cos 5°, 0, −sin 5°). Nothing else changed: the task, the planner, the measures and
+their thresholds are as declared.
 
 ## Where you customize the task, and when you need C++
 
