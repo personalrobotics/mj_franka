@@ -19,6 +19,11 @@
 //   - the final checkpoint: complete and branchable after max_ticks, stop() and a planner error;
 //     reflex and stop_force not branchable, and ImpedancePool then refuses it as a parent;
 //     elapsed time is steps x timestep; a restart from a branchable one continues bitwise;
+//   - run termination: a Terminate sees the active decision as StepView::id at every tick, and
+//     its stop ends the run terminated with its code, the final result judge (stop_step 1) and a
+//     parent from which a restart continues bitwise; NearStop ends it at the first tick whose
+//     row is within its radius; a callback of another model is refused at start; at the
+//     reflex's own step the reflex wins, and at the step before the Terminate does;
 //   - shutdown without the planner: with a planner that never returns, stop() and wait(1.0) end
 //     the executor, and so does destruction, on both clocks; a planner inside next_request when
 //     the Mpc is destroyed (it signals so first) gets kEnded; a stuck planner's request stays
@@ -37,6 +42,7 @@
 // The report holds no wall time: two runs on one host must be byte-identical.
 #include <mj_franka/impedance.hpp>
 #include <mj_franka/mpc.hpp>
+#include <mj_franka/terminate.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -117,6 +123,7 @@ std::vector<double> plan(const Setup &s, std::int64_t decision, int n) {
 struct Run {
   std::string name;
   mjf::MpcStatus status = mjf::MpcStatus::kIdle;
+  int reason = 0;
   std::vector<mjf::MpcTickRecord> ticks;
   std::vector<double> rows;
   std::vector<mjf::MpcEvent> events;
@@ -175,6 +182,7 @@ Run run(const char *name, const Setup &s, mjf::MpcOptions o, const std::vector<d
   }
   planner.join();
   r.status = mpc.status();
+  r.reason = mpc.reason();
   r.ticks = mpc.ticks(&r.rows);
   r.events = mpc.events();
   r.decisions = mpc.decisions();
@@ -184,6 +192,25 @@ Run run(const char *name, const Setup &s, mjf::MpcOptions o, const std::vector<d
   r.dropped = mpc.dropped();
   return r;
 }
+
+// An application's stop: code after the physics step of tick `at`. With ids, it records each
+// step's StepView::id at its period (preallocated: the executor's copy writes, never allocates).
+class AtTick final : public mjf::Terminate {
+ public:
+  AtTick(std::int64_t at, int code, std::vector<std::int64_t> *ids = nullptr)
+      : at_(at), code_(code), ids_(ids) {}
+  std::unique_ptr<mjf::Terminate> clone() const override { return std::make_unique<AtTick>(*this); }
+  int check(const mjf::StepView &v) noexcept override {
+    if (ids_ && v.period >= 0 && static_cast<size_t>(v.period) < ids_->size())
+      (*ids_)[static_cast<size_t>(v.period)] = v.id;
+    return v.period == at_ ? code_ : 0;
+  }
+
+ private:
+  std::int64_t at_;
+  int code_;
+  std::vector<std::int64_t> *ids_;
+};
 
 // The arm's bodies: link1's subtree (the contact flag).
 std::vector<char> arm_bodies(const Setup &s) {
@@ -986,6 +1013,144 @@ int main(int argc, char **argv) {
                     times[0].observed, static_cast<long long>(times[0].handoff),
                     times[0].handoff_time);
     report(r, extra);
+  }
+
+  // 13. Run termination: the application's Terminate on the executor.
+  // 13a. Each tick's StepView names the active decision, and a stop at tick 149 ends the run
+  // terminated with its code after 150 ticks: judge at the period boundary, branchable, and a
+  // restart from it with the remaining commands continues bitwise as the run without the stop.
+  {
+    std::vector<std::int64_t> ids(400, -1);
+    mjf::MpcOptions o = base;
+    o.max_decisions = 0;
+    const AtTick at149(149, 4, &ids);
+    o.terminate = &at149;
+    const Run r = run("terminate, at tick 149", s, o, initial, submit60);
+    common(r, s, o.faults);
+    bool named = r.ticks.size() == 150;
+    for (size_t i = 0; named && i < r.ticks.size(); ++i) named = ids[i] == r.ticks[i].decision;
+    check(named, "terminate: a StepView's id is not the tick's active decision");
+    check(r.status == mjf::MpcStatus::kTerminated && r.ticks.size() == 150 &&
+              r.final.status == mjf::RolloutStatus::kJudge && r.final.reason == 4 &&
+              r.final.stop_step == 1 && r.final.periods == 150 && r.final.steps == 150 &&
+              accepted_as_parent(s, r.final_checkpoint),
+          "terminate: the run did not end terminated after tick 149, judge and a parent");
+    // The restart, on the decline planner (one plan: the initial commands).
+    mjf::MpcOptions w = base;
+    w.lead = 100, w.max_decisions = 0;
+    const std::vector<double> all = plan(s, 5, 300);
+    const Script decline = [](Mpc &mpc, const mjf::PlanRequest &q, Run &) { mpc.decline(q.decision); };
+    w.max_ticks = 300;
+    const Run whole = run("terminate, whole", s, w, all, decline);
+    common(whole, s, w.faults);
+    w.max_ticks = 0;
+    w.terminate = &at149;
+    const Run first = run("terminate, first part", s, w, all, decline);
+    common(first, s, w.faults);
+    w.terminate = nullptr, w.max_ticks = 150;
+    const std::vector<double> rest(all.begin() + 16 * 150, all.end());
+    const Run second = run("terminate, continued", s, w, rest, decline, &first.final_checkpoint);
+    common(second, s, w.faults, &first.final_checkpoint);
+    constexpr int Wt = mjf::kImpedanceTraceWidth;
+    const bool same = first.status == mjf::MpcStatus::kTerminated && first.ticks.size() == 150 &&
+                      whole.rows.size() == 300 * Wt && second.rows.size() == 150 * Wt &&
+                      std::memcmp(whole.rows.data() + 150 * Wt, second.rows.data(),
+                                  150 * Wt * sizeof(double)) == 0;
+    check(same, "terminate: continuing from the judge checkpoint differs from the whole run");
+    report(r, std::string(", \"reason\": ") + std::to_string(r.final.reason) +
+                  ", \"ids_are_decisions\": " + (named ? "true" : "false") +
+                  ", \"continues_bitwise\": " + (same ? "true" : "false"));
+  }
+
+  // 13b. NearStop: the initial commands move the tool 2 cm along x; the run ends at the first tick
+  // whose row (the control's forward kinematics after the step) is within 3 mm of the point 1 cm
+  // along.
+  {
+    std::vector<double> move(static_cast<size_t>(400) * 16);
+    for (int i = 0; i < 400; ++i) {
+      double *T = move.data() + 16 * i;
+      std::copy(s.T0.begin(), s.T0.end(), T);
+      T[12] += 0.02 * std::min(1.0, (i + 1) / 200.0);
+    }
+    const std::array<double, 3> point{s.T0[12] + 0.01, s.T0[13], s.T0[14]};
+    const mjf::NearStop near(*s.panda, s.config.F_T_NE, s.config.NE_T_EE, point, 0.003, 2);
+    mjf::MpcOptions o = base;
+    o.max_ticks = 400;
+    o.terminate = &near;
+    const Run r = run("stop_near", s, o, move,
+                      [](Mpc &mpc, const mjf::PlanRequest &q, Run &) { mpc.decline(q.decision); });
+    common(r, s, o.faults);
+    constexpr int Wt = mjf::kImpedanceTraceWidth;
+    auto within = [&](size_t i) {
+      const double *p = r.rows.data() + i * Wt + 8;
+      const double d[3] = {p[0] - point[0], p[1] - point[1], p[2] - point[2]};
+      return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) <= 0.003;
+    };
+    bool first = !r.ticks.empty() && r.ticks.size() < 400 && within(r.ticks.size() - 1);
+    for (size_t i = 0; first && i + 1 < r.ticks.size(); ++i) first = !within(i);
+    check(r.status == mjf::MpcStatus::kTerminated && r.final.reason == 2 && first,
+          "stop_near: the run did not end at the first tick within the radius");
+    report(r, std::string(", \"reason\": ") + std::to_string(r.final.reason) +
+                  ", \"first_within\": " + (first ? "true" : "false"));
+    // Refused at start for another model, before the run starts.
+    mjf::SphereTask task;
+    Setup other;
+    make_setup(other, mjf::sphere_scene(xml, task));
+    const mjf::NearStop foreign(*other.panda, s.config.F_T_NE, s.config.NE_T_EE, point, 0.005);
+    o.terminate = &foreign;
+    Mpc mpc(*s.panda, o, s.config);
+    bool refused = false;
+    try {
+      mpc.start(s.home, move.data(), 400);
+    } catch (const std::invalid_argument &) {
+      refused = true;
+    }
+    check(refused && mpc.status() == mjf::MpcStatus::kIdle,
+          "stop_near: a callback of another model was not refused at start");
+    if (g_report)
+      std::fprintf(g_report, ",\n    \"terminate of another model\": {\"refused\": %s}",
+                   refused ? "true" : "false");
+    other.panda.reset();
+    mj_deleteModel(other.m);
+  }
+
+  // 13c. Precedence: the reflex run of 5, with a Terminate at the reflex's own tick (the robot's
+  // status wins) and at the tick before (terminated, judge).
+  {
+    mjf::SphereTask task;
+    task.center = {s.T0[12], s.T0[13], s.T0[14] - 0.15};
+    Setup sphere;
+    make_setup(sphere, mjf::sphere_scene(xml, task));
+    std::vector<double> press(static_cast<size_t>(1000) * 16);
+    for (int i = 0; i < 1000; ++i) {
+      double *T = press.data() + 16 * i;
+      std::copy(sphere.T0.begin(), sphere.T0.end(), T);
+      T[14] -= 0.3 * std::min(1.0, (i + 1) / 500.0);
+    }
+    mjf::MpcOptions o = base;
+    o.max_ticks = 1000;
+    const Script decline = [](Mpc &mpc, const mjf::PlanRequest &q, Run &) { mpc.decline(q.decision); };
+    const Run plain = run("precedence, reflex alone", sphere, o, press, decline);
+    const std::int64_t reflex = plain.ticks.empty() ? -1 : plain.ticks.back().tick;
+    const AtTick same_step(reflex, 5), before(reflex - 1, 5);
+    o.terminate = &same_step;
+    const Run both = run("precedence, same step", sphere, o, press, decline);
+    common(both, sphere, o.faults);
+    check(plain.status == mjf::MpcStatus::kReflex && both.status == mjf::MpcStatus::kReflex &&
+              both.reason == 0 && both.final.status == mjf::RolloutStatus::kReflex &&
+              both.ticks.size() == plain.ticks.size(),
+          "precedence: a Terminate at the reflex's step overrode the reflex");
+    report(both);
+    o.terminate = &before;
+    const Run earlier = run("precedence, the step before", sphere, o, press, decline);
+    common(earlier, sphere, o.faults);
+    check(earlier.status == mjf::MpcStatus::kTerminated && earlier.final.reason == 5 &&
+              earlier.final.status == mjf::RolloutStatus::kJudge &&
+              earlier.ticks.size() == plain.ticks.size() - 1,
+          "precedence: a Terminate the step before the reflex did not end the run terminated");
+    report(earlier);
+    sphere.panda.reset();
+    mj_deleteModel(sphere.m);
   }
 
   if (g_report) {

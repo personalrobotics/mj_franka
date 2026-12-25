@@ -78,6 +78,7 @@ from ._core import (
     compliance_gains,
     model_id,
     stop_in_region,
+    stop_near,
     stop_on_contact,
 )
 from . import models
@@ -155,6 +156,7 @@ __all__ = [
     "models",
     "sphere_scene",
     "stop_in_region",
+    "stop_near",
     "stop_on_contact",
 ]
 

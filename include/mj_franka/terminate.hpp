@@ -15,6 +15,8 @@
 
 namespace mj_franka {
 
+class PandaModel;
+
 // A body's world pose: position (m) and orientation as a unit quaternion w, x, y, z.
 struct BodyPose {
   std::array<double, 3> pos{};
@@ -131,6 +133,33 @@ class RegionStop final : public Terminate {
  private:
   int body_;
   std::array<double, 3> lower_, upper_;
+  int reason_;
+  bool every_step_;
+  std::uint64_t model_id_;
+};
+
+// Stops a candidate, or an Mpc run (docs/async_mpc.md, "stop_near"), with reason when the end
+// effector is within radius (m) of point: the origin of O_T_EE for the measured joints after the
+// step, in the robot's base frame O, for the end effector F_T_EE = F_T_NE * NE_T_EE (column-major,
+// as the control's configuration has them; Controller's, TorqueControl's and JointImpedance's are
+// the Franka Hand's, kFrankaHandF_T_NE and kIdentityTransform). That is the end effector of the
+// control's pool's ee trace and terminal record (and CartesianImpedance::forward). Throws std::invalid_argument for a non-finite point, a radius that is negative or not
+// finite, an end effector that is not finite, or a reason below 1.
+class NearStop final : public Terminate {
+ public:
+  NearStop(const PandaModel &panda, const std::array<double, 16> &F_T_NE,
+           const std::array<double, 16> &NE_T_EE, const std::array<double, 3> &point,
+           double radius, int reason = 1, bool every_step = true);
+  std::unique_ptr<Terminate> clone() const override;
+  int check(const StepView &v) noexcept override;
+  bool every_step() const noexcept override { return every_step_; }
+  std::uint64_t model_id() const noexcept override { return model_id_; }
+
+ private:
+  std::array<int, 7> qadr_;
+  std::array<double, 16> F_T_EE_;
+  std::array<double, 3> point_;
+  double radius_;
   int reason_;
   bool every_step_;
   std::uint64_t model_id_;

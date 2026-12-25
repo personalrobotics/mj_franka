@@ -33,6 +33,7 @@
 
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/impedance.hpp"
+#include "mj_franka/terminate.hpp"
 
 namespace mj_franka {
 
@@ -164,11 +165,11 @@ struct MpcDecision {
 enum class MpcStatus : int {
   kIdle = 0,
   kRunning = 1,
-  kReached = 2,    // the tool was within goal_tolerance at a handoff tick
+  kReached = 2,    // SphereMpc: the tool within goal_tolerance after a step of an executed plan
   kExhausted = 3,  // max_decisions handoffs passed
   kReflex = 4,
   kStopped = 5,  // stop()
-  kTerminated = 6,  // Mpc: the application's Terminate on the executor (docs/async_mpc.md, PR 5)
+  kTerminated = 6,  // Mpc: the application's Terminate on the executor (MpcOptions::terminate)
   kFault = 7,       // Mpc: the control refused a command, or a monitored limit
   kError = 8,       // Mpc: the planner failed a decision with stop (fail())
   kTimeout = 9,     // Mpc: the deterministic clock's wait for the planner ran out
@@ -267,6 +268,13 @@ struct MpcOptions {
   std::optional<MpcFallback> fallback;  // required: the constructor throws without one
   MpcPrediction prediction = MpcPrediction::kExact;
   HandoffCheck check{};
+  // The application's stop condition for the run (docs/async_mpc.md, "How a run ends"), or none.
+  // The caller's: cloned once at start(), on the calling thread, which then needs it no longer.
+  // The executor's copy gets begin(0) then, and check() after each physics step, after the
+  // robot's own checks, with StepView::id the active plan's decision (candidate 0, period the
+  // tick). A nonzero code ends the run kTerminated with that reason, unless the robot stopped at
+  // the same step: the robot's status wins.
+  const Terminate *terminate = nullptr;
   int max_decisions = 0;       // 0: no limit
   std::int64_t max_ticks = 0;  // 0: no limit; else the run ends exhausted after this many ticks
   MpcClock clock = MpcClock::kRealTime;
@@ -381,7 +389,8 @@ class Mpc {
 
   // Start the executor from parent (a running checkpoint of this control) with the initial
   // commands (n x command_width()), decision 0. Once. Throws std::invalid_argument for n < 1, a
-  // non-finite command or an incompatible parent.
+  // non-finite command, an incompatible parent, or a terminate built for another model (or whose
+  // clone() returns null); clone()'s own exception reaches the caller, and the run is not started.
   void start(const Checkpoint &parent, const double *initial, int n);
 
   // The planner's side, from one thread at a time. kEnded also when the run ends while the
@@ -398,6 +407,7 @@ class Mpc {
   // Wait for the executor to end, and join it (timeout_s < 0: no bound). True once it has.
   bool wait(double timeout_s = -1.0);
   MpcStatus status() const;
+  int reason() const;  // kTerminated: the Terminate's code; otherwise 0
   RolloutStatus robot_status() const;  // the control's status at the end, as a rollout's
 
   // Copy out what has been logged since the last call, oldest first; rows: row_width() each.
@@ -408,7 +418,8 @@ class Mpc {
 
   const char *error() const;  // the last fail()'s message, or empty
   // Once the run has ended: the executor's state where it stopped, and its result as a
-  // rollout's (status and branchability as #101's, periods attempted, physics steps).
+  // rollout's (status and branchability as #101's, periods attempted, physics steps). A
+  // Terminate's end is kJudge with its code as reason, at the period boundary: branchable.
   Checkpoint final_checkpoint() const;
   RolloutResult final_result() const;
 
