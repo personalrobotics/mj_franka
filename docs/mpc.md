@@ -164,6 +164,8 @@ bitwise, and the executed ticks are the winner's rollout trace, bitwise. A real 
 will not match a prediction exactly; what it should accept there is for the hardware trials
 (#7).
 
+The task-independent form of this machinery is designed in [async_mpc.md](async_mpc.md) (#102).
+
 [examples/downstream/mpc_handoff.cpp](../examples/downstream/mpc_handoff.cpp) checks these rules
 on the deterministic clock and writes a JSON log. CI runs it, and two runs on one host give the
 same log byte for byte:
