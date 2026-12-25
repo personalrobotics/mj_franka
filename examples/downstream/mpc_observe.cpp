@@ -7,7 +7,8 @@
 // Declared checks (exit 1 on any failure):
 //   - delayed: records 3 ticks late, declared latency 3: each request's record is from k - 3, its
 //     history the 3 commands applied over [k - 3, k) (the tick log's), and each handoff compares
-//     fresh evidence measured at T - 3, the record's own tick; every plan switches;
+//     fresh evidence measured at T - 3, the record's own tick, within 1e-9 rad and 1e-6 rad/s of
+//     the prediction there (the prediction ran through the history); every plan switches;
 //   - repeated: max_age 30, and the records measured over (m, T] of one decision dropped: its
 //     handoff has only the estimate's own record, and is refused (invalid, stale, repeated);
 //   - none: the records measured over (T - 13, T] of one decision dropped: no record within
@@ -309,7 +310,7 @@ int main(int argc, char **argv) {
       }
       const mjf::MpcEvent *e = at_handoff(r, q.handoff);
       ok &= !e || (e->kind == K::kSwitched && e->evidence == E::kFresh &&
-                   e->measured == q.handoff - 3);
+                   e->measured == q.handoff - 3 && e->q_error <= 1e-9 && e->dq_error <= 1e-6);
     }
     check(ok, "delayed: a record, history or handoff not at the record's own tick");
   }

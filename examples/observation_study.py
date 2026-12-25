@@ -13,6 +13,7 @@ native. Every arm runs the same task, planner, commands and seeds:
 
   A   exact        #102's exact checkpoint (prediction="exact")
   B   ideal        records with no delay and no noise; the plate's camera every tick, no delay
+  B5  ideal, late  as B with the arm's records and the camera's frames 5 ms late
   C   zero delay   records with no delay and the declared noise; the camera every 33 ms
   D1, D5, D20      as C with the arm's records 1, 5 or 20 ms late; the camera 50 ms late
   E1, E5, E20      offline, from D's requests: the estimate advanced through the committed
@@ -28,10 +29,11 @@ Numerical checks (they gate; exit 1 if one fails), apart from the estimation mea
   estimate       B: every request's estimate has the oracle's x(k) arm and hand joints, velocities,
                  time, controller and control blocks bitwise, the plate's joint within 1e-12, a
                  zero warm start; the estimator called again on the record gives it bitwise
-  conversion     B: the prediction at T against the oracle's x(T), every decision: q 1e-7 rad,
-                 dq 2e-6 rad/s, the plate 1e-9 m and 1e-6 m/s (the value is measured, reported)
-  history        D5: every request's history is the commands the tick log shows applied over
-                 [m, k), bitwise
+  conversion     B and B5: the prediction at T against the oracle's x(T), every decision: q 2e-7
+                 rad, dq 2e-6 rad/s, the plate 1e-9 m and 1e-6 m/s (measured, reported); in B5 the
+                 prediction runs through the applied history
+  history        B5 and D5: every request's history is the commands the tick log shows applied
+                 over [m, k), bitwise
   open_loop      B's records replayed with no executor: the estimate at each request's record m,
                  rolled through the commands applied over [m, m + lead), against the record at
                  m + lead, within the conversion bound
@@ -72,9 +74,9 @@ CAMERA = {"period": 0.033, "delay": 0.05}      # s: arms C and D (B: every tick,
 DELAYS = (0.001, 0.005, 0.02)                  # s: arm D's record delays
 CHECK = {"q": 2e-3, "dq": 5e-2}                # the handoff check, rad and rad/s
 BODY_CHECK = {"position": 3e-3, "orientation": 2e-2}  # m, rad: the plate's, when its frame is fresh
-# The conversion bound, fixed from arm B on both tasks and profiles (docs/observations.md): the cold
-# warm start costs up to 2.3e-8 rad and 3.6e-7 rad/s over the sphere's 100 ms lead in contact.
-BOUND = {"q": 1e-7, "dq": 2e-6, "slide": 1e-9, "slide_v": 1e-6}
+# The conversion bound, fixed from arms B and B5 on both tasks and profiles (docs/observations.md):
+# the cold warm start costs up to 5.8e-8 rad and 5.8e-7 rad/s over the sphere's lead in contact.
+BOUND = {"q": 2e-7, "dq": 2e-6, "slide": 1e-9, "slide_v": 1e-6}
 MISSING = (1, 10, 50)                          # ticks: runs ending at a handoff's T - 5 (below)
 GLITCH, STEP = 3, -20                          # ticks: a one-record glitch; a persistent step
 PUSH, STRIKE, PAYLOAD = 20.0, 30.0, 0.5        # N, N, kg
@@ -173,7 +175,7 @@ def sensor_for(env, arm, delay=0.0, drop=None, clock=None):
         kw["noise"] = {k: s * rng.standard_normal((N, 7)) for k, s in NOISE.items()}
     if env["bodies"]:
         kw.update(bodies=env["bodies"], body_period=DT if not noisy else CAMERA["period"],
-                  body_delay=0.0 if arm in ("B", "C") else CAMERA["delay"])
+                  body_delay=delay if arm == "B" else 0.0 if arm == "C" else CAMERA["delay"])
         if noisy:
             F = N // int(round(CAMERA["period"] / DT)) + 2
             table = np.zeros((F, 1, 13))
@@ -379,6 +381,7 @@ def study(env):
     runs, report, checks = {}, {}, {}
     runs["A"] = run(env, "exact")
     runs["B"] = run(env, sensor=sensor_for(env, "B"))
+    runs["B5"] = run(env, sensor=sensor_for(env, "B", 0.005), max_age=0.015)
     runs["C"] = run(env, sensor=sensor_for(env, "C"))
     for s in DELAYS:
         name = f"D{int(round(s * 1000))}"
@@ -444,21 +447,24 @@ def study(env):
     checks["estimate"] = bool(est_ok and slide_err <= 1e-12)
 
     errs = {name: prediction_errors(env, r, dec) for name, r in runs.items() if name != "A"}
-    checks["conversion"] = within(errs["B"], BOUND)
+    checks["conversion"] = within(errs["B"], BOUND) and within(errs["B5"], BOUND)
 
-    cmds = applied(env, D5)
-    hist_ok = bool(D5["requests"])
-    for q in D5["requests"]:
-        m, h = int(q.record.tick), np.asarray(q.history)
-        want = [cmds.get(t) for t in range(m, q.tick)]
-        hist_ok &= (len(h) == q.tick - m == 5 and all(w is not None for w in want)
-                    and same_bits(h, np.array(want)))
+    hist_ok = True
+    for r in (runs["B5"], D5):
+        cmds = applied(env, r)
+        hist_ok &= bool(r["requests"])
+        for q in r["requests"]:
+            m, h = int(q.record.tick), np.asarray(q.history)
+            want = [cmds.get(t) for t in range(m, q.tick)]
+            hist_ok &= (len(h) == q.tick - m == 5 and all(w is not None for w in want)
+                        and same_bits(h, np.array(want)))
     checks["history"] = hist_ok
 
     ol_B, ol_D5 = open_loop(env, B, dec), open_loop(env, D5, dec)
     checks["open_loop"] = within(ol_B, {"q": BOUND["q"], "dq": BOUND["dq"]})
     checks["complete"] = (all(r["dropped"] == 0 for r in runs.values())
-                          and all(runs[a]["requests"] for a in ("A", "B", "C", "D1", "D5", "D20")))
+                          and all(runs[a]["requests"] for a in ("A", "B", "B5", "C", "D1", "D5",
+                                                                "D20")))
 
     for s in DELAYS:
         name = f"D{int(round(s * 1000))}"
@@ -471,6 +477,7 @@ def study(env):
             "from": f"D{int(round(s * 1000))}",
             "prediction_error": {k: stats([x[k] for x in e]) for k in (e[0] if e else {})}}
     numerical = {"conversion_largest": largest(errs["B"]), "conversion_bound": BOUND,
+                 "conversion_B5_largest": largest(errs["B5"]),
                  "estimate_slide_largest": slide_err, "exact_switched": switched,
                  "open_loop_B_largest": largest(ol_B), "open_loop_B_replays": len(ol_B),
                  "history_requests": len(D5["requests"])}
@@ -499,7 +506,7 @@ def main(argv=None):
                 print(f"{task:6s} {robot:5s} {k:10s} {'ok' if ok else 'FAILED'}")
                 if not ok:
                     failed.append(f"{task}-{robot}:{k}")
-            for name in ("A", "B", "C", "D1", "D5", "D20", "E5"):
+            for name in ("A", "B", "B5", "C", "D1", "D5", "D20", "E5"):
                 p = report[name].get("prediction_error") or {}
                 q = (p.get("q") or {}).get("max")
                 print(f"  {name:4s} " + (f"q error at T max {q:.2e} rad" if q is not None

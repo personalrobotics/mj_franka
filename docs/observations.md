@@ -728,10 +728,12 @@ for byte. Where the text above differs, these govern:
    - `max_age`: the delay plus 10 ms;
    - the check: q 2e-3 rad, dq 5e-2 rad/s, and for the plate 3 mm and 0.02 rad;
    - one seed per profile, task and delay.
-3. **The conversion bound is fixed from arm B**, as "The replay study" requires: q 1e-7 rad, dq
-   2e-6 rad/s, and the plate's slide 1e-9 m and 1e-6 m/s. The cold warm start costs up to
-   2.3e-8 rad and 3.6e-7 rad/s on the sphere (a 100 ms lead, in contact), and 7e-16 rad and
-   4e-14 rad/s on the plate. PR A's tests keep 1e-9 and 1e-6 on the plate.
+3. **The conversion bound is fixed from arm B**, as "The replay study" requires, and from B5, an
+   added ideal arm whose records and frames are 5 ms late, so that the prediction through the
+   applied history is gated too. The bound: q 2e-7 rad, dq 2e-6 rad/s, and the plate's slide
+   1e-9 m and 1e-6 m/s. The cold warm start costs up to 5.8e-8 rad and 5.8e-7 rad/s on the
+   sphere (B5 on the FR3: a 100 ms lead, in contact), and 7e-16 rad and 4e-14 rad/s on the
+   plate. PR A's tests keep 1e-9 and 1e-6 on the plate.
 4. **The plate's body measure is its slide joint** (m, m/s), the plate's only degree of freedom.
 5. **The estimation error is not separated per decision.** Arms C, D and E report the total error.
    Its numerical part, bounded by arm B, stays below 1e-7 rad; the totals are about 1e-4 rad.
@@ -773,6 +775,7 @@ outcome: for the sphere, the goal or the run's end status; for the plate, the fo
 |---|---|---|---|---|
 | A | exact; 53 / 0; goal | exact; 61 / 0; goal | exact; 79 / 0; 0.20 N | exact; 79 / 0; 0.40 N |
 | B | 2.3e-08; 53 / 0; goal | 2.2e-08; 61 / 0; goal | 4.4e-16; 79 / 0; 0.20 N | 6.7e-16; 79 / 0; 0.40 N |
+| B5 | 3.1e-08; 53 / 0; goal | 5.8e-08; 61 / 0; goal | 4.4e-16; 79 / 0; 0.20 N | 6.7e-16; 79 / 0; 0.40 N |
 | C | 3.9e-04; 53 / 0; goal | 5.2e-04; 65 / 0; goal | 2.5e-04; 10 / 69; 0.44 N, short | 2.6e-04; 11 / 68; 0.46 N, short |
 | D1 | 6.4e-04; 53 / 0; goal | 8.2e-04; 72 / 0; goal | 3.2e-04; 12 / 67; 0.32 N, short | 3.5e-04; 14 / 65; 0.49 N |
 | D5 | 4.2e-04; 53 / 0; goal | 6.3e-04; 61 / 0; goal | 1.8e-04; 5 / 74; 0.53 N, short | 3.0e-04; 17 / 62; 0.41 N |
@@ -790,8 +793,8 @@ outcome: for the sphere, the goal or the run's end status; for the plate, the fo
 | D5, payload | 4.6e-03; 1 / 0; mismatch | 6.4e-03; 1 / 0; mismatch | 4.2e-04; 5 / 74; 3.82 N, short | 3.3e-04; 15 / 64; 4.06 N |
 
 What they show:
-- **Arm B makes the decisions of arm A,** with the same events and outcomes on both tasks and
-  profiles.
+- **Arms B and B5 make the decisions of arm A,** with the same events and outcomes on both tasks
+  and profiles.
 - **On the sphere, the declared noise costs little.** Every decision switches and every run
   reaches the goal.
 - **On the plate it is decisive.** 62 to 74 of the 79 decisions are declined, because the
