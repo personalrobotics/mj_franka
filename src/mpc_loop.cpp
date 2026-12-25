@@ -512,7 +512,11 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   const typename Core::Snapshot &sn = c.snap;
   const std::int64_t n = sn.seq.load(std::memory_order_acquire);
   c.handed = n;
-  out.decision = n, out.tick = sn.tick, out.handoff = sn.handoff, out.time = sn.time;
+  out.decision = n, out.tick = sn.tick, out.handoff = sn.handoff;
+  // The time at T: CartesianImpedance's period is one physics step, and MuJoCo adds timestep to
+  // data.time once per step, so this sum is the executor's data.time at T bitwise.
+  out.observed_time = out.handoff_time = sn.time;
+  for (int j = 0; j < c.o.lead; ++j) out.handoff_time += c.panda.model()->opt.timestep;
   out.observed = sn.state;
   out.committed.assign(sn.committed.begin(), sn.committed.end());
   // The state at T: the committed commands over [k, T) once, in private, exactly as the

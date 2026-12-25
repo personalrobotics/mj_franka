@@ -279,9 +279,18 @@ struct MpcOptions {
 // One decision's request: the observation x(k) at the start of tick k, the commands committed
 // over [k, T), and the state predicted at T, from which candidates branch. The caller's: valid
 // after the decision resolves and after the Mpc is gone. Filled in place.
+//
+// Two simulated times (docs/async_mpc.md, "Clock and timestamps"): observed_time is when the
+// observation was taken; handoff_time is when tick T will begin, predicted when the request is
+// issued: observed_time advanced through lead periods, one timestep per physics step, as the
+// executor's data.time advances. With the exact prediction running to T, it equals predicted's
+// time and start.time bitwise. Both carry the parent's time: a run need not start at time 0.
 struct PlanRequest {
-  std::int64_t decision = 0, tick = 0, handoff = 0;
-  double time = 0.0;                // x(k)'s simulated time
+  std::int64_t decision = 0;  // n
+  std::int64_t tick = 0;      // k: the observation's tick, in periods since start()
+  std::int64_t handoff = 0;   // T = k + lead
+  double observed_time = 0.0;  // s: x(k)'s data.time, at the start of tick k
+  double handoff_time = 0.0;   // s: predicted data.time at the start of tick T
   Checkpoint observed, predicted;   // x(k), and the state predicted at T
   std::vector<double> committed;    // lead x command_width()
   RolloutOutcome start;             // the arm at the predicted T: time, q, dq, O_T_EE, load, arm_contact

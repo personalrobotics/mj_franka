@@ -222,6 +222,11 @@ planner.join();
   state at T from which candidates branch. `next_request` computes the prediction on the
   planner's thread. It returns `kTimeout` when no request comes in time, and `kEnded` once the
   run is over.
+- **Two times.** `observed_time` is the simulated time of the observation, `data.time` at the
+  start of tick k. `handoff_time` is the predicted time at which tick T begins: `observed_time`
+  advanced through `lead` periods, as the executor's own clock advances. With the exact
+  prediction it equals `predicted`'s time and `start.time`, bitwise. Ticks count from `start()`,
+  and both times include the parent's simulated time, which need not be 0.
 - **The schedule.** The first request is issued `lead` ticks before the initial commands end.
   Each later one is issued once the previous decision is resolved, and at least `period` ticks
   after the last (default 0). One decision is outstanding at a time.
@@ -291,6 +296,8 @@ scripted planner, without rollouts:
   both clocks, and so does destruction. A `next_request` in progress returns `kEnded`, and so
   do later calls. The deterministic wait ends `timeout`.
 - **Refusals.** `submit` refuses an empty, too long or non-finite plan.
+- **Times.** From a parent at 7.25 s, every request's `observed_time` and `handoff_time` equal
+  the executor's `data.time` at the start of ticks k and T, bitwise.
 - **Allocation.** The executor thread allocates nothing.
 
 Python, the other controls, scene bodies in the handoff check and an application `Terminate` on

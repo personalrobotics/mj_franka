@@ -25,6 +25,9 @@
 //     deterministic wait ends kTimeout at its bound;
 //   - submit refuses an empty, too long or non-finite plan and answers obsolete for a decision
 //     that is not outstanding;
+//   - a request's times, from a parent at a nonzero simulated time: observed_time is the
+//     executor's data.time at the start of tick k, handoff_time at the start of tick T (bitwise,
+//     and the prediction's), lead periods apart;
 //   - the executor thread allocates nothing.
 // The report holds no wall time: two runs on one host must be byte-identical.
 #include <mj_franka/impedance.hpp>
@@ -763,6 +766,66 @@ int main(int argc, char **argv) {
           "timeout: the run did not end at the delivery tick");
     common(r, s, o.faults);
     report(r);
+  }
+
+  // 12. A request's two times, from a parent at a nonzero simulated time: observed_time is the
+  // executor's data.time at the start of tick k and handoff_time its data.time at the start of
+  // tick T, bitwise, which is also the prediction's; they differ by lead periods; both carry the
+  // parent's time, and elapsed time is the final checkpoint's time minus the parent's.
+  {
+    constexpr double t0 = 7.25;
+    constexpr int Wt = mjf::kImpedanceTraceWidth;
+    mjData *d = mj_makeData(s.m);
+    mjf::CartesianImpedance control(*s.panda, s.config);
+    control.restore(d, s.home);
+    d->time = t0;
+    const mjf::Checkpoint later = control.capture(d);
+    auto time_of = [&](const mjf::Checkpoint &c) {
+      control.restore(d, c);
+      return d->time;
+    };
+    struct Times {
+      std::int64_t tick, handoff;
+      double observed, handoff_time, start, predicted;
+    };
+    std::vector<Times> times;
+    mjf::MpcOptions o = base;
+    o.max_ticks = 200;
+    const Run r = run(
+        "nonzero time", s, o, initial,
+        [&](Mpc &mpc, const mjf::PlanRequest &q, Run &r) {
+          times.push_back({q.tick, q.handoff, q.observed_time, q.handoff_time, q.start.time,
+                           time_of(q.predicted)});
+          submit_plan(mpc, q, r, s, 60);
+        },
+        &later);
+    common(r, s, o.faults, &later);
+    // The executor's data.time at the start of tick t: the parent's at 0, else the time after
+    // tick t - 1's physics step, which its row records.
+    auto at = [&](std::int64_t t) { return t == 0 ? t0 : r.rows[(t - 1) * Wt]; };
+    const double dt = s.m->opt.timestep;
+    bool ok = times.size() >= 3;
+    for (const Times &t : times) {
+      ok = ok && t.observed == at(t.tick) && t.observed > t0 && t.handoff == t.tick + lead &&
+           t.handoff_time == t.start && t.handoff_time == t.predicted &&
+           std::abs(t.handoff_time - t.observed - lead * dt) < 1e-9;
+      if (t.handoff <= static_cast<std::int64_t>(r.ticks.size()))
+        ok = ok && t.handoff_time == at(t.handoff);
+    }
+    const double elapsed = time_of(r.final_checkpoint) - t0;
+    check(ok, "nonzero time: a request's observed_time or handoff_time is not the executor's");
+    check(std::abs(elapsed - r.final.steps * dt) < 1e-9,
+          "nonzero time: elapsed time is not steps x timestep");
+    mj_deleteData(d);
+    char extra[256] = "";
+    if (!times.empty())
+      std::snprintf(extra, sizeof extra,
+                    ", \"requests\": %zu, \"times_as_declared\": %s, \"first\": {\"tick\": %lld, "
+                    "\"observed_time\": %.17g, \"handoff\": %lld, \"handoff_time\": %.17g}",
+                    times.size(), ok ? "true" : "false", static_cast<long long>(times[0].tick),
+                    times[0].observed, static_cast<long long>(times[0].handoff),
+                    times[0].handoff_time);
+    report(r, extra);
   }
 
   if (g_report) {
