@@ -25,6 +25,8 @@
 //     deterministic wait ends kTimeout at its bound;
 //   - submit refuses an empty, too long or non-finite plan and answers obsolete for a decision
 //     that is not outstanding;
+//   - a busy answer (a planted full slot table) changes nothing: the same answer retried is
+//     queued, and the run equals one without the fault;
 //   - a request's times, from a parent at a nonzero simulated time: observed_time is the
 //     executor's data.time at the start of tick k, handoff_time at the start of tick T (bitwise,
 //     and the prediction's), lead periods apart;
@@ -766,6 +768,64 @@ int main(int argc, char **argv) {
           "timeout: the run did not end at the delivery tick");
     common(r, s, o.faults);
     report(r);
+  }
+
+  // 12b. A busy answer is a transaction. Decisions 2 (a submission) and 3 (a decline) find every
+  // plan slot taken on their first answer (a planted fault): kBusy, then the same answer retried
+  // is queued. The run equals one without the fault, tick for tick, with one record per decision.
+  {
+    mjf::MpcOptions o = base;
+    o.max_decisions = 4;
+    std::vector<std::string> answers;
+    const auto busy_script = [&](Mpc &mpc, const mjf::PlanRequest &q, Run &r) {
+      const std::vector<double> p = plan(s, q.decision, 60);
+      auto answer = [&] {
+        return q.decision == 3 ? mpc.decline(q.decision) : mpc.submit(q.decision, p.data(), 60);
+      };
+      if (q.decision != 3) r.plans[q.decision] = p;
+      std::string a = std::to_string(q.decision) + ":" + mjf::to_string(answer());
+      if (a.ends_with("busy")) a += std::string(" then ") + mjf::to_string(answer());
+      answers.push_back(a);
+    };
+    const Run plain = run("busy, baseline", s, o, initial, busy_script);
+    common(plain, s, o.faults);
+    const std::vector<std::string> plain_answers = answers;
+    answers.clear();
+    o.faults.full_slots = {2, 3};
+    const Run busy = run("busy, retried", s, o, initial, busy_script);
+    common(busy, s, o.faults);
+    const std::vector<std::string> want = {"1:queued", "2:busy then queued", "3:busy then queued",
+                                           "4:queued"};
+    check(answers == want, "busy: a busy answer was not retried successfully");
+    check(plain_answers.size() == 4 && plain_answers[1] == "2:queued",
+          "busy: the baseline's answers were not all queued");
+    bool same = busy.ticks.size() == plain.ticks.size() && busy.rows.size() == plain.rows.size() &&
+                std::memcmp(busy.rows.data(), plain.rows.data(),
+                            busy.rows.size() * sizeof(double)) == 0 &&
+                busy.events.size() == plain.events.size() &&
+                busy.decisions.size() == plain.decisions.size() && busy.status == plain.status;
+    for (size_t i = 0; same && i < busy.ticks.size(); ++i)
+      same = busy.ticks[i].decision == plain.ticks[i].decision &&
+             busy.ticks[i].index == plain.ticks[i].index &&
+             busy.ticks[i].flags == plain.ticks[i].flags;
+    for (size_t i = 0; same && i < busy.events.size(); ++i)
+      same = busy.events[i].kind == plain.events[i].kind &&
+             busy.events[i].generation == plain.events[i].generation &&
+             busy.events[i].tick == plain.events[i].tick &&
+             busy.events[i].delivered == plain.events[i].delivered &&
+             busy.events[i].q_error == plain.events[i].q_error &&
+             busy.events[i].dq_error == plain.events[i].dq_error;
+    for (size_t i = 0; same && i < busy.decisions.size(); ++i) {
+      const mjf::MpcRecord &a = busy.decisions[i], &b = plain.decisions[i];
+      same = a.decision == static_cast<std::int64_t>(i + 1) && a.decision == b.decision &&
+             a.tick == b.tick && a.handoff == b.handoff && a.answer == b.answer &&
+             a.length == b.length && a.q == b.q && a.dq == b.dq;
+    }
+    check(same, "busy: the retried run differs from the run without the fault");
+    std::string listed;
+    for (const auto &a : answers) listed += (listed.empty() ? "" : ", ") + a;
+    report(busy, ", \"answers\": \"" + listed + "\", \"equals_baseline\": " +
+                     (same ? "true" : "false"));
   }
 
   // 12. A request's two times, from a parent at a nonzero simulated time: observed_time is the

@@ -133,6 +133,7 @@ struct Mpc<Control>::Core {
   MpcRecord record;         // its record, completed by its answer
   std::vector<double> previous;  // the last submitted plan (the republish fault)
   int previous_length = 0;
+  std::int64_t planted_full = 0;  // the newest decision the full-slots fault has refused
   char error[256] = {};
   // The end: written by the executor before done.
   Checkpoint end_state;
@@ -150,8 +151,9 @@ struct Mpc<Control>::Core {
     return n - 1 < static_cast<std::int64_t>(o.delay.size()) ? o.delay[n - 1] : o.default_delay;
   }
   void executor();
-  bool publish(std::int64_t decision, MpcAnswer answer, bool stop_run, const double *commands,
-               int length);
+  Plan *free_slot(const Plan *other);
+  void publish(Plan &p, std::int64_t decision, MpcAnswer answer, bool stop_run,
+               const double *commands, int length);
   SubmitStatus answer(std::int64_t decision, MpcAnswer answer, const double *commands, int n,
                       const char *message, bool stop_run);
 };
@@ -358,22 +360,29 @@ void Mpc<Control>::Core::executor() {
   stop.store(true, std::memory_order_release);
 }
 
+// A free slot other than other, or nullptr. Only the planner's thread takes a free slot (the
+// executor reads only ready, pending and active ones), so a slot found free stays free.
 template <class Control>
-bool Mpc<Control>::Core::publish(std::int64_t decision, MpcAnswer kind, bool stop_run,
-                                 const double *commands, int length) {
-  for (Plan &p : slots) {
-    if (p.state.load(std::memory_order_acquire) != Plan::kFree) continue;
-    p.decision = decision, p.handoff = record.handoff, p.delivered = record.delivered;
-    p.answer = kind, p.stop_run = stop_run, p.length = length;
-    p.validate = o.prediction == MpcPrediction::kExact;
-    p.contact = record.contact, p.q = record.q, p.dq = record.dq;
-    if (commands) std::copy(commands, commands + static_cast<size_t>(W) * length, p.commands.begin());
-    p.state.store(Plan::kReady, std::memory_order_release);
-    return true;
-  }
-  return false;
+typename Mpc<Control>::Core::Plan *Mpc<Control>::Core::free_slot(const Plan *other) {
+  for (Plan &p : slots)
+    if (&p != other && p.state.load(std::memory_order_acquire) == Plan::kFree) return &p;
+  return nullptr;
 }
 
+template <class Control>
+void Mpc<Control>::Core::publish(Plan &p, std::int64_t decision, MpcAnswer kind, bool stop_run,
+                                 const double *commands, int length) {
+  p.decision = decision, p.handoff = record.handoff, p.delivered = record.delivered;
+  p.answer = kind, p.stop_run = stop_run, p.length = length;
+  p.validate = o.prediction == MpcPrediction::kExact;
+  p.contact = record.contact, p.q = record.q, p.dq = record.dq;
+  if (commands) std::copy(commands, commands + static_cast<size_t>(W) * length, p.commands.begin());
+  p.state.store(Plan::kReady, std::memory_order_release);
+}
+
+// An answer is a transaction: either every slot it needs is free, and it is published with its
+// record, or it returns kBusy having changed nothing, and the decision stays outstanding, so that
+// the same answer can be retried.
 template <class Control>
 SubmitStatus Mpc<Control>::Core::answer(std::int64_t decision, MpcAnswer kind,
                                         const double *commands, int n, const char *message,
@@ -381,25 +390,34 @@ SubmitStatus Mpc<Control>::Core::answer(std::int64_t decision, MpcAnswer kind,
   if (done.load(std::memory_order_acquire)) return SubmitStatus::kEnded;
   if (decision != handed || decision <= answered.load(std::memory_order_relaxed))
     return SubmitStatus::kObsolete;
+  // A republished copy of the previous plan (an injected fault) goes first, so the executor sees
+  // it no later than this decision's; it needs a slot of its own.
+  const auto &r = o.faults.republish_after;
+  const bool republish =
+      std::find(r.begin(), r.end(), decision) != r.end() && previous_length > 0;
+  const auto &full = o.faults.full_slots;
+  const bool planted = decision > planted_full &&
+                       std::find(full.begin(), full.end(), decision) != full.end();
+  if (planted) planted_full = decision;  // the first answer to it finds every slot taken
+  Plan *first = planted ? nullptr : free_slot(nullptr);
+  Plan *second = first && republish ? free_slot(first) : nullptr;
+  Plan *copy = republish ? first : nullptr, *slot = republish ? second : first;
+  if (!slot) return SubmitStatus::kBusy;
   const int length = commands ? (o.execute > 0 ? std::min(n, o.execute) : n) : 0;
   record.answer = kind, record.length = length, record.wall_answer_ns = since(t0);
-  if (!decisions.push([&](MpcRecord &r) { r = record; })) dropped.fetch_add(1);
+  if (!decisions.push([&](MpcRecord &x) { x = record; })) dropped.fetch_add(1);
   if (kind == MpcAnswer::kFailed) {
     std::strncpy(error, message ? message : "", sizeof error - 1);
     error[sizeof error - 1] = '\0';
   }
-  // A republished copy of the previous plan (an injected fault) goes first, so the executor sees
-  // it no later than this decision's.
-  const auto &r = o.faults.republish_after;
-  if (std::find(r.begin(), r.end(), decision) != r.end() && previous_length > 0)
-    publish(decision - 1, MpcAnswer::kSubmitted, false, previous.data(), previous_length);
+  if (copy) publish(*copy, decision - 1, MpcAnswer::kSubmitted, false, previous.data(), previous_length);
   if (commands) {
     std::copy(commands, commands + static_cast<size_t>(W) * length, previous.begin());
     previous_length = length;
   }
-  const bool queued = publish(decision, kind, stop_run, commands, length);
+  publish(*slot, decision, kind, stop_run, commands, length);
   answered.store(decision, std::memory_order_release);
-  return queued ? SubmitStatus::kQueued : SubmitStatus::kBusy;
+  return SubmitStatus::kQueued;
 }
 
 namespace {

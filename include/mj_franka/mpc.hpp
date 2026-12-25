@@ -245,10 +245,12 @@ struct HandoffCheck {
 };
 
 // Injected faults, for tests: decisions whose submission is preceded by a republished copy of
-// the previous submitted plan (an older id: stale); and a force (N, world frame) on one body of
-// the executor's world alone over ticks [from, to).
+// the previous submitted plan (an older id: stale); decisions whose first answer finds every
+// plan slot taken (kBusy, which changes nothing: the answer can be retried); and a force (N,
+// world frame) on one body of the executor's world alone over ticks [from, to).
 struct MpcFaults {
   std::vector<std::int64_t> republish_after;
+  std::vector<std::int64_t> full_slots;
   int body = -1;
   std::array<double, 3> force{0, 0, 0};
   std::int64_t from = -1, to = -1;
@@ -301,7 +303,7 @@ enum class SubmitStatus : int {
   kQueued = 0,    // copied into a slot; the executor decides at its next poll
   kObsolete = 1,  // not the outstanding decision (already answered, or never requested)
   kEnded = 2,     // the run has ended: discarded
-  kBusy = 3,      // no free slot (a correct planner never sees it)
+  kBusy = 3,      // no free slot (a correct planner never sees it); nothing changed: retry
 };
 enum class RequestStatus : int {
   kReady = 0,    // out holds the next request

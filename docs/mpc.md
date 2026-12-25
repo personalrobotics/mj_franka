@@ -233,7 +233,9 @@ planner.join();
 - **Answers.** `submit` copies 1 to `horizon` commands and never waits. Only the first `execute`
   run (default: all). `decline` answers with no plan, and `fail` reports an error: with `stop`,
   the default, the run then ends `error`. An answer to a decision that is not outstanding is
-  `obsolete`; after the end, `ended`.
+  `obsolete`; after the end, `ended`. `busy` means no plan slot was free, which a correct planner
+  never sees: it changes nothing, the decision stays outstanding, and the same answer can be
+  retried.
 - **Acceptance** is `SphereMpc`'s: a plan that arrives by T switches at T, if q, dq and the
   contact flag equal the prediction. `HandoffCheck` can give tolerances; 0 means bitwise.
   Otherwise the plan is `late`, `stale` or `invalid`, a declined decision is `no_winner`, and a
@@ -296,6 +298,8 @@ scripted planner, without rollouts:
   both clocks, and so does destruction. A `next_request` in progress returns `kEnded`, and so
   do later calls. The deterministic wait ends `timeout`.
 - **Refusals.** `submit` refuses an empty, too long or non-finite plan.
+- **A busy answer.** With every slot planted full, a submission and a decline each return `busy`,
+  and the same answer retried is queued. The run equals one without the fault, tick for tick.
 - **Times.** From a parent at 7.25 s, every request's `observed_time` and `handoff_time` equal
   the executor's `data.time` at the start of ticks k and T, bitwise.
 - **Allocation.** The executor thread allocates nothing.
