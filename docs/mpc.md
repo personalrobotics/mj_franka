@@ -322,8 +322,76 @@ scripted planner, without rollouts:
   the executor's `data.time` at the start of ticks k and T, bitwise.
 - **Allocation.** The executor thread allocates nothing.
 
-Python, the other controls, scene bodies in the handoff check and an application `Terminate` on
-the executor come in later steps of #102.
+### From Python
+
+`mf.Mpc` is the same executor, with the planner in Python. Times are seconds, each a whole number
+of the control's periods (else `ValueError`). With `planner=`, a daemon thread calls
+`plan(request)` for each request and submits what it returns, or declines `None`:
+
+```python
+pool = mf.make_pool(controller, workers=15)
+
+def plan(request):                       # request.checkpoint: the state predicted at T
+    targets = candidates(request.committed[-1])          # continue from the last committed pose
+    batch = pool.rollout(request.checkpoint, targets, trace=True)
+    best = batch.select(score(batch))
+    return None if best is None else targets[best]
+
+mpc = mf.Mpc(controller, planner=plan, lead=0.1, horizon=3.5, fallback="hold")
+mpc.start(controller.capture(data), initial)             # initial: n x 4 x 4 poses, decision 0
+while not mpc.wait(0.05):                                # releases the GIL
+    ticks, events = mpc.ticks(), mpc.events()
+```
+
+- **The controller** is a configured `CartesianImpedance` (the other controls come later). `Mpc`
+  reads its Panda and configuration, as `make_pool` does, and builds its own executor and
+  predictor. Your control and data are never touched.
+- **A `PlanRequest`** holds copies: `decision`, `tick` and `handoff`, `observed_time` and
+  `handoff_time`, `checkpoint` (the predicted state, a rollout's parent), `observed`,
+  `committed` (`lead` × 4 × 4) and `start` (the arm at the predicted state, as `batch.start`).
+  It stays valid after its decision resolves and after the `Mpc` is gone. A request whose
+  committed commands end in a robot stop (`running` False) is declined without calling `plan`.
+- **Errors.** If `plan` raises, or returns commands `submit` refuses, the decision fails. With
+  `on_error="stop"`, the default, the run then ends `error` and `wait()` re-raises the exception;
+  with `"continue"` the decision is `error` and the run goes on.
+- **Your own loop.** Without `planner=`, iterate `mpc.requests()` on one thread and answer each
+  request with `mpc.submit(request, commands)` or `mpc.decline(request)`. `submit` copies the
+  commands and returns a `SubmitStatus`.
+- **The rest is C++'s:** `period`, `execute`, `check` (a `HandoffCheck`), `prediction="none"`,
+  `max_ticks`, `max_decisions`, the deterministic clock with `delay` (one value or one per
+  decision, in seconds), `ticks()`, `events()` and `decisions()` as arrays, `final_checkpoint()`
+  and `final_result()`.
+- **The GIL.** The executor is native and never takes it. `wait()`, `requests()` and the
+  prediction release it. A Python thread that holds it delays only the planner: its plan is then
+  late, and the committed commands continue.
+- **Shutdown does not need the planner.** `stop()`, `wait()` and destroying the `Mpc` end and
+  join the executor, whatever `plan` is doing. The planner thread holds only a handle on the
+  shared core, never the `Mpc`. A `plan` that never returns is abandoned: its thread is a daemon,
+  and its late answer is `ended` and discarded. At interpreter exit an `atexit` hook stops and
+  joins every executor still running, so the program exits with its own status.
+
+[tests/test_async_mpc.py](../tests/test_async_mpc.py) checks it from the installed wheel:
+- **The sphere, planned in Python.** `tests/mpc_reference.py`'s arcs, rolled out from
+  `request.checkpoint`, scored in NumPy and chosen with `batch.select`, on the deterministic
+  clock as `mpc_handoff`'s nominal run, ended by `max_ticks` at its goal tick. The events, and
+  each decision's ticks, winner and stop and stall rejections, equal the C++ log's, with scores
+  within 1e-9 (NumPy's arcs and sums differ from the native ones in the last bits). Within the
+  run, the predicted state equals the executor's at T, and every switched plan's executed ticks
+  equal its rollout's trace, bitwise.
+- **Answers.** A decline, and an error under both `on_error` settings. Changing a submitted
+  array after `submit` changes nothing, and every request is unchanged after the `Mpc` is
+  destroyed.
+- **Shutdown, on both clocks.** With `plan` blocked, `stop()` and `wait(1.0)` end the executor,
+  and so does destruction alone. A subprocess whose `plan` never returns exits 0 after its last
+  statement, its executor stopped by the hook.
+- **The GIL.** While a Python thread holds it for 1 s, the executor keeps ticking. The decision
+  being planned is refused as late, the committed commands continue through its handoff, and
+  the next decision is handled as declared.
+
+The report holds no wall time; CI writes it twice and compares the two byte for byte.
+
+Scene bodies in the handoff check, the other controls and an application `Terminate` on the
+executor come in later steps of #102.
 
 ## Checked from Python
 

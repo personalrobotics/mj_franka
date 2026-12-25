@@ -106,10 +106,12 @@ out-of-tree program.
   from the predicted state at the next handoff and delivers the winner to start there. Neither
   thread takes the GIL; `wait()` releases it, and `ticks()`, `events()` and `decisions()` copy
   the bounded logs out as arrays: [mpc.md](mpc.md#planning-while-the-arm-moves).
-- **`Mpc<CartesianImpedance>(const PandaModel&, MpcOptions, ImpedanceConfig)`** (C++ only for now)
-  is `SphereMpc`'s executor and handoff rules without its task: the application plans on its own
-  thread with `next_request`, `submit`, `decline` and `fail`, and the run's end is a checkpoint
-  with a rollout's status: [mpc.md](mpc.md#the-executor-without-the-sphere).
+- **`Mpc<CartesianImpedance>(const PandaModel&, MpcOptions, ImpedanceConfig)`** (Python
+  `Mpc(controller, lead=, horizon=, fallback=, planner=)`, in seconds) is `SphereMpc`'s executor
+  and handoff rules without its task: the application plans on its own thread with
+  `next_request` (Python: `requests()`), `submit`, `decline` and `fail`, or in Python with a
+  `planner=` callable, and the run's end is a checkpoint with a rollout's status:
+  [mpc.md](mpc.md#the-executor-without-the-sphere), [from Python](mpc.md#from-python).
 - **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
   TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation
   with `run_simulated` or on a robot with `FrankaRobot::run`. A `TorqueLaw` is your own law in
