@@ -376,11 +376,13 @@ while not mpc.wait(0.05):                                # releases the GIL
   joins every executor still running, so the program exits with its own status.
 
 [tests/test_async_mpc.py](../tests/test_async_mpc.py) checks it from the installed wheel:
-- **The sphere, planned in Python.** `tests/mpc_reference.py`'s arcs, rolled out from
+- **The sphere, planned in Python.** `SphereMpc.candidates`' arcs, rolled out from
   `request.checkpoint`, scored in NumPy and chosen with `batch.select`, on the deterministic
   clock as `mpc_handoff`'s nominal run, ended by `max_ticks` at its goal tick. The events, and
   each decision's ticks, winner and stop and stall rejections, equal the C++ log's, with scores
-  within 1e-9 (NumPy's arcs and sums differ from the native ones in the last bits). Within the
+  within 1e-9 (NumPy's sums differ from the native ones in the last bits). The native arcs keep
+  the targets bitwise: NumPy's, `tests/mpc_reference.py`'s, differ in the last bits, and contact
+  amplifies that to 2e-6 in the scores on Linux x86-64 (2e-10 on macOS arm64). Within the
   run, the predicted state equals the executor's at T, and every switched plan's executed ticks
   equal its rollout's trace, bitwise.
 - **Answers.** A decline, and an error under both `on_error` settings. Changing a submitted

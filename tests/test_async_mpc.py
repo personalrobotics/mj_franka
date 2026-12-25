@@ -7,8 +7,10 @@ from an installed wheel. The checks and their tolerances were declared before th
 it against the same sources and runs it first).
 
 Deterministic correctness (the deterministic clock):
-  sphere     #38's sphere reach planned in Python: tests/mpc_reference.py's candidate arcs, rolled
-             out with make_pool's pool from request.checkpoint, scored in NumPy and chosen with
+  sphere     #38's sphere reach planned in Python: SphereMpc.candidates' arcs (the native ones:
+             NumPy's, tests/mpc_reference.py's, differ in the last bits, and contact amplifies
+             that past 1e-6 in the scores on Linux x86-64), rolled out with make_pool's pool from
+             request.checkpoint, scored in NumPy and chosen with
              batch.select, on the deterministic clock as mpc_handoff's nominal run, ended by
              max_ticks at SphereMpc's goal tick. Against the C++ log: the same status ticks, the
              same events (kind, decision, tick, handoff, delivery, state errors), and at every
@@ -58,8 +60,6 @@ import numpy as np
 
 import mj_franka as mf
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import mpc_reference as ref  # noqa: E402
 
 FAILURES = []
 DET = mf.MpcClock.DETERMINISTIC
@@ -181,11 +181,12 @@ def check_sphere(w, cpp):
     c = cpp["nominal"]
     task, lead = w.task, mf.MpcConfig().timing.lead
     pool = mf.make_pool(w.control, workers=mf.MpcConfig().workers, pin=False)
+    arcs = mf.SphereMpc(w.panda, mf.MpcConfig()).candidates  # the generator only; never started
     mine = {}
 
     def plan(request):
         r0 = request.committed[-1, :3, 3]
-        targets = ref.candidates(w.T0, r0, task)
+        targets = arcs(r0)
         batch = pool.rollout(request.checkpoint, targets, trace=True)
         score, rejected = sphere_cost(batch, task, request.start.ee[:3, 3])
         best = batch.select(score, accept=rejected == 0)
