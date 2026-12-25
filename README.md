@@ -66,17 +66,22 @@ How fast can you move joint 4 by 0.3 radians without the controller stopping the
 Try three durations from the same checkpoint. The pool runs all three without advancing
 your scene.
 
-With a pool and candidate targets ready, the decision takes four steps.
+With a pool and candidate targets ready, the decision takes four steps: capture, roll out,
+choose, run.
 
 ```python
 start = mjf.Checkpoint.capture(arm, data, control)
 batch = pool.rollout(start, targets, ticks)
-best = int(np.flatnonzero(mjf.branchable(batch.status))[0])
+done = np.flatnonzero(mjf.branchable(batch.status))
+if len(done) == 0:
+    raise SystemExit("every motion stopped: replan")
+best = int(done[0])
 control.run(data, targets[best, :ticks[best]])
 ```
 
 The candidates are ordered by duration. The 100 ms motion exceeds a monitored limit,
-so the first one to finish successfully is the 500 ms motion. In your own planner, handle the case where every motion stops.
+so the first one to finish successfully is the 500 ms motion. If every motion stops, there is
+nothing to choose: check before indexing.
 
 <details>
 <summary>Run the complete example and verify the replay bit for bit</summary>
@@ -107,7 +112,10 @@ for i, n in enumerate(ticks):
 pool = mjf.Pool(arm, workers=3)
 batch = pool.rollout(start, targets, ticks)
 # Candidates are ordered by duration. Pick the shortest one that ran to its end.
-best = int(np.flatnonzero(mjf.branchable(batch.status))[0])
+done = np.flatnonzero(mjf.branchable(batch.status))
+if len(done) == 0:
+    raise SystemExit("every motion stopped: replan")
+best = int(done[0])
 
 control.run(data, targets[best, :ticks[best]])
 end = mjf.Checkpoint.capture(arm, data, control)

@@ -133,6 +133,9 @@ def main():
     for k, i in enumerate(top):
         print(f"  {k + 1}. id {int(batch.ids[i])}  value {v[i]:+.4f}  "
               f"ee {np.round(batch.terminal.ee[i, :3, 3] - batch.start.ee[:3, 3], 4).tolist()}")
+    if len(top) == 0:  # every proposal stopped: nothing to choose, so nothing to index
+        print("no proposal ran to its end: keep the parent and replan\nFAIL")
+        return 1
     best = int(top[0])
     check(batch.select(v, maximize=True) == best, "select is rank's first")
 
@@ -152,6 +155,9 @@ def main():
     v2 = value(nxt, goal)
     best2 = nxt.select(v2, maximize=True)
     check(best2 is not None, "the next decision branches from the child")
+    if best2 is None:
+        print("no proposal from the child ran to its end: replan\nFAIL")
+        return 1
     c2 = {RS(s).name.lower(): int(np.sum(nxt.status == s)) for s in np.unique(nxt.status)}
     print(f"  next decision from the child: 256 proposals, statuses {c2}, best id "
           f"{int(nxt.ids[best2])}, value {v2[best2]:+.4f}")

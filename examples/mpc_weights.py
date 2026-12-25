@@ -178,7 +178,8 @@ def main(argv=None):
               if best is not None else f"{name}: every candidate rejected")
     demo, heavy = selected["demo (w_contact 0.05)"]["winner"], \
         selected["contact x100 (w_contact 5)"]["winner"]
-    check(demo is not None and kinds[demo] == "slide" and kinds[heavy] == "clear",
+    check(demo is not None and heavy is not None and kinds[demo] == "slide"
+          and kinds[heavy] == "clear",
           "the demo's weights select a slide, and heavy contact weight a clear path")
 
     # The same decision as SphereMpc records it, for both contact weights.
@@ -202,8 +203,9 @@ def main(argv=None):
     for name, rec in records.items():
         score, best = selected[name]["score"], selected[name]["winner"]
         close = float(np.max(np.abs(score - rec["score"])[keep], initial=0.0))
-        check(close <= 1e-9 and best == int(rec["winner"]),
-              f"{name}: the same winner ({offsets[best] * 100:+.0f} cm), scores within 1e-9")
+        won = "none" if best is None else f"{offsets[best] * 100:+.0f} cm"
+        check(close <= 1e-9 and best is not None and best == int(rec["winner"]),
+              f"{name}: the same winner ({won}), scores within 1e-9")
 
     report = {
         "mujoco": mujoco.__version__, "mj_franka": mjf.__version__,

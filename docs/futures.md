@@ -450,6 +450,8 @@ press = mean_contact_force(batch)
 best = batch.select(np.abs(press - 5.0), accept=batch.branchable())    # press with about 5 N
 print([mjf.RolloutStatus(s).name for s in batch.status])
 print("mean contact force, N:", press.round(1).tolist())
+if best is None:
+    raise SystemExit("every press stopped: replan")
 print(f"selected: {depths[best] * 100:.0f} cm below the start, {press[best]:.1f} N")
 ```
 
@@ -569,6 +571,8 @@ batch = pool.rollout(parent, actions, children=False)        # terminal record o
 value = -np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1)
 top = batch.rank(value, maximize=True)[:3]           # complete or finished only, by default
 print(len(batch), "candidates;", np.sum(batch.eligible()), "eligible; best:", top.tolist())
+if len(top) == 0:
+    raise SystemExit("every action stopped: replan")
 
 chosen = pool.rollout(parent, actions[top[:1]], ids=batch.ids[top[:1]])  # its child, this time
 print("same end, bitwise:", np.array_equal(chosen.terminal.q[0], batch.terminal.q[top[0]]),

@@ -42,7 +42,8 @@ contact with something?".
   5. State the unit in the docstring (here: a fraction, 0 to 1), and add it to weighted(...).
 
 When the batch was run without children=False, select a candidate with
-batch.select(score, accept=batch.branchable()) and continue from batch.children[best].
+best = batch.select(score, accept=batch.branchable()). It is None when no candidate qualifies:
+handle that (keep the parent, replan) before continuing from batch.children[best].
 
 Run as a program, it rolls out 25 reaches past a sphere (the README's scene), applies every
 function, checks the properties the functions promise, and writes the report. Needs the installed
@@ -169,7 +170,10 @@ def main():
           f"({', '.join(sorted({mjf.RolloutCause(int(c)).name for c in batch.terminal.cause[stopped]}))})")
     for name, value in terms.items():
         print(f"  {name:22s} min {value.min():8.4f}  max {value.max():8.4f}")
-    print(f"distance + 0.002 m/N x peak force selects the arc at {offsets[best]:+.3f} m")
+    if best is None:
+        print("distance + 0.002 m/N x peak force: no candidate can be continued")
+    else:
+        print(f"distance + 0.002 m/N x peak force selects the arc at {offsets[best]:+.3f} m")
 
     check(all(bool(np.all(np.isfinite(v))) for v in terms.values()),
           "every function is finite for every candidate: no NaN padding used as a value")

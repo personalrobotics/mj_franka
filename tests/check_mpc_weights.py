@@ -45,7 +45,8 @@ def main():
         mine = report["selected"][names[round(float(w_contact), 6)]]["winner"]
         if w != mine:
             failures.append(f"w_contact {w_contact}: the reference selects {w}, the example {mine}")
-        print(f"w_contact {w_contact}: reference winner {w} (offset {z['offsets'][w]:+.2f} m), "
+        at = "every candidate rejected" if w is None else f"offset {z['offsets'][w]:+.2f} m"
+        print(f"w_contact {w_contact}: reference winner {w} ({at}), "
               f"rejections {[v['rejected'] for v in verdicts].count('stop')} stop, "
               f"{[v['rejected'] for v in verdicts].count('stall')} stall")
     for f in failures:

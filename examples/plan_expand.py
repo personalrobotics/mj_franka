@@ -175,6 +175,9 @@ def main():
             best_plan = (int(first.ids[i]), int(second.ids[j]), float(distance2[j]))
 
     check(best_plan is not None, "some two-push plan was kept")
+    if best_plan is None:  # no child was kept, or none of its pushes: nothing to index
+        print("no two-push plan was kept: keep the node and replan\nFAIL")
+        return 1
     one = float(distance[order[0]])
     first_id, second_id, two = best_plan
     print(f"best one push: id {int(first.ids[order[0]])}, box {one * 100:.1f} cm from its goal")
