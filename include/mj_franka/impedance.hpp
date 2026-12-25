@@ -146,10 +146,15 @@ class ImpedancePool {
   // branched from (running), there are enough children, every periods[i] is >= 0 and every target
   // row to be run and every gain is finite; the pool is then unchanged. A candidate of 0 periods
   // is an identity rollout: its child is the parent, bit for bit.
+  //
+  // An empty children span asks for none (docs/outcomes.md, children=False). outcomes, if given,
+  // gets each candidate's terminal record (docs/outcomes.md), its end effector the configuration's
+  // F_T_NE * NE_T_EE; a zero-period candidate's is the parent's (parent_outcome()).
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, const ImpedanceGains *gains = nullptr,
-               double *trace = nullptr, size_t trace_stride = 0);
+               double *trace = nullptr, size_t trace_stride = 0,
+               RolloutOutcome *outcomes = nullptr);
   // 0.4's form, with ImpedanceResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
   // deduced, so a literal nullptr picks the RolloutResult form above.
   template <class R, std::enable_if_t<std::is_same_v<R, ImpedanceResult>, int> = 0>
@@ -158,7 +163,7 @@ class ImpedancePool {
       int n, std::span<Checkpoint> children, R *results, const ImpedanceGains *gains = nullptr,
       double *trace = nullptr, size_t trace_stride = 0) {
     run(parent, targets, targets_stride, periods, n, children, nullptr, results, gains, trace,
-        trace_stride);
+        trace_stride, nullptr);
   }
 
   // The command period: 1 ms, one physics step.
@@ -166,6 +171,10 @@ class ImpedancePool {
   int steps_per_period() const { return 1; }
   // The trace's columns, kImpedanceTraceWidth of them.
   static std::span<const char *const> trace_columns();
+  // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
+  // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
+  // its identity.
+  RolloutOutcome parent_outcome(const Checkpoint &parent);
 
  private:
   friend struct detail::ImpedancePoolAccess;
@@ -179,13 +188,14 @@ class ImpedancePool {
   void run(const Checkpoint &parent, const double *targets, size_t targets_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
            ImpedanceResult *legacy, const ImpedanceGains *gains, double *trace,
-           size_t trace_stride, Form form = {false, 0});
+           size_t trace_stride, RolloutOutcome *outcomes, Form form = {false, 0});
 
   const PandaModel &panda_;
   ImpedanceConfig c_;
   Pool pool_;
   std::vector<std::unique_ptr<CartesianImpedance>> ctl_;  // one per worker
   std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)
+  std::array<double, 16> F_T_EE_{};  // the configuration's end effector, F_T_NE * NE_T_EE
 };
 
 }  // namespace mj_franka

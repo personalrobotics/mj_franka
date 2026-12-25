@@ -16,7 +16,9 @@
 //   alloc <scene_dir> <reference_dir>
 //
 // C++ allocations are counted by replacing the global operator new; MuJoCo's by its
-// mju_user_malloc hook. Exits 1 with the counts if any allocation happens.
+// mju_user_malloc hook. Exits 1 with the counts if any allocation happens. Every checkpoint batch
+// also writes each candidate's terminal record (docs/outcomes.md, #101), and Pool, TorquePool and
+// JointImpedancePool also compute the parent's (parent_outcome).
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -145,11 +147,13 @@ int main(int argc, char **argv) {
     const int n = static_cast<int>(A);
     std::vector<Checkpoint> kids(n);
     std::vector<RolloutResult> kres(n);
+    std::vector<RolloutOutcome> outs(n);  // every candidate's terminal record (#101)
     Pool pool(panda, 4);
     auto expansions = [&] {
       for (int e = 0; e < 2; ++e)
         pool.rollout(parents_cp[e], q.data() + static_cast<size_t>(e) * A * T * 7, T * 7,
-                     lens.data() + e * A, n, kids, kres.data(), judge);
+                     lens.data() + e * A, n, kids, kres.data(), judge, true, outs.data());
+      outs[0] = pool.parent_outcome(parents_cp[0]);  // batch.start's, on a scratch made once
     };
     expansions();  // warmup: shapes the children
     news = mallocs = 0;
@@ -219,6 +223,7 @@ int main(int argc, char **argv) {
     std::vector<double> trace(size_t(n) * P * W);
     std::vector<Checkpoint> kids(n);
     std::vector<RolloutResult> kres(n);
+    std::vector<RolloutOutcome> outs(n);  // every candidate's terminal record (#101)
     TorqueControl tc(pp);
     tc.start(d);
     const std::array<double, 7> zero{};
@@ -248,9 +253,11 @@ int main(int argc, char **argv) {
         std::vector<Checkpoint> jkids(n);
         auto both = [&] {
           torque.rollout(torque_parent, tau.data(), size_t(P) * 7, periods.data(), n, kids,
-                         kres.data(), t, size_t(P) * W);
+                         kres.data(), t, size_t(P) * W, outs.data());
           joint.rollout(ji_parent, q_d.data(), size_t(P) * 7, dq_d.data(), size_t(P) * 7,
-                        periods.data(), n, jkids, kres.data(), t, size_t(P) * W);
+                        periods.data(), n, jkids, kres.data(), t, size_t(P) * W, outs.data());
+          outs[0] = torque.parent_outcome(torque_parent);
+          outs[1] = joint.parent_outcome(ji_parent);
         };
         both();  // warmup: shapes the children
         news = mallocs = 0;
@@ -299,7 +306,7 @@ int main(int argc, char **argv) {
           std::vector<Checkpoint> mkids(n);
           auto run = [&] {
             pool.rollout(motion_parent, cmd, size_t(P) * 7, periods.data(), n, mkids, kres.data(),
-                         nullptr, 0, finish, t, size_t(P) * W);
+                         nullptr, 0, finish, t, size_t(P) * W, outs.data());
           };
           run();  // warmup: shapes the children
           news = mallocs = 0;
@@ -366,7 +373,7 @@ int main(int argc, char **argv) {
           auto run = [&] {
             pool.rollout(cart_parent, cmds.data(), size_t(P) * width,
                          mode.elbow ? elbows.data() : nullptr, size_t(P) * 2, periods.data(), n,
-                         ckids, kres.data(), nullptr, 0, finish, t, size_t(P) * W);
+                         ckids, kres.data(), nullptr, 0, finish, t, size_t(P) * W, outs.data());
           };
           run();  // warmup: shapes the children
           news = mallocs = 0;
@@ -412,7 +419,8 @@ int main(int argc, char **argv) {
           std::vector<Checkpoint> mkids(n);
           auto run = [&] {
             pool.rollout(motion_parent, jumped.data(), size_t(P) * 7, periods.data(), n, mkids,
-                         kres.data(), law_targets.data(), size_t(P) * 7, finish, t, size_t(P) * W);
+                         kres.data(), law_targets.data(), size_t(P) * 7, finish, t, size_t(P) * W,
+                         outs.data());
           };
           run();  // warmup: shapes the children
           int faults = 0;
@@ -463,7 +471,7 @@ int main(int argc, char **argv) {
           auto run = [&] {
             pool.rollout(cart_parent, poses.data(), size_t(P) * 16, elbows.data(), size_t(P) * 2,
                          periods.data(), n, ckids, kres.data(), law_targets.data(), size_t(P) * 7,
-                         finish, t, size_t(P) * W);
+                         finish, t, size_t(P) * W, outs.data());
           };
           run();  // warmup: shapes the children
           int faults = 0;
@@ -548,7 +556,7 @@ int main(int argc, char **argv) {
             std::vector<Checkpoint> fk(nf);
             measure("TorquePool", workers, traced, [&] {
               pool.rollout(parent, cmd.data(), size_t(P) * 7, fperiods, nf, fk, kres.data(),
-                           traced ? trace.data() : nullptr, size_t(P) * W);
+                           traced ? trace.data() : nullptr, size_t(P) * W, outs.data());
             });
           }
         }
@@ -576,7 +584,7 @@ int main(int argc, char **argv) {
                 [&] {
                   pool.rollout(parent, qd.data(), size_t(P) * 7, dqd.data(), size_t(P) * 7,
                                fperiods, nf, fk, kres.data(), traced ? trace.data() : nullptr,
-                               size_t(P) * W);
+                               size_t(P) * W, outs.data());
                 },
                 RolloutStatus::kReflex);
           }
@@ -603,7 +611,8 @@ int main(int argc, char **argv) {
             std::vector<Checkpoint> fk(nf);
             measure("MotionPool (joint position)", workers, traced, [&] {
               pool.rollout(parent, cmd.data(), size_t(P) * 7, fperiods, nf, fk, kres.data(),
-                           nullptr, 0, nullptr, traced ? trace.data() : nullptr, size_t(P) * W);
+                           nullptr, 0, nullptr, traced ? trace.data() : nullptr, size_t(P) * W,
+                           outs.data());
             });
           }
         }
@@ -643,7 +652,7 @@ int main(int argc, char **argv) {
             measure(what, workers, traced, [&] {
               pool.rollout(parent, cmd.data(), size_t(P) * width, nullptr, 0, fperiods, nf, fk,
                            kres.data(), nullptr, 0, nullptr, traced ? trace.data() : nullptr,
-                           size_t(P) * W);
+                           size_t(P) * W, outs.data());
             });
           }
         }

@@ -1,5 +1,9 @@
 #include "mj_franka/pool.hpp"
 
+#include "cartesian_desired.hpp"
+#include "mj_franka/motion.hpp"
+#include "outcome.hpp"
+
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -17,7 +21,8 @@ Pool::Worker::Worker(const PandaModel &p, int index)
 Pool::Worker::~Worker() { mj_deleteData(data); }
 
 Pool::Pool(const PandaModel &panda, int workers, bool pin)
-    : p_(panda), nint_(mj_stateSize(panda.model(), mjSTATE_INTEGRATION)) {
+    : p_(panda), nint_(mj_stateSize(panda.model(), mjSTATE_INTEGRATION)),
+      arm_(detail::arm_bodies(panda)), F_T_EE_(end_effector(kFrankaHandF_T_NE, kIdentityTransform)) {
   if (workers < 1) throw std::invalid_argument("a pool needs at least one worker");
   for (int i = 0; i < workers; ++i) workers_.push_back(std::make_unique<Worker>(panda, i));
   if (workers == 1) return;  // the caller runs every item itself
@@ -48,6 +53,7 @@ Pool::~Pool() {
   }
   start_.notify_all();
   for (auto &t : threads_) t.join();
+  if (scratch_) mj_deleteData(scratch_);
 }
 
 // The contract's composition (docs/contract.md): mj_resetData, mj_setState(INTEGRATION),
@@ -92,7 +98,7 @@ void Pool::prepare(const Checkpoint &parent, const double *targets, size_t targe
   if (!branchable(s))
     throw std::invalid_argument(std::string("the parent ended with status ") + to_string(s) +
                                 " and cannot be branched from (docs/rollout.md)");
-  if (static_cast<int>(children.size()) < n)
+  if (!children.empty() && static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");
   if (n > 0 && !ticks) throw std::invalid_argument("a batch needs tick counts");
   for (int i = 0; i < n; ++i) {
@@ -105,7 +111,7 @@ void Pool::prepare(const Checkpoint &parent, const double *targets, size_t targe
         throw std::invalid_argument("item " + std::to_string(i) + "'s target at tick " +
                                     std::to_string(k / 7) + " is not finite");
   }
-  for (int i = 0; i < n; ++i) {
+  for (int i = 0; i < (children.empty() ? 0 : n); ++i) {
     Checkpoint &c = children[i];
     if (!c.compatible(p_, Layout::kTick, 0) || c.extra_size() != parent.extra_size() ||
         c.control_size() != parent.control_size())
@@ -126,6 +132,27 @@ void Pool::save_child(Worker &w, const RunResult &r, Checkpoint &child) const {
                           : r.stop == Stop::kLimit ? RolloutStatus::kLimit
                                                    : RolloutStatus::kComplete;
   child.control_mut()[0] = static_cast<double>(s);
+}
+
+void Pool::save_outcome(const Worker &w, RolloutOutcome &out) const {
+  detail::write_outcome(p_, w.data, arm_, F_T_EE_, w.controller.last_tick().load, nullptr, out);
+}
+
+void Pool::zero_outcome(const Checkpoint &parent, Worker &w, RolloutOutcome &out) const {
+  detail::parent_outcome(p_, w.data, parent.world(), arm_, F_T_EE_, out);
+}
+
+mjData *Pool::scratch() {
+  if (!scratch_ && !(scratch_ = mj_makeData(p_.model())))
+    throw std::runtime_error("mj_makeData failed");
+  return scratch_;
+}
+
+RolloutOutcome Pool::parent_outcome(const Checkpoint &parent) {
+  parent.check(p_, Layout::kTick, 0);
+  RolloutOutcome out;
+  detail::parent_outcome(p_, scratch(), parent.world(), arm_, F_T_EE_, out);
+  return out;
 }
 
 void Pool::run_items(const Batch &b, void *context, Item item) {

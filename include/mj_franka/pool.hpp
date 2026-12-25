@@ -22,6 +22,7 @@
 
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/controller.hpp"
+#include "mj_franka/outcome.hpp"
 #include "mj_franka/rollout.hpp"
 
 namespace mj_franka {
@@ -92,22 +93,26 @@ class Pool {
   // model that may be branched from (its status complete), there are enough children, every
   // ticks[i] is >= 0 and every target row to be run is finite; the pool is then unchanged. A
   // candidate of 0 ticks is an identity rollout: its child is the parent, bit for bit. Children of
-  // another shape are reshaped first (that allocates); reusing them allocates nothing. The parent
-  // is only read.
+  // another shape are reshaped first (that allocates); reusing them allocates nothing. An empty
+  // children span asks for none (docs/outcomes.md, children=False): no child is captured. The
+  // parent is only read. outcomes, if given, gets each candidate's terminal record
+  // (docs/outcomes.md): the state its child is captured from, the end effector the Franka Hand's;
+  // a zero-period candidate's is the parent's (parent_outcome()).
   template <class Judge>
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *ticks, int n, std::span<Checkpoint> children, RolloutResult *results,
-               const Judge &judge, bool forward = true) {
-    branch(parent, targets, targets_stride, ticks, n, children, judge, forward,
+               const Judge &judge, bool forward = true, RolloutOutcome *outcomes = nullptr) {
+    branch(parent, targets, targets_stride, ticks, n, children, judge, forward, outcomes,
            [results](int i, const RunResult &r) {
              if (results) results[i] = rollout_result(r);
            });
   }
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *ticks, int n, std::span<Checkpoint> children,
-               RolloutResult *results = nullptr, bool forward = true) {
+               RolloutResult *results = nullptr, bool forward = true,
+               RolloutOutcome *outcomes = nullptr) {
     rollout(parent, targets, targets_stride, ticks, n, children, results,
-            [](const mjData *) { return 0; }, forward);
+            [](const mjData *) { return 0; }, forward, outcomes);
   }
   // 0.4's form, with RunResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
   // deduced, so a literal nullptr picks the RolloutResult form above.
@@ -116,7 +121,7 @@ class Pool {
       const Checkpoint &parent, const double *targets, size_t targets_stride, const int *ticks,
       int n, std::span<Checkpoint> children, R *results, const Judge &judge,
       bool forward = true) {
-    branch(parent, targets, targets_stride, ticks, n, children, judge, forward,
+    branch(parent, targets, targets_stride, ticks, n, children, judge, forward, nullptr,
            [results](int i, const RunResult &r) {
              if (results) results[i] = r;
            });
@@ -126,7 +131,7 @@ class Pool {
       const Checkpoint &parent, const double *targets, size_t targets_stride, const int *ticks,
       int n, std::span<Checkpoint> children, R *results, bool forward = true) {
     branch(parent, targets, targets_stride, ticks, n, children, [](const mjData *) { return 0; },
-           forward, [results](int i, const RunResult &r) {
+           forward, nullptr, [results](int i, const RunResult &r) {
              if (results) results[i] = r;
            });
   }
@@ -140,6 +145,12 @@ class Pool {
   // A RunResult as the contract's result.
   static RolloutResult rollout_result(const RunResult &r);
 
+  // The parent's terminal record (docs/outcomes.md, batch.start), as a zero-period candidate's:
+  // its world restored as a worker restores it, on a scratch mjData the pool makes on first use,
+  // with zero load. On the calling thread, between batches. Throws std::invalid_argument for a
+  // parent of another model or layout, as rollout does.
+  RolloutOutcome parent_outcome(const Checkpoint &parent);
+
   // Run f(i, worker, data) for every item i in [0, n) on the pool's workers: worker is the
   // index (in [0, workers())) of the worker running the item, data its mjData over the pool's
   // model. For work other than joint-target runs (CartesianImpedance's batches, impedance.hpp).
@@ -152,6 +163,13 @@ class Pool {
   }
 
  private:
+  // The kernels built on a pool share its scratch mjData for their parent_outcome().
+  friend class ImpedancePool;
+  friend class TorquePool;
+  friend class JointImpedancePool;
+  friend class MotionPool;
+  friend class CartesianMotionPool;
+  mjData *scratch();  // made on first use
   struct Worker {
     Worker(const PandaModel &p, int index);
     ~Worker();
@@ -165,7 +183,7 @@ class Pool {
   template <class Judge, class Out>
   void branch(const Checkpoint &parent, const double *targets, size_t targets_stride,
               const int *ticks, int n, std::span<Checkpoint> children, const Judge &judge,
-              bool forward, const Out &out) {
+              bool forward, RolloutOutcome *outcomes, const Out &out) {
     prepare(parent, targets, targets_stride, ticks, n, children);
     Batch b;
     b.size = n;
@@ -179,26 +197,33 @@ class Pool {
       const Checkpoint *parent;
       const Batch *b;
       const Judge *judge;
-      Checkpoint *children;
+      Checkpoint *children;  // null: none (an empty span)
+      RolloutOutcome *outcomes;
       const Out *out;
-    } ctx{this, &parent, &b, &judge, children.data(), &out};
+    } ctx{this, &parent, &b, &judge, children.empty() ? nullptr : children.data(), outcomes, &out};
     run_items(n, &ctx, [](void *p, int i, Worker &w) {
       const auto &c = *static_cast<Context *>(p);
       const Batch &b = *c.b;
       if (b.ticks[i] == 0) {  // an identity rollout: the parent, bit for bit
-        c.pool->copy_parent(*c.parent, c.children[i]);
+        if (c.children) c.pool->copy_parent(*c.parent, c.children[i]);
+        if (c.outcomes) c.pool->zero_outcome(*c.parent, w, c.outcomes[i]);
         (*c.out)(i, RunResult{});
         return;
       }
       c.pool->restore_item(b, i, w);
       const RunResult r = w.controller.run(w.data, b.targets + i * b.targets_stride, b.ticks[i],
                                            *c.judge, b.forward, /*fresh=*/true);
-      c.pool->save_child(w, r, c.children[i]);
+      if (c.children) c.pool->save_child(w, r, c.children[i]);
+      if (c.outcomes) c.pool->save_outcome(w, c.outcomes[i]);
       (*c.out)(i, r);
     });
   }
   void copy_parent(const Checkpoint &parent, Checkpoint &child) const;
   void save_child(Worker &w, const RunResult &r, Checkpoint &child) const;
+  // A candidate's terminal record from its worker's state after its run; a zero-period one's, the
+  // parent's restored on its worker.
+  void save_outcome(const Worker &w, RolloutOutcome &out) const;
+  void zero_outcome(const Checkpoint &parent, Worker &w, RolloutOutcome &out) const;
   void restore_item(const Batch &b, int i, Worker &w) const;
   void save_item(const Batch &b, int i, Worker &w, const RunResult &r) const;
   // Run item(context, i, worker) for every item; a plain function pointer, so that starting a
@@ -210,6 +235,9 @@ class Pool {
 
   const PandaModel &p_;
   int nint_;
+  std::vector<char> arm_;            // per body: whether it belongs to the arm (contact flag)
+  std::array<double, 16> F_T_EE_{};  // the terminal record's end effector: the Franka Hand's
+  mjData *scratch_ = nullptr;        // parent_outcome()'s, made on first use
   std::vector<std::unique_ptr<Worker>> workers_;
   std::vector<std::thread> threads_;
   // The batch in flight: items are claimed by an atomic counter (dynamic schedule).

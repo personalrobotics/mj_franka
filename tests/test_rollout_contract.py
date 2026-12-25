@@ -34,7 +34,10 @@ The checks below were declared before the first run.
               with steps = periods. Each child's world time is the parent's plus steps timesteps,
               and each child is bitwise a standalone CartesianImpedance's at the same point. The
               rejecting period's trace row is valid, with the previous row's time (the parent's
-              for period 1) and zero load; rows after it are NaN and invalid.
+              for period 1) and zero load; rows after it are NaN and invalid. Each candidate's
+              terminal record (docs/outcomes.md, #101) is its child's state, bitwise (time, q,
+              dq), with its last row's load (zero after a rejection), the standalone
+              CartesianImpedance's pose() and, for a fault, its reason as the message.
   0.4 forms   each works and warns DeprecationWarning, with 0.4's values, which agree with the new
               form's: Pool.rollout(ticks=) and RolloutBatch["stop", "ticks", "steps",
               "stop_substep", "children"]; ImpedancePool.rollout(checkpoint=), float periods and
@@ -309,6 +312,17 @@ def main():
             v = b.valid[i]
             check("stops", f"{w} workers, item {i}: rows valid up to periods, NaN after",
                   v[:p].all() and not v[p:].any() and np.isnan(b.trace[i, p:]).all())
+            # The terminal record (docs/outcomes.md, #101): the child's state, bitwise, with the
+            # last row's load (zero for a rejected command) and the fault's check as its message.
+            r, world, nq = b.terminal, b.children[i].world, model.nq
+            check("stops", f"{w} workers, item {i}: the terminal record is the child's state",
+                  r.time[i] == world[0] and np.array_equal(r.q[i], world[1:8])
+                  and np.array_equal(r.dq[i], world[1 + nq:8 + nq])
+                  and np.array_equal(r.q[i], d.qpos[:7])
+                  and np.array_equal(r.load[i], b.trace[i, p - 1, 12:])
+                  and np.array_equal(r.ee[i], ci.pose(d))
+                  and r.message[i] == (ci.reason if st == mj_franka.RolloutStatus.FAULT else ""),
+                  repr(r.message[i]))
         check("stops", f"{w} workers: in contact, the row before the rejecting one has a load",
               b.trace[1, 9, 12:].any() and b.trace[1, 9, 11] == 1.0)
         for i, p in ((0, 1), (1, 11)):

@@ -38,6 +38,7 @@
 #include "../src/impedance_batch.hpp"    // ImpedancePool in NumPy's layout; internal
 #include "../src/kernel_batch.hpp"       // TorquePool and JointImpedancePool, likewise; internal
 #include "../src/internal_impedance.hpp"  // the FCI shim's internal Cartesian impedance; internal
+#include "../src/outcome.hpp"        // the terminal record's and the controls' pose(); internal
 #include "../src/v5_velocity.hpp"        // the FCI shim's Panda torque control check; internal
 
 namespace nb = nanobind;
@@ -79,12 +80,15 @@ void deprecated(const std::string &what) {
   if (PyErr_WarnEx(PyExc_DeprecationWarning, what.c_str(), 1) < 0) throw nb::python_error();
 }
 
-// One batch's outcome, the same object from both kernels (docs/rollout.md). Subscripting gives
+// One batch's outcome, the same object from every kernel (docs/rollout.md). Subscripting gives
 // 0.4's dict values, deprecated.
 struct RolloutBatch {
-  nb::list children;
+  nb::object children = nb::none();  // a list of Checkpoint, or None with children=False
   nb::object status, reason, periods, steps, stop_step;
   nb::object trace = nb::none(), valid = nb::none();
+  // docs/outcomes.md: the terminal record and the parent's (RolloutOutcome, or None with
+  // terminal=False), and the candidates' ids (read-only int64, the batch's own copy).
+  nb::object terminal = nb::none(), start = nb::none(), ids = nb::none();
   nb::dict legacy;
 };
 
@@ -159,22 +163,6 @@ nb::ndarray<nb::numpy, bool> valid_rows(const std::vector<RolloutResult> &r, int
   return valid;
 }
 
-// A 1 ms kernel's batch, with ImpedancePool's trace (rows: n x T x width, every row written by the
-// workers) when given.
-RolloutBatch batch_of(const std::vector<Checkpoint> &children,
-                      const std::vector<RolloutResult> &results,
-                      std::optional<nb::ndarray<nb::numpy, double>> rows, int T) {
-  const int n = static_cast<int>(results.size());
-  RolloutBatch out;
-  for (int i = 0; i < n; ++i) out.children.append(children[i]);
-  fill(out, results);
-  if (rows) {
-    auto valid = valid_rows(results, T);
-    out.trace = nb::cast(*rows), out.valid = nb::cast(valid);
-  }
-  return out;
-}
-
 // 0.4's ImpedanceResult status from the contract's.
 MotionStatus motion_status(RolloutStatus s) {
   switch (s) {
@@ -192,6 +180,150 @@ nb::list names(std::span<const char *const> columns) {
   return out;
 }
 
+void to_row_major(const double *cols, double *rows);
+
+// A terminal record as arrays (docs/outcomes.md): batch.terminal, one row per candidate, or
+// batch.start, the parent's one record (scalars and arrays without the candidate axis).
+struct PyOutcome {
+  nb::object time, q, dq, ee, load, contact, message;
+};
+
+// The keywords every kernel's rollout takes after its own (docs/outcomes.md): the candidates'
+// ids, validated and copied before any worker is touched; the terminal record; the children.
+struct Outputs {
+  nb::object ids;                        // n int64, read-only, the batch's own
+  bool keep = true;                      // children
+  bool terminal = true;                  // the terminal record, and the parent's
+  std::vector<RolloutOutcome> outcomes;  // n records, with the terminal record
+  RolloutOutcome start;                  // the parent's, with the terminal record
+  RolloutOutcome *data() { return terminal ? outcomes.data() : nullptr; }
+};
+
+// ids: None (arange(n)) or n distinct integers, copied into a read-only int64 array the batch
+// owns. An integer array of another dtype is range-checked, then cast; any other is a TypeError;
+// a wrong length or a repeated value is a ValueError naming it.
+nb::object ids_of(nb::handle obj, size_t n) {
+  auto out = owned<std::int64_t>({n});
+  std::int64_t *v = out.data();
+  if (obj.is_none()) {
+    for (size_t i = 0; i < n; ++i) v[i] = static_cast<std::int64_t>(i);
+  } else {
+    nb::module_ np = nb::module_::import_("numpy");
+    nb::object arr = np.attr("asarray")(obj);
+    const std::string kind = nb::cast<std::string>(arr.attr("dtype").attr("kind"));
+    if (kind != "i" && kind != "u") throw nb::type_error("ids must be integers (int64)");
+    if (nb::cast<size_t>(arr.attr("ndim")) != 1 || nb::cast<size_t>(arr.attr("size")) != n)
+      throw nb::value_error("ids must have one entry per item");
+    if (kind == "u" && n > 0 &&
+        truthy(np.attr("any")(np.attr("greater")(arr, std::numeric_limits<std::int64_t>::max()))))
+      throw nb::value_error("ids must fit in int64");
+    nb::object held = np.attr("ascontiguousarray")(arr.attr("astype")("int64"));
+    const auto a = nb::cast<nb::ndarray<const std::int64_t, nb::c_contig, nb::device::cpu>>(held);
+    std::copy(a.data(), a.data() + n, v);
+    std::vector<std::int64_t> sorted(v, v + n);
+    std::sort(sorted.begin(), sorted.end());
+    const auto dup = std::adjacent_find(sorted.begin(), sorted.end());
+    if (dup != sorted.end())
+      throw nb::value_error(("ids must be distinct: " + std::to_string(*dup) +
+                             " appears more than once").c_str());
+  }
+  nb::object ids = nb::cast(out);
+  ids.attr("flags").attr("writeable") = false;
+  return ids;
+}
+
+// The rollout keywords' outputs for n candidates, checked (ids) before any worker is touched.
+Outputs outputs_of(nb::handle ids, bool terminal, bool children, size_t n) {
+  Outputs o;
+  o.ids = ids_of(ids, n);
+  o.keep = children;
+  o.terminal = terminal;
+  if (terminal) o.outcomes.resize(n);
+  return o;
+}
+
+std::span<Checkpoint> children_of(std::vector<Checkpoint> &children, const Outputs &o, int n) {
+  if (!o.keep) return {};
+  if (static_cast<int>(children.size()) < n) children.resize(n);
+  return {children.data(), size_t(n)};
+}
+
+std::string message_of(const RolloutOutcome &r) {
+  return std::string(r.message, strnlen(r.message, sizeof r.message));
+}
+
+// batch.terminal: the n records as arrays, filled per candidate on the calling thread.
+nb::object terminal_of(const std::vector<RolloutOutcome> &r) {
+  const size_t n = r.size();
+  auto time = owned<double>({n}), q = owned<double>({n, 7}), dq = owned<double>({n, 7});
+  auto ee = owned<double>({n, 4, 4}), load = owned<double>({n, 13});
+  auto contact = owned<bool>({n});
+  nb::list message;
+  for (size_t i = 0; i < n; ++i) {
+    time.data()[i] = r[i].time;
+    std::copy(r[i].q.begin(), r[i].q.end(), q.data() + 7 * i);
+    std::copy(r[i].dq.begin(), r[i].dq.end(), dq.data() + 7 * i);
+    to_row_major(r[i].O_T_EE.data(), ee.data() + 16 * i);
+    std::copy(r[i].load.begin(), r[i].load.end(), load.data() + 13 * i);
+    contact.data()[i] = r[i].arm_contact;
+    message.append(message_of(r[i]));
+  }
+  return nb::cast(PyOutcome{nb::cast(time), nb::cast(q), nb::cast(dq), nb::cast(ee),
+                            nb::cast(load), nb::cast(contact), message});
+}
+
+// batch.start: the parent's record.
+nb::object start_of(const RolloutOutcome &r) {
+  auto q = owned<double>({7}), dq = owned<double>({7}), ee = owned<double>({4, 4});
+  auto load = owned<double>({13});
+  std::copy(r.q.begin(), r.q.end(), q.data());
+  std::copy(r.dq.begin(), r.dq.end(), dq.data());
+  to_row_major(r.O_T_EE.data(), ee.data());
+  std::copy(r.load.begin(), r.load.end(), load.data());
+  return nb::cast(PyOutcome{nb::cast(r.time), nb::cast(q), nb::cast(dq), nb::cast(ee),
+                            nb::cast(load), nb::cast(r.arm_contact), nb::cast(message_of(r))});
+}
+
+// The outputs into the batch: children (copies into a list, or None), ids, terminal and start.
+void put(RolloutBatch &b, const std::vector<Checkpoint> &children, int n, Outputs &o) {
+  if (o.keep) {
+    nb::list list;
+    for (int i = 0; i < n; ++i) list.append(children[i]);
+    b.children = list;
+  }
+  b.ids = o.ids;
+  if (o.terminal) b.terminal = terminal_of(o.outcomes), b.start = start_of(o.start);
+}
+
+// A 1 ms kernel's batch, with ImpedancePool's trace (rows: n x T x width, every row written by the
+// workers) when given, and the outputs the keywords asked for.
+RolloutBatch batch_of(const std::vector<Checkpoint> &children,
+                      const std::vector<RolloutResult> &results,
+                      std::optional<nb::ndarray<nb::numpy, double>> rows, int T, Outputs &o) {
+  const int n = static_cast<int>(results.size());
+  RolloutBatch out;
+  put(out, children, n, o);
+  fill(out, results);
+  if (rows) {
+    auto valid = valid_rows(results, T);
+    out.trace = nb::cast(*rows), out.valid = nb::cast(valid);
+  }
+  return out;
+}
+
+// A control's pose(data) (docs/outcomes.md, E14): the end effector's pose in the base frame O
+// (4 x 4) at data's measured joints, by the robot model's kinematics, as the kernels' terminal
+// record and trace compute it. The Franka Hand's end effector for the controls that configure none.
+const std::array<double, 16> kHandF_T_EE = end_effector(kFrankaHandF_T_NE, kIdentityTransform);
+// The keywords every kernel's rollout shares (docs/outcomes.md, #101).
+#define MJF_OUTCOMES_DOC                                                                          \
+  "ids (n distinct integers, default arange(n)) are copied into batch.ids, read-only. terminal "  \
+  "gives batch.terminal, each candidate's record of the state its child is captured from (time, " \
+  "q, dq, ee, load, contact, message), and batch.start, the parent's; terminal=False gives None " \
+  "for both. children=False gives batch.children None, everything else unchanged."
+constexpr const char *kPoseDoc =
+    "O_T_EE (4 x 4) at data's measured joints: this control's end effector in the base frame O, "
+    "by the robot model's kinematics, as a batch's terminal record and trace compute it.";
 // The Panda in a MuJoCo model; keeps the model object alive.
 struct Panda {
   Panda(nb::object model, PandaConfig config)
@@ -200,6 +332,12 @@ struct Panda {
   nb::object model_obj;
   PandaModel panda;
 };
+
+nb::ndarray<nb::numpy, double> matrix_of(const std::array<double, 16> &t);
+nb::ndarray<nb::numpy, double> pose_of(const PandaModel &panda, nb::handle data,
+                                       const std::array<double, 16> &F_T_EE) {
+  return matrix_of(detail::pose(panda, address_of<const mjData>(data, "MjData"), F_T_EE));
+}
 
 struct PyController {
   explicit PyController(Panda &p) : controller(p.panda), panda(&p) {}
@@ -497,6 +635,13 @@ void bind_motion(nb::module_ &m) {
           "panda", [](const PyMotion &c) -> Panda & { return *c.panda; },
           nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
+      .def(
+          "pose",
+          [](const PyMotion &c, nb::object data) {
+            return pose_of(c.panda->panda, data,
+                end_effector(c.motion.config().F_T_NE, c.motion.config().NE_T_EE));
+          },
+          "data"_a, kPoseDoc)
       .def_prop_ro(
           "law", [](const PyMotion &c) { return c.law; }, nb::rv_policy::reference,
           "The torque law this motion was built with (config.external_torque), or None "
@@ -610,28 +755,32 @@ void bind_motion(nb::module_ &m) {
       .def(
           "rollout",
           [](PyMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
-             nb::object finish, bool trace, std::optional<In> law_targets) {
+             nb::object finish, bool trace, std::optional<In> law_targets, nb::object ids,
+             bool terminal, bool children) {
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
             const double *lt = law_targets_of(law_targets, n, T, p.width);
             const std::vector<int> per = periods_of(periods, n, T, "periods");
             const FinishFlags fin = finish_flags(finish, n);
-            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             auto rows = trace_rows(trace, n, T, MotionPool::trace_columns().size());
             {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
                                             per.data(), n,
-                                            std::span<Checkpoint>(p.children.data(), n),
+                                            kids,
                                             results.data(), lt, size_t(p.width) * T, fin.data(),
-                                            rows ? rows->data() : nullptr, T);
+                                            rows ? rows->data() : nullptr, T, o.data());
+              if (o.terminal) o.start = p.pool.parent_outcome(parent);
             }
-            return batch_of(p.children, results, rows, T);
+            return batch_of(p.children, results, rows, T, o);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "finish"_a = nb::none(),
-          "trace"_a = false, "law_targets"_a = nb::none(),
+          "trace"_a = false, "law_targets"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(),
+          "terminal"_a = true, "children"_a = true,
           "Candidate i steps commands[i] (n x T x 7 joint positions or velocities, by the "
           "config's type; its first periods[i] rows, int32) from parent, through the motion's "
           "filter, rate limiter, checks and internal controller. finish (n booleans) makes "
@@ -641,7 +790,7 @@ void bind_motion(nb::module_ &m) {
           "RolloutBatch (docs/rollout.md); with trace, its trace (n x T x len(trace_columns)) "
           "and valid (n x T). ValueError, before any worker is touched, for a parent of another "
           "model, configuration or layout, a parent that cannot be branched from, or a "
-          "malformed or nonfinite input. Releases the GIL.");
+          "malformed or nonfinite input. Releases the GIL. " MJF_OUTCOMES_DOC);
 }
 
 // ---- Cartesian motion generators (docs/cartesian.md) ----
@@ -785,6 +934,13 @@ void bind_cartesian(nb::module_ &m) {
           "panda", [](const PyCartesian &c) -> Panda & { return *c.panda; },
           nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
+      .def(
+          "pose",
+          [](const PyCartesian &c, nb::object data) {
+            return pose_of(c.panda->panda, data,
+                end_effector(c.motion.config().F_T_NE, c.motion.config().NE_T_EE));
+          },
+          "data"_a, kPoseDoc)
       .def_prop_ro(
           "law", [](const PyCartesian &c) { return c.law; }, nb::rv_policy::reference,
           "The torque law this motion was built with (config.external_torque), or None "
@@ -940,7 +1096,7 @@ void bind_cartesian(nb::module_ &m) {
           "rollout",
           [](PyCartesianMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
              std::optional<In> elbows, nb::object finish, bool trace,
-             std::optional<In> law_targets) {
+             std::optional<In> law_targets, nb::object ids, bool terminal, bool children) {
             const bool pose = p.pool.config().type == CartesianType::kPose;
             if (pose)
               check_shape(commands, {-1, -1, 4, 4}, "commands (n x T x 4 x 4 poses)");
@@ -952,7 +1108,8 @@ void bind_cartesian(nb::module_ &m) {
             const double *lt = law_targets_of(law_targets, n, T, p.width);
             const std::vector<int> per = periods_of(periods, n, T, "periods");
             const FinishFlags fin = finish_flags(finish, n);
-            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             auto rows = trace_rows(trace, n, T, CartesianMotionPool::trace_columns().size());
             {
@@ -960,13 +1117,15 @@ void bind_cartesian(nb::module_ &m) {
               detail::KernelAccess::rollout(
                   p.pool, parent, commands.data(), size_t(pose ? 16 : 6) * T,
                   elbows ? elbows->data() : nullptr, 2 * size_t(T), per.data(), n,
-                  std::span<Checkpoint>(p.children.data(), n), results.data(), lt,
-                  size_t(p.width) * T, fin.data(), rows ? rows->data() : nullptr, T);
+                  kids, results.data(), lt,
+                  size_t(p.width) * T, fin.data(), rows ? rows->data() : nullptr, T, o.data());
+              if (o.terminal) o.start = p.pool.parent_outcome(parent);
             }
-            return batch_of(p.children, results, rows, T);
+            return batch_of(p.children, results, rows, T, o);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "elbows"_a = nb::none(),
-          "finish"_a = nb::none(), "trace"_a = false, "law_targets"_a = nb::none(),
+          "finish"_a = nb::none(), "trace"_a = false, "law_targets"_a = nb::none(), nb::kw_only(),
+          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true,
           "Candidate i steps commands[i] (n x T x 4 x 4 poses, row-major, or n x T x 6 twists, "
           "by the config's type; its first periods[i] rows, int32) and, if given, elbows[i] "
           "(n x T x 2) from parent, through the motion's filter, rate limiter, checks, inverse "
@@ -975,7 +1134,7 @@ void bind_cartesian(nb::module_ &m) {
           "(docs/rollout.md); with trace, its trace (n x T x len(trace_columns)) and valid "
           "(n x T). ValueError, before any worker is touched, for a parent of another model, "
           "configuration or layout, a parent that cannot be branched from, or a malformed or "
-          "nonfinite input. Releases the GIL.");
+          "nonfinite input. Releases the GIL. " MJF_OUTCOMES_DOC);
 
   // Private, for the FCI shim (python/mj_franka/fci.py): the internal Cartesian impedance
   // controller's task and null-space torque (7, without Coriolis), as a native Motion or
@@ -1205,6 +1364,12 @@ void bind_torque(nb::module_ &m) {
           "panda", [](const PyTorque &c) -> Panda & { return *c.panda; },
           nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
+      .def(
+          "pose",
+          [](const PyTorque &c, nb::object data) {
+            return pose_of(c.panda->panda, data, kHandF_T_EE);
+          },
+          "data"_a, kPoseDoc)
       .def_prop_ro("check_rate", [](const PyTorque &p) { return p.control.check_rate(); })
       .def(
           "start",
@@ -1310,30 +1475,34 @@ void bind_torque(nb::module_ &m) {
       .def(
           "rollout",
           [](PyTorquePool &p, const Checkpoint &parent, In commands, nb::object periods,
-             bool trace) {
+             bool trace, nb::object ids, bool terminal, bool children) {
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
             const std::vector<int> per = periods_of(periods, n, T, "periods");
-            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             auto rows = trace_rows(trace, n, T, TorquePool::trace_columns().size());
             {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
                                             per.data(), n,
-                                            std::span<Checkpoint>(p.children.data(), n),
-                                            results.data(), rows ? rows->data() : nullptr, T);
+                                            kids,
+                                            results.data(), rows ? rows->data() : nullptr, T,
+                                            o.data());
+              if (o.terminal) o.start = p.pool.parent_outcome(parent);
             }
-            return batch_of(p.children, results, rows, T);
+            return batch_of(p.children, results, rows, T, o);
           },
-          "parent"_a, "commands"_a, "periods"_a = nb::none(), "trace"_a = false,
+          "parent"_a, "commands"_a, "periods"_a = nb::none(), "trace"_a = false, nb::kw_only(),
+          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true,
           "Candidate i runs commands[i] (n x T x 7 joint torques without gravity, N m; its first "
           "periods[i] rows, int32) from parent, through its own filter, rate limiter, rate check "
           "and reflex. Returns a RolloutBatch (docs/rollout.md); with trace, its trace (n x T x "
           "len(trace_columns)) and valid (n x T). ValueError, before any worker is touched, for "
           "a parent of another model, configuration or layout, a parent that cannot be branched "
-          "from, or a malformed or nonfinite input. Releases the GIL.");
+          "from, or a malformed or nonfinite input. Releases the GIL. " MJF_OUTCOMES_DOC);
 }
 
 // ---- the internal joint impedance controller, driven by a desired state (issue #58) ----
@@ -1366,6 +1535,12 @@ void bind_joint_impedance(nb::module_ &m) {
           "panda", [](const PyJointImpedance &c) -> Panda & { return *c.panda; },
           nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
+      .def(
+          "pose",
+          [](const PyJointImpedance &c, nb::object data) {
+            return pose_of(c.panda->panda, data, kHandF_T_EE);
+          },
+          "data"_a, kPoseDoc)
       .def(
           "start",
           [](PyJointImpedance &p, nb::object data) {
@@ -1416,32 +1591,38 @@ void bind_joint_impedance(nb::module_ &m) {
       .def(
           "rollout",
           [](PyJointImpedancePool &p, const Checkpoint &parent, std::optional<In> q_d_opt,
-             std::optional<In> dq_d_opt, nb::object periods, bool trace) {
+             std::optional<In> dq_d_opt, nb::object periods, bool trace, nb::object ids,
+             bool terminal, bool children) {
             if (!q_d_opt || !dq_d_opt) throw nb::type_error("rollout() needs q_d and dq_d");
             In q_d = *q_d_opt, dq_d = *dq_d_opt;
             check_shape(q_d, {-1, -1, 7}, "q_d");
             const int n = static_cast<int>(q_d.shape(0)), T = static_cast<int>(q_d.shape(1));
             check_shape(dq_d, {n, T, 7}, "dq_d (q_d's shape)");
             const std::vector<int> per = periods_of(periods, n, T, "periods");
-            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             auto rows = trace_rows(trace, n, T, JointImpedancePool::trace_columns().size());
             {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(p.pool, parent, q_d.data(), 7 * size_t(T),
                                             dq_d.data(), 7 * size_t(T), per.data(), n,
-                                            std::span<Checkpoint>(p.children.data(), n),
-                                            results.data(), rows ? rows->data() : nullptr, T);
+                                            kids,
+                                            results.data(), rows ? rows->data() : nullptr, T,
+                                            o.data());
+              if (o.terminal) o.start = p.pool.parent_outcome(parent);
             }
-            return batch_of(p.children, results, rows, T);
+            return batch_of(p.children, results, rows, T, o);
           },
           "parent"_a, "q_d"_a = nb::none(), "dq_d"_a = nb::none(), "periods"_a = nb::none(),
-          "trace"_a = false,
+          "trace"_a = false, nb::kw_only(), "ids"_a = nb::none(),
+          "terminal"_a = true, "children"_a = true,
           "Candidate i tracks q_d[i] and dq_d[i] (n x T x 7 each, rad and rad/s; its first "
           "periods[i] rows, int32) from parent. Returns a RolloutBatch (docs/rollout.md); with "
           "trace, its trace (n x T x len(trace_columns)) and valid (n x T). ValueError, before "
           "any worker is touched, for a parent of another model or layout, a parent that cannot "
-          "be branched from, or a malformed or nonfinite input. Releases the GIL.");
+          "be branched from, or a malformed or nonfinite input. Releases the GIL. "
+          MJF_OUTCOMES_DOC);
 }
 
 // ---- external Cartesian impedance (docs/impedance.md) ----
@@ -1554,6 +1735,13 @@ void bind_impedance(nb::module_ &m) {
           nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
       .def(
+          "pose",
+          [](const PyImpedance &c, nb::object data) {
+            return pose_of(c.panda->panda, data,
+                end_effector(c.control.config().F_T_NE, c.control.config().NE_T_EE));
+          },
+          "data"_a, kPoseDoc)
+      .def(
           "set_gains",
           [](PyImpedance &p, In K, In D) {
             p.control.set_gains({cols6(K, "stiffness"), cols6(D, "damping")});
@@ -1658,7 +1846,7 @@ void bind_impedance(nb::module_ &m) {
           "rollout",
           [](PyImpedancePool &p, nb::object parent_obj, std::optional<In> targets_opt,
              nb::object periods, std::optional<In> stiffness, std::optional<In> damping, bool trace,
-             nb::object checkpoint) {
+             nb::object checkpoint, nb::object ids, bool terminal, bool children) {
             if (!checkpoint.is_none()) {
               if (!parent_obj.is_none())
                 throw nb::type_error("give parent, not both parent and checkpoint");
@@ -1687,7 +1875,8 @@ void bind_impedance(nb::module_ &m) {
                     gains[i].damping[6 * c + r] = damping->data()[36 * i + 6 * r + c];
                   }
             }
-            if (static_cast<int>(p.children.size()) < n) p.children.resize(n);
+            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             // Uninitialized: each candidate's worker writes all T of its rows (NaN past its end).
             auto rows = uninitialized<double>({size_t(trace ? n : 0), size_t(trace ? T : 0),
@@ -1696,11 +1885,13 @@ void bind_impedance(nb::module_ &m) {
               nb::gil_scoped_release release;
               detail::ImpedancePoolAccess::rollout_row_major(
                   p.pool, parent, targets.data(), 16 * size_t(T), per.data(), n,
-                  std::span<Checkpoint>(p.children.data(), n), results.data(),
-                  gains.empty() ? nullptr : gains.data(), trace ? rows.data() : nullptr, T);
+                  kids, results.data(),
+                  gains.empty() ? nullptr : gains.data(), trace ? rows.data() : nullptr, T,
+                  o.data());
+              if (o.terminal) o.start = p.pool.parent_outcome(parent);
             }
             RolloutBatch out;
-            for (int i = 0; i < n; ++i) out.children.append(p.children[i]);
+            put(out, p.children, n, o);
             fill(out, results);
             auto status = owned<int>({size_t(n)});
             for (int i = 0; i < n; ++i)
@@ -1716,13 +1907,15 @@ void bind_impedance(nb::module_ &m) {
           },
           "parent"_a = nb::none(), "targets"_a = nb::none(), "periods"_a = nb::none(),
           "stiffness"_a = nb::none(), "damping"_a = nb::none(), "trace"_a = false,
-          "checkpoint"_a = nb::none(),
+          "checkpoint"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(), "terminal"_a = true,
+          "children"_a = true,
           "Candidate i runs targets[i] (n x T x 4 x 4 O_T_EE_d; its first periods[i] rows, int32) "
           "from parent, each period's feedback from its own state, with optional per-candidate "
           "gains (n x 6 x 6 each). Returns a RolloutBatch (docs/rollout.md); with trace, its "
           "trace (n x T x len(trace_columns)) and valid (n x T). ValueError, before any worker "
           "is touched, for a parent of another model, configuration or layout, a parent that "
-          "cannot be branched from, or a malformed or nonfinite input. Releases the GIL.");
+          "cannot be branched from, or a malformed or nonfinite input. Releases the GIL. "
+          MJF_OUTCOMES_DOC);
 }
 
 // ---- model-predictive control while the arm moves (docs/mpc.md) ----
@@ -2677,7 +2870,14 @@ NB_MODULE(_core, m) {
       .def_ro("stop_step", &RolloutBatch::stop_step)
       .def_ro("trace", &RolloutBatch::trace)
       .def_ro("valid", &RolloutBatch::valid)
-      .def("__len__", [](const RolloutBatch &b) { return nb::len(b.children); })
+      .def_ro("terminal", &RolloutBatch::terminal,
+              "Each candidate's terminal record (a RolloutOutcome of n rows), or None with "
+              "terminal=False (docs/outcomes.md).")
+      .def_ro("start", &RolloutBatch::start,
+              "The parent's record (a RolloutOutcome of one), or None with terminal=False.")
+      .def_ro("ids", &RolloutBatch::ids,
+              "The candidates' ids: n int64, read-only, copied at the call (docs/outcomes.md).")
+      .def("__len__", [](const RolloutBatch &b) { return nb::len(b.status); })
       .def("__getitem__", [](const RolloutBatch &b, const std::string &key) {
         deprecated("RolloutBatch['" + key + "'] is 0.4's dict form; use its attributes "
                    "(docs/rollout.md)");
@@ -2687,6 +2887,19 @@ NB_MODULE(_core, m) {
       .def("__contains__", [](const RolloutBatch &b, const std::string &key) {
         return b.legacy.contains(key.c_str());
       });
+  nb::class_<PyOutcome>(m, "RolloutOutcome",
+                        "A terminal record as arrays (docs/outcomes.md): batch.terminal has a row "
+                        "per candidate, batch.start the parent's one record.")
+      .def_ro("time", &PyOutcome::time, "s: the simulated time (n)")
+      .def_ro("q", &PyOutcome::q, "rad: the arm's measured joints (n x 7)")
+      .def_ro("dq", &PyOutcome::dq, "rad/s: their velocities (n x 7)")
+      .def_ro("ee", &PyOutcome::ee,
+              "O_T_EE, the kernel's end effector in the base frame O (n x 4 x 4, row-major)")
+      .def_ro("load", &PyOutcome::load,
+              "the reflex's load at the last physics step, as the trace's (n x 13); zero if none")
+      .def_ro("contact", &PyOutcome::contact, "whether a contact involves an arm body (n, bool)")
+      .def_ro("message", &PyOutcome::message,
+              "a fault's check, as the control's reason (a list of n str; empty otherwise)");
   nb::class_<RunResult>(m, "RunResult")
       .def_ro("stop", &RunResult::stop)
       .def_ro("task_code", &RunResult::task_code)
@@ -2706,6 +2919,12 @@ NB_MODULE(_core, m) {
           "panda", [](const PyController &c) -> Panda & { return *c.panda; },
           nb::rv_policy::reference,
           "The Panda this control was built on (read-only; make_pool reads it).")
+      .def(
+          "pose",
+          [](const PyController &c, nb::object data) {
+            return pose_of(c.panda->panda, data, kHandF_T_EE);
+          },
+          "data"_a, kPoseDoc)
       .def("save",
            [](const PyController &c) {
              auto out = owned<double>({size_t(kStateSize)});
@@ -2827,7 +3046,7 @@ NB_MODULE(_core, m) {
       .def(
           "rollout",
           [](PyPool &p, const Checkpoint &parent, In targets, nb::object periods, bool forward,
-             nb::object ticks) {
+             nb::object ticks, nb::object ids, bool terminal, bool children) {
             check_shape(targets, {-1, -1, 7}, "targets");
             const size_t B = targets.shape(0), T = targets.shape(1);
             if (!ticks.is_none()) {
@@ -2836,27 +3055,38 @@ NB_MODULE(_core, m) {
               periods = ticks;
             }
             const std::vector<int> per = periods_of(periods, B, static_cast<int>(T), "periods");
-            std::vector<Checkpoint> children(B);
-            std::vector<RunResult> res(B);
+            Outputs o = outputs_of(ids, terminal, children, B);
+            std::vector<Checkpoint> kids(o.keep ? B : 0);
+            std::vector<RolloutResult> results(B);
             {
               nb::gil_scoped_release release;
-              // 0.4's result form, so the deprecated keys give 0.4's values exactly.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-              p.pool.rollout(parent, targets.data(), T * 7, per.data(), static_cast<int>(B),
-                             children, res.data(), forward);
-#pragma GCC diagnostic pop
+              p.pool.rollout(parent, targets.data(), T * 7, per.data(), static_cast<int>(B), kids,
+                             results.data(), forward, o.data());
+              if (o.terminal) o.start = p.pool.parent_outcome(parent);
             }
-            std::vector<RolloutResult> results(B);
-            for (size_t i = 0; i < B; ++i) results[i] = Pool::rollout_result(res[i]);
             RolloutBatch out;
-            for (size_t i = 0; i < B; ++i) out.children.append(std::move(children[i]));
+            if (o.keep) {
+              nb::list list;
+              for (size_t i = 0; i < B; ++i) list.append(std::move(kids[i]));
+              out.children = list;
+            }
+            o.keep = false;  // the list above holds them
+            put(out, kids, static_cast<int>(B), o);
             fill(out, results);
+            // 0.4's result form, from the contract's (Pool::rollout_result's inverse): a tick runs
+            // all its physics steps unless the reflex stops it, so a run that did not stop had
+            // substeps in its last tick.
             auto stop = owned<std::int32_t>({B});
             auto sub = owned<std::int32_t>({B});
+            const int substeps = p.pool.steps_per_period();
             for (size_t i = 0; i < B; ++i) {
-              stop.data()[i] = static_cast<std::int32_t>(res[i].stop);
-              sub.data()[i] = res[i].stop_substep;
+              const RolloutResult &r = results[i];
+              const Stop st = r.status == RolloutStatus::kReflex  ? Stop::kReflex
+                              : r.status == RolloutStatus::kJudge ? Stop::kTask
+                              : r.status == RolloutStatus::kLimit ? Stop::kLimit
+                                                                  : Stop::kNone;
+              stop.data()[i] = static_cast<std::int32_t>(st);
+              sub.data()[i] = st != Stop::kNone ? r.stop_step : r.periods > 0 ? substeps : 0;
             }
             out.legacy["children"] = out.children, out.legacy["stop"] = stop;
             out.legacy["ticks"] = out.periods, out.legacy["steps"] = out.steps;
@@ -2864,13 +3094,14 @@ NB_MODULE(_core, m) {
             return out;
           },
           "parent"_a, "targets"_a, "periods"_a = nb::none(), "forward"_a = true,
-          "ticks"_a = nb::none(),
+          "ticks"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(), "terminal"_a = true,
+          "children"_a = true,
           "Branch children from one parent Checkpoint: candidate i runs targets[i] (n x T x 7; "
           "its first periods[i] rows, int32, default T) to the first reflex or limit stop. "
           "Returns a RolloutBatch (docs/rollout.md); children carry the parent's extra. "
           "ValueError, before any worker is touched, for a parent of another model, "
           "configuration or layout, a parent that cannot be branched from, or a malformed or "
-          "nonfinite input. Releases the GIL.")
+          "nonfinite input. Releases the GIL. " MJF_OUTCOMES_DOC)
       .def(
           "rollout",
           [](PyPool &p, In parent_world, In parent_controller, In targets,

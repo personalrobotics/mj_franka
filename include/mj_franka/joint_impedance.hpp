@@ -106,7 +106,7 @@ class JointImpedancePool {
   // Item i restores parent (a JointImpedance checkpoint of this model, running) and tracks
   // periods[i] desired states, q_d from q_d + i * q_d_stride and dq_d from dq_d + i * dq_d_stride
   // (7 values each per period, rad and rad/s, as JointImpedance::step takes them), until they end
-  // or the control does. Children, results and trace as TorquePool's.
+  // or the control does. Children, results, trace and outcomes as TorquePool's.
   //
   // The contract (docs/rollout.md): before any worker is touched it throws std::invalid_argument
   // unless the parent is a joint_impedance checkpoint of this model that may be branched from
@@ -116,19 +116,24 @@ class JointImpedancePool {
   void rollout(const Checkpoint &parent, const double *q_d, size_t q_d_stride, const double *dq_d,
                size_t dq_d_stride, const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, double *trace = nullptr,
-               size_t trace_stride = 0);
+               size_t trace_stride = 0, RolloutOutcome *outcomes = nullptr);
 
   // The command period: 1 ms, one physics step.
   double period_s() const { return panda_.model()->opt.timestep; }
   int steps_per_period() const { return 1; }
   // The trace's columns: TorquePool's (ImpedancePool's 25).
   static std::span<const char *const> trace_columns();
+  // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
+  // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
+  // its identity.
+  RolloutOutcome parent_outcome(const Checkpoint &parent);
 
  private:
   friend struct detail::KernelAccess;
   void run(const Checkpoint &parent, const double *q_d, size_t q_d_stride, const double *dq_d,
            size_t dq_d_stride, const int *periods, int n, std::span<Checkpoint> children,
-           RolloutResult *results, double *trace, size_t trace_stride, int trace_rows);
+           RolloutResult *results, double *trace, size_t trace_stride, int trace_rows,
+           RolloutOutcome *outcomes);
 
   const PandaModel &panda_;
   Pool pool_;

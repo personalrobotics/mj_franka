@@ -14,6 +14,7 @@
 #include "checkpoint_access.hpp"
 #include "external_torque.hpp"
 #include "kernel_batch.hpp"
+#include "outcome.hpp"
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/joint_impedance.hpp"
@@ -64,19 +65,6 @@ constexpr const char *kColumns[kWidth] = {
     "t",     "q0",    "q1",    "q2",     "q3",     "q4",     "q5",     "q6",    "x",
     "y",     "z",     "contact", "load0", "load1", "load2", "load3", "load4", "load5",
     "load6", "load7", "load8", "load9",  "load10", "load11", "load12"};
-
-// Per body: whether it belongs to the arm (link1 and its descendants), as ImpedancePool's.
-std::vector<char> arm_bodies(const PandaModel &panda) {
-  const mjModel *m = panda.model();
-  const int first = m->jnt_bodyid[m->actuator_trnid[2 * panda.actuators[0]]];  // link1
-  std::vector<char> arm(m->nbody, 0);
-  for (int b = 1; b < m->nbody; ++b) {
-    int a = b;
-    while (a > 0 && a != first) a = m->body_parentid[a];
-    arm[b] = a == first;
-  }
-  return arm;
-}
 
 // The Franka Hand's end effector, composed as CartesianImpedance composes its default.
 std::array<double, 16> hand_F_T_EE() {
@@ -291,12 +279,19 @@ void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
 // steps physics once (steps_per_period 1), unless the control rejects its command first (a
 // fault): it then counts in periods, not in steps, and a stop there has stop_step 0
 // (docs/rollout.md, "Steps and stop_step").
+//
+// With outcomes, candidate i's terminal record is written from its worker's state after its last
+// period, its load the last period's (zero if it ran no physics step), its message the control's
+// reason on a fault; a zero-period candidate's is the parent's, restored on the worker. An empty
+// children span captures none (children=False).
 template <class Control, class Step>
-void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjModel *m,
+void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const PandaModel &panda,
                const std::vector<char> &arm, const std::array<double, 16> &F_T_EE,
                const Checkpoint &parent, const int *periods, int n,
                std::span<Checkpoint> children, RolloutResult *results, double *trace,
-               size_t trace_stride, int trace_rows, const Step &step) {
+               size_t trace_stride, int trace_rows, RolloutOutcome *outcomes, const Step &step) {
+  const mjModel *m = panda.model();
+  const bool keep = !children.empty();
   const pk::Pose F = pk::from_array(F_T_EE);
   const auto nan_rows = [&](double *row, int from) {
     if (row && from < trace_rows)
@@ -306,7 +301,8 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
   pool.each(n, [&](int i, int w, mjData *d) {
     double *row = trace ? trace + i * trace_stride : nullptr;
     if (periods[i] == 0) {  // an identity rollout: the parent, bit for bit
-      children[i] = parent;
+      if (keep) children[i] = parent;
+      if (outcomes) detail::parent_outcome(panda, d, parent.world(), arm, F_T_EE, outcomes[i]);
       if (results) results[i] = RolloutResult{};
       nan_rows(row, 0);
       return;
@@ -316,11 +312,13 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
     int k = 0;
     long long steps = 0;
     bool stepped = false;  // whether the last period ran its physics step
+    const std::array<double, 13> *load = &kNoLoad;  // the last period's
     for (; k < periods[i] && c.status() == MotionStatus::kRunning; ++k) {
       const double t0 = d->time;
       const auto &s = step(c, d, i, k);
       stepped = d->time != t0;
       steps += stepped;
+      load = &load_of(c, s, stepped);
       if (row) {
         row[0] = s.time;
         std::array<double, 7> measured;
@@ -333,13 +331,16 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
           contact = arm[m->geom_bodyid[d->contact[j].geom[0]]] ||
                     arm[m->geom_bodyid[d->contact[j].geom[1]]];
         row[11] = contact ? 1.0 : 0.0;
-        const std::array<double, 13> &load = load_of(c, s, stepped);
-        std::copy(load.begin(), load.end(), row + 12);
+        std::copy(load->begin(), load->end(), row + 12);
         row += kWidth;
       }
     }
     nan_rows(row, k);
-    c.capture_into(d, children[i]);
+    if (keep) c.capture_into(d, children[i]);
+    if (outcomes)
+      detail::write_outcome(panda, d, arm, F_T_EE, *load,
+                            c.status() == MotionStatus::kFault ? c.reason().c_str() : nullptr,
+                            outcomes[i]);
     if (results) {
       const MotionStatus st = c.status();
       RolloutResult r;
@@ -359,7 +360,7 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const mjM
 TorquePool::TorquePool(const PandaModel &panda, TorqueConfig config, bool check_rate, int workers,
                        bool pin)
     : panda_(panda), c_(config), check_rate_(check_rate), pool_(panda, workers, pin),
-      arm_(arm_bodies(panda)), F_T_EE_(hand_F_T_EE()) {
+      arm_(detail::arm_bodies(panda)), F_T_EE_(hand_F_T_EE()) {
   for (int w = 0; w < workers; ++w)
     ctl_.push_back(prepared(panda, std::make_unique<TorqueControl>(panda, c_, check_rate_)));
 }
@@ -368,20 +369,32 @@ std::span<const char *const> TorquePool::trace_columns() { return kColumns; }
 
 void TorquePool::rollout(const Checkpoint &parent, const double *torques, size_t torques_stride,
                          const int *periods, int n, std::span<Checkpoint> children,
-                         RolloutResult *results, double *trace, size_t trace_stride) {
-  run(parent, torques, torques_stride, periods, n, children, results, trace, trace_stride, 0);
+                         RolloutResult *results, double *trace, size_t trace_stride,
+                         RolloutOutcome *outcomes) {
+  run(parent, torques, torques_stride, periods, n, children, results, trace, trace_stride, 0,
+      outcomes);
+}
+
+RolloutOutcome TorquePool::parent_outcome(const Checkpoint &parent) {
+  const TorqueControl &tc = *ctl_[0];
+  parent.check(detail::CheckpointAccess::one(tc), Layout::kTorque,
+               detail::CheckpointAccess::config_id(tc));
+  RolloutOutcome out;
+  detail::parent_outcome(panda_, pool_.scratch(), parent.world(), arm_, F_T_EE_, out);
+  return out;
 }
 
 void TorquePool::run(const Checkpoint &parent, const double *torques, size_t torques_stride,
                      const int *periods, int n, std::span<Checkpoint> children,
-                     RolloutResult *results, double *trace, size_t trace_stride, int trace_rows) {
+                     RolloutResult *results, double *trace, size_t trace_stride, int trace_rows,
+                     RolloutOutcome *outcomes) {
   // Every check before a worker is touched (docs/rollout.md).
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   const TorqueControl &tc = *ctl_[0];
   parent.check(detail::CheckpointAccess::one(tc), Layout::kTorque,
                detail::CheckpointAccess::config_id(tc));
   check_branchable(parent);
-  if (static_cast<int>(children.size()) < n)
+  if (!children.empty() && static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");
   if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
   check_items(pool_, n, periods, 7, [&](int i) {
@@ -390,8 +403,8 @@ void TorquePool::run(const Checkpoint &parent, const double *torques, size_t tor
     if (periods[i] > 0 && !torques) throw std::invalid_argument("a batch needs torques");
     if (periods[i] > 0) check_finite(torques + i * torques_stride, periods[i], i, "torque");
   });
-  run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
-            trace, trace_stride, trace ? trace_rows : 0,
+  run_items(pool_, ctl_, panda_, arm_, F_T_EE_, parent, periods, n, children, results, trace,
+            trace_stride, trace ? trace_rows : 0, outcomes,
             [&](TorqueControl &c, mjData *d, int i, int k) -> const TorqueStep & {
               return c.step(d, torques + i * torques_stride + 7 * size_t(k));
             });
@@ -400,7 +413,7 @@ void TorquePool::run(const Checkpoint &parent, const double *torques, size_t tor
 // ---- JointImpedancePool ----
 
 JointImpedancePool::JointImpedancePool(const PandaModel &panda, int workers, bool pin)
-    : panda_(panda), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
+    : panda_(panda), pool_(panda, workers, pin), arm_(detail::arm_bodies(panda)),
       F_T_EE_(hand_F_T_EE()) {
   for (int w = 0; w < workers; ++w)
     ctl_.push_back(prepared(panda, std::make_unique<JointImpedance>(panda)));
@@ -411,19 +424,28 @@ std::span<const char *const> JointImpedancePool::trace_columns() { return kColum
 void JointImpedancePool::rollout(const Checkpoint &parent, const double *q_d, size_t q_d_stride,
                                  const double *dq_d, size_t dq_d_stride, const int *periods, int n,
                                  std::span<Checkpoint> children, RolloutResult *results,
-                                 double *trace, size_t trace_stride) {
+                                 double *trace, size_t trace_stride,
+                                 RolloutOutcome *outcomes) {
   run(parent, q_d, q_d_stride, dq_d, dq_d_stride, periods, n, children, results, trace,
-      trace_stride, 0);
+      trace_stride, 0, outcomes);
+}
+
+RolloutOutcome JointImpedancePool::parent_outcome(const Checkpoint &parent) {
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), Layout::kJointImpedance, 0);
+  RolloutOutcome out;
+  detail::parent_outcome(panda_, pool_.scratch(), parent.world(), arm_, F_T_EE_, out);
+  return out;
 }
 
 void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t q_d_stride,
                              const double *dq_d, size_t dq_d_stride, const int *periods, int n,
                              std::span<Checkpoint> children, RolloutResult *results,
-                             double *trace, size_t trace_stride, int trace_rows) {
+                             double *trace, size_t trace_stride, int trace_rows,
+                             RolloutOutcome *outcomes) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   parent.check(detail::CheckpointAccess::one(*ctl_[0]), Layout::kJointImpedance, 0);
   check_branchable(parent);
-  if (static_cast<int>(children.size()) < n)
+  if (!children.empty() && static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");
   if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
   check_items(pool_, n, periods, 14, [&](int i) {
@@ -436,8 +458,8 @@ void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t
       check_finite(dq_d + i * dq_d_stride, periods[i], i, "dq_d");
     }
   });
-  run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
-            trace, trace_stride, trace ? trace_rows : 0,
+  run_items(pool_, ctl_, panda_, arm_, F_T_EE_, parent, periods, n, children, results, trace,
+            trace_stride, trace ? trace_rows : 0, outcomes,
             [&](JointImpedance &c, mjData *d, int i, int k) -> const JointImpedanceStep & {
               return c.step(d, q_d + i * q_d_stride + 7 * size_t(k),
                             dq_d + i * dq_d_stride + 7 * size_t(k));
@@ -447,7 +469,7 @@ void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t
 // ---- MotionPool ----
 
 MotionPool::MotionPool(const PandaModel &panda, MotionConfig config, int workers, bool pin)
-    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
+    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(detail::arm_bodies(panda)),
       F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < workers; ++w)
     ctl_.push_back(prepared(panda, std::make_unique<Motion>(panda, c_)));
@@ -457,7 +479,7 @@ MotionPool::MotionPool(const PandaModel &panda, MotionConfig config,
                        std::span<TorqueLaw *const> laws, bool pin)
     : panda_(panda), c_(config), laws_(laws.begin(), laws.end()),
       pool_(panda, checked_laws(laws, config.external_torque, "MotionConfig"), pin),
-      arm_(arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
+      arm_(detail::arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < pool_.workers(); ++w)
     ctl_.push_back(prepared(panda, std::make_unique<Motion>(panda, c_, law_of(laws, w))));
 }
@@ -467,15 +489,27 @@ std::span<const char *const> MotionPool::trace_columns() { return kColumns; }
 void MotionPool::rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
                          const int *periods, int n, std::span<Checkpoint> children,
                          RolloutResult *results, const double *law_targets, size_t law_stride,
-                         const bool *finish, double *trace, size_t trace_stride) {
+                         const bool *finish, double *trace, size_t trace_stride,
+                         RolloutOutcome *outcomes) {
   run(parent, commands, commands_stride, periods, n, children, results, law_targets, law_stride,
-      finish, trace, trace_stride, 0);
+      finish, trace, trace_stride, 0, outcomes);
+}
+
+RolloutOutcome MotionPool::parent_outcome(const Checkpoint &parent) {
+  const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
+                            ? Layout::kMotionJointImpedance
+                            : Layout::kMotion;
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, motion_config_id(c_));
+  RolloutOutcome out;
+  detail::parent_outcome(panda_, pool_.scratch(), parent.world(), arm_, F_T_EE_, out);
+  return out;
 }
 
 void MotionPool::run(const Checkpoint &parent, const double *commands, size_t commands_stride,
                      const int *periods, int n, std::span<Checkpoint> children,
                      RolloutResult *results, const double *law_targets, size_t law_stride,
-                     const bool *finish, double *trace, size_t trace_stride, int trace_rows) {
+                     const bool *finish, double *trace, size_t trace_stride, int trace_rows,
+                     RolloutOutcome *outcomes) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   if (laws_.empty() && law_targets)
     throw std::invalid_argument("law targets need a pool with laws (an external torque, #97)");
@@ -484,7 +518,7 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
                             : Layout::kMotion;
   parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, motion_config_id(c_));
   check_branchable(parent);
-  if (static_cast<int>(children.size()) < n)
+  if (!children.empty() && static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");
   if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
   const int width = laws_.empty() ? 0 : laws_[0]->target_width();
@@ -498,8 +532,8 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
     if (periods[i] > 0 && width)
       check_law_targets(*laws_[w], law_targets + i * law_stride, periods[i], i, width);
   });
-  run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
-            trace, trace_stride, trace ? trace_rows : 0,
+  run_items(pool_, ctl_, panda_, arm_, F_T_EE_, parent, periods, n, children, results, trace,
+            trace_stride, trace ? trace_rows : 0, outcomes,
             [&](Motion &c, mjData *d, int i, int k) -> const MotionPeriod & {
               const bool last = finish && finish[i] && k == periods[i] - 1;
               const double *cmd = commands + i * commands_stride + 7 * size_t(k);
@@ -514,7 +548,7 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
 
 CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfig config,
                                          int workers, bool pin)
-    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(arm_bodies(panda)),
+    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(detail::arm_bodies(panda)),
       F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < workers; ++w)
     ctl_.push_back(prepared(panda, std::make_unique<CartesianMotion>(panda, c_)));
@@ -524,7 +558,7 @@ CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfi
                                          std::span<TorqueLaw *const> laws, bool pin)
     : panda_(panda), c_(config), laws_(laws.begin(), laws.end()),
       pool_(panda, checked_laws(laws, config.external_torque, "CartesianConfig"), pin),
-      arm_(arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
+      arm_(detail::arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < pool_.workers(); ++w)
     ctl_.push_back(
         prepared(panda, std::make_unique<CartesianMotion>(panda, c_, law_of(laws, w))));
@@ -537,9 +571,20 @@ void CartesianMotionPool::rollout(const Checkpoint &parent, const double *comman
                                   size_t elbows_stride, const int *periods, int n,
                                   std::span<Checkpoint> children, RolloutResult *results,
                                   const double *law_targets, size_t law_stride,
-                                  const bool *finish, double *trace, size_t trace_stride) {
+                                  const bool *finish, double *trace, size_t trace_stride,
+                                  RolloutOutcome *outcomes) {
   run(parent, commands, commands_stride, false, elbows, elbows_stride, periods, n, children,
-      results, law_targets, law_stride, finish, trace, trace_stride, 0);
+      results, law_targets, law_stride, finish, trace, trace_stride, 0, outcomes);
+}
+
+RolloutOutcome CartesianMotionPool::parent_outcome(const Checkpoint &parent) {
+  const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
+                            ? Layout::kCartesianMotion
+                            : Layout::kCartesianMotionExternal;
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, cartesian_config_id(c_));
+  RolloutOutcome out;
+  detail::parent_outcome(panda_, pool_.scratch(), parent.world(), arm_, F_T_EE_, out);
+  return out;
 }
 
 void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
@@ -547,7 +592,8 @@ void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
                               size_t elbows_stride, const int *periods, int n,
                               std::span<Checkpoint> children, RolloutResult *results,
                               const double *law_targets, size_t law_stride, const bool *finish,
-                              double *trace, size_t trace_stride, int trace_rows) {
+                              double *trace, size_t trace_stride, int trace_rows,
+                              RolloutOutcome *outcomes) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   if (laws_.empty() && law_targets)
     throw std::invalid_argument("law targets need a pool with laws (an external torque, #97)");
@@ -556,7 +602,7 @@ void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
                             : Layout::kCartesianMotionExternal;
   parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, cartesian_config_id(c_));
   check_branchable(parent);
-  if (static_cast<int>(children.size()) < n)
+  if (!children.empty() && static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");
   if (n > 0 && !periods) throw std::invalid_argument("a batch needs period counts");
   const bool pose = c_.type == CartesianType::kPose;
@@ -575,8 +621,8 @@ void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
         check_law_targets(*laws_[w], law_targets + i * law_stride, periods[i], i, law_width);
     }
   });
-  run_items(pool_, ctl_, panda_.model(), arm_, F_T_EE_, parent, periods, n, children, results,
-            trace, trace_stride, trace ? trace_rows : 0,
+  run_items(pool_, ctl_, panda_, arm_, F_T_EE_, parent, periods, n, children, results, trace,
+            trace_stride, trace ? trace_rows : 0, outcomes,
             [&](CartesianMotion &c, mjData *d, int i, int k) -> const CartesianPeriod & {
               const double *cmd = commands + i * commands_stride + width * size_t(k);
               std::array<double, 16> cols;

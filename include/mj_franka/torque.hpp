@@ -182,10 +182,14 @@ class TorquePool {
   // the robot's rate check refuses, before its physics step: that period counts in periods, not
   // in steps, with stop_step 0, and its trace row's load is zero); stop_step 1 if it stopped at
   // a physics step (the reflex), else 0.
+  //
+  // An empty children span asks for none (docs/outcomes.md, children=False). outcomes, if given,
+  // gets each candidate's terminal record (docs/outcomes.md), with the trace's end effector; a
+  // zero-period candidate's is the parent's (parent_outcome()).
   void rollout(const Checkpoint &parent, const double *torques, size_t torques_stride,
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, double *trace = nullptr,
-               size_t trace_stride = 0);
+               size_t trace_stride = 0, RolloutOutcome *outcomes = nullptr);
 
   // The command period: 1 ms, one physics step.
   double period_s() const { return panda_.model()->opt.timestep; }
@@ -193,12 +197,16 @@ class TorquePool {
   // The trace's columns: ImpedancePool's 25, with the same meaning (the end effector is the
   // Franka Hand's, F_T_NE = kFrankaHandF_T_NE, NE_T_EE the identity).
   static std::span<const char *const> trace_columns();
+  // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
+  // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
+  // its identity.
+  RolloutOutcome parent_outcome(const Checkpoint &parent);
 
  private:
   friend struct detail::KernelAccess;
   void run(const Checkpoint &parent, const double *torques, size_t torques_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
-           double *trace, size_t trace_stride, int trace_rows);
+           double *trace, size_t trace_stride, int trace_rows, RolloutOutcome *outcomes);
 
   const PandaModel &panda_;
   TorqueConfig c_;
