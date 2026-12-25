@@ -146,3 +146,12 @@ target_compile_definitions(batch_kernels PRIVATE
   MJF_FR3_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/fr3/fr3.xml")
 mjf_link_mujoco(batch_kernels)
 add_test(NAME batch_kernels COMMAND batch_kernels ${CMAKE_CURRENT_BINARY_DIR}/batch_kernels.json)
+
+# The task-independent Mpc's executor rules on a scripted planner (docs/mpc.md, #102); CI runs the
+# same program built against the installed package.
+add_executable(mpc_checks ${PROJECT_SOURCE_DIR}/examples/downstream/mpc_checks.cpp)
+target_link_libraries(mpc_checks PRIVATE mj_franka)
+target_compile_definitions(mpc_checks PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+mjf_link_mujoco(mpc_checks)
+add_test(NAME mpc_checks COMMAND mpc_checks --out ${CMAKE_CURRENT_BINARY_DIR}/mpc_checks.json)
