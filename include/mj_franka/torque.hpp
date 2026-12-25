@@ -185,11 +185,16 @@ class TorquePool {
   //
   // An empty children span asks for none (docs/outcomes.md, children=False). outcomes, if given,
   // gets each candidate's terminal record (docs/outcomes.md), with the trace's end effector; a
-  // zero-period candidate's is the parent's (parent_outcome()).
+  // zero-period candidate's is the parent's (parent_outcome()). spec, if given, chooses the
+  // trace's column groups (trace_layout(spec->columns, bodies) gives a row's width and each
+  // group's offset), the bodies it follows, the terminal body block and the NaN rows (TraceSpec,
+  // docs/outcomes.md); without it a trace has trace_columns(). The groups: tau the applied torque,
+  // command the caller's torque; no desired.
   void rollout(const Checkpoint &parent, const double *torques, size_t torques_stride,
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, double *trace = nullptr,
-               size_t trace_stride = 0, RolloutOutcome *outcomes = nullptr);
+               size_t trace_stride = 0, RolloutOutcome *outcomes = nullptr,
+               const TraceSpec *spec = nullptr);
 
   // The command period: 1 ms, one physics step.
   double period_s() const { return panda_.model()->opt.timestep; }
@@ -200,13 +205,19 @@ class TorquePool {
   // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
   // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
   // its identity.
-  RolloutOutcome parent_outcome(const Checkpoint &parent);
+  // With bodies and body_block, also body_block (bodies.size() x kBodyValues) := the parent's
+  // bodies, as TraceSpec::terminal_bodies.
+  RolloutOutcome parent_outcome(const Checkpoint &parent, std::span<const int> bodies = {},
+                                double *body_block = nullptr);
+  // The trace's layout for columns, following bodies bodies (TraceSpec, docs/outcomes.md): each
+  // group's offset and the row's width. std::invalid_argument for a group it has not.
+  TraceLayout trace_layout(TraceColumns columns, int bodies = 0) const;
 
  private:
   friend struct detail::KernelAccess;
   void run(const Checkpoint &parent, const double *torques, size_t torques_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
-           double *trace, size_t trace_stride, int trace_rows, RolloutOutcome *outcomes);
+           double *trace, size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec);
 
   const PandaModel &panda_;
   TorqueConfig c_;

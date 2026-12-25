@@ -610,6 +610,50 @@ best = int(np.argmin(np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1))
 print(batch.ids[best], batch.terminal.time[best] - batch.start.time)
 ```
 
+**Selective traces and bodies** ([outcomes.md](outcomes.md#selective-traces), #101). Every
+kernel's `rollout` takes `trace=` and, keyword-only, `bodies=`:
+- `trace=False` (no trace), `True` (the 25 default columns, `kernel.trace_columns`, unchanged), or
+  a list of groups. A trace holds the groups asked for in this fixed order, whatever the list's
+  order: `t`, `q`, `dq`, `ee`, `ee_rotation`, `contact`, `load`, `tau`, `command`, `desired`,
+  `bodies`. The default is `["t", "q", "ee", "contact", "load"]`. `Pool` (whose trace is new, one
+  row per tick) has no `tau` or `desired`; `TorquePool`, `JointImpedancePool` and `ImpedancePool`
+  have no `desired`. `command` is the period's input as the caller laid it out (`JointImpedancePool`:
+  `q_d` then `dq_d`; poses 16 row-major); `desired` is `MotionPool`'s `q_d`, `dq_d`, `ddq_d` (21) or
+  `CartesianMotionPool`'s `O_T_EE_c` (16, row-major), `O_dP_EE_c` and `O_ddP_EE_c` (28);
+- `bodies=None`, or a list of body names or ids of the kernel's model. Each requested body gets 13
+  values of its body frame (`xpos`, `xquat`, not the center of mass), in world axes: the origin's
+  position (3, m), the quaternion (4, w x y z), the origin's linear velocity, then the angular
+  velocity (6, m/s, rad/s). They are post-integration: each worker computes them with `mj_kinematics`,
+  `mj_comPos` and `mj_comVel` on a scratch `mjData` of its own, never on the candidate's. With
+  `terminal=True`, `batch.terminal.bodies` and `batch.start.bodies` hold them at each child and
+  at the parent (`ids` (k), `pos` (n × k × 3), `quat` (n × k × 4), `vel` (n × k × 6); `start`'s
+  without n); without `bodies=` they are None. The `bodies` group is the same 13 per body and row;
+- `batch.series(group)` is the n × T × width view of one group in `batch.trace` (`bodies`: 13 per
+  body, in the requested order); `batch.groups` maps each traced group to its (offset, width) and
+  `batch.trace_columns` names the columns (`<body>.x`, ..., `<body>.wz` for bodies);
+- an unknown group, an empty list, a group the kernel has not, the `bodies` group without
+  `bodies=`, an unknown body name or an id out of range is a `ValueError` naming it, before any
+  worker is touched; a string, or a group or body of the wrong type, is a `TypeError`. MuJoCo's
+  body names are unique, so a name cannot be ambiguous.
+
+A trace row k is sampled after period k's last physics step. The elapsed simulated time is
+`steps × timestep`, which `terminal.time − start.time` is, not `periods × period_s`: a stop inside
+`Pool`'s tick adds only the steps it ran, and a fault before a period's physics step adds none
+(its row's `t` is the previous row's, or the parent's time for period 0).
+
+```python
+batch = pool.rollout(parent, commands, trace=["ee", "load"], bodies=["hand", "tee0"])
+force = np.linalg.norm(batch.series("load")[..., 7:10], axis=-1)   # n x T
+tee = batch.terminal.bodies.pos[:, 1]                               # n x 3, at each child
+```
+
+In C++ the `RolloutResult` forms take a trailing `const TraceSpec *spec` (`Pool`: after
+`trace, trace_stride`), from `include/mj_franka/trace.hpp`: `columns`, a `TraceColumns` bit set
+(`trace_bit(TraceGroup::kEe) | ...`, default `kDefaultTrace`), the `bodies` ids, a
+`terminal_bodies` block (n × k × `kBodyValues`) and `rows` (above 0: rows past a candidate's end
+are NaN). `kernel.trace_layout(columns, k)` gives a row's width and each group's offset, and
+`parent_outcome(parent, bodies, block)` the parent's bodies.
+
 In Python, **`mj_franka.make_pool(control, workers, pin=True)`** returns the kernel for a
 configured standalone control: `Pool` for a `Controller`, `MotionPool` for a `Motion`,
 `CartesianMotionPool` for a `CartesianMotion`, `TorquePool` for a `TorqueControl`,

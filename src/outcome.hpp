@@ -31,9 +31,12 @@ void write_outcome(const PandaModel &panda, const mjData *d, const std::vector<c
                    const std::array<double, 16> &F_T_EE, const std::array<double, 13> &load,
                    const char *message, RolloutOutcome &out);
 
-// d := world (mjSTATE_INTEGRATION) as the contract composes a restore (mj_resetData, mj_setState,
-// mj_forward), then out := its record with zero load: the parent's record (batch.start), and a
-// zero-period candidate's.
+// d := world (mjSTATE_INTEGRATION) as the contract composes a restore: mj_resetData,
+// mj_setState, mj_forward.
+void restore_world(const mjModel *m, mjData *d, std::span<const double> world);
+
+// restore_world(d, world), then out := its record with zero load: the parent's record
+// (batch.start), and a zero-period candidate's.
 void parent_outcome(const PandaModel &panda, mjData *d, std::span<const double> world,
                     const std::vector<char> &arm, const std::array<double, 16> &F_T_EE,
                     RolloutOutcome &out);

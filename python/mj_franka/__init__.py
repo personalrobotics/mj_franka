@@ -292,6 +292,22 @@ def _batch_branchable(self):
     return np.atleast_1d(branchable(self.status))
 
 
+def _batch_series(self, group):
+    """One traced group's columns (docs/outcomes.md, "Selective traces"): a view of batch.trace,
+    n x T x the group's width, in its trace_columns order. ValueError for a batch without a trace
+    or a group it did not trace."""
+    if self.trace is None:
+        raise ValueError("this batch has no trace; ask for one with trace=")
+    if not isinstance(group, str):
+        raise TypeError(f"group must be a group name (str), not {type(group).__name__}")
+    if group not in self.groups:
+        raise ValueError(f"this batch's trace has no '{group}' group; it has "
+                         f"{', '.join(self.groups)}")
+    offset, width = self.groups[group]
+    return self.trace[:, :, offset:offset + width]
+
+
+RolloutBatch.series = _batch_series
 RolloutBatch.eligible = _batch_eligible
 RolloutBatch.rank = _batch_rank
 RolloutBatch.select = _batch_select

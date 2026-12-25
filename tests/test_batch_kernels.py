@@ -80,6 +80,34 @@ Checks, for each arm and kernel:
                ImpedancePool the same: Pool's presses from a parent on the table (free, contact,
                the reflex, a monitored limit, zero periods) against the standalone Controller
                restored and run; ImpedancePool's hold, slide, reflex and stop_force presses
+  trace groups (docs/outcomes.md, "Selective traces", #101) the contact batch and the filter-off
+               batch again with every group the kernel has (desired: the motions only) and
+               bodies= (hand and left_finger by name, link4 by id): t, q, ee, contact and load
+               equal trace=True's columns, and dq (mjData's qvel), ee_rotation (the control's
+               pose(data)), tau, command and desired the standalone control's, period by period,
+               rows past the end NaN; each body (position, quaternion w x y z, linear then angular
+               velocity, world frame) equals mj_kinematics, mj_comPos, mj_comVel and
+               mj_objectVelocity on a fresh mjData with the state after the period, the terminal
+               record's on the child and batch.start's on the parent; children, results, ids and
+               the terminal record bitwise the same with every group, the defaults, bodies alone
+               and no trace; the default groups as a list are trace=True bitwise, and a list in
+               another order gives the fixed order; elapsed time is steps timesteps (the terminal
+               time the parent's advanced by steps, the last row's t), zero-step faults included.
+               Pool (new trace: every group but tau and desired) against the Controller run one
+               tick at a time, and ImpedancePool (every group but desired) against
+               CartesianImpedance, on the outcomes section's batches; Pool's reflex stops inside
+               its last tick and adds only the steps it ran. Refused before any worker, naming the
+               cause: an unknown group, an empty list, a group the kernel has not, the bodies
+               group without bodies, an unknown body name, an id out of range; TypeError for a
+               str trace or bodies, a non-str group, a bool or float body; series without a trace,
+               of a group not traced (ValueError) or of a non-name (TypeError); the next batch
+               equals a fresh pool's. The reference point, from rigid-body kinematics, not
+               MuJoCo's velocity functions: a rotor on a vertical hinge (its body origin 0.11 m off
+               the axis, its center of mass 0.25 m off the origin; a body added to the test scene)
+               spun at 3 rad/s through a TorquePool batch with bodies=["rotor"]: every row's and
+               the terminal record's and batch.start's position, quaternion and velocity are the
+               body frame's, the linear velocity w axis x (origin - p_axis) and the angular w
+               axis, to 1e-12
   workers      1, 4 and 16 workers: bitwise the same
   generation   a batch from press's child equals the standalone control continued from that child
   prefix       press's and reflex's first k periods (k = 1, 200, and reflex's last), run
@@ -214,7 +242,7 @@ def cp_digest(children):
 # ---------------- the scene and its arm ----------------
 
 class Arm:
-    def __init__(self, robot, table_dx=0.0, drop=0.01):
+    def __init__(self, robot, table_dx=0.0, drop=0.01, pendulum=False):
         self.robot = robot
         path = str(mj_franka.models.path(robot))
         bare = mujoco.MjModel.from_xml_path(path)
@@ -228,6 +256,14 @@ class Arm:
         spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
                                 size=[0.2, 0.2, top / 2], pos=[x + table_dx, y, top / 2],
                                 solref=SOLREF)
+        if pendulum:  # body_reference_point's rotor, behind the base, touching nothing
+            rotor = spec.worldbody.add_body(name="rotor", pos=ROTOR_POS)
+            rotor.add_joint(name="rotor", type=mujoco.mjtJoint.mjJNT_HINGE, pos=ROTOR_JOINT,
+                            axis=ROTOR_AXIS)
+            rotor.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.02], pos=ROTOR_COM,
+                           contype=0, conaffinity=0, mass=0.5)
+            for key in spec.keys:
+                key.qpos = list(key.qpos) + [0.0]
         self.model = spec.compile()
         self.panda = mj_franka.Panda(self.model, mj_franka.models.config(robot))
         self.ee = mj_franka.CartesianImpedance(self.panda)
@@ -258,6 +294,11 @@ class Arm:
     def row(self, d, s):
         return [s.time, *s.q, *self.ee.forward(np.array(s.q))[:3, 3],
                 1.0 if self.contact(d) else 0.0, *s.load]
+
+
+# A body on a hinge whose axis misses the body's origin, and whose center of mass is off both.
+ROTOR_POS, ROTOR_JOINT, ROTOR_AXIS = [-0.6, 0.0, 0.5], [0.1, 0.05, 0.0], [0.0, 0.0, 1.0]
+ROTOR_COM = [-0.2, 0.15, 0.03]
 
 
 # ---------------- the kernels, uniformly ----------------
@@ -1029,6 +1070,192 @@ def predicted(name, o):
     return False
 
 
+# ---------------- selective traces and bodies (docs/outcomes.md, "Selective traces", #101) ------
+
+GROUPS = ["t", "q", "dq", "ee", "ee_rotation", "contact", "load", "tau", "command", "desired",
+          "bodies"]
+DEFAULT = ["t", "q", "ee", "contact", "load"]
+# The default trace's groups, as the columns of the 25 (t, q, x y z, contact, load).
+DEFAULT_COLUMNS = {"t": slice(0, 1), "q": slice(1, 8), "ee": slice(8, 11),
+                   "contact": slice(11, 12), "load": slice(12, 25)}
+
+
+def observed(arm):
+    """The bodies a batch observes: the hand and a finger by name, link4 by id."""
+    return ["hand", "left_finger", arm.model.body("link4").id]
+
+
+def body_ids(arm):
+    return [b if isinstance(b, int) else arm.model.body(b).id for b in observed(arm)]
+
+
+def body_values(m, d, ids):
+    """The bodies' oracle at d's state: mj_kinematics, mj_comPos and mj_comVel on a fresh mjData
+    holding d's qpos, qvel and mocap, then each body's world position, quaternion, and
+    mj_objectVelocity's world-frame velocity as linear then angular (k x 13)."""
+    k = mujoco.MjData(m)
+    k.qpos[:], k.qvel[:] = d.qpos, d.qvel
+    k.mocap_pos[:], k.mocap_quat[:] = d.mocap_pos, d.mocap_quat
+    mujoco.mj_kinematics(m, k)
+    mujoco.mj_comPos(m, k)
+    mujoco.mj_comVel(m, k)
+    out = np.zeros((len(ids), 13))
+    for j, b in enumerate(ids):
+        v = np.zeros(6)
+        mujoco.mj_objectVelocity(m, k, mujoco.mjtObj.mjOBJ_XBODY, b, v, 0)
+        out[j] = [*k.xpos[b], *k.xquat[b], *v[3:], *v[:3]]
+    return out
+
+
+def kernel_groups(kernel):
+    """The groups the kernel traces: every one but desired, which only the motions have."""
+    return [g for g in GROUPS if g != "desired" or isinstance(kernel, (Mot, Cart))]
+
+
+def group_rows(kernel, parent, cmd, n):
+    """The standalone control from parent through cmd's first n periods, as the trace groups the
+    default trace does not hold: dq (mjData's qvel), ee_rotation (pose(data)'s, row-major), tau,
+    command (the period's input as given), desired, and the bodies (body_values) after each
+    period. Returns them (each periods x width) and the control and data at the end."""
+    arm = kernel.arm
+    ids = body_ids(arm)
+    d, ctl = mujoco.MjData(arm.model), kernel.control()
+    ctl.restore(d, parent)
+    rows = {g: [] for g in ("dq", "ee_rotation", "tau", "command", "desired", "bodies")}
+    for k in range(n):
+        if ctl.status != mj_franka.MotionStatus.RUNNING:
+            break
+        desired = []
+        if isinstance(kernel, Cart):
+            e = None if cmd[1] is None else cmd[1][k]
+            r, _ = kernel.period(ctl, d, cmd[0][k], e, bool(cmd[2]) and k == n - 1,
+                                 kernel.law_target(cmd, k))
+            tau, command = r["tau"][0], cmd[0][k].reshape(-1)
+            desired = np.r_[r["O_T_EE_c"][0].reshape(-1), r["O_dP_EE_c"][0], r["O_ddP_EE_c"][0]]
+        elif isinstance(kernel, Mot):
+            s = kernel.advance(ctl, d, cmd, k, bool(cmd[1]) and k == n - 1)
+            tau, command, desired = s.tau, cmd[0][k], np.r_[s.q_d, s.dq_d, s.ddq_d]
+        elif isinstance(kernel, Torque):
+            s = kernel.step(ctl, d, cmd, k, n)
+            tau, command = s.applied, cmd[k]
+        else:
+            s = kernel.step(ctl, d, cmd, k, n)
+            tau, command = s.tau, np.r_[cmd[0][k], cmd[1][k]]
+        rows["dq"].append(d.qvel[:7].copy())
+        rows["ee_rotation"].append(ctl.pose(d)[:3, :3].reshape(-1))
+        rows["tau"].append(np.array(tau))
+        rows["command"].append(np.array(command))
+        rows["desired"].append(np.array(desired))
+        rows["bodies"].append(body_values(arm.model, d, ids).reshape(-1))
+    return {g: np.array(v).reshape(len(v), -1) for g, v in rows.items()}, ctl, d
+
+
+def same_physics(a, b):
+    """a and b agree bitwise in everything but the trace: results, children, ids, terminal
+    record and start."""
+    n = len(a)
+    fields = ["status", "reason", "periods", "steps", "stop_step", "ids"]
+    return bool(len(b) == n and all(np.array_equal(getattr(a, f), getattr(b, f)) for f in fields)
+                and all(a.children[i] == b.children[i] for i in range(n))
+                and all(np.array_equal(getattr(a.terminal, f), getattr(b.terminal, f))
+                        for f in TERMINAL) and a.terminal.message == b.terminal.message
+                and all(np.array_equal(getattr(a.start, f), getattr(b.start, f))
+                        for f in TERMINAL))
+
+
+def bitwise(a, b):
+    return a is not None and b is not None and a.shape == b.shape and a.tobytes() == b.tobytes()
+
+
+def bodies_equal(rec, i, values):
+    """Record rec's body block (candidate i, or batch.start's with i None) equals values (k x 13)."""
+    pos, quat, vel = ((x if i is None else x[i]) for x in (rec.bodies.pos, rec.bodies.quat,
+                                                          rec.bodies.vel))
+    return bool(np.array_equal(pos, values[:, :3]) and np.array_equal(quat, values[:, 3:7])
+                and np.array_equal(vel, values[:, 7:]))
+
+
+def layout_ok(batch, groups, nbodies):
+    """The batch's groups are the fixed order's, contiguous, and its columns name each column."""
+    order = [g for g in GROUPS if g in groups]
+    at, ok = 0, list(batch.groups) == order
+    for g in order:
+        off, w = batch.groups[g]
+        ok = ok and off == at and batch.series(g).shape == batch.trace.shape[:2] + (w,)
+        at += w
+    if "bodies" in order:
+        ok = ok and batch.groups["bodies"][1] == 13 * nbodies
+    return bool(ok and at == batch.trace.shape[2] == len(batch.trace_columns))
+
+
+def elapsed_ok(batch, parent, dt):
+    """Elapsed time is steps timesteps (docs/outcomes.md, "Timestamps and elapsed time"): the
+    terminal time is the parent's advanced by steps, and the last valid row's t is it."""
+    ok = True
+    for i in range(len(batch)):
+        n = int(batch.periods[i])
+        t = batch.terminal.time[i]
+        ok = ok and t == advanced(parent, int(batch.steps[i]), dt)
+        if n:
+            ok = ok and batch.series("t")[i, n - 1, 0] == t
+    return bool(ok and batch.start.time == parent.world[0])
+
+
+def trace_group_checks(kernel, pool, parent, cmd, base, label):
+    """For one batch (base, trace=True, already the standalone's): every group the kernel has,
+    with bodies, against the standalone control; physics unchanged with the trace on or off;
+    the default groups as a list are trace=True bitwise; the bodies of the terminal record and
+    of batch.start against body_values on the child and the parent."""
+    arm = kernel.arm
+    sec = f"{arm.robot} {kernel.name}"
+    m, dt = arm.model, arm.model.opt.timestep
+    have = kernel_groups(kernel)
+    b = kernel.rollout(pool, parent, cmd, trace=have, bodies=observed(arm))
+    rev = kernel.rollout(pool, parent, cmd, trace=list(reversed(have)), bodies=observed(arm))
+    off = kernel.rollout(pool, parent, cmd, trace=False, bodies=observed(arm))
+    dflt = kernel.rollout(pool, parent, cmd, trace=DEFAULT)
+    plain = kernel.rollout(pool, parent, cmd, trace=False)
+    ok = (same_physics(b, base) and same_physics(off, base) and same_physics(dflt, base)
+          and same_physics(plain, base) and off.trace is None and off.trace_columns is None
+          and plain.terminal.bodies is None and plain.start.bodies is None)
+    check("trace groups", f"{sec} ({label}): physics bitwise the same with every group and "
+          "bodies, with the default groups, with bodies alone and with no trace", ok)
+    ok = (bitwise(dflt.trace, base.trace) and bitwise(dflt.valid, base.valid)
+          and dflt.trace_columns == base.trace_columns == pool.trace_columns
+          and list(base.groups) == DEFAULT and bitwise(rev.trace, b.trace))
+    check("trace groups", f"{sec} ({label}): the default groups as a list are trace=True "
+          "bitwise; a list in another order gives the fixed order", ok)
+    ok = layout_ok(b, have, len(observed(arm))) and bitwise(b.valid, base.valid)
+    ids = body_ids(arm)
+    for i in range(len(b)):
+        n = int(b.periods[i])
+        rows, ctl, d = group_rows(kernel, parent, kernel.take(cmd, i), n)
+        ok = ok and all(rows[g].shape[0] == n for g in rows)
+        for g in have:
+            s = b.series(g)[i]
+            want = base.trace[i, :n, DEFAULT_COLUMNS[g]] if g in DEFAULT_COLUMNS else rows[g]
+            ok = ok and np.array_equal(s[:n], want) and np.isnan(s[n:]).all()
+        dc, cc = mujoco.MjData(m), kernel.control()
+        cc.restore(dc, b.children[i])
+        child = body_values(m, dc, ids)
+        ok = ok and bodies_equal(b.terminal, i, child) and bodies_equal(off.terminal, i, child)
+        ok = ok and np.array_equal(b.terminal.bodies.ids, ids)
+        if n:
+            ok = ok and np.array_equal(b.series("bodies")[i, n - 1].reshape(-1, 13), child)
+    dp, cp = mujoco.MjData(m), kernel.control()
+    cp.restore(dp, parent)
+    ok = ok and bodies_equal(b.start, None, body_values(m, dp, ids))
+    ok = ok and bodies_equal(off.start, None, body_values(m, dp, ids))
+    check("trace groups", f"{sec} ({label}): every group ({', '.join(have)}) equals the "
+          "standalone control's; the bodies, the terminal record's and batch.start's equal "
+          "mj_kinematics on the state", ok, f"trace {digest(b.trace)}, bodies "
+          f"{digest(b.terminal.bodies.pos, b.terminal.bodies.quat, b.terminal.bodies.vel)}")
+    check("trace groups", f"{sec} ({label}): elapsed time is steps timesteps",
+          elapsed_ok(b, parent, dt), ", ".join(f"{int(p)}/{int(s)}"
+                                             for p, s in zip(b.periods, b.steps)))
+    return b
+
+
 def kernel_checks(arm, other, kernel, raw):
     sec = f"{arm.robot} {kernel.name}"
     outcomes = REPORT.setdefault("outcomes", {}).setdefault(sec, {})
@@ -1064,6 +1291,10 @@ def kernel_checks(arm, other, kernel, raw):
             check("standalone", f"{sec}: {name} (filter and limiter off)", ok and predicted(name, o),
                   f"{o['status']} at {o['periods']}")
             outcomes[name] = o
+    trace_group_checks(kernel, pool4, parent=con_p, cmd=cmd_c, base=bc, label="contact")
+    if raw:
+        trace_group_checks(raw, raw_pool, parent=raw_p, cmd=cmd_r, base=br,
+                           label="filter and limiter off")
     press, lift, reflex = (contact_names.index(n) for n in ("press", "lift", "reflex"))
 
     # stops: the step accounting of a stop at a physics step, and of a fault before the first
@@ -1614,6 +1845,261 @@ def tick_and_impedance_outcomes(arm):
           "children=False and terminal=False change nothing else; duplicate ids refused", good, msg)
     check("outcomes", f"{sec} ImpedancePool: each record is its child's state and its trace's "
           "last row (free, contact, reflex, stop_force)", ok, ", ".join(statuses))
+
+
+def tick_rows(arm, parent, targets, n, ids):
+    """The standalone Controller restored from parent and run one tick at a time on targets' first
+    n, until it stops: each tick's groups (t, q, dq, ee, ee_rotation, contact, load, command,
+    bodies) after the tick, and the data at the end."""
+    d, ctl = mujoco.MjData(arm.model), mj_franka.Controller(arm.panda)
+    parent.restore(arm.panda, d, ctl)
+    rows = []
+    for k in range(n):
+        r = ctl.run(d, targets[k:k + 1])
+        P = ctl.pose(d)
+        rows.append({"t": [d.time], "q": d.qpos[:7].copy(), "dq": d.qvel[:7].copy(),
+                     "ee": P[:3, 3], "ee_rotation": P[:3, :3].reshape(-1),
+                     "contact": [1.0 if arm.contact(d) else 0.0],
+                     "load": np.array(ctl.last_tick.load), "command": targets[k],
+                     "bodies": body_values(arm.model, d, ids).reshape(-1)})
+        if r.stop != mj_franka.Stop.NONE:
+            break
+    return rows, d
+
+
+def impedance_rows(arm, config, parent, targets, n, ids):
+    """The standalone CartesianImpedance restored from parent and stepped on targets' first n,
+    while it runs: each period's groups, and the data at the end."""
+    d, ci = mujoco.MjData(arm.model), mj_franka.CartesianImpedance(arm.panda, config)
+    ci.restore(d, parent)
+    rows = []
+    for k in range(n):
+        if ci.status != mj_franka.MotionStatus.RUNNING:
+            break
+        s = ci.step(d, targets[k])
+        P = ci.pose(d)
+        rows.append({"t": [s.torque.time], "q": np.array(s.torque.q), "dq": d.qvel[:7].copy(),
+                     "ee": P[:3, 3], "ee_rotation": P[:3, :3].reshape(-1),
+                     "contact": [1.0 if arm.contact(d) else 0.0],
+                     "load": np.array(s.torque.load), "tau": np.array(s.torque.applied),
+                     "command": targets[k].reshape(-1),
+                     "bodies": body_values(arm.model, d, ids).reshape(-1)})
+    return rows, d
+
+
+def rows_ok(batch, i, rows, groups, child_d, ids, m):
+    n = int(batch.periods[i])
+    ok = len(rows) == n
+    for g in groups:
+        s = batch.series(g)[i]
+        want = np.array([r[g] for r in rows], dtype=float).reshape(n, s.shape[1])
+        ok = ok and np.array_equal(s[:n], want) and np.isnan(s[n:]).all()
+    child = body_values(m, child_d, ids)
+    ok = ok and bodies_equal(batch.terminal, i, child)
+    if n:
+        ok = ok and np.array_equal(batch.series("bodies")[i, n - 1].reshape(-1, 13), child)
+    return bool(ok)
+
+
+def tick_and_impedance_groups(arm):
+    """Pool's trace (new) and ImpedancePool's groups (docs/outcomes.md, "Selective traces"), on
+    the outcomes section's batches: every group each has, with bodies, equals the standalone
+    control run one tick (or period) at a time; Pool's trace=True has the 25 default columns
+    (pool.trace_columns); traces on or off leave physics bitwise unchanged; the bodies of the
+    terminal record and of batch.start equal mj_kinematics on the child and the parent. Pool's
+    reflex stops inside its last tick: its elapsed time is its steps (not a multiple of the
+    tick's 10), and its last row's t the terminal time."""
+    sec, m, dt = arm.robot, arm.model, arm.model.opt.timestep
+    ids, names = body_ids(arm), observed(arm)
+    parent, q = tick_parent(arm)
+    targets = presses(q, [0.0, 0.006, 0.02, 0.12, 0.0])
+    periods = np.array([60, 60, 60, 60, 0], np.int32)
+    pool = mj_franka.Pool(arm.panda, 4)
+    have = [g for g in GROUPS if g not in ("tau", "desired")]
+    base = pool.rollout(parent, targets, periods)
+    b = pool.rollout(parent, targets, periods, trace=have, bodies=names)
+    dflt = pool.rollout(parent, targets, periods, trace=True)
+    off = pool.rollout(parent, targets, periods, bodies=names)
+    ok = (same_physics(b, base) and same_physics(dflt, base) and same_physics(off, base)
+          and base.trace is None and base.terminal.bodies is None
+          and dflt.trace_columns == pool.trace_columns and len(pool.trace_columns) == 25
+          and list(dflt.groups) == DEFAULT and layout_ok(b, have, len(ids))
+          and all(bitwise(dflt.series(g), b.series(g)) for g in DEFAULT))
+    for i in range(len(periods)):
+        rows, d = tick_rows(arm, parent, targets[i], int(periods[i]), ids)
+        if periods[i] == 0:
+            d, c = mujoco.MjData(m), mj_franka.Controller(arm.panda)
+            parent.restore(arm.panda, d, c)
+        ok = ok and rows_ok(b, i, rows, have, d, ids, m) and bodies_equal(off.terminal, i,
+                                                                         body_values(m, d, ids))
+    d, c = mujoco.MjData(m), mj_franka.Controller(arm.panda)
+    parent.restore(arm.panda, d, c)
+    ok = ok and bodies_equal(b.start, None, body_values(m, d, ids))
+    reflex = 2
+    partial = bool(b.status[reflex] == RS.REFLEX and b.steps[reflex] % 10 != 0
+                   and b.steps[reflex] == 10 * (b.periods[reflex] - 1) + b.stop_step[reflex])
+    check("trace groups", f"{sec} Pool: every group ({', '.join(have)}) equals the standalone "
+          "Controller's tick by tick; trace=True is the 25 defaults; physics unchanged; bodies "
+          "equal mj_kinematics on the child and the parent", ok,
+          f"trace {digest(b.trace)}, bodies {digest(b.terminal.bodies.pos, b.terminal.bodies.vel)}")
+    check("trace groups", f"{sec} Pool: the reflex's partial tick adds its steps only; elapsed "
+          "time is steps timesteps", partial and elapsed_ok(b, parent, dt),
+          f"reflex {int(b.periods[reflex])} ticks, {int(b.steps[reflex])} steps, stop_step "
+          f"{int(b.stop_step[reflex])}")
+    config = mj_franka.ImpedanceConfig()
+    cp, pose, _ = impedance_parent(arm, mj_franka.CartesianImpedance(arm.panda, config))
+    moves = slides(pose, [(0, 0, 0), (0.01, 0, 0), (0, 0, -0.15)])
+    ipool = mj_franka.ImpedancePool(arm.panda, config, 4)
+    have = [g for g in GROUPS if g != "desired"]
+    base = ipool.rollout(cp, moves, trace=True)
+    b = ipool.rollout(cp, moves, trace=have, bodies=names)
+    dflt = ipool.rollout(cp, moves, trace=DEFAULT)
+    off = ipool.rollout(cp, moves, bodies=names)
+    ok = (same_physics(b, base) and same_physics(dflt, base) and same_physics(off, base)
+          and bitwise(dflt.trace, base.trace) and base.trace_columns == ipool.trace_columns
+          and layout_ok(b, have, len(ids)))
+    for i in range(len(moves)):
+        rows, d = impedance_rows(arm, config, cp, moves[i], int(b.periods[i]), ids)
+        ok = ok and rows_ok(b, i, rows, have, d, ids, m)
+    d, ci = mujoco.MjData(m), mj_franka.CartesianImpedance(arm.panda, config)
+    ci.restore(d, cp)
+    ok = ok and bodies_equal(b.start, None, body_values(m, d, ids))
+    check("trace groups", f"{sec} ImpedancePool: every group ({', '.join(have)}) equals the "
+          "standalone CartesianImpedance's; the defaults as a list are trace=True bitwise; "
+          "physics unchanged; bodies equal mj_kinematics on the child and the parent",
+          ok and elapsed_ok(b, cp, dt), f"trace {digest(b.trace)}, "
+          f"{', '.join(RS(int(s)).name.lower() for s in b.status)}")
+
+
+def body_reference_point(robot):
+    """The bodies' reference point (docs/outcomes.md, PR 3's amendment 6), from rigid-body
+    kinematics rather than MuJoCo's velocity functions: a rotor on a vertical hinge through
+    p_axis (the body's origin is 0.11 m off the axis, its center of mass 0.25 m off the origin)
+    spins at 3 rad/s through a TorquePool batch with bodies=["rotor"]. After each period, from
+    the standalone control's hinge angle theta and rate w: the position is p_axis + R(theta)
+    (origin - p_axis), the quaternion (cos theta/2, 0, 0, sin theta/2), the angular velocity w
+    times the axis, and the linear velocity at the body's origin w axis x (p - p_axis), all to
+    1e-12; the terminal record's bodies are the child's the same way."""
+    arm = Arm(robot, pendulum=True)
+    m = arm.model
+    j = m.joint("rotor")
+    qa, va = m.jnt_qposadr[j.id], m.jnt_dofadr[j.id]
+    axis = np.array(ROTOR_AXIS)
+    origin0 = np.array(ROTOR_POS)
+    p_axis = origin0 + np.array(ROTOR_JOINT)
+    kernel = Torque(arm)
+    d = arm.home()
+    ctl = kernel.control()
+    ctl.start(d)
+    d.qvel[va] = 3.0
+    zero = np.zeros(7)
+    for _ in range(20):
+        ctl.step(d, zero)
+    parent = ctl.capture(d)
+    cmd = np.zeros((2, 200, 7))
+    b = kernel.pool(2).rollout(parent, cmd, np.array([200, 0], np.int32),
+                               trace=["t", "bodies"], bodies=["rotor"])
+
+    def expected(theta, w):
+        c, s_ = np.cos(theta), np.sin(theta)
+        R = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+        p = p_axis + R @ (origin0 - p_axis)
+        return np.r_[p, np.cos(theta / 2), 0, 0, np.sin(theta / 2), w * np.cross(axis, p - p_axis),
+                     w * axis]
+
+    dd, cc = mujoco.MjData(m), kernel.control()
+    cc.restore(dd, parent)
+    rows = []
+    for k in range(200):
+        cc.step(dd, zero)
+        rows.append(expected(dd.qpos[qa], dd.qvel[va]))
+    rows = np.array(rows)
+    got = b.series("bodies")[0]
+    tol = 1e-12
+    ok = bool(np.abs(got - rows).max() < tol and np.abs(rows[:, 7:10]).max() > 0.3)
+    for i, cp in ((0, b.children[0]), (1, parent)):
+        dc, c2 = mujoco.MjData(m), kernel.control()
+        c2.restore(dc, cp)
+        want = expected(dc.qpos[qa], dc.qvel[va])
+        rec = np.r_[b.terminal.bodies.pos[i, 0], b.terminal.bodies.quat[i, 0],
+                    b.terminal.bodies.vel[i, 0]]
+        ok = ok and bool(np.abs(rec - want).max() < tol)
+    start = np.r_[b.start.bodies.pos[0], b.start.bodies.quat[0], b.start.bodies.vel[0]]
+    dc, c2 = mujoco.MjData(m), kernel.control()
+    c2.restore(dc, parent)
+    ok = ok and bool(np.abs(start - expected(dc.qpos[qa], dc.qvel[va])).max() < tol)
+    check("trace groups", f"{robot}: a body's position, orientation and velocity are its frame's: "
+          "the linear velocity at its origin and the angular velocity of its hinge, from "
+          "rigid-body kinematics (bodies group, terminal record and start)", ok,
+          "within 1e-12")
+
+
+def trace_refusals(arm):
+    """trace= and bodies= refused before any worker is touched, naming the cause (ValueError, or
+    TypeError for a wrong kind of argument), on TorquePool and Pool; then batch.series refused on
+    a batch without a trace, for a group it lacks and for a non-name; then the next batch equals
+    a fresh pool's bitwise."""
+    kernel = Torque(arm)
+    parent, qt = kernel.parent(False)
+    cmd = kernel.commands(parent, qt, ["free"])
+    pool = kernel.pool(2)
+    tp, tq = tick_parent(arm)
+    tt = presses(tq, [0.006])
+    tick = mj_franka.Pool(arm.panda, 2)
+    roll = lambda **kw: pool.rollout(parent, cmd, **kw)  # noqa: E731
+    cases = [
+        ("an unknown group", lambda: roll(trace=["t", "pose"]), ("unknown trace group 'pose'",)),
+        ("an empty list", lambda: roll(trace=[]), ("names no group",)),
+        ("a group the kernel has not (TorquePool's desired)", lambda: roll(trace=["desired"]),
+         ("TorquePool's trace has no desired group",)),
+        ("Pool's tau", lambda: tick.rollout(tp, tt, trace=["t", "tau"]),
+         ("Pool's trace has no tau group",)),
+        ("Pool's desired", lambda: tick.rollout(tp, tt, trace=["desired"]),
+         ("Pool's trace has no desired group",)),
+        ("the bodies group without bodies", lambda: roll(trace=["bodies"]),
+         ("the bodies group needs bodies",)),
+        ("an unknown body", lambda: roll(bodies=["hand", "tee0"]), ("no body named 'tee0'",)),
+        ("Pool: an unknown body", lambda: tick.rollout(tp, tt, bodies=["tee0"]),
+         ("no body named 'tee0'",)),
+        ("a body id out of range", lambda: roll(bodies=[arm.model.nbody]),
+         (f"body {arm.model.nbody} is not a body of the model",)),
+        ("a negative body id", lambda: roll(bodies=[-1]), ("body -1 is not a body",)),
+    ]
+    type_cases = [
+        ("trace a str", lambda: roll(trace="ee"), ("trace must be a bool or a list",)),
+        ("a group not a str", lambda: roll(trace=["t", 3]), ("groups must be names",)),
+        ("bodies a str", lambda: roll(bodies="hand"), ("bodies must be a list",)),
+        ("a body a bool", lambda: roll(bodies=[True]), ("body names (str) or ids (int)",)),
+        ("a body a float", lambda: roll(bodies=[1.0]), ("body names (str) or ids (int)",)),
+    ]
+    ok, msgs = True, []
+    for what, call, needles in cases:
+        good, msg = refused(call, *needles)
+        ok = ok and good
+        msgs.append(f"{what}: {msg}")
+    for what, call, needles in type_cases:
+        good, msg = refused(call, *needles, kind=TypeError)
+        ok = ok and good
+        msgs.append(f"{what}: {msg}")
+    b = roll(trace=["ee"])
+    for what, call, needles, kind in (
+            ("series without a trace", lambda: roll().series("ee"), ("has no trace",), ValueError),
+            ("series of a group not traced", lambda: b.series("load"), ("has no 'load' group",),
+             ValueError),
+            ("series of a non-name", lambda: b.series(0), ("group must be a group name",),
+             TypeError)):
+        good, msg = refused(call, *needles, kind=kind)
+        ok = ok and good
+        msgs.append(f"{what}: {msg}")
+    after = roll(trace=["ee", "load"], bodies=observed(arm))
+    fresh = kernel.pool(2).rollout(parent, cmd, trace=["ee", "load"], bodies=observed(arm))
+    ok = ok and same_physics(after, fresh) and bitwise(after.trace, fresh.trace)
+    ok = ok and bitwise(after.terminal.bodies.vel, fresh.terminal.bodies.vel)
+    after = tick.rollout(tp, tt, trace=True, bodies=observed(arm))
+    fresh = mj_franka.Pool(arm.panda, 2).rollout(tp, tt, trace=True, bodies=observed(arm))
+    ok = ok and same_physics(after, fresh) and bitwise(after.trace, fresh.trace)
+    check("trace groups", f"{arm.robot}: trace= and bodies= refusals, before any worker; series "
+          "refusals; the next batch is a fresh pool's", ok, "; ".join(msgs))
 
 
 def law_gains_make_pool(arm):
@@ -2340,6 +2826,9 @@ def main():
         make_pool_refusals(arm)
         tick_and_impedance_make_pool(arm)
         tick_and_impedance_outcomes(arm)
+        tick_and_impedance_groups(arm)
+        trace_refusals(arm)
+        body_reference_point(robot)
         law_gains_make_pool(low)
         switch_checks(robot)
 

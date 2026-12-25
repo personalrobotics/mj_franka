@@ -40,6 +40,7 @@
 #include "../src/kernel_batch.hpp"       // TorquePool and JointImpedancePool, likewise; internal
 #include "../src/internal_impedance.hpp"  // the FCI shim's internal Cartesian impedance; internal
 #include "../src/outcome.hpp"        // the terminal record's and the controls' pose(); internal
+#include "../src/trace_rows.hpp"     // the trace groups' names; internal
 #include "../src/v5_velocity.hpp"        // the FCI shim's Panda torque control check; internal
 
 namespace nb = nanobind;
@@ -90,6 +91,9 @@ struct RolloutBatch {
   // docs/outcomes.md: the terminal record and the parent's (RolloutOutcome, or None with
   // terminal=False), and the candidates' ids (read-only int64, the batch's own copy).
   nb::object terminal = nb::none(), start = nb::none(), ids = nb::none();
+  // docs/outcomes.md, "Selective traces": the trace's column names, and per group its first
+  // column and width (a dict, for series()); None without a trace.
+  nb::object trace_columns = nb::none(), groups = nb::none();
   nb::dict legacy;
 };
 
@@ -187,7 +191,177 @@ void to_row_major(const double *cols, double *rows);
 // batch.start, the parent's one record (scalars and arrays without the candidate axis).
 struct PyOutcome {
   nb::object time, q, dq, ee, load, contact, message;
+  nb::object bodies = nb::none();  // a PyBodies with bodies=, else None
 };
+
+// The requested bodies at a record's state (docs/outcomes.md), each of its body frame (xpos,
+// xquat) in world axes: the origin's position (m), the quaternion (w, x, y, z), the origin's linear
+// velocity then the angular velocity (m/s, rad/s), with the bodies' ids.
+struct PyBodies {
+  nb::object ids, pos, quat, vel;
+};
+
+// A rollout's trace= and bodies= (docs/outcomes.md, "Selective traces"): the groups, the bodies,
+// and the arrays the workers write: the trace (n x T x the row's width), each candidate's bodies
+// at its child, and the parent's.
+struct Traced {
+  bool on = false;
+  TraceSpec spec;
+  TraceLayout layout;
+  std::vector<int> bodies;
+  std::vector<std::string> names;  // the bodies' names, or body<id> for an unnamed one
+  std::optional<nb::ndarray<nb::numpy, double>> rows;
+  std::vector<double> terminal, start;  // n x k x kBodyValues, and k x kBodyValues
+  double *trace() { return rows ? rows->data() : nullptr; }
+  double *start_bodies() { return start.empty() ? nullptr : start.data(); }
+};
+
+constexpr const char *kGroups =
+    "t, q, dq, ee, ee_rotation, contact, load, tau, command, desired, bodies";
+
+// trace=: False or None (none), True (the default groups), or a list of group names.
+TraceColumns columns_of(nb::handle trace, bool &on) {
+  on = false;
+  if (trace.is_none()) return kDefaultTrace;
+  if (PyBool_Check(trace.ptr()) ||
+      nb::cast<std::string>(nb::type_name(trace.type())) == "numpy.bool") {
+    on = truthy(trace);
+    return kDefaultTrace;
+  }
+  if (nb::isinstance<nb::str>(trace) || !PySequence_Check(trace.ptr()))
+    throw nb::type_error("trace must be a bool or a list of group names");
+  nb::list items = nb::steal<nb::list>(PySequence_List(trace.ptr()));
+  if (!items.is_valid()) throw nb::python_error();
+  TraceColumns out = 0;
+  for (nb::handle h : items) {
+    if (!nb::isinstance<nb::str>(h)) throw nb::type_error("trace's groups must be names (str)");
+    const std::string name = nb::cast<std::string>(h);
+    int g = 0;
+    while (g < kTraceGroups && name != detail::group_name(TraceGroup(g))) ++g;
+    if (g == kTraceGroups)
+      throw nb::value_error(("unknown trace group '" + name + "'; the groups are " + kGroups)
+                                .c_str());
+    out |= 1u << g;
+  }
+  if (!out) throw nb::value_error("trace's list names no group");
+  on = true;
+  return out;
+}
+
+// bodies=: None, or a list of body names or ids of m, each checked here.
+std::vector<int> bodies_of(nb::handle bodies, const mjModel *m, std::vector<std::string> &names) {
+  std::vector<int> out;
+  if (bodies.is_none()) return out;
+  if (nb::isinstance<nb::str>(bodies) || !PySequence_Check(bodies.ptr()))
+    throw nb::type_error("bodies must be a list of body names or ids");
+  nb::list items = nb::steal<nb::list>(PySequence_List(bodies.ptr()));
+  if (!items.is_valid()) throw nb::python_error();
+  for (nb::handle h : items) {
+    int id = -1;
+    if (nb::isinstance<nb::str>(h)) {
+      const std::string name = nb::cast<std::string>(h);
+      id = mj_name2id(m, mjOBJ_BODY, name.c_str());
+      if (id < 0) throw nb::value_error(("no body named '" + name + "' in the model").c_str());
+    } else if (PyIndex_Check(h.ptr()) && !PyBool_Check(h.ptr()) &&
+               nb::cast<std::string>(nb::type_name(h.type())) != "numpy.bool") {
+      const long long v = nb::cast<long long>(nb::int_(h));
+      if (v < 0 || v >= m->nbody)
+        throw nb::value_error(("body " + std::to_string(v) + " is not a body of the model (" +
+                               std::to_string(m->nbody) + " bodies)")
+                                  .c_str());
+      id = int(v);
+    } else {
+      throw nb::type_error("bodies must be body names (str) or ids (int)");
+    }
+    out.push_back(id);
+    const char *name = mj_id2name(m, mjOBJ_BODY, id);
+    names.push_back(name && *name ? name : "body" + std::to_string(id));
+  }
+  return out;
+}
+
+// The request, checked against the kernel k (a group it has not is a ValueError), before any
+// worker is touched, with its arrays.
+template <class Kernel>
+Traced traced_of(const Kernel &k, const mjModel *m, nb::handle trace, nb::handle bodies, int n,
+                 int T, bool terminal) {
+  Traced t;
+  t.spec.columns = columns_of(trace, t.on);
+  t.bodies = bodies_of(bodies, m, t.names);
+  t.spec.bodies = t.bodies;
+  const size_t nb = t.bodies.size();
+  if (t.on) {
+    t.layout = k.trace_layout(t.spec.columns, int(nb));
+    t.rows = uninitialized<double>({size_t(n), size_t(T), size_t(t.layout.row)});
+    t.spec.rows = T;
+  } else {
+    t.spec.columns = kDefaultTrace;
+  }
+  if (terminal && nb) {
+    t.terminal.resize(size_t(n) * nb * kBodyValues);
+    t.start.resize(nb * kBodyValues);
+    t.spec.terminal_bodies = t.terminal.data();
+  }
+  return t;
+}
+
+// k bodies' records (a block of rows x k x kBodyValues) as arrays of shape lead + (k, 3), ...
+nb::object bodies_block(const double *v, size_t rows, const Traced &t, bool one) {
+  const size_t k = t.bodies.size();
+  auto shape = [&](size_t w) {
+    return one ? std::vector<size_t>{k, w} : std::vector<size_t>{rows, k, w};
+  };
+  auto make = [&](size_t w) {
+    const std::vector<size_t> sh = shape(w);
+    size_t total = 1;
+    for (size_t x : sh) total *= x;
+    double *data = new double[total]();
+    nb::capsule owner(data, [](void *p) noexcept { delete[] static_cast<double *>(p); });
+    return nb::ndarray<nb::numpy, double>(data, sh.size(), sh.data(), owner);
+  };
+  auto pos = make(3), quat = make(4), vel = make(6);
+  for (size_t r = 0; r < rows * k; ++r) {
+    const double *b = v + r * kBodyValues;
+    std::copy(b, b + 3, pos.data() + 3 * r);
+    std::copy(b + 3, b + 7, quat.data() + 4 * r);
+    std::copy(b + 7, b + 13, vel.data() + 6 * r);
+  }
+  auto ids = owned<std::int32_t>({k});
+  std::copy(t.bodies.begin(), t.bodies.end(), ids.data());
+  return nb::cast(PyBodies{nb::cast(ids), nb::cast(pos), nb::cast(quat), nb::cast(vel)});
+}
+
+// The trace's column names and groups.
+void columns_into(RolloutBatch &b, const Traced &t) {
+  nb::list names;
+  nb::dict groups;
+  static const char *const kBody[kBodyValues] = {"x",  "y",  "z",  "qw", "qx", "qy", "qz",
+                                                 "vx", "vy", "vz", "wx", "wy", "wz"};
+  for (int g = 0; g < kTraceGroups; ++g) {
+    const TraceGroup group = TraceGroup(g);
+    const int w = t.layout.width[g];
+    if (!w) continue;
+    const std::string gname = detail::group_name(group);
+    groups[gname.c_str()] = nb::make_tuple(t.layout.offset[g], w);
+    for (int c = 0; c < w; ++c) {
+      std::string name;
+      switch (group) {
+        case TraceGroup::kT: name = "t"; break;
+        case TraceGroup::kContact: name = "contact"; break;
+        case TraceGroup::kEe: name = std::string(1, "xyz"[c]); break;
+        case TraceGroup::kEeRotation:
+          name = "r" + std::to_string(c / 3) + std::to_string(c % 3);
+          break;
+        case TraceGroup::kBodies:
+          name = t.names[size_t(c / kBodyValues)] + "." + kBody[c % kBodyValues];
+          break;
+        default: name = gname + std::to_string(c); break;
+      }
+      names.append(name);
+    }
+  }
+  b.trace_columns = names, b.groups = groups;
+}
 
 // The keywords every kernel's rollout takes after its own (docs/outcomes.md): the candidates'
 // ids, validated and copied before any worker is touched; the terminal record; the children.
@@ -254,7 +428,7 @@ std::string message_of(const RolloutOutcome &r) {
 }
 
 // batch.terminal: the n records as arrays, filled per candidate on the calling thread.
-nb::object terminal_of(const std::vector<RolloutOutcome> &r) {
+nb::object terminal_of(const std::vector<RolloutOutcome> &r, const Traced &t) {
   const size_t n = r.size();
   auto time = owned<double>({n}), q = owned<double>({n, 7}), dq = owned<double>({n, 7});
   auto ee = owned<double>({n, 4, 4}), load = owned<double>({n, 13});
@@ -270,11 +444,13 @@ nb::object terminal_of(const std::vector<RolloutOutcome> &r) {
     message.append(message_of(r[i]));
   }
   return nb::cast(PyOutcome{nb::cast(time), nb::cast(q), nb::cast(dq), nb::cast(ee),
-                            nb::cast(load), nb::cast(contact), message});
+                            nb::cast(load), nb::cast(contact), message,
+                            t.terminal.empty() ? nb::none()
+                                               : bodies_block(t.terminal.data(), n, t, false)});
 }
 
 // batch.start: the parent's record.
-nb::object start_of(const RolloutOutcome &r) {
+nb::object start_of(const RolloutOutcome &r, const Traced &t) {
   auto q = owned<double>({7}), dq = owned<double>({7}), ee = owned<double>({4, 4});
   auto load = owned<double>({13});
   std::copy(r.q.begin(), r.q.end(), q.data());
@@ -282,33 +458,42 @@ nb::object start_of(const RolloutOutcome &r) {
   to_row_major(r.O_T_EE.data(), ee.data());
   std::copy(r.load.begin(), r.load.end(), load.data());
   return nb::cast(PyOutcome{nb::cast(r.time), nb::cast(q), nb::cast(dq), nb::cast(ee),
-                            nb::cast(load), nb::cast(r.arm_contact), nb::cast(message_of(r))});
+                            nb::cast(load), nb::cast(r.arm_contact), nb::cast(message_of(r)),
+                            t.start.empty() ? nb::none()
+                                            : bodies_block(t.start.data(), 1, t, true)});
 }
 
 // The outputs into the batch: children (copies into a list, or None), ids, terminal and start.
-void put(RolloutBatch &b, const std::vector<Checkpoint> &children, int n, Outputs &o) {
+void put(RolloutBatch &b, const std::vector<Checkpoint> &children, int n, Outputs &o,
+         const Traced &t) {
   if (o.keep) {
     nb::list list;
     for (int i = 0; i < n; ++i) list.append(children[i]);
     b.children = list;
   }
   b.ids = o.ids;
-  if (o.terminal) b.terminal = terminal_of(o.outcomes), b.start = start_of(o.start);
+  if (o.terminal) b.terminal = terminal_of(o.outcomes, t), b.start = start_of(o.start, t);
 }
 
-// A 1 ms kernel's batch, with ImpedancePool's trace (rows: n x T x width, every row written by the
-// workers) when given, and the outputs the keywords asked for.
+// The trace (every row written by the workers), its valid rows and its columns into b.
+void trace_into(RolloutBatch &b, const std::vector<RolloutResult> &results, int T,
+                const Traced &t) {
+  if (!t.rows) return;
+  auto valid = valid_rows(results, T);
+  b.trace = nb::cast(*t.rows), b.valid = nb::cast(valid);
+  columns_into(b, t);
+}
+
+// A 1 ms kernel's batch, with its trace (n x T x the row's width) when asked for, and the outputs
+// the keywords asked for.
 RolloutBatch batch_of(const std::vector<Checkpoint> &children,
-                      const std::vector<RolloutResult> &results,
-                      std::optional<nb::ndarray<nb::numpy, double>> rows, int T, Outputs &o) {
+                      const std::vector<RolloutResult> &results, int T, Outputs &o,
+                      const Traced &t) {
   const int n = static_cast<int>(results.size());
   RolloutBatch out;
-  put(out, children, n, o);
+  put(out, children, n, o, t);
   fill(out, results);
-  if (rows) {
-    auto valid = valid_rows(results, T);
-    out.trace = nb::cast(*rows), out.valid = nb::cast(valid);
-  }
+  trace_into(out, results, T, t);
   return out;
 }
 
@@ -321,7 +506,11 @@ const std::array<double, 16> kHandF_T_EE = end_effector(kFrankaHandF_T_NE, kIden
   "ids (n distinct integers, default arange(n)) are copied into batch.ids, read-only. terminal "  \
   "gives batch.terminal, each candidate's record of the state its child is captured from (time, " \
   "q, dq, ee, load, contact, message), and batch.start, the parent's; terminal=False gives None " \
-  "for both. children=False gives batch.children None, everything else unchanged."
+  "for both. children=False gives batch.children None, everything else unchanged. trace= is "    \
+  "False, True (the 25 default columns) or a list of groups (t, q, dq, ee, ee_rotation, "         \
+  "contact, load, tau, command, desired, bodies; batch.series(group)); bodies= names or ids of "   \
+  "bodies whose world pose and velocity after each period go into the bodies group and "          \
+  "batch.terminal.bodies (docs/outcomes.md, \"Selective traces\")."
 constexpr const char *kPoseDoc =
     "O_T_EE (4 x 4) at data's measured joints: this control's end effector in the base frame O, "
     "by the robot model's kinematics, as a batch's terminal record and trace compute it.";
@@ -347,9 +536,11 @@ struct PyController {
 };
 
 struct PyPool {
-  PyPool(Panda &p, int workers, bool pin) : pool(p.panda, workers, pin), nint(pool.state_size()) {}
+  PyPool(Panda &p, int workers, bool pin)
+      : pool(p.panda, workers, pin), nint(pool.state_size()), model(p.panda.model()) {}
   Pool pool;
   int nint;
+  const mjModel *model;  // bodies= names' (the Panda keeps it alive)
 };
 
 std::span<const double> span_of(const std::optional<In> &a) {
@@ -409,11 +600,6 @@ struct PyMotion {
   TorqueLaw *law = nullptr;  // likewise, with an external torque
 };
 
-// Uninitialized trace rows for n candidates of T periods, or none.
-std::optional<nb::ndarray<nb::numpy, double>> trace_rows(bool trace, int n, int T, size_t width) {
-  if (!trace) return std::nullopt;
-  return uninitialized<double>({size_t(n), size_t(T), width});
-}
 
 // A batch kernel's laws from Python's one law: a copy per worker of a native law, taken as it is
 // (docs/rollout.md: Python takes one native law and gives each worker a copy).
@@ -451,14 +637,16 @@ const double *law_targets_of(const std::optional<In> &t, int n, int T, int width
 }
 
 struct PyMotionPool {
-  PyMotionPool(Panda &p, MotionConfig c, int workers, bool pin) : pool(p.panda, c, workers, pin) {}
+  PyMotionPool(Panda &p, MotionConfig c, int workers, bool pin)
+      : pool(p.panda, c, workers, pin), model(p.panda.model()) {}
   PyMotionPool(Panda &p, MotionConfig c, PoolLaws l, bool pin)
       : laws(std::move(l)), width(laws.laws.empty() ? 0 : laws.laws[0]->target_width()),
-        pool(p.panda, c, std::span<TorqueLaw *const>(laws.laws), pin) {}
+        pool(p.panda, c, std::span<TorqueLaw *const>(laws.laws), pin), model(p.panda.model()) {}
   PoolLaws laws;
   int width = 0;  // the laws' target width, 0 without laws
   MotionPool pool;
   std::vector<Checkpoint> children;
+  const mjModel *model;
 };
 
 // A batch's finish flags: None, or n booleans (a bool array as given, else NumPy's copy).
@@ -756,8 +944,8 @@ void bind_motion(nb::module_ &m) {
       .def(
           "rollout",
           [](PyMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
-             nb::object finish, bool trace, std::optional<In> law_targets, nb::object ids,
-             bool terminal, bool children) {
+             nb::object finish, nb::object trace, std::optional<In> law_targets, nb::object ids,
+             bool terminal, bool children, nb::object bodies) {
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
@@ -767,21 +955,20 @@ void bind_motion(nb::module_ &m) {
             Outputs o = outputs_of(ids, terminal, children, size_t(n));
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
-            auto rows = trace_rows(trace, n, T, MotionPool::trace_columns().size());
+            Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
-                                            per.data(), n,
-                                            kids,
-                                            results.data(), lt, size_t(p.width) * T, fin.data(),
-                                            rows ? rows->data() : nullptr, T, o.data());
-              if (o.terminal) o.start = p.pool.parent_outcome(parent);
+                                            per.data(), n, kids, results.data(), lt,
+                                            size_t(p.width) * T, fin.data(), tr.trace(), o.data(),
+                                            tr.spec);
+              if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
-            return batch_of(p.children, results, rows, T, o);
+            return batch_of(p.children, results, T, o, tr);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "finish"_a = nb::none(),
           "trace"_a = false, "law_targets"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(),
-          "terminal"_a = true, "children"_a = true,
+          "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
           "Candidate i steps commands[i] (n x T x 7 joint positions or velocities, by the "
           "config's type; its first periods[i] rows, int32) from parent, through the motion's "
           "filter, rate limiter, checks and internal controller. finish (n booleans) makes "
@@ -798,14 +985,15 @@ void bind_motion(nb::module_ &m) {
 
 struct PyCartesianMotionPool {
   PyCartesianMotionPool(Panda &p, CartesianConfig c, int workers, bool pin)
-      : pool(p.panda, c, workers, pin) {}
+      : pool(p.panda, c, workers, pin), model(p.panda.model()) {}
   PyCartesianMotionPool(Panda &p, CartesianConfig c, PoolLaws l, bool pin)
       : laws(std::move(l)), width(laws.laws.empty() ? 0 : laws.laws[0]->target_width()),
-        pool(p.panda, c, std::span<TorqueLaw *const>(laws.laws), pin) {}
+        pool(p.panda, c, std::span<TorqueLaw *const>(laws.laws), pin), model(p.panda.model()) {}
   PoolLaws laws;
   int width = 0;
   CartesianMotionPool pool;
   std::vector<Checkpoint> children;
+  const mjModel *model;
 };
 
 struct PyCartesian {
@@ -1096,8 +1284,9 @@ void bind_cartesian(nb::module_ &m) {
       .def(
           "rollout",
           [](PyCartesianMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
-             std::optional<In> elbows, nb::object finish, bool trace,
-             std::optional<In> law_targets, nb::object ids, bool terminal, bool children) {
+             std::optional<In> elbows, nb::object finish, nb::object trace,
+             std::optional<In> law_targets, nb::object ids, bool terminal, bool children,
+             nb::object bodies) {
             const bool pose = p.pool.config().type == CartesianType::kPose;
             if (pose)
               check_shape(commands, {-1, -1, 4, 4}, "commands (n x T x 4 x 4 poses)");
@@ -1112,21 +1301,21 @@ void bind_cartesian(nb::module_ &m) {
             Outputs o = outputs_of(ids, terminal, children, size_t(n));
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
-            auto rows = trace_rows(trace, n, T, CartesianMotionPool::trace_columns().size());
+            Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(
                   p.pool, parent, commands.data(), size_t(pose ? 16 : 6) * T,
-                  elbows ? elbows->data() : nullptr, 2 * size_t(T), per.data(), n,
-                  kids, results.data(), lt,
-                  size_t(p.width) * T, fin.data(), rows ? rows->data() : nullptr, T, o.data());
-              if (o.terminal) o.start = p.pool.parent_outcome(parent);
+                  elbows ? elbows->data() : nullptr, 2 * size_t(T), per.data(), n, kids,
+                  results.data(), lt, size_t(p.width) * T, fin.data(), tr.trace(), o.data(),
+                  tr.spec);
+              if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
-            return batch_of(p.children, results, rows, T, o);
+            return batch_of(p.children, results, T, o, tr);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "elbows"_a = nb::none(),
           "finish"_a = nb::none(), "trace"_a = false, "law_targets"_a = nb::none(), nb::kw_only(),
-          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true,
+          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
           "Candidate i steps commands[i] (n x T x 4 x 4 poses, row-major, or n x T x 6 twists, "
           "by the config's type; its first periods[i] rows, int32) and, if given, elbows[i] "
           "(n x T x 2) from parent, through the motion's filter, rate limiter, checks, inverse "
@@ -1284,15 +1473,18 @@ struct PyTorque {
 
 struct PyTorquePool {
   PyTorquePool(Panda &p, TorqueConfig c, int workers, bool pin, bool check_rate)
-      : pool(p.panda, c, check_rate, workers, pin) {}
+      : pool(p.panda, c, check_rate, workers, pin), model(p.panda.model()) {}
   TorquePool pool;
   std::vector<Checkpoint> children;
+  const mjModel *model;
 };
 
 struct PyJointImpedancePool {
-  PyJointImpedancePool(Panda &p, int workers, bool pin) : pool(p.panda, workers, pin) {}
+  PyJointImpedancePool(Panda &p, int workers, bool pin)
+      : pool(p.panda, workers, pin), model(p.panda.model()) {}
   JointImpedancePool pool;
   std::vector<Checkpoint> children;
+  const mjModel *model;
 };
 
 nb::dict torque_trace_dict(const std::vector<TorqueStep> &t) {
@@ -1476,7 +1668,7 @@ void bind_torque(nb::module_ &m) {
       .def(
           "rollout",
           [](PyTorquePool &p, const Checkpoint &parent, In commands, nb::object periods,
-             bool trace, nb::object ids, bool terminal, bool children) {
+             nb::object trace, nb::object ids, bool terminal, bool children, nb::object bodies) {
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
@@ -1484,20 +1676,18 @@ void bind_torque(nb::module_ &m) {
             Outputs o = outputs_of(ids, terminal, children, size_t(n));
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
-            auto rows = trace_rows(trace, n, T, TorquePool::trace_columns().size());
+            Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
-                                            per.data(), n,
-                                            kids,
-                                            results.data(), rows ? rows->data() : nullptr, T,
-                                            o.data());
-              if (o.terminal) o.start = p.pool.parent_outcome(parent);
+                                            per.data(), n, kids, results.data(), tr.trace(),
+                                            o.data(), tr.spec);
+              if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
-            return batch_of(p.children, results, rows, T, o);
+            return batch_of(p.children, results, T, o, tr);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "trace"_a = false, nb::kw_only(),
-          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true,
+          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
           "Candidate i runs commands[i] (n x T x 7 joint torques without gravity, N m; its first "
           "periods[i] rows, int32) from parent, through its own filter, rate limiter, rate check "
           "and reflex. Returns a RolloutBatch (docs/rollout.md); with trace, its trace (n x T x "
@@ -1592,8 +1782,8 @@ void bind_joint_impedance(nb::module_ &m) {
       .def(
           "rollout",
           [](PyJointImpedancePool &p, const Checkpoint &parent, std::optional<In> q_d_opt,
-             std::optional<In> dq_d_opt, nb::object periods, bool trace, nb::object ids,
-             bool terminal, bool children) {
+             std::optional<In> dq_d_opt, nb::object periods, nb::object trace, nb::object ids,
+             bool terminal, bool children, nb::object bodies) {
             if (!q_d_opt || !dq_d_opt) throw nb::type_error("rollout() needs q_d and dq_d");
             In q_d = *q_d_opt, dq_d = *dq_d_opt;
             check_shape(q_d, {-1, -1, 7}, "q_d");
@@ -1603,21 +1793,19 @@ void bind_joint_impedance(nb::module_ &m) {
             Outputs o = outputs_of(ids, terminal, children, size_t(n));
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
-            auto rows = trace_rows(trace, n, T, JointImpedancePool::trace_columns().size());
+            Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(p.pool, parent, q_d.data(), 7 * size_t(T),
-                                            dq_d.data(), 7 * size_t(T), per.data(), n,
-                                            kids,
-                                            results.data(), rows ? rows->data() : nullptr, T,
-                                            o.data());
-              if (o.terminal) o.start = p.pool.parent_outcome(parent);
+                                            dq_d.data(), 7 * size_t(T), per.data(), n, kids,
+                                            results.data(), tr.trace(), o.data(), tr.spec);
+              if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
-            return batch_of(p.children, results, rows, T, o);
+            return batch_of(p.children, results, T, o, tr);
           },
           "parent"_a, "q_d"_a = nb::none(), "dq_d"_a = nb::none(), "periods"_a = nb::none(),
           "trace"_a = false, nb::kw_only(), "ids"_a = nb::none(),
-          "terminal"_a = true, "children"_a = true,
+          "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
           "Candidate i tracks q_d[i] and dq_d[i] (n x T x 7 each, rad and rad/s; its first "
           "periods[i] rows, int32) from parent. Returns a RolloutBatch (docs/rollout.md); with "
           "trace, its trace (n x T x len(trace_columns)) and valid (n x T). ValueError, before "
@@ -1651,9 +1839,10 @@ struct PyImpedance {
 
 struct PyImpedancePool {
   PyImpedancePool(Panda &p, ImpedanceConfig c, int workers, bool pin)
-      : pool(p.panda, c, workers, pin) {}
+      : pool(p.panda, c, workers, pin), model(p.panda.model()) {}
   ImpedancePool pool;
   std::vector<Checkpoint> children;
+  const mjModel *model;
 };
 
 nb::dict impedance_trace_dict(const std::vector<ImpedanceStep> &t) {
@@ -1846,8 +2035,9 @@ void bind_impedance(nb::module_ &m) {
       .def(
           "rollout",
           [](PyImpedancePool &p, nb::object parent_obj, std::optional<In> targets_opt,
-             nb::object periods, std::optional<In> stiffness, std::optional<In> damping, bool trace,
-             nb::object checkpoint, nb::object ids, bool terminal, bool children) {
+             nb::object periods, std::optional<In> stiffness, std::optional<In> damping,
+             nb::object trace, nb::object checkpoint, nb::object ids, bool terminal, bool children,
+             nb::object bodies) {
             if (!checkpoint.is_none()) {
               if (!parent_obj.is_none())
                 throw nb::type_error("give parent, not both parent and checkpoint");
@@ -1880,36 +2070,31 @@ void bind_impedance(nb::module_ &m) {
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             // Uninitialized: each candidate's worker writes all T of its rows (NaN past its end).
-            auto rows = uninitialized<double>({size_t(trace ? n : 0), size_t(trace ? T : 0),
-                                               size_t(kImpedanceTraceWidth)});
+            Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
               nb::gil_scoped_release release;
               detail::ImpedancePoolAccess::rollout_row_major(
-                  p.pool, parent, targets.data(), 16 * size_t(T), per.data(), n,
-                  kids, results.data(),
-                  gains.empty() ? nullptr : gains.data(), trace ? rows.data() : nullptr, T,
-                  o.data());
-              if (o.terminal) o.start = p.pool.parent_outcome(parent);
+                  p.pool, parent, targets.data(), 16 * size_t(T), per.data(), n, kids,
+                  results.data(), gains.empty() ? nullptr : gains.data(), tr.trace(), o.data(),
+                  tr.spec);
+              if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
             RolloutBatch out;
-            put(out, p.children, n, o);
+            put(out, p.children, n, o, tr);
             fill(out, results);
             auto status = owned<int>({size_t(n)});
             for (int i = 0; i < n; ++i)
               status.data()[i] = static_cast<int>(motion_status(results[i].status));
             out.legacy["children"] = out.children, out.legacy["status"] = status;
             out.legacy["periods"] = out.periods;
-            if (trace) {
-              auto valid = valid_rows(results, T);
-              out.trace = nb::cast(rows), out.valid = nb::cast(valid);
-              out.legacy["trace"] = out.trace;
-            }
+            trace_into(out, results, T, tr);
+            if (tr.on) out.legacy["trace"] = out.trace;
             return out;
           },
           "parent"_a = nb::none(), "targets"_a = nb::none(), "periods"_a = nb::none(),
           "stiffness"_a = nb::none(), "damping"_a = nb::none(), "trace"_a = false,
           "checkpoint"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(), "terminal"_a = true,
-          "children"_a = true,
+          "children"_a = true, "bodies"_a = nb::none(),
           "Candidate i runs targets[i] (n x T x 4 x 4 O_T_EE_d; its first periods[i] rows, int32) "
           "from parent, each period's feedback from its own state, with optional per-candidate "
           "gains (n x 6 x 6 each). Returns a RolloutBatch (docs/rollout.md); with trace, its "
@@ -2900,6 +3085,11 @@ NB_MODULE(_core, m) {
       .def_ro("stop_step", &RolloutBatch::stop_step)
       .def_ro("trace", &RolloutBatch::trace)
       .def_ro("valid", &RolloutBatch::valid)
+      .def_ro("trace_columns", &RolloutBatch::trace_columns,
+              "The trace's column names, in its order (a list), or None with no trace.")
+      .def_ro("groups", &RolloutBatch::groups,
+              "Each traced group's (offset, width) in a trace row (a dict in the fixed group "
+              "order), or None with no trace (docs/outcomes.md).")
       .def_ro("terminal", &RolloutBatch::terminal,
               "Each candidate's terminal record (a RolloutOutcome of n rows), or None with "
               "terminal=False (docs/outcomes.md).")
@@ -2929,7 +3119,18 @@ NB_MODULE(_core, m) {
               "the reflex's load at the last physics step, as the trace's (n x 13); zero if none")
       .def_ro("contact", &PyOutcome::contact, "whether a contact involves an arm body (n, bool)")
       .def_ro("message", &PyOutcome::message,
-              "a fault's check, as the control's reason (a list of n str; empty otherwise)");
+              "a fault's check, as the control's reason (a list of n str; empty otherwise)")
+      .def_ro("bodies", &PyOutcome::bodies,
+              "the bodies= block (a RolloutBodies), or None without bodies=");
+  nb::class_<PyBodies>(m, "RolloutBodies",
+                       "The requested bodies at a record's state, in the world frame, after "
+                       "the last physics step (docs/outcomes.md).")
+      .def_ro("ids", &PyBodies::ids, "the bodies' ids, in the order given (k int32)")
+      .def_ro("pos", &PyBodies::pos, "m: the body frame's origin (n x k x 3)")
+      .def_ro("quat", &PyBodies::quat, "orientation as a unit quaternion w, x, y, z (n x k x 4)")
+      .def_ro("vel", &PyBodies::vel,
+              "the origin's linear (m/s) then the angular (rad/s) velocity, in world axes "
+              "(n x k x 6)");
   nb::class_<RunResult>(m, "RunResult")
       .def_ro("stop", &RunResult::stop)
       .def_ro("task_code", &RunResult::task_code)
@@ -3076,7 +3277,8 @@ NB_MODULE(_core, m) {
       .def(
           "rollout",
           [](PyPool &p, const Checkpoint &parent, In targets, nb::object periods, bool forward,
-             nb::object ticks, nb::object ids, bool terminal, bool children) {
+             nb::object ticks, nb::object ids, bool terminal, bool children, nb::object trace,
+             nb::object bodies) {
             check_shape(targets, {-1, -1, 7}, "targets");
             const size_t B = targets.shape(0), T = targets.shape(1);
             if (!ticks.is_none()) {
@@ -3088,11 +3290,13 @@ NB_MODULE(_core, m) {
             Outputs o = outputs_of(ids, terminal, children, B);
             std::vector<Checkpoint> kids(o.keep ? B : 0);
             std::vector<RolloutResult> results(B);
+            Traced tr = traced_of(p.pool, p.model, trace, bodies, int(B), int(T), terminal);
             {
               nb::gil_scoped_release release;
               p.pool.rollout(parent, targets.data(), T * 7, per.data(), static_cast<int>(B), kids,
-                             results.data(), forward, o.data());
-              if (o.terminal) o.start = p.pool.parent_outcome(parent);
+                             results.data(), forward, o.data(), tr.trace(),
+                             size_t(T) * size_t(tr.layout.row), &tr.spec);
+              if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
             RolloutBatch out;
             if (o.keep) {
@@ -3101,8 +3305,9 @@ NB_MODULE(_core, m) {
               out.children = list;
             }
             o.keep = false;  // the list above holds them
-            put(out, kids, static_cast<int>(B), o);
+            put(out, kids, static_cast<int>(B), o, tr);
             fill(out, results);
+            trace_into(out, results, int(T), tr);
             // 0.4's result form, from the contract's (Pool::rollout_result's inverse): a tick runs
             // all its physics steps unless the reflex stops it, so a run that did not stop had
             // substeps in its last tick.
@@ -3125,7 +3330,7 @@ NB_MODULE(_core, m) {
           },
           "parent"_a, "targets"_a, "periods"_a = nb::none(), "forward"_a = true,
           "ticks"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(), "terminal"_a = true,
-          "children"_a = true,
+          "children"_a = true, "trace"_a = false, "bodies"_a = nb::none(),
           "Branch children from one parent Checkpoint: candidate i runs targets[i] (n x T x 7; "
           "its first periods[i] rows, int32, default T) to the first reflex or limit stop. "
           "Returns a RolloutBatch (docs/rollout.md); children carry the parent's extra. "
