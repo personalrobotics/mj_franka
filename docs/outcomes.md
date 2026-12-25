@@ -859,7 +859,8 @@ points:
    control keeps its fault's as `fault_cause()`. No new detection, and no allocation.
 6. **An application stop** is `APPLICATION` with index -1 and value 0, the code staying in
    `reason`; a robot stop that overrode a callback reports the robot's cause, the code staying in
-   `app_reason`.
+   `app_reason`. A fault rejects its period's command before the period steps, so it never
+   coincides with a callback's stop.
 7. **A motion's `stop()`** ends with `stop_force` and has no force: `STOP_FORCE`, -1, 0. The
    kernels never call it.
 8. **Tests** (section `cause` of `tests/test_batch_kernels.py`, both arms): planted scenarios with
@@ -870,7 +871,18 @@ points:
    - `ImpedancePool`'s `stop_force`;
    - each raw kernel's planted jump: its check, joint 2 or the translation, and about its size;
    - finishing while moving;
-   - the downstream callback's application stops.
+   - the fault causes the raw candidates do not plant: a joint walked past its position limit,
+     a joint's and a twist's jerk, an elbow jump, a pose that is no transformation, an elbow sign
+     0.5 and a flipped one (raw `MotionPool` and `CartesianMotionPool`), and a torque law with
+     infinite stiffness (`FAULT_NON_FINITE`, `MotionPool`);
+   - what only a standalone control reaches, through its `fault_cause`: `FAULT_NON_FINITE` on a
+     joint (every batch refuses a non-finite input) and `FAULT_STOP_NOT_AT_REST` (no kernel calls
+     `stop()`); and `restore()` clearing `fault_cause`, which no checkpoint holds;
+   - `FAULT_INVERSE_KINEMATICS` has no scenario: a target leaving the workspace trips a joint
+     check first;
+   - the downstream callback's application stops, and the robot's stop and the callback's on the
+     same step (section `terminate`): the robot's cause fields, the code in `app_reason`, for
+     the reflex on `Pool` and `JointImpedancePool` and `Pool`'s planted jerk limit.
 
    Every record checked against its standalone control also has its cause agree with its status.
 

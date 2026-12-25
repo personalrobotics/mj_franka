@@ -222,7 +222,7 @@ PASS
 
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|
-| Python | Panda, FR3 | H | `batch.terminal.cause`, `cause_index`, `cause_value`; `RolloutCause`; on the six kernels | — | supported | `tests/test_batch_kernels.py::cause` (`examples`); `tests/test_batch_kernels.py::standalone` (`examples`) | — |
+| Python | Panda, FR3 | H | `batch.terminal.cause`, `cause_index`, `cause_value`; `RolloutCause`; on the six kernels; the standalone controls' `fault_cause` | — | supported | `tests/test_batch_kernels.py::cause` (`examples`); `tests/test_batch_kernels.py::standalone` (`examples`) | — |
 | C++ | Panda, FR3 | H | `RolloutOutcome::cause`, `RolloutCause`, `StopCause`; the controls' `fault_cause()` | the same compiled code, checked through Python | supported | `tests/test_batch_kernels.py::cause` (`examples`); `tests/alloc.cpp` (siddh only) | — |
 
 ## MPC (`SphereMpc`)
