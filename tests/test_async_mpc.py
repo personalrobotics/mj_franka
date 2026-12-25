@@ -36,8 +36,8 @@ GIL independence (the real-time clock; functional, whatever the host's speed):
              executor ticks through the stall; decision 3 is refused as late at its delivery,
              after its handoff, and the committed commands continue through that handoff with no
              switch; decision 4 is requested at that tick and switches at its handoff, or is
-             refused as late with the committed commands continuing through its handoff. Another
-             Python thread shows a gap of at least 0.9 s (the GIL was held).
+             refused as late with the committed commands continuing through its handoff. The
+             planner's own sleep returns at least 0.9 s after the stall began (the GIL was held).
 
 The report holds no wall time and no real-time tick: two runs on one host are byte-identical.
 Times are printed. Exits 1 if any check failed.
@@ -257,7 +257,7 @@ def check_sphere(w, cpp):
           f"{worst:.3g}, references within {ref_worst:.3g} m; x̂(T) and every executed prefix "
           f"{'bitwise equal' if ok_within else 'DIFFER'}")
     return {"status": status.name.lower(), "ticks": len(T["tick"]), "digest": digest(T),
-            "decisions": len(mine), "resolved": len(resolved), "switched": counts["switched"],
+            "resolved": len(resolved), "switched": counts["switched"],
             "cancelled": counts["cancelled"], "status_equal": ok_status,
             "events_equal": ok_events, "decisions_equal": ok_decisions,
             "prediction_and_prefixes_bitwise": ok_within}
@@ -497,8 +497,11 @@ import atexit, sys, time
 state = {}
 
 def after():  # registered before mj_franka's hook, so it runs after it
-    m = state["mpc"]
-    print("after exit hook:", m.status.name.lower(), m._native.wait(0.0), flush=True)
+    try:
+        m = state["mpc"]
+        print("after exit hook:", m.status.name.lower(), m._native.wait(0.0), flush=True)
+    except BaseException as e:
+        print("after exit hook failed:", repr(e), flush=True)
 
 atexit.register(after)
 import threading
@@ -524,16 +527,19 @@ clock = mf.MpcClock.{clock}
 mpc = mf.Mpc(control, planner=never, lead=0.05, horizon=0.3, fallback="hold", clock=clock)
 state["mpc"] = mpc
 mpc.start(control.capture(data), np.tile(control.pose(data), (200, 1, 1)))
-entered.wait(10.0)
+planned = entered.wait(10.0)
 print("last statement", flush=True)
+print("planner called:", planned, flush=True)
 """
 
 
 def check_exit(clock):
     name = clock.name.lower()
     p = subprocess.Popen([sys.executable, "-I", "-c", EXIT_SCRIPT.replace("{clock}", clock.name)],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    first = p.stdout.readline()
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    first = b""  # unbuffered, a byte at a time: communicate() reads the rest from the pipe itself
+    while not first.endswith(b"\n") and (c := p.stdout.read(1)):
+        first += c
     t0 = time.perf_counter()
     try:
         rest, err = p.communicate(timeout=10.0)
@@ -542,10 +548,14 @@ def check_exit(clock):
         p.kill()
         rest, err = p.communicate()
         took, code = float("inf"), None
+    first, rest, err = first.decode(), rest.decode(), err.decode()
+    # nanobind lists the objects an abandoned daemon thread still holds at exit; the rest is kept.
+    notes = "\n".join(line for line in err.splitlines() if not line.startswith(
+        ("nanobind: leaked", " - ", "nanobind: this is likely", "See https://nanobind")))
     ok = check(first.strip() == "last statement" and code == 0 and took <= 10.0 and
-               "after exit hook: stopped True" in rest,
+               "planner called: True" in rest and "after exit hook: stopped True" in rest,
                f"exit ({name}): exit status {code} {took:.2f} s after the last statement; "
-               f"output {first + rest!r}; stderr {err[-500:]!r}")
+               f"output {first + rest!r}; stderr {notes!r}")
     print(f"exit ({name}): a planner= that never returns, no stop(): exit status {code} "
           f"{took:.2f} s after the last statement; the executor had ended: "
           f"{'after exit hook: stopped True' in rest}")
@@ -557,38 +567,30 @@ def check_exit(clock):
 def check_gil(w):
     lead, H = 0.2, 1000
     go = threading.Event()
-    stall, beats = {}, []
-    alive = threading.Event()
-    alive.set()
+    stall = {}
 
     def plan(request):
         if request.decision == 3:
             go.set()  # the main thread takes the GIL while this decision is planned
-            time.sleep(0.05)
+            time.sleep(0.05)  # releases it; the sleep returns once this thread has it again
+            stall["resumed"] = time.perf_counter()
         return w.hold(request, H)
-
-    def heart():
-        while alive.is_set():
-            beats.append(time.perf_counter())
-            time.sleep(0.001)
 
     mpc = mf.Mpc(w.control, planner=plan, lead=lead, horizon=H * 0.001, fallback="hold",
                  clock=RT, max_ticks=20000)
-    threading.Thread(target=heart, daemon=True).start()
     before = time.perf_counter()
     mpc.start(w.parent, w.approach[:500])
     after = time.perf_counter()
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(10.0)  # keep the GIL once taken: no forced handoff to the planner
     if go.wait(10.0):
-        old = sys.getswitchinterval()
-        sys.setswitchinterval(10.0)  # keep the GIL: no forced handoff to another thread
         stall["begin"] = time.perf_counter()
         x = 0
         while time.perf_counter() < stall["begin"] + 1.0:
             x += 1
         stall["end"] = time.perf_counter()
-        sys.setswitchinterval(old)
+    sys.setswitchinterval(old)
     T, E, D = drain(mpc, until=lambda e: len(e) and (e["decision"] >= 4).any(), timeout=60.0)
-    alive.clear()
     if not check("begin" in stall, "gil: decision 3 was never planned"):
         return False
     # The native clock starts inside start(): w is certainly inside the stall if
@@ -596,8 +598,7 @@ def check_gil(w):
     lo, hi = int((stall["begin"] - before) * 1e9), int((stall["end"] - after) * 1e9)
     inside = T["wall_ns"][(T["wall_ns"] >= lo) & (T["wall_ns"] <= hi)]
     gap = float(np.diff(inside).max() * 1e-6) if len(inside) > 1 else float("inf")
-    b = np.array(beats)
-    heart_gap = float(np.diff(b[(b >= stall["begin"] - 0.1) & (b <= stall["end"] + 0.1)]).max())
+    held = stall.get("resumed", 0.0) - stall["begin"]  # how long the planner could not run
     ev = {int(n): (K(int(k)), int(t), int(h))
           for n, k, t, h in zip(E["decision"], E["kind"], E["tick"], E["handoff"])}
     req = {int(n): int(t) for n, t in zip(D["decision"], D["tick"])}
@@ -615,11 +616,11 @@ def check_gil(w):
         on_time = kind4 == K.SWITCHED and tick4 == h4
         ok = (kind3 == K.LATE and tick3 > h3 and through(h3) and req[4] == tick3 and
               (on_time or (kind4 == K.LATE and tick4 > h4 and through(h4))))
-    check(ok and len(inside) > 0 and heart_gap >= 0.9,
+    check(ok and len(inside) > 0 and held >= 0.9,
           f"gil: events {ev}, requests {req}; {len(inside)} ticks inside the stall, another "
-          f"Python thread's gap {heart_gap:.3f} s")
-    print(f"gil: Python held the GIL {stall['end'] - stall['begin']:.3f} s (another Python "
-          f"thread stalled {heart_gap:.3f} s) while decision 3 was planned; the executor ran "
+          f"the planner resumed {held:.3f} s after the stall began")
+    print(f"gil: Python held the GIL {stall['end'] - stall['begin']:.3f} s (the planner resumed "
+          f"{held:.3f} s after it began) while decision 3 was planned; the executor ran "
           f"{len(inside)} ticks inside it, largest gap {gap:.1f} ms; decision 3 "
           f"{ev.get(3, ('?',))[0]!s} at {ev.get(3, (0, '?'))[1]} (handoff "
           f"{ev.get(3, (0, 0, '?'))[2]}), decision 4 requested at {req.get(4)} and "
