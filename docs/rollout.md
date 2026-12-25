@@ -58,15 +58,17 @@ which lifts D4's refusal.
 
 ## Who owns which state
 
-A checkpoint holds four blocks. Restoring it and continuing is bitwise the uninterrupted run, on
-any worker, in any order (`docs/contract.md`). Each block has one owner:
+A checkpoint holds five blocks, the law's empty unless a stateful torque law wrote it (#101).
+Restoring it and continuing is bitwise the uninterrupted run, on any worker, in any order
+(`docs/contract.md`). Each block has one owner:
 
 | Block | Owner | Holds | Size |
 |---|---|---|---|
 | **world** | MuJoCo | `mjSTATE_INTEGRATION`: positions, velocities, actuator activations, the constraint solver's **warm start**, time | `state_size()` |
 | **controller** | `Controller`, the tick law and limit monitor | targets held (`command_q`), `last_tau`, **reflex** state, **previous targets** (interpolation and limit history) | 36 |
 | **control** | the 1 ms control that wrote it | its status and period, plus the control's own state: `TorqueControl`'s `tau_J_d` (its **filter and limiter** run from it); `JointImpedance`'s status; `Motion`'s and `CartesianMotion`'s desired state, stop ramp, last command, elbow; `ExternalTorque`'s applied torque and load | 0 for Pool's checkpoints; per layout below |
-| **extra** | the **caller** | the command generator's own state, for example assembly's commanded TCP pose, or a **custom law's state**. The library carries it untouched. | the caller's choice |
+| **law** | the **torque law** of a motion with an external torque, through the motion (#101) | the state a law declares (`TorqueLaw::state_size()`), written by `save_state` at capture and read by `restore_state` at restore | `law_size`: the law's `state_size()`, 0 for every other checkpoint |
+| **extra** | the **caller** | the command generator's own state, for example assembly's commanded TCP pose, or the state of a law the library does not run. The library carries it untouched. | the caller's choice |
 
 **Configuration is not state.** These are never in a checkpoint:
 - `PandaConfig`, which is covered by `config_id`;
@@ -86,8 +88,8 @@ of `config_id`, and do not vary per candidate. A planner that needs other gains 
 ## The checkpoint (0.5 layout)
 
 ```
-[ world: state_size() | controller: 36 | control: control_size | extra: extra_size ]
-identity: model_id, config_id, layout, control_config_id
+[ world: state_size() | controller: 36 | control: control_size | law: law_size | extra: extra_size ]
+identity: model_id, config_id, layout, control_config_id, law_id
 ```
 
 - **`layout`** says which control wrote the control block, and so what it holds:
@@ -105,6 +107,14 @@ identity: model_id, config_id, layout, control_config_id
   The external-torque `CartesianMotion` is a separate layout value, not a size to infer. A
   `Motion` with an external torque or the internal Cartesian controller checkpoints as `motion`,
   with one block size; under the joint impedance controller, as `motion_joint_impedance` (#100).
+- **`law` is a stateful law's (#101).** `law_size` is the law's declared `state_size()` and
+  `law_id` its `state_id()`, the identity of what the state means; both are 0 for every checkpoint
+  without a law block: every layout but `motion` and `cartesian_motion_external`, those two
+  without an external torque's law or with a law that declares no state (both native laws), and
+  every checkpoint captured before #101. With `law_size` 0 the buffer and every offset are exactly
+  what they were without the block, so no existing checkpoint changes. The motion owns the block:
+  `Motion` and `CartesianMotion` write it in `capture` and `capture_into` and read it in
+  `restore`, through the law ([outcomes.md](outcomes.md#stateful-native-laws)).
 - **`extra` is the caller's only.** It is carried untouched by every control and every kernel, and
   children inherit the parent's (below).
 - **Configuration compatibility.** `control_config_id` is a hash of the configuration of the
@@ -127,9 +137,11 @@ identity: model_id, config_id, layout, control_config_id
   and `CartesianImpedance`'s checkpoints stay interchangeable, as in 0.4. ImpedancePool runs
   every candidate under its own law configuration, with gains per candidate where given.
 - **Identity checks happen before anything is mutated.** The checks are
-  `check(panda, layout, control_config_id)` and `compatible(...)`. `restore`, `capture_into` and
-  every kernel run them first, with their own layout and configuration. Each names what differs:
-  the model, the `PandaConfig`, the layout, the control's configuration (both ids), or a block's
+  `check(panda, layout, control_config_id)`, which also requires no law block,
+  `check(panda, layout, control_config_id, law_size, law_id)`, and `compatible(...)` with the same
+  arguments. `restore`, `capture_into` and every kernel run them first, with their own layout,
+  configuration and law block. Each names what differs: the model, the `PandaConfig`, the layout,
+  the control's configuration (both ids), the law block (both sizes and ids), or a block's
   size. `restore` into the wrong control is refused by layout, where 0.4 refused it only by size.
 - **The 1 ms controls' checkpoints** are still tied to their 1 ms `PandaModel`. Its `config_id` is
   that of `one_period(panda)`.
@@ -144,7 +156,8 @@ caller saved: `world`, `controller` and `extra`.
   migration for it, so recapture it with 0.5. 0.4 documented no way to save a 1 ms control's
   checkpoint and reload it.
 - **`data()`** keeps returning the whole buffer in the new order. Its first `state_size() + 36`
-  scalars are unchanged from 0.4.
+  scalars are unchanged from 0.4. A law block, when there is one, sits between `control` and
+  `extra`.
 
 ## The caller's state: ownership and evolution
 
@@ -157,16 +170,19 @@ caller saved: `world`, `controller` and `extra`.
   `extra` after the batch, from the result and its own rule, before branching again. Its rule must
   be a function of the child's checkpoint and the candidate's inputs, so that a replay of the
   chosen prefix reproduces it.
-- **A native law's state, run inside the worker loop (#101), is not `extra`.** #101 gives such an
-  extension its own block, with its own size and configuration identity. The rules here apply to
-  it unchanged: the extension owns its block, and the library carries it and checks its identity.
+- **A native law's state, run inside the worker loop (#101), is not `extra`.** #101 gives such a
+  law its own block, the law block, with its own size and identity (`law_id`). The rules here
+  apply to it unchanged: the law owns its block's meaning, and the library carries it and checks
+  its identity.
 - **Across versions, the caller versions `extra`.** The library cannot tell two meanings of the same
   size apart. The documented convention is that the first scalar is the caller's schema tag (an
   integer it chooses and changes with every change of meaning). The example and the tests follow
   it. The library itself checks only the size.
 - **Across library versions, the library versions its own blocks.** `controller` and `control`
   change only with a new `layout`, `config_id` or `control_config_id`, so an old checkpoint is
-  refused, never misread. The release notes list each change and its migration.
+  refused, never misread. The release notes list each change and its migration. The law block is
+  versioned by its law: `law_id` changes whenever the meaning of the law's state does, so a
+  checkpoint of another law, of another version of it, or without its state is refused.
 
 ## A batch
 
@@ -463,8 +479,9 @@ static std::span<const char *const> trace_columns();
   worker a copy.
   - The law's configuration, such as its gains, is the kernel's configuration, as `ImpedancePool`'s
     law configuration is.
-  - A law's own state across periods is not in any checkpoint ("The caller's state" above). Until
-    #101 gives it a block, a kernel refuses a law with state (D4, under [Decisions](#decisions-2026-12-24)).
+  - A law's own state across periods is in the checkpoint's law block when the law declares it
+    (#101, [outcomes.md](outcomes.md#stateful-native-laws)). A kernel refuses a law that leaves it
+    undeclared (D4, under [Decisions](#decisions-2026-12-24)).
 - **Traces.** Every 1 ms kernel's trace has `ImpedancePool`'s 25 columns, with the same meaning
   and the same `valid` mask: t, q (7), the end effector's position (3), arm contact, and the
   reflex's load (13). Per-mode columns (`tau`, `command`, `desired`) are #101's trace groups,
@@ -509,7 +526,7 @@ runs from the installed wheel, in Python, and in C++ where the C++ consumer is b
 | planted leakage | A kernel that skips one block's restore (the controller block, the control block, the worker's mjData warm start) must fail the A, B, A check. These are defects planted in a test build |
 | omitted history | A restore that zeroes the control's history (the filter's previous command, the limiter's last rate, the previous desired state) must fail the restored-vs-uninterrupted check |
 | refusals | Zero-length horizons and `n = 0` (valid); oversized, malformed and wrong-dtype arrays; nonfinite values; a target a law's `check_target` rejects; a parent of another layout, model or configuration; a finished or stopped parent; laws without `external_torque`, or `external_torque` without laws. Each is refused before any worker is touched, and the next valid batch is bitwise a fresh kernel's. Large batches exercise the parallel checks |
-| stateful laws (D4) | A planted law that declares state (`state_size() > 0`) and one that leaves it undeclared (−1) are each refused at kernel construction, naming the law's position and #101. A law declaring 0 is accepted. Both native laws declare 0. A planted law that declares 0 but keeps hidden state must fail the A, B, A check: the declaration is trusted, not verified |
+| stateful laws (D4, #101) | A planted law that leaves its state undeclared (−1), or declares state with `state_id()` 0, is refused at kernel construction, naming the law's position. A law declaring 0 is accepted. Both native laws declare 0. A law that declares state with a `state_id` runs with its state in the law block: `tests/law_state.cpp` checks it as this table does (batch vs standalone, restored vs uninterrupted, A, B, A, workers, a second generation, refusals, a planted restore that skips the law's state). A planted law that declares 0 but keeps hidden state must fail the A, B, A check: the declaration is trusted, not verified |
 | mode switch | From a child of one mode, switching to each other mode (below) gives a parent bitwise equal to a standalone control started from a fresh `mjData` set to the same world state. A child is never accepted as a parent of another layout |
 | make_pool (D10) | For each supported control, `make_pool` returns the matching kernel class; its batch is bitwise the directly constructed kernel's. An unsupported control is a `TypeError`, a stateful law a `ValueError` |
 | alloc | `tests/alloc.cpp`: after first use, a batch of each kernel, with and without trace, allocates nothing |
@@ -569,8 +586,8 @@ pool = mj_franka.make_pool(controller, workers=16, pin=True)
   inside the rollout loop.
 - **What it refuses:**
   - a type it does not know, with `TypeError` naming the type and the supported controls;
-  - a control whose configuration cannot be batched, with `ValueError`: a law with state (D4), or
-    a law defined in Python rather than natively.
+  - a control whose configuration cannot be batched, with `ValueError`: a law that leaves its
+    state undeclared (D4), or a law defined in Python rather than natively.
 - **What it does not do.** It reads configuration, not state. The control's current state goes
   into a batch only through a checkpoint, as the parent.
 - **What it costs:**
