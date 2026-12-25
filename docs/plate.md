@@ -313,6 +313,24 @@ The C++ consumer's eight checks, with the same definitions and thresholds, and o
 CI runs it twice per arm, with 8 and 3 rollout workers, against the previous step's C++ report,
 and compares the two copies byte for byte.
 
+### Its results
+
+f9e359f, merged with `main` after #183 (d86dcfa), macOS arm64, MuJoCo 3.14.0, from a wheel built
+at that commit and installed in a fresh environment, run from a directory outside the checkout.
+Every check passes on both arms, `same_as_cpp` included, and each arm's report is byte-identical
+across its two runs (8 and 3 rollout workers).
+
+| | Panda | FR3 |
+|---|---|---|
+| Run | `exhausted` at 4000 ticks; the tool past 15 cm at tick 3274 | the same; past 15 cm at tick 3536 |
+| **Force error to that tick, RMS / max (at tick)** | **0.196 / 0.351 N (3251)** | **0.371 / 1.991 N (203)** |
+| Decisions | 79: 76 `switched`, decision 10 `late`, decision 20 `no_winner`, the last `cancelled` | the same |
+| Against plate_mpc.cpp's report | the same run: equal bitwise where compared; RMS and scores within 1e-12 | the same |
+
+- **A Python planner on the native executor reproduces the C++ consumer's run:** the same
+  winners at every decision, the same handoffs and the same executed ticks, from a function
+  `plan(request)` of NumPy over `RolloutBatch`.
+
 ## Where you customize the task, and when you need C++
 
 Everything above is Python over the installed package. The task's functions live in
