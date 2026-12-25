@@ -793,8 +793,10 @@ the text above in these points:
    (a command rejected before it, `fault`). `begin(id)` is called before the first period of each
    candidate that has one; zero-period candidates run nothing.
 6. **Copies.** The worker copies are destroyed when the batch ends, also on an exception, so the
-   kernel holds nothing of the callback between calls. A `clone()` returning null is
-   `std::invalid_argument`. Each worker's kinematics scratch is made on the calling thread by the
+   kernel holds nothing of the callback between calls. All copies are made before any worker
+   holds one, so a `clone()` that throws, or returns null (`std::invalid_argument`), leaves every
+   worker without a copy and the exception reaches the caller; the next batch is a fresh kernel's
+   (tests/test_batch_kernels.py, the downstream module's `clones=`). Each worker's kinematics scratch is made on the calling thread by the
    first batch with a callback. `tests/alloc.cpp` counts no allocation in batches with a callback.
    It wraps the callback so that its `clone()` is not counted, since clone is the per-batch
    allocation the design allows.

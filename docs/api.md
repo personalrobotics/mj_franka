@@ -693,7 +693,15 @@ In C++ every kernel's `RolloutResult` form takes a trailing `const Terminate *te
 `std::span<const std::int64_t> ids` (each candidate's `StepView::id`; empty: its index). The
 interface:
 - `clone()`: once per worker per batch, on the calling thread, before any candidate runs; the
-  copies are destroyed before `rollout` returns, which keeps no reference to the caller's object;
+  copies are destroyed before `rollout` returns, which keeps no reference to the caller's object.
+  It may throw. Every copy is made before any worker holds one, so a `clone()` that throws
+  partway is strongly exception-safe:
+  - the exception reaches the caller (in Python, as that exception's Python translation; a null
+    copy is `std::invalid_argument`, a `ValueError`);
+  - no candidate runs, and the parent is unchanged;
+  - no worker keeps a copy, so the next batch, with a callback or without, is bitwise a fresh
+    kernel's;
+  - only each worker's kinematics scratch may already exist, which holds no state;
 - `begin(id)`: on the worker's copy, before each candidate's first period;
 - `check(const StepView &) noexcept`: after each physics step (`every_step()`), or a period's last
   only, after the robot's checks. 0 continues, a positive code stops. It runs concurrently with the
