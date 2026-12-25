@@ -1,7 +1,7 @@
 # Evaluate multiple futures: termination, outcomes and selection (0.5, #101)
 
 Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
-implemented in the six PRs below. Nothing here is implemented yet. It builds on the rollout and
+to be implemented in the six PRs below; nothing here is implemented yet. It builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
 - the checkpoint and its identity;
