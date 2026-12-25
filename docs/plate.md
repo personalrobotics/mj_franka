@@ -240,6 +240,36 @@ with F_z its `load` column along +z:
 
 The report holds no wall time. CI writes it twice per arm and compares the copies byte for byte.
 
+### Its results
+
+716320a with the largest error's tick added to the report, macOS arm64, MuJoCo 3.14.0, built against the wheel's CMake package (`get_cmake_dir()`),
+from a directory outside the checkout. Every check passes on both arms, and each arm's report is
+byte-identical across two runs.
+
+| | Panda | FR3 |
+|---|---|---|
+| Press: first contact, final force | 6.637 s, 9.98 N | 15.078 s, 9.68 N |
+| Run | `exhausted` at 4000 ticks, final result `complete`; the tool past 15 cm at tick 3274 | the same; past 15 cm at tick 3536 |
+| **Force error to that tick, RMS / max (at tick)** | **0.196 / 0.351 N (3251)** | **0.371 / 1.991 N (203)** |
+| Max after 500 ticks; least force | 0.351 N; 9.65 N | 0.197 N; 8.01 N |
+| Decisions | 79: 76 `switched`, decision 10 `late`, decision 20 `no_winner`, the last `cancelled` at the end | the same |
+| Candidates stopped by the reflex, per default decision | 5–8 of 31 | 6–7 of 31 |
+| Every executed tick of a submitted plan equals its rollout's row | bitwise | bitwise |
+
+- **Every on-time handoff switched with the default check,** exact q, dq and contact: the state
+  predicted at T is the state the executor reached, in contact with a moving plate.
+- **The late decision.** Decision 10 observed at tick 500 and answered at 551, one tick after its
+  T = 550. The executor discarded it, and the arm continued decision 9's plan, its index running
+  past 50. Decision 11 then observed at 551 and switched at 601.
+- **The all-rejected batch.** At decision 20 all 11 candidates ended in the reflex. The planner
+  declined, the arm continued decision 19's plan, and decision 21 switched at 1101.
+- **The FR3's largest error,** at tick 203, is the dip as its arm starts to slide, which the
+  batch-API run shows at period 204.
+- **Against the batch-API program,** the forces agree to within the planning differences: an RMS
+  error of 0.196 against 0.203 N on the Panda, and 0.371 against 0.334 N on the FR3. The press's
+  forces agree within 4e-10 N. The two programs compute the scene's placement and tilt
+  separately, so their runs are close but not bitwise equal.
+
 ## Where you customize the task, and when you need C++
 
 Everything above is Python over the installed package:
