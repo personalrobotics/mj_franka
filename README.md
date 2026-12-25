@@ -35,7 +35,7 @@ Panda decision in 0.4, six reaches trigger the collision reflex, five slide and 
 the sphere. The controller picks a slide.
 Put more weight on contact force and it picks a clear path instead.
 
-[Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes)
+[Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Evaluate multiple futures](https://github.com/personalrobotics/mj_franka#evaluate-multiple-futures) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes)
 
 ## Where to start
 
@@ -66,17 +66,22 @@ How fast can you move joint 4 by 0.3 radians without the controller stopping the
 Try three durations from the same checkpoint. The pool runs all three without advancing
 your scene.
 
-With a pool and candidate targets ready, the decision takes four steps.
+With a pool and candidate targets ready, the decision takes four steps: capture, roll out,
+choose, run.
 
 ```python
 start = mjf.Checkpoint.capture(arm, data, control)
 batch = pool.rollout(start, targets, ticks)
-best = int(np.flatnonzero(mjf.branchable(batch.status))[0])
+done = np.flatnonzero(mjf.branchable(batch.status))
+if len(done) == 0:
+    raise SystemExit("every motion stopped: replan")
+best = int(done[0])
 control.run(data, targets[best, :ticks[best]])
 ```
 
 The candidates are ordered by duration. The 100 ms motion exceeds a monitored limit,
-so the first one to finish successfully is the 500 ms motion. In your own planner, handle the case where every motion stops.
+so the first one to finish successfully is the 500 ms motion. If every motion stops, there is
+nothing to choose: check before indexing.
 
 <details>
 <summary>Run the complete example and verify the replay bit for bit</summary>
@@ -107,7 +112,10 @@ for i, n in enumerate(ticks):
 pool = mjf.Pool(arm, workers=3)
 batch = pool.rollout(start, targets, ticks)
 # Candidates are ordered by duration. Pick the shortest one that ran to its end.
-best = int(np.flatnonzero(mjf.branchable(batch.status))[0])
+done = np.flatnonzero(mjf.branchable(batch.status))
+if len(done) == 0:
+    raise SystemExit("every motion stopped: replan")
+best = int(done[0])
 
 control.run(data, targets[best, :ticks[best]])
 end = mjf.Checkpoint.capture(arm, data, control)
@@ -129,6 +137,102 @@ Both profiles use the `Panda` class.
 </details>
 
 [Move one joint](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#move-one-joint) · [Branch during contact](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#a-contact-checkpoint-and-its-siblings) · [Use your own scene](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md) · [C++ example](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)
+
+## Evaluate multiple futures
+
+A motion planner expanding a search node, an MPC controller comparing candidate trajectories and a
+learned policy proposing several actions all do the same thing: simulate several futures from one
+state, then keep one. Three responsibilities decide what happens to each future, and they never mix.
+
+| | Who decides | When | What you see |
+|---|---|---|---|
+| **Robot termination** | mj_franka | during simulation, always | its reflexes, limits and faults stop a candidate: `batch.status` and `batch.terminal.cause` |
+| **Application termination** | your application | during simulation, optional | a compiled callback, `terminate=`, stops a candidate with your code: status `judge` or `judge_step`, the code in `reason` and `terminal.app_reason` |
+| **Scoring** | your application | after simulation | your own NumPy (or C++) over the arrays the batch returns |
+
+Stop a candidate during simulation only when continuing is wasteful or meaningless, for example
+once it touches something it must never touch. Otherwise let it run and score it afterwards.
+When the robot and your callback stop the same step, the robot's status and cause are kept and
+your code goes in `app_reason`.
+
+<p align="center">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/aa1bb763c65cb153002d6b8b1f83a215ce9cd448/docs/figures/evaluate-futures.svg" alt="One checkpoint branches into five futures. The robot's reflex stops one, and the application's own condition stops another. The three that complete receive the application's costs, 0.42, 0.17 and 0.55. The future with cost 0.17 is selected, and its final checkpoint becomes the parent of the next rollouts.">
+</p>
+
+**One checkpoint, five futures.** The robot's reflex ends one (red, robot termination). The
+application's own condition ends another (amber, application termination). Your code scores the
+three that complete (purple, scoring afterwards), and the child of the selected one, 0.17, becomes
+the parent of the next rollouts.
+
+In the example below, a fixed sphere stands between the hand and a goal. From one checkpoint, 25
+reaches run in parallel, each an arc that bulges down or up by its own offset and moves the tool
+at a nominal average speed of 10 cm/s, so a wide arc is still on its way when the 3.5 s horizon
+ends.
+[`mj_franka.examples.sphere_reaches`](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/examples/sphere_reaches.py)
+builds the scene and the arcs, so the program shows only the calls you make. It ships with the
+package as illustrative code, outside the API's
+[compatibility guarantees](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md).
+The reflex stops the arcs that dive into the sphere. The application's cost is the distance left
+to the goal plus a weight times the peak contact force, from a `load` trace and nothing else. With
+0.002 m/N, a slide along the sphere wins; with 0.2 m/N, an arc that clears it. The second batch starts from the
+selected future's final checkpoint.
+
+<!-- check: python futures -->
+```python
+import sys
+
+import numpy as np
+import mj_franka as mjf
+from mj_franka.examples.sphere_reaches import OFFSETS, reaches, scene  # the scene, 25 arcs
+
+panda, data, goal = scene()
+controller = mjf.CartesianImpedance(panda)          # 1. choose a controller
+controller.start(data)
+pool = mjf.make_pool(controller, workers=8)         #    and build its batch kernel
+parent = controller.capture(data)                   # 2. capture a checkpoint
+batch = pool.rollout(parent, reaches(controller.pose(data), goal), trace=["load"])  # 3. roll out
+
+
+def peak_force(batch):                              # N: the largest force at the reflex site
+    force = np.linalg.norm(batch.series("load")[..., 7:10], axis=-1)
+    return np.where(batch.valid, force, 0).max(axis=1)
+
+
+def cost(batch, weight):                            # m left to the goal + weight (m/N) x peak N
+    return np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1) + weight * peak_force(batch)
+
+
+print(f"{np.sum(batch.status == mjf.RolloutStatus.REFLEX)} of 25 stopped by the reflex")
+ok = batch.branchable()                             # 4. the futures that can be continued
+best = batch.select(cost(batch, 0.002), accept=ok)  # 5. score and select: an index, or None
+around = batch.select(cost(batch, 0.2), accept=ok)
+if best is None or around is None:
+    sys.exit("every reach stopped: keep the parent and replan")
+print(f"0.002 m/N: the arc at {OFFSETS[best] * 100:+.1f} cm, peak {peak_force(batch)[best]:.0f} N")
+print(f"0.2 m/N: the arc at {OFFSETS[around] * 100:+.1f} cm, peak {peak_force(batch)[around]:.0f} N")
+
+child = batch.children[best]                        # 6. branch again from where it ended
+again = pool.rollout(child, reaches(batch.terminal.ee[best], goal), trace=["load"])
+then = again.select(cost(again, 0.002), accept=again.branchable())
+if then is None:
+    sys.exit("every reach from the child stopped: replan")
+left = np.linalg.norm(again.terminal.ee[then, :3, 3] - goal)
+print(f"then: the arc at {OFFSETS[then] * 100:+.1f} cm ends {left * 1000:.0f} mm from the goal")
+```
+
+<!-- check: output futures -->
+```text
+10 of 25 stopped by the reflex
+0.002 m/N: the arc at +2.5 cm, peak 13 N
+0.2 m/N: the arc at +10.0 cm, peak 0 N
+then: the arc at -2.5 cm ends 1 mm from the goal
+```
+
+`accept=batch.branchable()` selects only among futures that can be continued exactly, and `select`
+returns None when none qualifies: check it before indexing. All of this
+is simulation; the hardware adapters have been tested offline only.
+
+[Guide: evaluate multiple futures](https://github.com/personalrobotics/mj_franka/blob/main/docs/futures.md) · [Write a scoring function](https://github.com/personalrobotics/mj_franka/blob/main/examples/scoring.py) · [Your own stop in C++](https://github.com/personalrobotics/mj_franka/blob/main/docs/futures.md#4-can-i-define-my-own-termination-conditions)
 
 ## Run the sphere demo
 
@@ -188,17 +292,20 @@ the same inputs bit for bit on the same build and platform.
 
 ### 3. Evaluate and select
 
-You choose the objective. In the [sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md),
-we use the execution status and trajectory trace to reject stops and stalls. We score
-the remaining reaches by their final distance to the goal, mean external force and path length.
+The robot's reflex rejects some reaches on its own; your code scores the rest after the rollout
+([Evaluate multiple futures](https://github.com/personalrobotics/mj_franka#evaluate-multiple-futures)).
+In the [sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md), the
+score is the final distance to the goal, the mean contact force and the path length, and a stall
+is rejected too.
 
 <p align="center">
   <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/ff1076545fd463bc7343ecda3651b59bcc315147/docs/figures/evaluate-select.svg" alt="Six stops, five slides and four clear paths. The selected arc changes from a slide at +9 cm to a clear path at −20 cm.">
 </p>
 
-At the first Panda decision, a force weight of `0.05` selects a slide with a +9 cm arc
-offset. Set `--w-contact 5` and the same candidates yield a clear reach with a −20 cm
-offset. MPC scores the paths again at each decision, so later motions can still touch the sphere.
+At the first Panda decision, a force weight of `0.05` selects a slide with a +9 cm arc offset, and
+`--w-contact 5` a clear reach at −20 cm, from the same candidates
+([examples/mpc_weights.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/mpc_weights.py)
+re-weights them without rerunning physics).
 
 ### 4. Execute and observe
 

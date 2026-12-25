@@ -14,12 +14,13 @@ contains franky or libfranka, such as franky-control, franky-sim or pylibfranka)
 license expression and files, and no shipped text contains a host path (a macOS or Linux home
 directory).
 Wheels: the extension, the Panda model with every mesh panda.xml names, its LICENSE and NOTICE;
+the illustrative mj_franka.examples modules the README's programs import (EXAMPLES);
 no vendored shared library (the extension must load the mujoco wheel's own libmujoco) and no
 mention of the private research repository; the C++ package (docs/cpp.md: every public header, the
 generated build_config.hpp, the static library and the CMake package), whose text names no
 build-machine path; each wheel within WHEEL_BUDGET bytes.
-Sdist: what the C++ library and the extension build from; none of the repository-only folders
-(the frozen reference, results, benchmarks, tools, CI).
+Sdist: what the C++ library and the extension build from, and the same example modules; none of
+the repository-only folders (the frozen reference, results, benchmarks, tools, CI).
 """
 
 import argparse
@@ -57,6 +58,8 @@ SDIST_REQUIRED = ["LICENSE", "README.md", "pyproject.toml", "CMakeLists.txt", "P
                   "cmake/mujoco.cmake", "python/CMakeLists.txt", "python/bindings.cpp",
                   "examples/downstream/CMakeLists.txt", "examples/downstream/timed_targets.cpp",
                   "examples/downstream/joint_motion.cpp"]
+# mj_franka.examples (docs/semver_policy.md: illustrative, not public), which the README imports.
+EXAMPLES = ["mj_franka/examples/__init__.py", "mj_franka/examples/sphere_reaches.py"]
 CPP = "mj_franka/cpp/"
 CPP_REQUIRED = ([f"{CPP}include/mj_franka/{h.name}" for h in sorted((ROOT / "include/mj_franka").glob("*.hpp"))]
                 + [f"{CPP}include/mj_franka/build_config.hpp", f"{CPP}lib/libmj_franka.a"]
@@ -163,7 +166,7 @@ def check_wheel(path, errors):
             errors.append(f"{name}: vendors a shared library {f}")
         check_text(name, f, data, errors, HOST_PATHS + ("mj_" + "assembly",)
                    + (BUILD_PATHS if f.startswith(CPP) else ()))
-    for f in CPP_REQUIRED:
+    for f in CPP_REQUIRED + EXAMPLES:
         if f not in files:
             errors.append(f"{name}: no {f}")
     lib = files.get(f"{CPP}lib/libmj_franka.a", b"")
@@ -183,7 +186,7 @@ def check_sdist(path, errors):
         errors.append(f"{name}: entries outside {prefix}")
     rel = {f[len(prefix):]: d for f, d in files.items() if f.startswith(prefix)}
     check_metadata(name, rel.get("PKG-INFO", b"").decode(), errors)
-    for f in SDIST_REQUIRED + sorted(LICENSE_FILES):
+    for f in SDIST_REQUIRED + sorted(LICENSE_FILES) + [f"python/{e}" for e in EXAMPLES]:
         if f not in rel:
             errors.append(f"{name}: no {f}")
     for d in ("src/", "include/mj_franka/", "python/mj_franka/"):
