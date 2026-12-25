@@ -5,6 +5,7 @@
 // time, restored from the parent and stepped period by period through the standalone control.
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -33,12 +34,31 @@ const std::array<double, 13> &detail::KernelAccess::load(const Motion &m) {
 const std::array<double, 13> &detail::KernelAccess::load(const CartesianMotion &m) {
   return m.external_ ? m.external_->load() : m.controller_.last_tick().load;
 }
+int detail::KernelAccess::law_size(const Motion &m) {
+  return m.external_ ? m.external_->law_size() : 0;
+}
+int detail::KernelAccess::law_size(const CartesianMotion &m) {
+  return m.external_ ? m.external_->law_size() : 0;
+}
+std::uint64_t detail::KernelAccess::law_id(const Motion &m) {
+  return m.external_ ? m.external_->law_id() : 0;
+}
+std::uint64_t detail::KernelAccess::law_id(const CartesianMotion &m) {
+  return m.external_ ? m.external_->law_id() : 0;
+}
+TorqueLaw *detail::KernelAccess::law(Motion &m) {
+  return m.external_ && !m.internal_ ? &m.external_->law() : nullptr;
+}
+TorqueLaw *detail::KernelAccess::law(CartesianMotion &m) {
+  return m.external_ && !m.internal_ ? &m.external_->law() : nullptr;
+}
 
 #ifdef MJF_TEST_PLANTS
 // Defects planted in a test build only (tests/batch_kernels.cpp): each makes a worker's restore
 // skip or damage one part of the parent, which the A, B, A and restored-vs-uninterrupted checks
-// must detect, or (kShareLaw, read at construction) makes every worker's motion use law 0. The
-// library proper has none of this code.
+// must detect, or (kShareLaw, read at construction) makes every worker's motion use law 0, or
+// (kSkipLawState) leaves a worker's law with the state its previous candidate left, as a restore
+// that skips TorqueLaw::restore_state would. The library proper has none of this code.
 namespace test_plants {
 enum : int {
   kNone = 0,
@@ -46,7 +66,8 @@ enum : int {
   kSkipControl = 2,
   kSkipWarmstart = 3,
   kZeroHistory = 4,
-  kShareLaw = 5
+  kShareLaw = 5,
+  kSkipLawState = 6
 };
 int defect = kNone;
 }  // namespace test_plants
@@ -133,9 +154,17 @@ void check_law_targets(const TorqueLaw &law, const double *t, int periods, int i
   }
 }
 
+std::string hex(std::uint64_t v) {
+  char s[17];
+  std::snprintf(s, sizeof s, "%016llx", static_cast<unsigned long long>(v));
+  return s;
+}
+
 // A kernel's laws (one per worker), checked before any worker is built: config_name's
 // external_torque set, at least one law, none null or given twice, one target width, and each
-// declaring no state (D4: no checkpoint holds a law's state until #101). Returns the worker count.
+// declaring its state (state_size() >= 0; a law with state also a state_id() other than 0), with
+// law 0's state_size() and state_id() (docs/outcomes.md, "Stateful native laws"). Returns the
+// worker count.
 int checked_laws(std::span<TorqueLaw *const> laws, bool external_torque, const char *config_name) {
   if (!external_torque)
     throw std::invalid_argument(std::string("laws need ") + config_name + ".external_torque");
@@ -149,14 +178,22 @@ int checked_laws(std::span<TorqueLaw *const> laws, bool external_torque, const c
         throw std::invalid_argument(law + " is law " + std::to_string(j) +
                                     ": each worker needs its own law");
     const int size = laws[i]->state_size();
-    if (size > 0)
-      throw std::invalid_argument(law + " declares state (state_size " + std::to_string(size) +
-                                  "), which a batch cannot checkpoint until #101");
-    if (size != 0)
+    if (size < 0)
       throw std::invalid_argument(law + " does not declare its state (state_size " +
                                   std::to_string(size) +
-                                  "), which a batch cannot checkpoint until #101: a law without "
-                                  "state declares 0");
+                                  "), which a batch cannot checkpoint: a law without state "
+                                  "declares 0, and a law with state its size and a state_id "
+                                  "(docs/outcomes.md)");
+    const std::uint64_t id = laws[i]->state_id();
+    if (size > 0 && id == 0)
+      throw std::invalid_argument(law + " declares state (state_size " + std::to_string(size) +
+                                  ") with state_id 0: a law with state needs a state_id that "
+                                  "names what its state means (docs/outcomes.md)");
+    if (size != laws[0]->state_size() || id != laws[0]->state_id())
+      throw std::invalid_argument(law + "'s state (state_size " + std::to_string(size) +
+                                  ", state_id " + hex(id) + ") is not law 0's (state_size " +
+                                  std::to_string(laws[0]->state_size()) + ", state_id " +
+                                  hex(laws[0]->state_id()) + ")");
     if (laws[i]->target_width() != laws[0]->target_width())
       throw std::invalid_argument(law + "'s target width (" +
                                   std::to_string(laws[i]->target_width()) + ") is not law 0's (" +
@@ -211,6 +248,11 @@ void zero_history(CartesianMotion &m, const mjData *, std::vector<double> &,
   const size_t o = status_index(m, control.size()) + 4 + 16;
   std::fill(control.begin() + o, control.begin() + o + 12, 0.0);
 }
+// A control's external torque law (the motions'), or null.
+template <class Control>
+TorqueLaw *law_of_control(Control &) { return nullptr; }
+TorqueLaw *law_of_control(Motion &m) { return detail::KernelAccess::law(m); }
+TorqueLaw *law_of_control(CartesianMotion &m) { return detail::KernelAccess::law(m); }
 #endif
 
 // A trace row's joints and load: the step row's, or for a period that rejected its command
@@ -260,6 +302,10 @@ void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
   std::vector<double> control(parent.control().begin(), parent.control().end());
   switch (tp::defect) {
     case tp::kSkipWarmstart: std::copy(warm.begin(), warm.end(), d->qacc_warmstart); return;
+    case tp::kSkipLawState:  // the law keeps what the worker's previous candidate left
+      if (TorqueLaw *law = law_of_control(ctl); law && !before.law().empty())
+        law->restore_state(before.law().data());
+      return;
     case tp::kSkipController:
       controller.assign(before.controller().begin(), before.controller().end());
       break;
@@ -272,7 +318,8 @@ void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
     case tp::kZeroHistory: zero_history(ctl, d, controller, control); break;
   }
   ctl.restore(d, detail::CheckpointAccess::compose(one, parent.layout(), parent.control_config_id(),
-                                                   parent.world(), controller, control));
+                                                   parent.world(), controller, control, {},
+                                                   parent.law(), parent.law_id()));
 #endif
 }
 
@@ -584,7 +631,8 @@ RolloutOutcome MotionPool::parent_outcome(const Checkpoint &parent, std::span<co
   const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
                             ? Layout::kMotionJointImpedance
                             : Layout::kMotion;
-  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, motion_config_id(c_));
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, motion_config_id(c_),
+               detail::KernelAccess::law_size(*ctl_[0]), detail::KernelAccess::law_id(*ctl_[0]));
   RolloutOutcome out;
   detail::parent_outcome(panda_, pool_.scratch(), parent.world(), arm_, F_T_EE_, out);
   parent_bodies(panda_, pool_, parent, bodies, body_block);
@@ -604,7 +652,8 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
   const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
                             ? Layout::kMotionJointImpedance
                             : Layout::kMotion;
-  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, motion_config_id(c_));
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, motion_config_id(c_),
+               detail::KernelAccess::law_size(*ctl_[0]), detail::KernelAccess::law_id(*ctl_[0]));
   check_branchable(parent);
   if (!children.empty() && static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");
@@ -679,7 +728,8 @@ RolloutOutcome CartesianMotionPool::parent_outcome(const Checkpoint &parent,
   const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
                             ? Layout::kCartesianMotion
                             : Layout::kCartesianMotionExternal;
-  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, cartesian_config_id(c_));
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, cartesian_config_id(c_),
+               detail::KernelAccess::law_size(*ctl_[0]), detail::KernelAccess::law_id(*ctl_[0]));
   RolloutOutcome out;
   detail::parent_outcome(panda_, pool_.scratch(), parent.world(), arm_, F_T_EE_, out);
   parent_bodies(panda_, pool_, parent, bodies, body_block);
@@ -701,7 +751,8 @@ void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
   const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
                             ? Layout::kCartesianMotion
                             : Layout::kCartesianMotionExternal;
-  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, cartesian_config_id(c_));
+  parent.check(detail::CheckpointAccess::one(*ctl_[0]), layout, cartesian_config_id(c_),
+               detail::KernelAccess::law_size(*ctl_[0]), detail::KernelAccess::law_id(*ctl_[0]));
   check_branchable(parent);
   if (!children.empty() && static_cast<int>(children.size()) < n)
     throw std::invalid_argument("fewer children than items");

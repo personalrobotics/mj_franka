@@ -138,8 +138,8 @@ class CartesianMotion {
   // The motion's whole state with d's (world, internal controller, and the desired state in
   // extra), and its restoration: continuing from a restored checkpoint is bitwise the same as
   // continuing from the captured state. With an external torque or under the internal Cartesian
-  // impedance controller, also the torque stream's state (as Motion::capture), and restore leaves
-  // d current.
+  // impedance controller, also the torque stream's state, and the law's in the law block if it
+  // declares state (as Motion::capture), and restore leaves d current.
   Checkpoint capture(const mjData *d) const;
   // The same into out, reusing its buffer when it has the shape already (no allocation).
   void capture_into(const mjData *d, Checkpoint &out) const;

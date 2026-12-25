@@ -106,16 +106,19 @@ Checkpoint::Checkpoint(const PandaModel &panda, int n_extra) {
 }
 
 void Checkpoint::shape(const PandaModel &panda, Layout layout, std::uint64_t control_config_id,
-                       int n_control, int n_extra) {
+                       int n_control, int n_extra, int n_law, std::uint64_t law_id) {
   if (n_extra < 0) throw std::invalid_argument("a checkpoint's extra size cannot be negative");
+  if (n_law < 0) throw std::invalid_argument("a checkpoint's law size cannot be negative");
   model_id_ = panda.model_id();
   config_id_ = panda.config_id();
   layout_ = layout;
   control_config_id_ = control_config_id;
+  law_id_ = n_law ? law_id : 0;
   nint_ = panda.state_size();
   n_control_ = n_control;
+  n_law_ = n_law;
   n_extra_ = n_extra;
-  buf_.assign(static_cast<size_t>(nint_) + kStateSize + n_control_ + n_extra_, 0.0);
+  buf_.assign(static_cast<size_t>(nint_) + kStateSize + n_control_ + n_law_ + n_extra_, 0.0);
 }
 
 RolloutStatus Checkpoint::status() const {
@@ -174,7 +177,13 @@ bool Checkpoint::compatible(const PandaModel &panda) const {
 
 bool Checkpoint::compatible(const PandaModel &panda, Layout layout,
                             std::uint64_t control_config_id) const {
-  return compatible(panda) && layout_ == layout && control_config_id_ == control_config_id;
+  return compatible(panda, layout, control_config_id, 0, 0);
+}
+
+bool Checkpoint::compatible(const PandaModel &panda, Layout layout, std::uint64_t control_config_id,
+                            int law_size, std::uint64_t law_id) const {
+  return compatible(panda) && layout_ == layout && control_config_id_ == control_config_id &&
+         n_law_ == law_size && law_id_ == (law_size ? law_id : 0);
 }
 
 void Checkpoint::check(const PandaModel &panda) const {
@@ -192,6 +201,11 @@ void Checkpoint::check(const PandaModel &panda) const {
 
 void Checkpoint::check(const PandaModel &panda, Layout layout,
                        std::uint64_t control_config_id) const {
+  check(panda, layout, control_config_id, 0, 0);
+}
+
+void Checkpoint::check(const PandaModel &panda, Layout layout, std::uint64_t control_config_id,
+                       int law_size, std::uint64_t law_id) const {
   if (!buf_.empty() && layout_ != layout)
     throw std::invalid_argument(std::string("the checkpoint is a ") + to_string(layout_) +
                                 " checkpoint, not a " + to_string(layout) + " one" +
@@ -202,12 +216,22 @@ void Checkpoint::check(const PandaModel &panda, Layout layout,
                                 " control configuration (control_config_id " +
                                 hex(control_config_id_) + ", this control " +
                                 hex(control_config_id) + ")");
+  if (law_size == 0) law_id = 0;
+  if (n_law_ != law_size || law_id_ != law_id) {
+    const auto block = [](int n, std::uint64_t id) {
+      return n ? std::to_string(n) + " doubles, law_id " + hex(id) : std::string("none");
+    };
+    throw std::invalid_argument("the checkpoint's law state is another law's (its law block: " +
+                                block(n_law_, law_id_) + "; this control's law: " +
+                                block(law_size, law_id) + "; docs/outcomes.md)");
+  }
 }
 
 bool Checkpoint::operator==(const Checkpoint &o) const {
   return model_id_ == o.model_id_ && config_id_ == o.config_id_ && layout_ == o.layout_ &&
-         control_config_id_ == o.control_config_id_ && nint_ == o.nint_ &&
-         n_control_ == o.n_control_ && n_extra_ == o.n_extra_ && buf_.size() == o.buf_.size() &&
+         control_config_id_ == o.control_config_id_ && law_id_ == o.law_id_ && nint_ == o.nint_ &&
+         n_control_ == o.n_control_ && n_law_ == o.n_law_ && n_extra_ == o.n_extra_ &&
+         buf_.size() == o.buf_.size() &&
          std::memcmp(buf_.data(), o.buf_.data(), buf_.size() * sizeof(double)) == 0;
 }
 
@@ -232,13 +256,15 @@ void CheckpointAccess::compose_into(Checkpoint &out, const PandaModel &panda, La
                                     std::uint64_t control_config_id,
                                     std::span<const double> world,
                                     std::span<const double> controller,
-                                    std::span<const double> control) {
+                                    std::span<const double> control, int law_size,
+                                    std::uint64_t law_id) {
   if (static_cast<int>(world.size()) != panda.state_size() ||
       controller.size() != static_cast<size_t>(kStateSize))
     throw std::invalid_argument("a checkpoint's world or controller block has the wrong size");
-  if (!out.compatible(panda, layout, control_config_id) ||
+  if (!out.compatible(panda, layout, control_config_id, law_size, law_id) ||
       out.n_control_ != static_cast<int>(control.size()) || out.n_extra_ != 0)
-    out.shape(panda, layout, control_config_id, static_cast<int>(control.size()), 0);
+    out.shape(panda, layout, control_config_id, static_cast<int>(control.size()), 0, law_size,
+              law_id);
   std::copy(world.begin(), world.end(), out.buf_.begin());
   std::copy(controller.begin(), controller.end(), out.buf_.begin() + out.nint_);
   std::copy(control.begin(), control.end(), out.control_mut().begin());
@@ -248,7 +274,8 @@ Checkpoint CheckpointAccess::compose(const PandaModel &panda, Layout layout,
                                      std::uint64_t control_config_id, std::span<const double> world,
                                      std::span<const double> controller,
                                      std::span<const double> control,
-                                     std::span<const double> extra) {
+                                     std::span<const double> extra, std::span<const double> law,
+                                     std::uint64_t law_id) {
   if (static_cast<int>(world.size()) != panda.state_size())
     throw std::invalid_argument("world state has " + std::to_string(world.size()) +
                                 " scalars; the model's has " + std::to_string(panda.state_size()));
@@ -257,10 +284,11 @@ Checkpoint CheckpointAccess::compose(const PandaModel &panda, Layout layout,
                                 " scalars, not " + std::to_string(kStateSize));
   Checkpoint c;
   c.shape(panda, layout, control_config_id, static_cast<int>(control.size()),
-          static_cast<int>(extra.size()));
+          static_cast<int>(extra.size()), static_cast<int>(law.size()), law_id);
   std::copy(world.begin(), world.end(), c.buf_.begin());
   std::copy(controller.begin(), controller.end(), c.buf_.begin() + c.nint_);
   std::copy(control.begin(), control.end(), c.control_mut().begin());
+  std::copy(law.begin(), law.end(), c.law_mut().begin());
   std::copy(extra.begin(), extra.end(), c.extra().begin());
   return c;
 }
@@ -278,6 +306,8 @@ std::span<const double> CheckpointAccess::restore(const Checkpoint &c, const Pan
   restore_state(panda, d, controller, c.buf_.data(), c.buf_.data() + c.nint_);
   return c.control();
 }
+
+std::span<double> CheckpointAccess::law(Checkpoint &c) { return c.law_mut(); }
 
 void CheckpointAccess::set_status(Checkpoint &c, RolloutStatus s) {
   c.control_mut()[0] = static_cast<double>(s);

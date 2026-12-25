@@ -69,13 +69,19 @@ struct CheckpointAccess {
                       const Controller &controller, std::span<const double> control,
                       std::span<const double> extra = {});
   // The same into out, reusing its buffer when it has the shape already (no allocation); no extra.
+  // With law_size > 0, out gets a law block of that size and identity, which the caller fills
+  // (law(out)); its contents are otherwise left as they were.
   static void compose_into(Checkpoint &out, const PandaModel &panda, Layout layout,
                            std::uint64_t control_config_id, std::span<const double> world,
-                           std::span<const double> controller, std::span<const double> control);
+                           std::span<const double> controller, std::span<const double> control,
+                           int law_size = 0, std::uint64_t law_id = 0);
   // A checkpoint of this layout from raw blocks.
   static Checkpoint compose(const PandaModel &panda, Layout layout, std::uint64_t control_config_id,
                             std::span<const double> world, std::span<const double> controller,
-                            std::span<const double> control, std::span<const double> extra = {});
+                            std::span<const double> control, std::span<const double> extra = {},
+                            std::span<const double> law = {}, std::uint64_t law_id = 0);
+  // A checkpoint's law block, writable: the motion that captures it fills it.
+  static std::span<double> law(Checkpoint &c);
   // Check c's identity against panda, layout and control configuration, and its control block's
   // size, then restore its world and controller; returns its control block.
   static std::span<const double> restore(const Checkpoint &c, const PandaModel &panda,
