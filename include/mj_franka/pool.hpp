@@ -370,6 +370,9 @@ class Pool {
   std::array<double, 16> F_T_EE_{};  // the terminal record's end effector: the Franka Hand's
   mjData *scratch_ = nullptr;        // parent_outcome()'s, made on first use
   std::vector<std::unique_ptr<Worker>> workers_;
+  // clone_terminate's copies before they are committed to the workers: one per worker, made with
+  // the pool, so that a batch allocates nothing beyond the copies themselves.
+  std::vector<std::unique_ptr<Terminate>> staged_;
   std::vector<std::thread> threads_;
   // The batch in flight: items are claimed by an atomic counter (dynamic schedule).
   std::mutex lock_;

@@ -36,6 +36,7 @@ Pool::Pool(const PandaModel &panda, int workers, bool pin)
       arm_(detail::arm_bodies(panda)), F_T_EE_(end_effector(kFrankaHandF_T_NE, kIdentityTransform)) {
   if (workers < 1) throw std::invalid_argument("a pool needs at least one worker");
   for (int i = 0; i < workers; ++i) workers_.push_back(std::make_unique<Worker>(panda, i));
+  staged_.resize(workers_.size());
   if (workers == 1) return;  // the caller runs every item itself
   std::vector<int> cpus;
 #ifdef __linux__
@@ -112,15 +113,21 @@ void Pool::check_terminate(const Terminate *t, std::span<const std::int64_t> ids
         "pool's)");
 }
 
+// Strongly exception-safe: every copy is made before any worker holds one, so a clone() that
+// throws or returns null leaves every worker as it was (no copy attached), and the exception
+// reaches the caller. Only the kinematics scratch may have been made, which holds no state.
 void Pool::clone_terminate(const Terminate &t) {
   prepare_kinematics();
-  for (auto &w : workers_) {
-    w->term = t.clone();
-    if (!w->term) {
-      release_terminate();
-      throw std::invalid_argument("the terminate callback's clone() returned null");
+  try {
+    for (auto &s : staged_) {
+      s = t.clone();
+      if (!s) throw std::invalid_argument("the terminate callback's clone() returned null");
     }
+  } catch (...) {
+    for (auto &s : staged_) s.reset();
+    throw;
   }
+  for (size_t i = 0; i < workers_.size(); ++i) workers_[i]->term = std::move(staged_[i]);
 }
 
 void Pool::release_terminate() noexcept {
