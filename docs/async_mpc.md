@@ -1,9 +1,10 @@
 # Planning while the arm moves: task-independent asynchronous MPC (0.5, #102)
 
-Status: **design, approved on #175 (2026-12-24) with five amendments**, which are folded into the
-text below and listed under "Decisions". Nothing here is implemented yet. Names marked *proposed*
-do not exist yet; every other name is in the code today, on `main` or in #101's open PRs, as
-marked.
+Status: **the normative contract for `mj_franka.Mpc`** (0.5, #102). The design was approved on
+#175 (2026-12-24) with five amendments, which are folded into the text below and listed under
+"Decisions". PRs 1 to 6 implement it, and each records where its implementation amended the text
+("Amended from PR n's implementation"); where an amendment and the earlier text differ, the
+amendment holds. Timing on a dedicated host (PR 7) is still to come.
 
 This design builds on:
 - the rollout and checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md));
@@ -48,18 +49,18 @@ equals x̂(T) bitwise, and the executed ticks equal the selected rollout's trace
 demonstrated this for the sphere. The contribution of #102 is to make the same machinery
 reusable with any scene, supported controller, candidate generator, objective and stop condition.
 
-## What exists today
+## Where it came from
 
-`SphereMpc` (`include/mj_franka/mpc.hpp`, `src/mpc.cpp`) already has the whole mechanism, written
-for one task. Each part maps to this design:
+Before this design, `SphereMpc` (`include/mj_franka/mpc.hpp`, `src/mpc.cpp`) had the whole
+mechanism, written for one task; PR 2 rebuilt it on `Mpc`. Each part maps to this design:
 
-| Mechanism | In `SphereMpc` today | In this design |
+| Mechanism | In `SphereMpc` before | In this design |
 |---|---|---|
 | The executor thread: its own `mjData` and `CartesianImpedance`, one committed target per 1 ms tick, no allocation, lock or wait | `executor()` | generic, for every control `make_pool` supports |
 | Snapshot at k with the committed targets over [k, T) | one preallocated `Snapshot`, written only when no decision is outstanding | unchanged; it becomes the request |
-| Prediction: restore the snapshot into a private control and step c[k, T) once | `planner()`, on the planner thread | unchanged, inside `next_request` (*proposed*) on the planner's thread |
+| Prediction: restore the snapshot into a private control and step c[k, T) once | `planner()`, on the planner thread | unchanged, inside `next_request` on the planner's thread |
 | Candidates, rollout, judge, selection | `candidates()`, `ImpedancePool`, the inline judge | the application's; `pool.rollout`, NumPy or C++ scoring, `select` |
-| Bounded handoff: five preallocated plan slots with an atomic state (free, ready, pending, active) | `Plan` | unchanged; `submit` (*proposed*) writes a free slot |
+| Bounded handoff: five preallocated plan slots with an atomic state (free, ready, pending, active) | `Plan` | unchanged; `submit` writes a free slot |
 | Acceptance: on time (delivered ≤ T), newer than any seen, prediction equal at T (q, dq, arm contact) | the executor's poll and handoff | unchanged, with declared tolerances (default: exact) |
 | Events: switched, late, stale, invalid, no winner | `MpcEventKind`, `MpcEvent` | reused, with `error` and `cancelled` added |
 | Exhausted prefix: hold the last target | `kMpcExhausted` | one of two declared fallbacks |
@@ -91,7 +92,7 @@ def plan(request):                                    # your planner
     return None if best is None else candidates[best]
 
 mpc = mf.Mpc(controller, planner=plan, lead=0.05, period=0.05, horizon=1.0,
-             fallback="hold")                         # proposed
+             fallback="hold")
 mpc.start(controller.capture(data), initial)          # initial: the first committed commands
 while not mpc.wait(0.05):                             # releases the GIL
     ticks, events = mpc.ticks(), mpc.events()
@@ -111,7 +112,7 @@ What a researcher supplies, and where:
 | An arbitrary scoring function | NumPy over `RolloutBatch`, or C++ | no |
 | Application termination during rollouts | `pool.rollout(..., terminate=...)` (#101 PR 4, #173, merged) | built-ins: no; your own: a C++ `Terminate` |
 | Application termination of the run | `Mpc(..., terminate=...)`: the same `Terminate` objects, run on the executor | as above |
-| Validity of a plan at handoff | `HandoffCheck` (*proposed*): tolerances on the measured state at T | no |
+| Validity of a plan at handoff | `HandoffCheck`: tolerances on the measured state at T | no |
 | Planning frequency, execution horizon, handoff timing | `period`, `execute`, `lead`, `horizon` | no |
 
 No change to mj_franka is needed for a new task. C++ is needed only to stop a candidate or the run
@@ -138,7 +139,7 @@ Three architectures were compared:
 **Recommendation: architecture 1, with 2 as a thin Python convenience over it.**
 - Architecture 1 is the one native mechanism. It is what a C++ application uses directly, from its
   own planning thread, without Python.
-- Architecture 2 is about 30 lines of Python in `mj_franka/mpc.py` (*proposed*). Its thread loops
+- Architecture 2 is about 30 lines of Python in `mj_franka/mpc.py`. Its thread loops
   over `next_request`, calls `plan`, then `submit`s or `decline`s, and reports an exception through
   `fail`. It adds no native code, no state the executor reads, and no path that takes the GIL in
   native code.
@@ -217,7 +218,7 @@ reads a Python object.
 ### The handoff check
 
 At T the executor compares what it measures with what the plan was scored from. `HandoffCheck`
-(*proposed*) declares what is compared and how closely:
+declares what is compared and how closely:
 
 | Field | Compared | Tolerance | Default |
 |---|---|---|---|
@@ -361,9 +362,9 @@ busy in its own code, is abandoned:
 
 ### The final checkpoint
 
-Once the run has ended, `final_checkpoint()` (*proposed*) is the executor's state where it
+Once the run has ended, `final_checkpoint()` is the executor's state where it
 stopped. The executor writes it into a preallocated buffer as its last act. `final_result()`
-(*proposed*) describes it as a `RolloutResult`, with #101's meanings ([outcomes.md](outcomes.md)):
+describes it as a `RolloutResult`, with #101's meanings ([outcomes.md](outcomes.md)):
 
 | How the run ended | `status` | State | Branchable |
 |---|---|---|---|
@@ -492,12 +493,12 @@ tick, as #101's E5 rule does in rollouts.
 | Choice | `select` (#101), if called | none | candidates, scores, eligibility |
 | Records | ticks, events, decision timings | its status and reason | scores, behaviors, anything task-specific |
 
-## Proposed API
+## API
 
 ### Python
 
 ```python
-class Mpc:                                     # proposed: mj_franka.Mpc
+class Mpc:                                     # mj_franka.Mpc
     def __init__(self, controller, *,
                  lead,                         # s, T - k: the bound on planning time
                  horizon,                      # s: the longest plan (slots are preallocated)
@@ -536,7 +537,7 @@ class Mpc:                                     # proposed: mj_franka.Mpc
 - **Commands** have the shape the control's pool takes for one candidate: T × 7 joint targets,
   T × 4 × 4 poses, and so on ([rollout.md](rollout.md#the-modes)). A kernel with several inputs
   takes a dict with the pool's keyword names, for example `{"q_d": ..., "dq_d": ...}`.
-- **`PlanRequest`** (*proposed*):
+- **`PlanRequest`**:
 
   | Attribute | Meaning |
   |---|---|
@@ -550,10 +551,10 @@ class Mpc:                                     # proposed: mj_franka.Mpc
   | `start` | x̂(T)'s `RolloutOutcome` (q, dq, ee, contact), as `batch.start` |
   | `running` | False if the committed commands end in a robot stop before T |
 
-- **`HandoffCheck`** (*proposed*):
+- **`HandoffCheck`**:
   `HandoffCheck(q=0, dq=0, contact=True, bodies=None, position=0, orientation=0, velocity=None)`,
   as "The handoff check" defines. The default is `SphereMpc`'s rule.
-- **`mf.stop_near`** (*proposed*, decision 10): a built-in `Terminate` that stops when the
+- **`mf.stop_near`** (decision 10): a built-in `Terminate` that stops when the
   control's end effector is within a radius of a point. It is the one new built-in, and makes the
   sphere's goal check available without compiling.
 - **Records.**
@@ -571,7 +572,7 @@ class Mpc:                                     # proposed: mj_franka.Mpc
 ### C++
 
 ```cpp
-// proposed: include/mj_franka/mpc.hpp (SphereMpc moves to sphere_mpc.hpp, which mpc.hpp includes)
+// include/mj_franka/mpc.hpp
 namespace mj_franka {
 
 enum class MpcFallback : int { kHold = 0, kStop = 1 };
@@ -702,8 +703,8 @@ This design implements none of #103: no estimator, no observation record, no har
 
 ## Three examples
 
-Each is complete against the proposed API. Names marked *proposed* in the API section are the only
-new ones. `terminate=`, `stop_on_contact` and `stop_in_region` are #101's PR 4 (#173), merged.
+Each is complete against the API. `terminate=`, `stop_on_contact` and `stop_in_region` are
+#101's PR 4 (#173). The programs CI runs are listed under "Amended from PR 6's implementation".
 
 ### 1. Sphere avoidance: #52's demonstration
 
@@ -952,7 +953,7 @@ mpc.wait()
 ### The sphere in C++
 
 The same application without Python, on a C++ planning thread. It is the form `SphereMpc` keeps
-internally (`examples/downstream/mpc_sphere.cpp`, *proposed*):
+internally (`examples/downstream/mpc_sphere.cpp`):
 
 ```cpp
 #include <mj_franka/impedance.hpp>
@@ -1145,6 +1146,39 @@ only in PR 5. Until then, each is a library-internal hook (`src/mpc_access.hpp`,
   besides `CartesianImpedance` (whose check is `mpc_checks`'), on both arms: a `stop_in_region`
   on the hand first entered at the reflex's step stands in for C++'s `Terminate` at a tick.
 
+**Amended from PR 6's implementation** (examples and documentation).
+- **The programs.** Each runs from the installed wheel outside the checkout, on both arms, and CI
+  writes each report twice and compares them byte for byte:
+
+  | Example | Program | Exits 1 unless |
+  |---|---|---|
+  | 1, the sphere | `examples/async_mpc_sphere.py` | `stop_near` ends the run at the goal, final result `judge` and branchable; every handoff switched; every switched plan's executed ticks equal its rollout's trace bitwise, some in contact |
+  | 2, the contact force | `examples/plate_mpc.py` (#104), on `mj_franka.examples.plate` | [plate.md](plate.md)'s executor checks, and with `--cpp` the C++ consumer's run |
+  | 3, the policy | `examples/async_mpc_policy.py` | `stop_near` ends the run at the goal, as example 1; every handoff switched; every proposal ran to its end |
+  | the sphere in C++ | `examples/downstream/mpc_sphere.cpp` | its four runs reproduce `SphereMpc`'s, ended by `GoalReached` |
+
+  The README's "4. Execute and observe" runs the sphere through `mf.Mpc` as a short program, with
+  `mj_franka.examples.sphere_reaches`' scene and arcs; `tests/doc_check.py` checks its output.
+- **Example 1's arcs and score are NumPy,** written from `tests/mpc_reference.py`, not
+  `SphereMpc`'s native ones, and differ from them in the last bits, so its run is not
+  `SphereMpc`'s bit for bit (on the Panda it ends at the same tick, 8717, with the same 53
+  switches). The bitwise parity with the native arcs stays `tests/test_async_mpc.py`'s. At the
+  goal the chord is zero, so the arcs guard its norm and their length as the native code does.
+  `sphere_reaches.reaches` gains the same guard on its length: an arc from the goal holds it, as
+  before, without a division by zero.
+- **Example 2 is the plate,** reused from #104: the sprung plate, the press, 31 candidates and
+  the RMS force objective, with the reflex on. It ends by `max_ticks`, as plate.md declares, not
+  by the text's `stop_in_region`.
+- **Example 3 is the text above, unchanged,** with the deterministic clock (20 ms per decision)
+  added so that it is reproducible. Its proposals continue the committed command; one offset by
+  0.01 rad faults in every rollout and the run never reaches the goal. A step in the commanded
+  velocity alone does not fault: the joint position generator's rate limiter absorbs it. So the
+  continuity the text describes is required of position, and only advised for velocity.
+- **The `atexit` hook** also gives the `planner=` threads up to 1 s in all to return from `plan()`,
+  including threads whose `Mpc` was already destroyed. A daemon thread still inside `plan()` at
+  finalization otherwise leaves the objects it holds alive, which nanobind reports as leaks. A
+  planner that never returns still costs the subprocess at most this second.
+
 ## Qualification
 
 `SphereMpc`'s recorded behavior is the reference. Checks keep #76's three kinds.
@@ -1209,7 +1243,7 @@ pinned and unpinned, as in [mpc.md](mpc.md#timing-on-one-host).
 
 ## Documentation
 
-- This page becomes the normative contract when PR 1 lands. [mpc.md](mpc.md) keeps the sphere
+- This page is the normative contract. [mpc.md](mpc.md) keeps the sphere
   demonstration and links here for the machinery.
 - The two figures go in this page now. The README's "4. Execute and observe" links here from its
   sphere sentence with the examples (PR 6).

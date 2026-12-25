@@ -49,6 +49,7 @@ def reaches(pose, goal, offsets=OFFSETS, periods=3500):
             return start + s * (goal - start) + np.sin(np.pi * s) * [0, 0, b]
         points = arc(np.linspace(0, 1, 201)[:, None])
         length = np.linalg.norm(np.diff(points, axis=0), axis=1).sum()   # m, along the arc
-        s = np.minimum(np.arange(1, periods + 1) * 1e-4 / length, 1)   # 1e-4 m of length per 1 ms
+        # 1e-4 m of length per 1 ms; an arc of no length (pose at the goal) holds the goal
+        s = np.minimum(np.arange(1, periods + 1) * 1e-4 / max(length, 1e-12), 1)
         targets[i, :, :3, 3] = arc(s[:, None])
     return targets

@@ -625,6 +625,27 @@ everything off by default costs nothing. After its first use a pool allocates no
 with any combination of these outputs, apart from a callback's worker copies (one `clone()` per
 worker per batch, on the calling thread).
 
+## 10. How do I plan while the arm moves?
+
+Give the loop above to `mjf.Mpc`. Its native executor steps the arm every 1 ms on its own thread.
+At each decision it observes the arm and predicts its state at the handoff, `lead` seconds later.
+It then calls your `plan(request)` on a planner thread with that state as `request.checkpoint`,
+and with the targets the arm will have executed by then as `request.committed`. Your planner
+branches there, scores and selects exactly as in questions 1 to 8, and returns the winner's
+commands, or None to keep executing the committed ones. The executor switches to the returned
+plan at the handoff only if it arrived in time and the arm is where the prediction said. If not,
+it records why and continues with `fallback`.
+
+The responsibilities stay where they were. The robot's checks run on the executing arm as they
+do in a rollout, and a reflex ends the run. `terminate=` takes the same callbacks to end the run
+on the application's condition, with the robot's stop winning at the same step. Scoring stays
+your code, now inside `plan`.
+
+The README's [execute and observe](../README.md#4-execute-and-observe) runs the sphere this way,
+and CI checks its output. [async_mpc.md](async_mpc.md) is the contract: the request, its timing
+and prediction, the handoff, the logs and the six controls. The examples below run it on the
+sphere, the plate and a learned policy.
+
 ## Examples
 
 Each program runs from the installed wheel, writes a report, and CI runs it twice and compares the
@@ -639,5 +660,8 @@ import; it ships with the package as illustrative code, outside the API's compat
 | [examples/plan_expand.py](../examples/plan_expand.py) | motion planning: branch from a node, reject by status (the robot's reflex and the planner's own contact stop) and by the box's terminal pose, rank, expand the best three children |
 | [examples/mpc_weights.py](../examples/mpc_weights.py) | MPC on the sphere: the first decision of [mpc.md](mpc.md)'s demo from the batch API, every term scored once, then re-weighted without rerunning physics; it agrees with `SphereMpc`'s own record, and [tests/check_mpc_weights.py](../tests/check_mpc_weights.py) with #38's reference |
 | [examples/plate_slide.py](../examples/plate_slide.py) | contact-rich MPC on both arms with the reflex on: hold a force while sliding along a sprung plate, branching in contact every 50 ms, with an all-rejected decision; [plate.md](plate.md) declares its measures and records them |
+| [examples/async_mpc_sphere.py](../examples/async_mpc_sphere.py) | question 10 on the sphere, both arms: #38's arcs, score and stall rejection in NumPy, planned through `mjf.Mpc` while the arm moves, ended by `stop_near` at the goal; every executed tick equals its plan's rollout bitwise |
+| [examples/plate_mpc.py](../examples/plate_mpc.py) | question 10 on the plate, both arms, reflex on: [plate.md](plate.md)'s force-holding slide through `mjf.Mpc`, with a late decision and an all-rejected one, checked against the C++ consumer |
+| [examples/async_mpc_policy.py](../examples/async_mpc_policy.py) | question 10 for a learned policy: 64 joint position proposals per decision from a NumPy stub with `children=False`, 150 ms of each executable, `fallback="stop"` |
 | [examples/policy_batch.py](../examples/policy_batch.py) | a learned policy's 4096 proposals with `children=False`, an illustrative NumPy value function, and only the chosen one rerun for its child |
 | [examples/downstream/terminate.cpp](../examples/downstream/terminate.cpp), [terminate.py](../examples/downstream/terminate.py) | your own C++ stop, built with CMake against the installed wheel and used from Python through the capsule |

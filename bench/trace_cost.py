@@ -59,6 +59,7 @@ def scene(mj, mujoco, xml, robot, contact):
         g.type = mujoco.mjtGeom.mjGEOM_SPHERE
         g.size[0] = 0.05
         g.pos = [T0[0, 3] + 0.20, T0[1, 3], T0[2, 3]]
+        g.name = "obstacle"  # for bench/outcome_cost.py's contact stop; no physical effect
         g.contype, g.conaffinity = 1, 2
     m = spec.compile()
     d = mujoco.MjData(m)
