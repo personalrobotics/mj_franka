@@ -63,6 +63,13 @@ add_executable(mpc_checks mpc_checks.cpp)
 target_link_libraries(mpc_checks PRIVATE mj_franka::mj_franka)
 target_compile_definitions(mpc_checks PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(mpc_checks)
+# The same executor on every control and both arms, against the controls' rollout kernels, with a
+# scene body in the handoff check (docs/async_mpc.md, PR 4); offline.
+add_executable(mpc_controls mpc_controls.cpp)
+target_link_libraries(mpc_controls PRIVATE mj_franka::mj_franka)
+target_compile_definitions(mpc_controls PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}"
+  MJF_FR3_XML="${mj_franka_FR3_XML}")
+mjf_link_mujoco(mpc_controls)
 
 # A packaged model edited with MuJoCo's mjSpec API before compiling (docs/api.md, issue #119);
 # offline. tests/test_model_editing.py checks it against mj_franka.models.spec().
