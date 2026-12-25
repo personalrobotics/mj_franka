@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
@@ -22,6 +23,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <thread>
 #ifdef __linux__
 #include <pthread.h>
 #include <sched.h>
@@ -58,6 +60,62 @@ using namespace nb::literals;
 using namespace mj_franka;
 
 namespace {
+
+// Native work releases the GIL with gil_release, on whatever thread calls: the main thread, a
+// planner= thread (python/mj_franka/mpc.py), or any thread of the application's, often a daemon.
+// A daemon thread that takes the GIL back once the interpreter has begun to finalize is ended by
+// CPython (pthread_exit, before 3.14), which on glibc unwinds this destructor's frame and the
+// dispatcher's, and so std::terminate: a planner still in a rollout at exit aborted the process
+// (exit 134). So the gate: an atexit hook, registered when this module is imported and so run
+// after mj_franka.mpc's (atexit runs last-registered first; that hook gives planners their 1 s
+// to return), closes it before finalization. From then on every thread but the one that closed
+// it, which finalizes, parks here for good, without the GIL, and the process exits around it.
+// A thread already taking the GIL back when the gate closes is waited for. The gate belongs to
+// no one: allocated once and never freed, as parked threads wait on it through static
+// destruction.
+struct GilGate {
+  std::mutex m;
+  std::condition_variable cv;
+  bool closed = false;
+  int taking = 0;  // threads past the gate, taking the GIL back
+  std::thread::id closer;
+};
+
+GilGate &gil_gate() {
+  static GilGate *gate = new GilGate;
+  return *gate;
+}
+
+class gil_release {
+ public:
+  gil_release() noexcept : state_(PyEval_SaveThread()) {}
+  gil_release(const gil_release &) = delete;
+  gil_release &operator=(const gil_release &) = delete;
+  ~gil_release() {
+    GilGate &g = gil_gate();
+    {
+      std::unique_lock<std::mutex> lock(g.m);
+      while (g.closed && std::this_thread::get_id() != g.closer) g.cv.wait(lock);  // parked
+      ++g.taking;
+    }
+    PyEval_RestoreThread(state_);
+    std::lock_guard<std::mutex> lock(g.m);
+    if (--g.taking == 0) g.cv.notify_all();
+  }
+
+ private:
+  PyThreadState *state_;
+};
+
+// The atexit hook: close the gate, then wait (without the GIL) for the threads past it.
+void close_gil_gate() {
+  nb::gil_scoped_release release;
+  GilGate &g = gil_gate();
+  std::unique_lock<std::mutex> lock(g.m);
+  g.closed = true;
+  g.closer = std::this_thread::get_id();
+  g.cv.wait(lock, [&g] { return g.taking == 0; });
+}
 
 template <class T>
 T *address_of(nb::handle obj, const char *what) {
@@ -921,12 +979,12 @@ void bind_motion(nb::module_ &m) {
               const int w = p.width;
               const std::vector<double> t = targets_of(*target, w, 1, "target");
               const MotionFinish f = finish_of(finished);
-              nb::gil_scoped_release release;
+              gil_release release;
               return p.motion.step(d, command.data(), t.data(), f);
             }
             if (target) throw nb::value_error("a target needs an external torque");
             const bool f = nb::cast<bool>(finished);
-            nb::gil_scoped_release release;
+            gil_release release;
             return p.motion.step(d, command.data(), f);
           },
           "data"_a, "command"_a, "finished"_a = false, "target"_a = nb::none(),
@@ -949,7 +1007,7 @@ void bind_motion(nb::module_ &m) {
               const std::vector<double> t = targets_of(*targets, p.width, n, "targets");
               const MotionFinish f = finish_of(finish);
               {
-                nb::gil_scoped_release release;
+                gil_release release;
                 p.motion.run(d, commands.data(), t.data(), n, f, &trace);
               }
               return trace_dict(trace, true);
@@ -957,7 +1015,7 @@ void bind_motion(nb::module_ &m) {
             if (targets) throw nb::value_error("targets need an external torque");
             const bool f = nb::cast<bool>(finish);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               p.motion.run(d, commands.data(), n, f, &trace);
             }
             return trace_dict(trace, p.motion.config().controller ==
@@ -1030,7 +1088,7 @@ void bind_motion(nb::module_ &m) {
             std::vector<RolloutResult> results(n);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
                                             per.data(), n, kids, results.data(), lt,
                                             size_t(p.width) * T, fin.data(), tr.trace(), o.data(),
@@ -1237,13 +1295,13 @@ void bind_cartesian(nb::module_ &m) {
               if (!target) throw nb::value_error("a motion with an external torque needs a target");
               const std::vector<double> t = targets_of(*target, p.width, 1, "target");
               const MotionFinish f = finish_of(finished);
-              nb::gil_scoped_release release;
+              gil_release release;
               p.motion.step(d, c.data(), elbow ? e.data() : nullptr, t.data(), f);
               return;
             }
             if (target) throw nb::value_error("a target needs an external torque");
             const bool f = nb::cast<bool>(finished);
-            nb::gil_scoped_release release;
+            gil_release release;
             p.motion.step(d, c.data(), elbow ? e.data() : nullptr, f);
           },
           "data"_a, "command"_a, "elbow"_a = nb::none(), "finished"_a = false,
@@ -1283,7 +1341,7 @@ void bind_cartesian(nb::module_ &m) {
               const std::vector<double> t = targets_of(*targets, p.width, n, "targets");
               const MotionFinish f = finish_of(finish);
               {
-                nb::gil_scoped_release release;
+                gil_release release;
                 p.motion.run(d, flat.data(), n, elbows ? elbows->data() : nullptr, t.data(), f,
                              &trace);
               }
@@ -1292,7 +1350,7 @@ void bind_cartesian(nb::module_ &m) {
             if (targets) throw nb::value_error("targets need an external torque");
             const bool f = nb::cast<bool>(finish);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               p.motion.run(d, flat.data(), n, elbows ? elbows->data() : nullptr, f, &trace);
             }
             return cartesian_trace_dict(trace, pose,
@@ -1378,7 +1436,7 @@ void bind_cartesian(nb::module_ &m) {
             std::vector<RolloutResult> results(n);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               detail::KernelAccess::rollout(
                   p.pool, parent, commands.data(), size_t(pose ? 16 : 6) * T,
                   elbows ? elbows->data() : nullptr, 2 * size_t(T), per.data(), n, kids,
@@ -1676,7 +1734,7 @@ void bind_torque(nb::module_ &m) {
           [](PyTorque &p, nb::object data, In tau) {
             check_shape(tau, {7}, "tau");
             mjData *d = address_of<mjData>(data, "MjData");
-            nb::gil_scoped_release release;
+            gil_release release;
             return p.control.step(d, tau.data());
           },
           "data"_a, "tau"_a,
@@ -1691,7 +1749,7 @@ void bind_torque(nb::module_ &m) {
             std::vector<TorqueStep> trace;
             trace.reserve(n);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               p.control.run(d, taus.data(), n, &trace);
             }
             return torque_trace_dict(trace);
@@ -1755,7 +1813,7 @@ void bind_torque(nb::module_ &m) {
             std::vector<RolloutResult> results(n);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
                                             per.data(), n, kids, results.data(), tr.trace(),
                                             o.data(), tr.spec, o.terminate, o.id_span);
@@ -1821,7 +1879,7 @@ void bind_joint_impedance(nb::module_ &m) {
             check_shape(q_d, {7}, "q_d");
             check_shape(dq_d, {7}, "dq_d");
             mjData *d = address_of<mjData>(data, "MjData");
-            nb::gil_scoped_release release;
+            gil_release release;
             return p.control.step(d, q_d.data(), dq_d.data());
           },
           "data"_a, "q_d"_a, "dq_d"_a,
@@ -1874,7 +1932,7 @@ void bind_joint_impedance(nb::module_ &m) {
             std::vector<RolloutResult> results(n);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               detail::KernelAccess::rollout(p.pool, parent, q_d.data(), 7 * size_t(T),
                                             dq_d.data(), 7 * size_t(T), per.data(), n, kids,
                                             results.data(), tr.trace(), o.data(), tr.spec,
@@ -2028,7 +2086,7 @@ void bind_impedance(nb::module_ &m) {
           [](PyImpedance &p, nb::object data, In target) {
             const std::array<double, 16> t = transform_of(target, "target");
             mjData *d = address_of<mjData>(data, "MjData");
-            nb::gil_scoped_release release;
+            gil_release release;
             return p.control.step(d, t.data());
           },
           "data"_a, "target"_a, "One 1 ms period toward target (O_T_EE_d, 4 x 4).")
@@ -2043,7 +2101,7 @@ void bind_impedance(nb::module_ &m) {
             std::vector<ImpedanceStep> trace;
             trace.reserve(n);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               p.control.run(d, flat.data(), n, &trace);
             }
             return impedance_trace_dict(trace);
@@ -2154,7 +2212,7 @@ void bind_impedance(nb::module_ &m) {
             // Uninitialized: each candidate's worker writes all T of its rows (NaN past its end).
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               detail::ImpedancePoolAccess::rollout_row_major(
                   p.pool, parent, targets.data(), 16 * size_t(T), per.data(), n, kids,
                   results.data(), gains.empty() ? nullptr : gains.data(), tr.trace(), o.data(),
@@ -2193,7 +2251,7 @@ void bind_impedance(nb::module_ &m) {
 struct PySphereMpc {
   PySphereMpc(Panda &p, MpcConfig c) : mpc(std::make_unique<SphereMpc>(p.panda, std::move(c))) {}
   ~PySphereMpc() {
-    nb::gil_scoped_release release;
+    gil_release release;
     mpc.reset();
   }
   std::unique_ptr<SphereMpc> mpc;
@@ -2311,7 +2369,7 @@ void bind_mpc(nb::module_ &m) {
       .def(
           "wait",
           [](PySphereMpc &p, std::optional<double> timeout) {
-            nb::gil_scoped_release release;
+            gil_release release;
             return p.mpc->wait(timeout ? *timeout : -1.0);
           },
           "timeout"_a = nb::none(),
@@ -2423,7 +2481,7 @@ struct PyMpc {
       : panda_obj(std::move(panda)), mpc(std::move(m)), waiting(std::move(w)), owner(own),
         shared(std::move(s)) {}
   ~PyMpc() {
-    nb::gil_scoped_release release;
+    gil_release release;
     if (owner && mpc && mpc->status() != MpcStatus::kIdle) {  // started: stop and join
       mpc->stop();
       wait(-1.0);
@@ -2642,7 +2700,7 @@ void bind_mpc_control(nb::module_ &m) {
             shared->commands = B::commands(controller);
             std::shared_ptr<M> mpc;
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               mpc = B::make(controller, std::move(o));  // copies the bodies
             }
             const TraceLayout &layout = detail::MpcAccess::layout(*mpc);
@@ -2674,7 +2732,7 @@ void bind_mpc_control(nb::module_ &m) {
           [](P &p, const Checkpoint &parent, In initial) {
             const int n = commands_in(initial, p.mpc->command_width(), "initial");
             if (n < 1) throw nb::value_error("start needs at least one command");
-            nb::gil_scoped_release release;
+            gil_release release;
             p.mpc->start(parent, initial.data(), n);
           },
           "parent"_a, "initial"_a)
@@ -2683,7 +2741,7 @@ void bind_mpc_control(nb::module_ &m) {
           [](P &p, double timeout_s) -> nb::object {
             RequestStatus got;
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               got = p.mpc->next_request(p.buffer, timeout_s);
             }
             if (got != RequestStatus::kReady) return nb::make_tuple(got, nb::none());
@@ -2702,7 +2760,7 @@ void bind_mpc_control(nb::module_ &m) {
           "submit",
           [](P &p, std::int64_t decision, In commands) {
             const int n = commands_in(commands, p.mpc->command_width(), "commands");
-            nb::gil_scoped_release release;
+            gil_release release;
             return p.mpc->submit(decision, commands.data(), n);
           },
           "decision"_a, "commands"_a)
@@ -2718,7 +2776,7 @@ void bind_mpc_control(nb::module_ &m) {
       .def(
           "wait",
           [](P &p, std::optional<double> timeout) {
-            nb::gil_scoped_release release;
+            gil_release release;
             return p.wait(timeout ? *timeout : -1.0);
           },
           "timeout"_a = nb::none())
@@ -3110,7 +3168,7 @@ void bind_motion_session(nb::module_ &h) {
         mjData *d = address_of<mjData>(data, "MjData");
         std::vector<MotionPeriod> trace;
         {
-          nb::gil_scoped_release release;
+          gil_release release;
           run_simulated(s, m.motion, d, stop_at, &trace);
         }
         return trace_dict(trace);
@@ -3250,7 +3308,7 @@ void bind_cartesian_session(nb::module_ &h) {
         mjData *d = address_of<mjData>(data, "MjData");
         std::vector<CartesianPeriod> trace;
         {
-          nb::gil_scoped_release release;
+          gil_release release;
           run_simulated(s, m.motion, d, stop_at, &trace);
         }
         return cartesian_trace_dict(trace, m.motion.config().type == CartesianType::kPose);
@@ -3429,7 +3487,7 @@ void bind_torque_session(nb::module_ &h) {
         mjData *d = address_of<mjData>(data, "MjData");
         std::vector<TorqueStep> trace;
         {
-          nb::gil_scoped_release release;
+          gil_release release;
           run_simulated(s, c.control, d, stop_at, &trace);
         }
         return torque_trace_dict(trace);
@@ -3553,7 +3611,7 @@ void bind_hardware(nb::module_ &h) {
         const auto obs = observations_of(observations);
         std::vector<Command> cmds;
         {
-          nb::gil_scoped_release release;
+          gil_release release;
           cmds = run_recorded(s, obs, error_at, {error_status, std::move(error_reason)});
         }
         const size_t n = cmds.size();
@@ -3768,6 +3826,7 @@ void bind_terminate(nb::module_ &m) {
 
 NB_MODULE(_core, m) {
   m.doc() = "mj_franka: Franka Panda joint-target control and rollouts in MuJoCo";
+  nb::module_::import_("atexit").attr("register")(nb::cpp_function(&close_gil_gate));
   m.attr("STATE_SIZE") = kStateSize;
   // The file of the MuJoCo library this extension calls (docs/cpp.md: one MuJoCo runtime per
   // process); private, for tests/wheel_consumer.
@@ -4058,7 +4117,7 @@ NB_MODULE(_core, m) {
           [](PyController &c, nb::object data, In q, bool forward) {
             check_shape(q, {7}, "q");
             mjData *d = address_of<mjData>(data, "MjData");
-            nb::gil_scoped_release release;
+            gil_release release;
             return c.controller.tick(d, q.data(), forward);
           },
           "data"_a, "q"_a, "forward"_a = true, "Hold joint targets q for one tick.")
@@ -4074,7 +4133,7 @@ NB_MODULE(_core, m) {
             check_shape(targets, {-1, 7}, "targets");
             mjData *d = address_of<mjData>(data, "MjData");
             const int n = static_cast<int>(targets.shape(0));
-            nb::gil_scoped_release release;
+            gil_release release;
             return c.controller.run(d, targets.data(), n, forward);
           },
           "data"_a, "targets"_a, "forward"_a = true,
@@ -4146,7 +4205,7 @@ NB_MODULE(_core, m) {
             std::vector<RolloutResult> results(B);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, int(B), int(T), terminal);
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               p.pool.rollout(parent, targets.data(), T * 7, per.data(), static_cast<int>(B), kids,
                              results.data(), forward, o.data(), tr.trace(),
                              size_t(T) * size_t(tr.layout.row), &tr.spec, o.terminate,
@@ -4232,7 +4291,7 @@ NB_MODULE(_core, m) {
 #pragma GCC diagnostic pop
             b.forward = forward;
             {
-              nb::gil_scoped_release release;
+              gil_release release;
               p.pool.rollout(b);
             }
             for (size_t i = 0; i < B; ++i) {
