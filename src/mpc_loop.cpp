@@ -110,12 +110,15 @@ struct Mpc<Control>::Core {
   ~Core() {
     if (d) mj_deleteData(d);
     if (pd) mj_deleteData(pd);
+    if (kin) mj_deleteData(kin);
   }
 
   const PandaModel &panda;
   const MpcOptions o;
   Control control, predictor;  // the executor's and the planner's
   mjData *d = nullptr, *pd = nullptr;
+  mjData *kin = nullptr;  // the Terminate's StepView scratch (StepView::body), the executor's
+  std::unique_ptr<Terminate> term;  // the executor's copy of options.terminate (start())
   std::vector<char> arm;  // per body: part of the arm (the contact flag)
   std::int64_t period_ns = 0;
   Plan slots[kSlots];
@@ -126,8 +129,6 @@ struct Mpc<Control>::Core {
   std::atomic<MpcStatus> status{MpcStatus::kIdle};
   std::atomic<int> calls{0};  // planner calls in progress (the destructor waits for them)
   std::atomic<std::int64_t> dropped{0}, dropped_ticks{0}, dropped_events{0};
-  detail::MpcAccess::EndCheck end_check;  // library-internal (SphereMpc's goal)
-  MpcStatus end_status = MpcStatus::kStopped;
   bool plan_after_end = false;  // library-internal (SphereMpc's records): see MpcAccess
   Clock::time_point t0;
   detail::Log<TickEntry> ticks;
@@ -144,6 +145,7 @@ struct Mpc<Control>::Core {
   Checkpoint end_state;
   RolloutResult result;
   RolloutStatus robot = RolloutStatus::kComplete;
+  int reason = 0;  // kTerminated: the Terminate's code
 
   bool arm_contact(const mjData *x) const {
     const mjModel *m = panda.model();
@@ -202,7 +204,8 @@ void Mpc<Control>::Core::executor() {
       static_cast<std::int64_t>(std::min(o.deterministic_timeout_s, 1e9) * 1e9));
   MpcStatus end = MpcStatus::kStopped;
   std::int64_t tick = 0, periods = 0, steps = 0;
-  int stop_step = 0;
+  int stop_step = 0, judged = 0;  // judged: the Terminate's code, at a period boundary
+  const mjModel *m = panda.model();
   for (;; ++tick) {
     // 1. Stop: before the real-time clock's wait for the tick, and again once it wakes, so that
     // a stop() during the wait applies no further command.
@@ -284,11 +287,6 @@ void Mpc<Control>::Core::executor() {
       }
       pending = nullptr;
     }
-    // 4b. The library's own end check (SphereMpc's goal), if any.
-    if (end_check && end_check(active->decision, row.data())) {
-      end = end_status;
-      break;
-    }
     // 5. The tick budget.
     if (o.max_ticks > 0 && tick >= o.max_ticks) {
       end = MpcStatus::kExhausted;
@@ -345,6 +343,11 @@ void Mpc<Control>::Core::executor() {
     std::copy(st.torque.load.begin(), st.torque.load.end(), row.begin() + 12);
     const MotionStatus ms = control.status();
     if (ms != MotionStatus::kRunning) flags |= kMpcReflex;
+    // The application's Terminate, after the robot's checks of the step (as a kernel runs it). A
+    // period whose command was rejected ran no step, and is not checked.
+    const int app = term && stepped ? term->check(StepView(m, d, kin, active->decision, 0,
+                                                           static_cast<int>(tick), 1, 1))
+                                    : 0;
     // 9. The log.
     if (!ticks.push([&](TickEntry &k) {
           k.record = {tick, wall, active->decision, index, flags};
@@ -354,9 +357,15 @@ void Mpc<Control>::Core::executor() {
       dropped_ticks.fetch_add(1);
     }
     ++index;
-    if (ms != MotionStatus::kRunning) {
+    if (ms != MotionStatus::kRunning) {  // the robot's stop wins over the application's
       end = ms == MotionStatus::kReflex ? MpcStatus::kReflex : MpcStatus::kFault;
       stop_step = stepped ? 1 : 0;
+      break;
+    }
+    if (app != 0) {
+      end = MpcStatus::kTerminated;
+      judged = app;
+      stop_step = 1;
       break;
     }
   }
@@ -367,8 +376,9 @@ void Mpc<Control>::Core::executor() {
   }
   control.capture_into(d, end_state);
   robot = rollout_status(control.status());
-  result.status = robot;
-  result.reason = 0;
+  reason = judged;
+  result.status = judged ? RolloutStatus::kJudge : robot;
+  result.reason = judged;
   result.periods = static_cast<int>(periods);
   result.steps = steps;
   result.stop_step = stop_step;
@@ -468,7 +478,8 @@ Mpc<Control>::Mpc(const PandaModel &panda, MpcOptions o, Config config) {
   Core &c = *core_;
   c.d = mj_makeData(m);
   c.pd = mj_makeData(m);
-  if (!c.d || !c.pd) throw std::runtime_error("Mpc: mj_makeData failed");
+  c.kin = mj_makeData(m);
+  if (!c.d || !c.pd || !c.kin) throw std::runtime_error("Mpc: mj_makeData failed");
   c.period_ns = static_cast<std::int64_t>(std::llround(m->opt.timestep * 1e9));
   const int first = m->jnt_bodyid[m->actuator_trnid[2 * panda.actuators[0]]];  // link1
   c.arm.assign(m->nbody, 0);
@@ -513,6 +524,17 @@ void Mpc<Control>::start(const Checkpoint &parent, const double *initial, int n)
   if (n < 1 || !initial) throw std::invalid_argument("Mpc: start needs at least one command");
   if (!finite(initial, static_cast<size_t>(n) * Core::W))
     throw std::invalid_argument("Mpc: an initial command is not finite");
+  // The application's Terminate: refused for another model, then cloned here, on the calling
+  // thread, before anything of the run changes.
+  std::unique_ptr<Terminate> term;
+  if (const Terminate *t = c.o.terminate) {
+    if (t->model_id() != 0 && t->model_id() != c.panda.model_id())
+      throw std::invalid_argument(
+          "Mpc: the terminate callback was built for another model (its model_id does not match "
+          "the Panda's)");
+    term = t->clone();
+    if (!term) throw std::invalid_argument("Mpc: the terminate callback's clone() returned null");
+  }
   c.control.restore(c.d, parent);
   if (c.control.status() != MotionStatus::kRunning)
     throw std::invalid_argument("Mpc: the parent's control is not running");
@@ -525,6 +547,10 @@ void Mpc<Control>::start(const Checkpoint &parent, const double *initial, int n)
   a.length = n, a.decision = 0;
   a.state.store(Core::Plan::kActive);
   c.first_request = std::max(0, n - c.o.lead);
+  if (term) {
+    term->begin(0);
+    c.term = std::move(term);
+  }
   c.t0 = Clock::now();
   c.status.store(MpcStatus::kRunning, std::memory_order_release);
   c.started.store(true, std::memory_order_release);
@@ -641,6 +667,12 @@ MpcStatus Mpc<Control>::status() const {
 }
 
 template <class Control>
+int Mpc<Control>::reason() const {
+  if (!core_->done.load(std::memory_order_acquire)) return 0;
+  return core_->reason;
+}
+
+template <class Control>
 RolloutStatus Mpc<Control>::robot_status() const {
   if (!core_->done.load(std::memory_order_acquire)) return RolloutStatus::kComplete;
   return core_->robot;
@@ -694,12 +726,6 @@ RolloutResult Mpc<Control>::final_result() const {
 
 template class Mpc<CartesianImpedance>;
 
-void detail::MpcAccess::set_end_check(Mpc<CartesianImpedance> &mpc, EndCheck check,
-                                      MpcStatus status) {
-  if (mpc.core_->started.load()) throw std::logic_error("Mpc: an end check is set before start");
-  mpc.core_->end_check = std::move(check);
-  mpc.core_->end_status = status;
-}
 void detail::MpcAccess::plan_after_end(Mpc<CartesianImpedance> &mpc) {
   if (mpc.core_->started.load()) throw std::logic_error("Mpc: plan_after_end is set before start");
   mpc.core_->plan_after_end = true;
