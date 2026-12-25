@@ -311,9 +311,9 @@ scripted planner, without rollouts:
   it as a parent. A restart from a `max_ticks` end continues bitwise.
 - **Shutdown.** With a planner that never returns, `stop()` and `wait(1.0)` end the executor on
   both clocks, and so does destruction. A `next_request` in progress returns `kEnded`, and so
-  do later calls; the planner signals that it is inside `next_request` (a test hook) before
-  destruction begins, so no sleep orders the two. A stuck planner's request is whole after the
-  `Mpc` is destroyed. The deterministic wait ends `timeout`. A stop planted while the executor
+  do later calls. The planner signals that it is inside `next_request` (a test hook) before
+  destruction begins, so no sleep orders the two, and the destructor returns only after that
+  call has left. A stuck planner's request is whole after the `Mpc` is destroyed. The deterministic wait ends `timeout`. A stop planted while the executor
   waits for tick 60 ends the run after exactly 60 ticks.
 - **Refusals.** `submit` refuses an empty, too long or non-finite plan.
 - **A busy answer.** With every slot planted full, a submission and a decline each return `busy`,

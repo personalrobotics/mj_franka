@@ -738,11 +738,20 @@ int main(int argc, char **argv) {
     mj_deleteData(d);
     check(request_whole, "destruction: the planner's request is not whole after the Mpc is gone");
 
-    // Inside next_request: the hook runs once the call is counted in progress and waiting.
+    // Inside next_request: the hook runs once the call is counted in progress and waiting. It
+    // signals, then stays inside the call for 20 ms after destruction begins. The destructor must
+    // return only after the call has left: one that did not wait would return first, and free what
+    // the call still reads (ASan reports the use). With a correct destructor the check holds for
+    // any duration; the 20 ms only makes a wrong one lose the race.
     std::promise<void> inside;
-    std::atomic<bool> armed{false};
-    o.faults.on_request_wait = [&inside, &armed] {
-      if (armed.exchange(false)) inside.set_value();
+    std::atomic<bool> armed{false}, destroying{false};
+    std::atomic<std::int64_t> left{0};
+    o.faults.on_request_wait = [&inside, &armed, &destroying, &left] {
+      if (!armed.exchange(false)) return;
+      inside.set_value();
+      while (!destroying.load()) std::this_thread::yield();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      left = Clock::now().time_since_epoch().count();
     };
     mpc = std::make_unique<Mpc>(*s.panda, o, s.config);
     mpc->start(s.home, initial.data(), 50);
@@ -756,20 +765,26 @@ int main(int argc, char **argv) {
       last = raw->next_request(r, 30.0);  // decision 1 unanswered: nothing comes until the end
     });
     inside.get_future().wait();
+    destroying = true;
     t = Clock::now();
     mpc.reset();
+    const std::int64_t destroyed = Clock::now().time_since_epoch().count();
     const double waiting_took = seconds_since(t);
     waiting.join();
+    const bool waited = left.load() > 0 && destroyed >= left.load();
     check(waiting_took < 1.0 && last == mjf::RequestStatus::kEnded,
           "destruction during next_request did not end it with kEnded within 1 s");
+    check(waited, "destruction returned before the next_request in progress left");
     std::printf("%-30s %.1f ms with a stuck planner, %.1f ms during next_request\n",
                 "destruction:", stuck_took * 1e3, waiting_took * 1e3);
     if (g_report)
       std::fprintf(g_report,
                    ",\n    \"destruction\": {\"stuck_within_1s\": %s, \"request_whole\": %s, "
-                   "\"next_request\": \"%s\", \"next_request_within_1s\": %s}",
+                   "\"next_request\": \"%s\", \"next_request_within_1s\": %s, "
+                   "\"waited_for_the_call\": %s}",
                    stuck_took < 1.0 ? "true" : "false", request_whole ? "true" : "false",
-                   mjf::to_string(last), waiting_took < 1.0 ? "true" : "false");
+                   mjf::to_string(last), waiting_took < 1.0 ? "true" : "false",
+                   waited ? "true" : "false");
   }
 
   // 11. The deterministic wait's bound: a planner that never answers ends the run kTimeout.
