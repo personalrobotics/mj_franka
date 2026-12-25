@@ -927,6 +927,11 @@ that text, or makes it precise, in these points:
 9. **Versioning** needs no new layout value: a law block is identified by its `law_id`, so a
    checkpoint without the law's state, of another law or of another version of it is refused, and
    one with a law block is refused by a motion whose law has none.
+10. **With application termination** (PR 4) a law kernel's judge stop ends a candidate like any
+    other: its child holds the law's state at the stop, bitwise the standalone motion's after
+    the same periods, and a batch from it continues as the uninterrupted candidate does; its
+    terminal record's cause is `application` (`tests/law_state.cpp`, judge stop).
+
 ## Open questions (resolved: the proposed defaults)
 
 1. **`select`'s default eligibility.** `complete` and `finished` (proposed, as #101 states), or

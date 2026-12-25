@@ -24,6 +24,11 @@
 //                       bitwise the standalone motion's from the parent
 //   workers             1, 4 and 16 workers: children, results and traces bitwise the same
 //   A, B, A             on one worker: both A's bitwise equal
+//   judge stop          A twice on 2 workers, a callback stopping the first at period 150: judge
+//                       (reason 7, 150 periods, stop_step 1) with cause application, the second
+//                       complete with cause none; the stopped child bitwise A's standalone child
+//                       after 150 periods, law block included, and a batch from it of A's last
+//                       150 periods ending bitwise at the second's child
 //   second generation   a batch from B's child (A and B again, from its desired state) on 4
 //                       workers equals the standalone motion restored from that child, and the
 //                       standalone motion that ran B and continued without a checkpoint
@@ -63,6 +68,7 @@
 
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/motion.hpp"
+#include "mj_franka/terminate.hpp"
 #include "mj_franka/torque_law.hpp"
 
 namespace mj_franka::test_plants {
@@ -124,6 +130,14 @@ class IntegralLaw final : public TorqueLaw {
   bool declare_;
   int pad_;
   std::array<double, 7> e_{};
+};
+
+// Stops candidate 0 with reason 7 after period 149's step (its 150th period).
+struct StopAt150 final : Terminate {
+  std::unique_ptr<Terminate> clone() const override { return std::make_unique<StopAt150>(); }
+  int check(const StepView &v) noexcept override {
+    return v.candidate == 0 && v.period == 149 ? 7 : 0;
+  }
 };
 
 // A law that leaves its state undeclared (TorqueLaw's default state_size, -1), and one that
@@ -256,7 +270,8 @@ struct Kernel {
   // candidate, periods each.
   Run batch(std::span<TorqueLaw *const> laws, const Checkpoint &parent,
             const std::vector<std::vector<double>> &commands,
-            const std::vector<std::vector<double>> &targets, std::vector<int> periods = {}) const {
+            const std::vector<std::vector<double>> &targets, std::vector<int> periods = {},
+            const Terminate *terminate = nullptr, RolloutOutcome *outcomes = nullptr) const {
     const int n = static_cast<int>(commands.size());
     if (periods.empty()) periods.assign(n, T);
     const size_t cs = size_t(T) * width(), ts = size_t(T) * 7;
@@ -271,11 +286,13 @@ struct Kernel {
     if (cartesian) {
       CartesianMotionPool pool(panda, cc, laws);
       pool.rollout(parent, c.data(), cs, nullptr, 0, periods.data(), n, r.children,
-                   r.results.data(), t.data(), ts, nullptr, r.trace.data(), size_t(T) * W);
+                   r.results.data(), t.data(), ts, nullptr, r.trace.data(), size_t(T) * W,
+                   outcomes, nullptr, terminate);
     } else {
       MotionPool pool(panda, mc, laws);
       pool.rollout(parent, c.data(), cs, periods.data(), n, r.children, r.results.data(),
-                   t.data(), ts, nullptr, r.trace.data(), size_t(T) * W);
+                   t.data(), ts, nullptr, r.trace.data(), size_t(T) * W, outcomes, nullptr,
+                   terminate);
     }
     return r;
   }
@@ -477,6 +494,34 @@ Checks run_kernel(const Kernel &k, mjData *d, std::string &digest) {
   {
     const Laws one = integral(1);
     out.add("A, B, A on one worker", aba(one.span(), parent));
+  }
+  // A judge stop: the callback's child carries the law block, and branches like any other.
+  {
+    const Laws two = integral(2);
+    const StopAt150 stop;
+    std::vector<RolloutOutcome> rec(2);
+    const Run r = k.batch(two.span(), parent, {cmd[0], cmd[0]}, {tgt[0], tgt[0]}, {}, &stop,
+                          rec.data());
+    const RolloutResult &j = r.results[0];
+    const bool judged = j.status == RolloutStatus::kJudge && j.reason == 7 && j.periods == 150 &&
+                        j.stop_step == 1 && rec[0].cause == RolloutCause::kApplication &&
+                        rec[0].app_reason == 7 && r.results[1].status == RolloutStatus::kComplete &&
+                        rec[1].cause == RolloutCause::kNone;
+    IntegralLaw law;
+    const std::vector<double> head_c(cmd[0].begin(), cmd[0].begin() + 150 * k.width()),
+        head_t(tgt[0].begin(), tgt[0].begin() + 150 * 7);
+    const Kernel::Standalone head = k.standalone(law, d, &parent, head_c, head_t);
+    std::vector<double> c(cmd[0].size()), t(tgt[0].size(), 0.0);
+    for (int p = 0; p < T; ++p) {
+      const int q = std::min(T - 1, p + 150);
+      std::copy(cmd[0].begin() + q * k.width(), cmd[0].begin() + (q + 1) * k.width(),
+                c.begin() + p * k.width());
+      std::copy(tgt[0].begin() + q * 7, tgt[0].begin() + (q + 1) * 7, t.begin() + p * 7);
+    }
+    const Run tail = k.batch(two.span(), r.children[0], {c}, {t}, {T - 150});
+    out.add("judge stop: judge with cause application, child bitwise the standalone's, branches",
+            judged && r.children[0].law_size() == 7 && r.children[0] == head.child &&
+                tail.children[0] == r.children[1]);
   }
   // A second generation from B's child.
   {
