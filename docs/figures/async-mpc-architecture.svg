@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="500" viewBox="0 0 1200 500" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="530" viewBox="0 0 1200 530" role="img" aria-labelledby="title desc">
 <title id="title">Asynchronous MPC: who runs where</title>
-<desc id="desc">The executor steps the simulated arm every period on its own native thread and sends it commands; the arm's state feeds back. At each decision the executor takes a snapshot, and a native predictor advances it through the committed commands to the handoff state, which reaches the planner as a request. The planner, in Python or C++, sends candidates to the native rollout workers and scores the returned batch. It submits the selected plan, which the executor starts at the handoff tick. Everything inside the mj_franka region is native and never takes the Python GIL.</desc>
+<desc id="desc">The executor steps the simulated arm every period on its own native thread and sends it commands; the arm's state feeds back. At each decision the executor takes a snapshot, and a native predictor advances it through the committed commands to the handoff state, which reaches the planner as a request. The planner, in Python or C++, sends candidates to the native rollout workers and scores the returned batch. It submits the selected plan, which the executor starts at the handoff tick if the measured state there matches the predicted one: the arm's joints, velocities and contact flag, and any named scene bodies. Everything inside the mj_franka region is native and never takes the Python GIL.</desc>
 <defs><marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#334155"/></marker>
 <marker id="teal" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5 0 9Z" fill="#0f766e"/></marker>
 <style>
@@ -11,10 +11,10 @@ text {font-family:Palatino,"Palatino Linotype","Book Antiqua",P052,Georgia,serif
 .small {font-size:16px;font-weight:600}
 </style></defs>
 
-<rect x="0" y="0" width="1200" height="500" rx="24" fill="#fafaf7"/>
+<rect x="0" y="0" width="1200" height="530" rx="24" fill="#fafaf7"/>
 
 <!-- the native region -->
-<rect x="318" y="24" width="862" height="404" rx="18" fill="#f1f5f8" stroke="#cbdbe9" stroke-width="1.2"/>
+<rect x="318" y="24" width="862" height="436" rx="18" fill="#f1f5f8" stroke="#cbdbe9" stroke-width="1.2"/>
 <text x="749" y="57" class="label" style="fill:#245f8a;font-size:23px">mj_franka</text>
 <text x="749" y="80" class="head">NATIVE C++ · NO GIL</text>
 
@@ -35,9 +35,10 @@ text {font-family:Palatino,"Palatino Linotype","Book Antiqua",P052,Georgia,serif
 <rect x="350" y="272" width="170" height="96" rx="13" fill="#e8f0f6" stroke="#27618e" stroke-width="2"/>
 <text x="435" y="312" class="label">Predictor</text>
 <text x="435" y="340" class="body">k → T</text>
-<rect x="608" y="266" width="214" height="108" rx="14" fill="#e8f0f6" stroke="#27618e" stroke-width="2.8"/>
-<text x="715" y="310" class="label">Executor</text>
-<text x="715" y="338" class="body">every period</text>
+<rect x="608" y="266" width="214" height="118" rx="14" fill="#e8f0f6" stroke="#27618e" stroke-width="2.8"/>
+<text x="715" y="304" class="label">Executor</text>
+<text x="715" y="330" class="body">every period</text>
+<text x="715" y="354" class="body">checks T: arm, bodies</text>
 <rect x="916" y="266" width="236" height="108" rx="14" fill="#e3f3ef" stroke="#0f766e" stroke-width="2"/>
 <text x="1034" y="310" class="label">Simulated arm</text>
 <text x="1034" y="338" class="body">MuJoCo + control</text>
@@ -55,8 +56,8 @@ text {font-family:Palatino,"Palatino Linotype","Book Antiqua",P052,Georgia,serif
 <text x="318" y="318" class="small">State T</text>
 
 <!-- the plan -->
-<path d="M149 346 V392 Q149 404 161 404 H703 Q715 404 715 392 V386" fill="none" stroke="#0f766e" stroke-width="2.6" marker-end="url(#teal)"/>
-<text x="432" y="396" class="small" style="fill:#0f766e">Plan, from T</text>
+<path d="M149 346 V408 Q149 420 161 420 H703 Q715 420 715 408 V396" fill="none" stroke="#0f766e" stroke-width="2.6" marker-end="url(#teal)"/>
+<text x="432" y="410" class="small" style="fill:#0f766e">Plan, from T</text>
 
 <!-- command and state -->
 <path d="M822 300 L904 300" fill="none" stroke="#334155" stroke-width="2.2" marker-end="url(#arrow)"/>
@@ -65,11 +66,11 @@ text {font-family:Palatino,"Palatino Linotype","Book Antiqua",P052,Georgia,serif
 <text x="872" y="368" class="small" style="fill:#0f766e">State</text>
 
 <!-- legend -->
-<path d="M40 444 H1160" stroke="#e2e8f0" stroke-width="1.4"/>
-<rect x="188" y="462" width="18" height="18" rx="4" fill="#efebf8" stroke="#7556c6" stroke-width="2"/>
-<text x="216" y="477" class="body" style="text-anchor:start">Yours: candidates and scores</text>
-<rect x="520" y="462" width="18" height="18" rx="4" fill="#e8f0f6" stroke="#27618e" stroke-width="2"/>
-<text x="548" y="477" class="body" style="text-anchor:start">mj_franka: timing and handoff</text>
-<rect x="852" y="462" width="18" height="18" rx="4" fill="#e3f3ef" stroke="#0f766e" stroke-width="2"/>
-<text x="880" y="477" class="body" style="text-anchor:start">The arm, simulated</text>
+<path d="M40 476 H1160" stroke="#e2e8f0" stroke-width="1.4"/>
+<rect x="188" y="492" width="18" height="18" rx="4" fill="#efebf8" stroke="#7556c6" stroke-width="2"/>
+<text x="216" y="507" class="body" style="text-anchor:start">Yours: candidates and scores</text>
+<rect x="520" y="492" width="18" height="18" rx="4" fill="#e8f0f6" stroke="#27618e" stroke-width="2"/>
+<text x="548" y="507" class="body" style="text-anchor:start">mj_franka: timing and handoff</text>
+<rect x="852" y="492" width="18" height="18" rx="4" fill="#e3f3ef" stroke="#0f766e" stroke-width="2"/>
+<text x="880" y="507" class="body" style="text-anchor:start">The arm, simulated</text>
 </svg>
