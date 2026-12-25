@@ -544,14 +544,19 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   out.observed = sn.state;
   out.committed.assign(sn.committed.begin(), sn.committed.end());
   // The state at T: the committed commands over [k, T) once, in private, exactly as the
-  // executor will (kNone: x(k) itself).
+  // executor will (kNone: x(k) itself). The run may end meanwhile: each period first checks, so
+  // that a shutdown during a long prediction returns kEnded within one period's step.
   c.predictor.restore(c.pd, sn.state);
   bool stepped = false;
   if (c.o.prediction == MpcPrediction::kExact)
     for (int j = 0; j < c.o.lead && c.predictor.status() == MotionStatus::kRunning; ++j) {
+      if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
       c.predictor.step(c.pd, sn.committed.data() + Core::W * j);
       stepped = true;
+      if (c.o.faults.on_prediction_step) c.o.faults.on_prediction_step(n, j);
     }
+  // Nor is a request returned once the run has ended: its submission could only be kEnded.
+  if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
   out.running = c.predictor.status() == MotionStatus::kRunning;
   c.predictor.capture_into(c.pd, out.predicted);
   RolloutOutcome &s = out.start;

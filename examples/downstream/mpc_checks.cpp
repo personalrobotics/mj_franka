@@ -22,7 +22,8 @@
 //   - shutdown without the planner: with a planner that never returns, stop() and wait(1.0) end
 //     the executor, and so does destruction, on both clocks; a planner inside next_request when
 //     the Mpc is destroyed (it signals so first) gets kEnded; a stuck planner's request stays
-//     whole after the Mpc is gone; after the end, submit and next_request return kEnded; the
+//     whole after the Mpc is gone; a shutdown during a request's prediction makes next_request
+//     return kEnded at once; after the end, submit and next_request return kEnded; the
 //     deterministic wait ends kTimeout at its bound;
 //   - submit refuses an empty, too long or non-finite plan and answers obsolete for a decision
 //     that is not outstanding;
@@ -785,6 +786,50 @@ int main(int argc, char **argv) {
                    stuck_took < 1.0 ? "true" : "false", request_whole ? "true" : "false",
                    mjf::to_string(last), waiting_took < 1.0 ? "true" : "false",
                    waited ? "true" : "false");
+  }
+
+  // 10b. Shutdown during a prediction, ordered by signals: decision 1's prediction stops inside
+  // its period j (mid-way, then the last), the test stops the run and waits for the executor to
+  // end, then lets the prediction go on. next_request must return kEnded at once: no further
+  // period predicted, and no request returned.
+  for (const int j_hold : {lead / 2, lead - 1}) {
+    const std::string name = "shutdown in the prediction, period " + std::to_string(j_hold);
+    mjf::MpcOptions o = base;
+    std::promise<void> holding, release;
+    std::shared_future<void> released = release.get_future().share();
+    std::atomic<int> after{0};
+    std::atomic<bool> held{false};
+    o.faults.on_prediction_step = [&, j_hold, released](std::int64_t n, int j) {
+      if (held) ++after;  // a period predicted after the release
+      if (n != 1 || j != j_hold || held) return;
+      held = true;
+      holding.set_value();
+      released.wait();
+    };
+    Mpc mpc(*s.panda, o, s.config);
+    mpc.start(s.home, initial.data(), 50);
+    mjf::RequestStatus got = mjf::RequestStatus::kTimeout;
+    double took = -1;
+    Clock::time_point freed;
+    std::thread planner([&] {
+      mjf::PlanRequest q;
+      got = mpc.next_request(q, 30.0);
+      took = seconds_since(freed);
+    });
+    holding.get_future().wait();
+    mpc.stop();
+    const bool ended = mpc.wait(1.0);
+    freed = Clock::now();
+    release.set_value();
+    planner.join();
+    const bool ok = ended && got == mjf::RequestStatus::kEnded && after == 0 && took < 1.0;
+    check(ok, name + ": next_request did not return kEnded at once (" + mjf::to_string(got) +
+                  ", " + std::to_string(after.load()) + " periods after the release)");
+    if (g_report)
+      std::fprintf(g_report,
+                   ",\n    \"%s\": {\"next_request\": \"%s\", \"periods_after_release\": %d, "
+                   "\"within_1s\": %s}",
+                   name.c_str(), mjf::to_string(got), after.load(), took < 1.0 ? "true" : "false");
   }
 
   // 11. The deterministic wait's bound: a planner that never answers ends the run kTimeout.

@@ -256,6 +256,9 @@ struct MpcFaults {
   // Called by next_request on the planner's thread once the call is counted in progress and has
   // found no request, before it waits: a positive signal that a call is inside the library.
   std::function<void()> on_request_wait;
+  // Called by next_request on the planner's thread after each period of decision n's prediction
+  // (j = 0 .. lead - 1): a positive signal that a prediction is in progress.
+  std::function<void(std::int64_t n, int j)> on_prediction_step;
   int body = -1;
   std::array<double, 3> force{0, 0, 0};
   std::int64_t from = -1, to = -1;
@@ -382,7 +385,8 @@ class Mpc {
   // non-finite command or an incompatible parent.
   void start(const Checkpoint &parent, const double *initial, int n);
 
-  // The planner's side, from one thread at a time.
+  // The planner's side, from one thread at a time. kEnded also when the run ends while the
+  // request's prediction is computed (out is then unspecified).
   RequestStatus next_request(PlanRequest &out, double timeout_s);
   // Copies commands (n x command_width(), 1 <= n <= horizon, finite: else std::invalid_argument
   // before any slot changes); never waits.
