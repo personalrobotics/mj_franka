@@ -276,7 +276,7 @@ class MotionPool {
   // steps periods[i] commands from commands + i * commands_stride (7 values per period, as
   // Motion::step takes them) until they end or the motion does. With finish (n values), finish[i]
   // makes item i's last period its finishing one: it ends finished if at rest, else fault, as
-  // step(..., finished) does. Children, results and trace as TorquePool's (torque.hpp).
+  // step(..., finished) does. Children, results, trace and outcomes as TorquePool's (torque.hpp).
   //
   // The contract (docs/rollout.md): before any worker is touched it throws std::invalid_argument
   // unless the parent is a checkpoint of this model, layout and configuration that may be
@@ -291,20 +291,24 @@ class MotionPool {
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, const double *law_targets = nullptr,
                size_t law_stride = 0, const bool *finish = nullptr, double *trace = nullptr,
-               size_t trace_stride = 0);
+               size_t trace_stride = 0, RolloutOutcome *outcomes = nullptr);
 
   // The command period: 1 ms, one physics step.
   double period_s() const { return panda_.model()->opt.timestep; }
   int steps_per_period() const { return 1; }
   // The trace's columns: ImpedancePool's 25, the end effector config's F_T_NE * NE_T_EE.
   static std::span<const char *const> trace_columns();
+  // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
+  // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
+  // its identity.
+  RolloutOutcome parent_outcome(const Checkpoint &parent);
 
  private:
   friend struct detail::KernelAccess;
   void run(const Checkpoint &parent, const double *commands, size_t commands_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
            const double *law_targets, size_t law_stride, const bool *finish, double *trace,
-           size_t trace_stride, int trace_rows);
+           size_t trace_stride, int trace_rows, RolloutOutcome *outcomes);
 
   const PandaModel &panda_;
   MotionConfig c_;

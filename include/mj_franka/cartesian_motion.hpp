@@ -233,19 +233,24 @@ class CartesianMotionPool {
   // running) and steps periods[i] commands from commands + i * commands_stride (per period a pose,
   // 16 values column-major, or a twist, 6, as CartesianMotion::step takes them) and, with elbows,
   // the elbows from elbows + i * elbows_stride (2 per period; null: no elbow), until they end or
-  // the motion does. finish, law_targets, children, results, trace and the contract as
+  // the motion does. finish, law_targets, children, results, trace, outcomes and the contract as
   // MotionPool's (motion.hpp).
   void rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
                const double *elbows, size_t elbows_stride, const int *periods, int n,
                std::span<Checkpoint> children, RolloutResult *results = nullptr,
                const double *law_targets = nullptr, size_t law_stride = 0,
-               const bool *finish = nullptr, double *trace = nullptr, size_t trace_stride = 0);
+               const bool *finish = nullptr, double *trace = nullptr, size_t trace_stride = 0,
+               RolloutOutcome *outcomes = nullptr);
 
   // The command period: 1 ms, one physics step.
   double period_s() const { return panda_.model()->opt.timestep; }
   int steps_per_period() const { return 1; }
   // The trace's columns: ImpedancePool's 25, the end effector the configuration's.
   static std::span<const char *const> trace_columns();
+  // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
+  // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
+  // its identity.
+  RolloutOutcome parent_outcome(const Checkpoint &parent);
 
  private:
   friend struct detail::KernelAccess;
@@ -254,7 +259,7 @@ class CartesianMotionPool {
            bool row_major, const double *elbows, size_t elbows_stride, const int *periods, int n,
            std::span<Checkpoint> children, RolloutResult *results, const double *law_targets,
            size_t law_stride, const bool *finish, double *trace, size_t trace_stride,
-           int trace_rows);
+           int trace_rows, RolloutOutcome *outcomes);
 
   const PandaModel &panda_;
   CartesianConfig c_;

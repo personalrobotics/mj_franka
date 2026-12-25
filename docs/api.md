@@ -562,6 +562,32 @@ batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, p
 - `RolloutResult` and `RolloutBatch`;
 - 0.4's forms, which work in 0.5 with a deprecation warning. Their removal is targeted for 0.6.
 
+**Outcomes, ids and children** ([outcomes.md](outcomes.md), #101). Every kernel's `rollout` takes
+three keyword-only arguments in Python:
+- `ids=None`: n distinct integers, default `arange(n)`, copied into `batch.ids` (read-only int64).
+  A duplicate, a wrong length or a non-integer is refused before any worker is touched;
+- `terminal=True`: `batch.terminal`, each candidate's record of the state its child is captured
+  from: `time` (n), `q` and `dq` (n × 7), `ee` (n × 4 × 4, row-major, O), `load` (n × 13, at the
+  last physics step), `contact` (n, bool, any contact on an arm body) and `message` (a list of n
+  str, a fault's reason). `time`, `q` and `dq` equal the child's world state bitwise. `batch.start`
+  is the parent's record (`time` a float, `q` (7,), `ee` (4, 4)). `terminal=False` gives `None` for
+  both;
+- `children=True`: `children=False` gives `batch.children` None, with no copies, and leaves every
+  other output bitwise the same.
+
+In C++ the `RolloutResult` forms take a trailing `RolloutOutcome *outcomes` (n records, or null;
+`include/mj_franka/outcome.hpp`), an empty `children` span asks for no children, and
+`parent_outcome(parent)` returns the parent's record.
+
+Every control has **`pose(data)`** in Python: its end effector's pose in O at `data`'s joints,
+4 × 4 row-major, as the terminal record computes it.
+
+```python
+batch = pool.rollout(parent, targets, children=False)  # no child checkpoints
+best = int(np.argmin(np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1)))
+print(batch.ids[best], batch.terminal.time[best] - batch.start.time)
+```
+
 In Python, **`mj_franka.make_pool(control, workers, pin=True)`** returns the kernel for a
 configured standalone control: `Pool` for a `Controller`, `MotionPool` for a `Motion`,
 `CartesianMotionPool` for a `CartesianMotion`, `TorquePool` for a `TorqueControl`,
