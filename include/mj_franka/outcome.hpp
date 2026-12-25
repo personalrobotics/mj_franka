@@ -22,6 +22,10 @@ struct RolloutOutcome {
   // Whether a contact involves an arm body in mjData's contact list at the child, as the trace's
   // contact column (after a physics step, the contacts that step applied).
   bool arm_contact = false;
+  // A Terminate's code if it fired at the candidate's last physics step (docs/outcomes.md,
+  // "Robot termination"): the reason of a judge or judge_step stop, or the code of a callback
+  // the robot's own stop at the same step overrode; else 0.
+  int app_reason = 0;
   char message[128] = {};  // a fault's check, as the control's reason(), truncated; else empty
 };
 

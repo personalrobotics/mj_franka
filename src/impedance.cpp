@@ -141,20 +141,23 @@ void ImpedancePool::rollout(const Checkpoint &parent, const double *targets,
                             size_t targets_stride, const int *periods, int n,
                             std::span<Checkpoint> children, RolloutResult *results,
                             const ImpedanceGains *gains, double *trace, size_t trace_stride,
-                            RolloutOutcome *outcomes, const TraceSpec *spec) {
+                            RolloutOutcome *outcomes, const TraceSpec *spec,
+                            const Terminate *terminate, std::span<const std::int64_t> ids) {
   run(parent, targets, targets_stride, periods, n, children, results, nullptr, gains, trace,
-      trace_stride, outcomes, spec ? *spec : TraceSpec{});
+      trace_stride, outcomes, spec ? *spec : TraceSpec{}, false, terminate, ids);
 }
 
 void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t targets_stride,
                         const int *periods, int n, std::span<Checkpoint> children,
                         RolloutResult *results, ImpedanceResult *legacy,
                         const ImpedanceGains *gains, double *trace, size_t trace_stride,
-                        RolloutOutcome *outcomes, const TraceSpec &spec, bool row_major) {
+                        RolloutOutcome *outcomes, const TraceSpec &spec, bool row_major,
+                        const Terminate *terminate, std::span<const std::int64_t> ids) {
   // Every check before a worker is touched (docs/rollout.md).
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   const TraceLayout layout = trace_layout(spec.columns, int(spec.bodies.size()));
   detail::check_bodies(panda_.model(), spec.bodies);
+  pool_.check_terminate(terminate, ids, n);
   const TorqueControl &tc = ctl_[0]->torque_control();
   parent.check(detail::CheckpointAccess::one(tc), Layout::kTorque,
                detail::CheckpointAccess::config_id(tc));
@@ -193,6 +196,7 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
   const mjModel *m = panda_.model();
   const size_t nb = spec.bodies.size();
   if (nb) pool_.prepare_kinematics();
+  const Pool::TerminateCopies copies(pool_, terminate);  // after every check (docs/outcomes.md)
   const int rows = trace ? spec.rows : 0;
   const auto nan_rows = [&](double *row, int from) {
     if (row && from < rows)
@@ -205,7 +209,7 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
     double *bodies = spec.terminal_bodies && nb
                          ? spec.terminal_bodies + size_t(i) * nb * kBodyValues
                          : nullptr;
-    mjData *kin = nb ? pool_.kinematics(w) : nullptr;
+    mjData *kin = nb || terminate ? pool_.kinematics(w) : nullptr;
     if (periods[i] == 0) {  // an identity rollout: the parent, bit for bit
       if (keep) children[i] = parent;
       if (outcomes) detail::parent_outcome(panda_, d, parent.world(), arm_, F_T_EE_, outcomes[i]);
@@ -221,6 +225,11 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
     CartesianImpedance &ctl = *ctl_[w];
     ctl.set_gains(gains ? gains[i] : c_.gains);
     ctl.restore(d, parent);
+    Terminate *term = pool_.terminate(w);
+    const std::int64_t id = ids.empty() ? std::int64_t(i) : ids[size_t(i)];
+    if (term) term->begin(id);
+    int app = 0;          // the callback's code at the last period's step
+    bool judged = false;  // it stopped the candidate, still running (as kernels.cpp's)
     const double *t = targets + i * targets_stride;
     std::array<double, 16> cols;
     int k = 0;
@@ -253,6 +262,14 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
         detail::write_row(layout, panda_, d, kin, arm_, spec.bodies, v, row);
         row += layout.row;
       }
+      if (term && stepped) {  // after the control's own checks (the reflex, stop_force)
+        app = term->check(StepView(m, d, kin, id, i, k, 1, 1));
+        if (app != 0) {
+          judged = ctl.status() == MotionStatus::kRunning;
+          ++k;
+          break;
+        }
+      }
     }
     nan_rows(row, k);
     if (keep) ctl.capture_into(d, children[i]);
@@ -262,13 +279,15 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
       detail::write_outcome(panda_, d, arm_, F_T_EE_, stepped ? ctl.last().torque.load : kNoLoad,
                             st == MotionStatus::kFault ? ctl.reason().c_str() : nullptr,
                             outcomes[i]);
+      outcomes[i].app_reason = app;
     }
     if (results) {
       RolloutResult r;
-      r.status = rollout_status(st);
+      r.status = judged ? RolloutStatus::kJudge : rollout_status(st);
+      r.reason = judged ? app : 0;
       r.periods = k;
       r.steps = steps;
-      r.stop_step = st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
+      r.stop_step = judged ? 1 : st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
       results[i] = r;
     }
     if (legacy) legacy[i] = {st, k};
