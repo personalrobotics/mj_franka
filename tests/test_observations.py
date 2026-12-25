@@ -53,6 +53,11 @@ the sensor are native.
               the command due there).
   requests    the same task planned from a requests() loop with the estimator: the same events as
               planner= gives.
+  gil         the real-time clock: a Python thread holds the GIL for 1 s while decision 3 is
+              planned. The executor ticks through the stall and every arm record arrives at its
+              tick (one per tick, none missing, none clock); decision 3 is refused as late at its
+              delivery, after its handoff; the planner resumed at least 0.9 s after the stall
+              began. Only pass or fail is reported (the run's ticks depend on the host).
 
 The report holds no wall time: two runs on one host are byte-identical. Exits 1 if any check
 failed.
@@ -61,6 +66,8 @@ failed.
 import argparse
 import json
 import sys
+import threading
+import time
 
 import mujoco
 import numpy as np
@@ -465,7 +472,60 @@ def robot_checks(robot):
     # requests() with the estimator
     loop = run(env, loop=True)
     checks["requests"] = event_rows(loop) == event_rows(ideal)
+    checks["gil"] = check_gil(env)
     return checks, out
+
+
+def check_gil(env):
+    """Observation mode on the real-time clock, with the GIL held for 1 s by another thread."""
+    lead, H = 0.2, 1000
+    go, stall = threading.Event(), {}
+
+    def plan(request):
+        if request.decision == 3:
+            go.set()  # the main thread takes the GIL while this decision is planned
+            time.sleep(0.05)  # releases it; returns once this thread has it again
+            stall["resumed"] = time.perf_counter()
+        return np.repeat(np.asarray(request.committed)[-1:], H, axis=0)
+
+    mpc = mf.Mpc(env["control"], planner=plan, lead=lead, horizon=H * DT, fallback="hold",
+                 prediction="observed", observe=mf.ObservationModel(bodies=["plate"],
+                                                                    body_period=DT,
+                                                                    body_delay=0.0),
+                 policy=mf.ObservationPolicy(), estimator=estimator_for(env),
+                 check=mf.HandoffCheck(**CHECK), max_ticks=2500)
+    before = time.perf_counter()
+    mpc.start(env["parent"], env["initial"])
+    after = time.perf_counter()
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(10.0)  # keep the GIL once taken: no forced handoff to the planner
+    if go.wait(10.0):
+        stall["begin"] = time.perf_counter()
+        x = 0
+        while time.perf_counter() < stall["begin"] + 1.0:
+            x += 1
+        stall["end"] = time.perf_counter()
+    sys.setswitchinterval(old)
+    obs = []
+    while not mpc.wait(0.05):
+        obs += mpc.observations()
+    obs += mpc.observations()
+    if "begin" not in stall:
+        return False
+    T, E = mpc.ticks(), mpc.events()
+    lo, hi = int((stall["begin"] - before) * 1e9), int((stall["end"] - after) * 1e9)
+    inside = T["wall_ns"][(T["wall_ns"] >= lo) & (T["wall_ns"] <= hi)]
+    arm = sorted(o.tick for o in obs if o.arm)
+    every = (arm == list(range(arm[0], arm[0] + len(arm))) and len(arm) >= len(T["tick"]) - 1
+             and all(o.verdict == mf.ObservationVerdict.ACCEPTED for o in obs if o.arm))
+    ev = {int(n): (mf.MpcEventKind(int(k)), int(t), int(h))
+          for n, k, t, h in zip(E["decision"], E["kind"], E["tick"], E["handoff"])}
+    late = 3 in ev and ev[3][0] == mf.MpcEventKind.LATE and ev[3][1] > ev[3][2]
+    held = stall.get("resumed", 0.0) - stall["begin"]
+    print(f"gil: Python held the GIL {stall['end'] - stall['begin']:.3f} s; the executor ran "
+          f"{len(inside)} ticks inside it; {len(arm)} arm records, every tick: {every}; "
+          f"decision 3 {ev.get(3, ('?',))[0]!s}; the planner resumed after {held:.3f} s")
+    return bool(len(inside) > 0 and every and late and held >= 0.9 and mpc.dropped == 0)
 
 
 def main():
