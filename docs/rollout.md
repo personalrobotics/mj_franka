@@ -290,8 +290,9 @@ Both kernels return one `RolloutBatch` object with attributes:
 - `trace` and `valid`, or None.
 
 #101's first PR adds `terminal`, `start` and `ids`, and the keywords `ids=`, `terminal=` and
-`children=` (`children=False` gives `children` None), on every kernel. [outcomes.md](outcomes.md)
-owns them; [api.md](api.md#checkpoints) lists them.
+`children=` (`children=False` gives `children` None), on every kernel; its second adds the methods
+`eligible`, `rank`, `select` and `branchable`. [outcomes.md](outcomes.md) owns them;
+[api.md](api.md#checkpoints) lists them.
 
 `periods` is int32. Another integer dtype is range-checked, then cast. Whole-number floats are
 0.4's form and warn `DeprecationWarning`. `RolloutStatus` holds the status constants

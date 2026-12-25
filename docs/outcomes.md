@@ -1,9 +1,9 @@
 # Evaluate multiple futures: termination, outcomes and selection (0.5, #101)
 
 Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
-to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`) is
-implemented, with the amendments under "Amendments from implementation (PR 1)"; nothing from PRs
-2–6 is. It builds on the rollout and
+to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`) and PR 2
+(selection) are implemented, with the amendments under "Amendments from implementation (PR 1)"
+and "(PR 2)"; nothing from PRs 3–6 is. It builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
 - the checkpoint and its identity;
@@ -673,6 +673,37 @@ from the text above in these points:
     `PandaModel`'s kinematics; no control gains a method.
 11. **Contacts after a physics step** are the contacts that step applied, as the trace's `contact`
     column: the record does not run `mj_forward` again on the child.
+
+## Amendments from implementation (PR 2)
+
+PR 2 implements "Selection", and differs from the text above in these points:
+1. **The native functions** are in `include/mj_franka/select.hpp`:
+   - `eligible(results, out, accept)` writes n bools. `accept` is a `StatusSet`, a bit per status
+     (`status_bit(s)`), default `kEligibleByDefault`: complete or finished.
+   - `rank(scores, ids, eligible, out, maximize)` writes the ranked indices to the caller's `out`
+     (at least n) and returns how many.
+   - `select(scores, ids, eligible, maximize)` returns the best index, or −1 for none.
+   - An empty `ids` span uses the index as the id; an empty `eligible` span makes every
+     candidate eligible. Spans of other sizes are `std::invalid_argument`. None of them
+     allocates (ctest `alloc`).
+2. **A third tie key.** Equal scores and equal ids go to the lower index. A batch's ids are
+   distinct, so this changes nothing from Python; it makes C++ callers' duplicate ids
+   deterministic.
+3. **Python's methods** are written in `mj_franka/__init__.py`: they check their arguments and call
+   the native functions through private bindings. `rank` returns int64 indices into the batch,
+   not ids; `select` returns a Python int.
+4. **`accept`'s two forms.** A `set` or `frozenset`, or any other collection of statuses
+   (`RolloutStatus` or their integer values), is a set; an array or list of booleans is a mask. A
+   value that is no status is a `ValueError`, a boolean inside a set a `TypeError`, and a mask of
+   another length a `ValueError`. `eligible(mask)` returns a copy of the mask.
+5. **`scores`** are real numbers (boolean, integer or floating dtype), converted to float64;
+   another dtype is a `TypeError`, as other inputs' wrong kinds are. Another shape than (n,) is a
+   `ValueError`.
+6. **Agreement of C++ and Python** is checked by running the same cases through both:
+   `examples/downstream/select_cases` reads cases on stdin and prints the native results, which
+   `tests/test_selection.py` compares with Python's.
+7. **The guide's section** ("How do I select a motion and branch again?") waits for PR 6, which
+   writes `docs/futures.md`; `docs/api.md` has the reference.
 
 ## Open questions (resolved: the proposed defaults)
 
