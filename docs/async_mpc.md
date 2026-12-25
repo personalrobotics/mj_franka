@@ -161,6 +161,16 @@ reads a Python object.
   Its simulated time is `data.time` then. Its wall time is the executor's `steady_clock` reading
   when tick k began, in ns since `start`.
 - **A command's timestamp.** Command i of a plan with handoff T applies during tick T + i.
+- **Two simulated times in every request,** with the same names in Python and C++:
+  - **`observed_time`** is x(k)'s: `data.time` at the start of tick k, when the executor captured
+    the observation;
+  - **`handoff_time`** is the time at which tick T will begin: `observed_time` advanced through
+    the `lead` periods, one `timestep` per physics step, exactly as the executor's own `data.time`
+    advances. It is a prediction, made when the request is issued. When the exact prediction runs
+    to T, it equals x̂(T)'s time bitwise, which is `checkpoint`'s and `start.time`.
+
+  `tick` (k) and `handoff` (T) count periods since `start`. Neither time assumes that the run began
+  at time 0: a parent may carry any simulated time, and both times then include it.
 - **Python takes seconds** (`lead`, `period`, `horizon`, `execute`, `delay`). Each must be a whole
   number of periods within 1e-9 s, else `ValueError`. C++ takes periods.
 
@@ -216,7 +226,7 @@ At T the executor compares what it measures with what the plan was scored from. 
 | `bodies` | named scene bodies: names or ids, resolved and checked as rollout's `bodies=` | none | none |
 | `position` | each body's frame origin | the distance between origins (m) | 0 |
 | `orientation` | each body's orientation | the rotation angle between the two, 2 acos(\|⟨q̂, q⟩\|) (rad) | 0 |
-| `velocity` | each body's linear and angular velocity | the largest norm of the difference: a pair (m/s, rad/s), or None for not compared | None |
+| `velocity` | each body's linear and angular velocity | a pair (m/s, rad/s): the norm of the linear velocity's difference against the first, the angular's against the second; or None for not compared | None |
 
 - **A tolerance of 0 means bitwise equality** of the compared values: q, dq, or a body's position
   (3), quaternion (4) or velocity (6). A NaN never passes.
@@ -229,12 +239,23 @@ At T the executor compares what it measures with what the plan was scored from. 
   - the executor computes x(T)'s on a scratch it owns, once per handoff, without allocating.
 
   Both sides therefore use the same arithmetic, and an exact prediction compares bitwise.
+- **How a body's velocity is compared,** when `velocity` is a pair (v_tol, w_tol). The values are
+  the body block's last six: the linear velocity of the body frame's origin, v, then the angular
+  velocity, ω, both in world axes (`mj_objectVelocity` for `mjOBJ_XBODY`, `flg_local` 0). For each
+  named body, ‖v − v̂‖ ≤ v_tol (m/s) and ‖ω − ω̂‖ ≤ w_tol (rad/s) must both hold, beside its
+  position and orientation tests; v̂ and ω̂ are x̂(T)'s. A tolerance of 0 compares the six values
+  bitwise. With `velocity=None`, no velocity is compared.
+- **Why velocity is separate.** A pose test sees an object that has moved. It cannot see one that is
+  still where the prediction put it but moving: struck just before T, or passing back through the
+  predicted pose. That object will be elsewhere a few ticks later, and the plan was scored from
+  its predicted motion. Example 2 shows such a case.
 - **The default is unchanged:** q, dq and the contact flag, exactly, as `SphereMpc` checks today. It
   is sound for what it claims, the arm's own state, and that is the only state an arm-only scene
   has. It cannot see a scene object that moved while the arm did not. An application with
   movable objects names them in `bodies` (decision 19).
 - **The event records the errors:** q_error and dq_error as today, plus the largest body position
-  and orientation errors.
+  and orientation errors, and, when velocity is compared, the largest linear and angular velocity
+  errors.
 
 ### When a submitted plan becomes active
 
@@ -287,7 +308,9 @@ The acceptance rules that follow from this order:
 - **The planner may block** in `next_request(timeout)`, with the GIL released in Python.
 - **`submit` never blocks.** It copies the commands into a free slot and returns. With one
   outstanding request and at most one pending and one active plan, a free slot exists. If none is
-  free, `submit` returns `busy`, which a correct planner never sees, and the tests plant it.
+  free, `submit` returns `busy`, which a correct planner never sees, and the tests plant it. A busy
+  answer changes nothing: no slot, record or error is written, and the decision stays outstanding,
+  so the same call may be retried.
 - **The deterministic clock's wait** is bounded by `deterministic_timeout` (default 60 s of wall
   time). It then ends the run `timeout`. The real-time clock has no such wait.
 - **Cancellation.** A request is cancelled when the run ends while it is outstanding: the planner's
@@ -519,7 +542,8 @@ class Mpc:                                     # proposed: mj_franka.Mpc
   |---|---|
   | `decision` | n |
   | `tick`, `handoff` | k and T, in periods since `start` |
-  | `time` | the simulated time at T, s |
+  | `observed_time` | x(k)'s simulated time, s: `data.time` at the start of tick k |
+  | `handoff_time` | the predicted simulated time at the start of tick T, s: `observed_time` plus `lead` periods |
   | `checkpoint` | x̂(T): the parent for rollouts (x(k) with `prediction="none"`) |
   | `observed` | x(k), the exact checkpoint the executor captured |
   | `committed` | c[k, T), in the command layout above |
@@ -534,7 +558,8 @@ class Mpc:                                     # proposed: mj_franka.Mpc
   sphere's goal check available without compiling.
 - **Records.**
   - `events()`: kind, decision, tick, handoff, delivered, q_error and dq_error, as `MpcEvent`,
-    and the body position and orientation errors.
+    and the body errors: `position_error`, `orientation_error` and `velocity_error` (a linear and
+    an angular pair, 0 when velocity is not compared).
   - `decisions()`: per decision, the ticks k, T, d and the resolution tick, the outcome, and the
     wall times of the snapshot, the request returned, the submission, the executor seeing it, and
     the resolution.
@@ -581,8 +606,9 @@ struct MpcOptions {
 };
 
 struct PlanRequest {
-  std::int64_t decision = 0, tick = 0, handoff = 0;
-  double time = 0.0;
+  std::int64_t decision = 0, tick = 0, handoff = 0;   // n, k and T
+  double observed_time = 0.0;   // s: x(k)'s data.time
+  double handoff_time = 0.0;    // s: predicted, tick T's start (observed_time + lead periods)
   Checkpoint observed, predicted;   // filled in place: no allocation after the first request
   std::vector<double> committed;    // lead x command_width()
   RolloutOutcome start;
@@ -754,7 +780,7 @@ print(mpc.status, mpc.reason, len(mpc.decisions()))
   1e-9. Within its own run, the executed ticks equal the selected rollout bitwise, and the
   prediction is exact.
 
-### 2. Contact-rich manipulation: hold a force while sliding along a plate
+### 2. Contact-rich manipulation: hold a force while sliding along a sprung plate
 
 ```python
 import mujoco
@@ -763,9 +789,10 @@ import mj_franka as mf
 
 robot = mf.models.path("panda")
 spec = mujoco.MjSpec.from_file(str(robot))
-plate = spec.worldbody.add_geom(name="plate", type=mujoco.mjtGeom.mjGEOM_BOX,
-                                size=[0.25, 0.15, 0.01], pos=[0.55, 0.0, 0.29])
-plate.contype, plate.conaffinity = 1, 2                 # the arm's geoms: contype 2, conaffinity 3
+plate = spec.worldbody.add_body(name="plate", pos=[0.55, 0.0, 0.29])   # 2 kg, sprung along x
+plate.add_joint(type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[1, 0, 0], stiffness=2000.0, damping=40.0)
+geom = plate.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.25, 0.15, 0.01], mass=2.0)
+geom.contype, geom.conaffinity = 1, 2                   # the arm's geoms: contype 2, conaffinity 3
 model = spec.compile()
 panda = mf.Panda(model, mf.models.config("panda"))
 data = mujoco.MjData(model)
@@ -792,7 +819,12 @@ def plan(request):
     best = batch.select(np.sqrt(err))                   # complete only: reflex and forbidden stops lose
     return None if best is None else targets[best]
 
+# At T, the arm within 2 mrad and 0.05 rad/s of its prediction, and the plate within 2 mm and
+# 0.02 rad of its pose, 0.01 m/s and 0.05 rad/s of its velocity.
+check = mf.HandoffCheck(q=0.002, dq=0.05, bodies=["plate"], position=0.002, orientation=0.02,
+                        velocity=(0.01, 0.05))
 mpc = mf.Mpc(controller, planner=plan, lead=0.05, period=0.05, horizon=1.0, fallback="hold",
+             check=check,
              terminate=mf.stop_in_region(model, "hand", [x_end, -np.inf, -np.inf],
                                          [np.inf, np.inf, np.inf]),
              max_ticks=10000)                           # at most 10 s
@@ -802,6 +834,9 @@ initial = np.tile(T0, (2000, 1, 1))
 initial[:, :3, 3] = T0[:3, 3] + s * (np.array([0.40, 0.0, top - 0.05]) - T0[:3, 3])
 mpc.start(controller.capture(data), initial)
 mpc.wait()
+for e in mpc.events():                                  # the handoffs the check refused, and why
+    if e.kind == mf.MpcEventKind.INVALID:
+        print(e.decision, e.q_error, e.dq_error, e.position_error, e.velocity_error)
 ```
 
 - **A new scene, objective and termination.** Contact is the point of the task, so the reflex and
@@ -809,6 +844,30 @@ mpc.wait()
   RMS force error over each candidate's valid periods.
 - **`fallback="hold"` is this application's choice.** Holding a pose target below the surface keeps
   pressing at that depth. `"stop"` would halt torque control while in contact.
+- **The plate is in the handoff check.** Its spring lets the sliding hand drag it. In simulation
+  the prediction includes that drag exactly, and every handoff passes. The check is for what the
+  prediction does not see: on a robot, any disturbance (#103); here, PR 4's injected force on the
+  executor's world alone. Its tolerances are loose for the arm, as decision 6 allows for
+  perturbation studies, so that the plate's own test decides.
+- **Pose agrees, velocity differs.** The cases, measured in this scene with MuJoCo 3.14.0 on macOS
+  arm64 (with the reflex off, so that the force alone acts), at the first handoff, T = 2.0 s (k = 1.95 s),
+  each against the undisturbed run:
+
+  | Between k and T, on the plate alone | Arm: q, dq error | Plate: position error | Plate: velocity error | With this `check` | With `velocity=None` |
+  |---|---|---|---|---|---|
+  | nothing | 0, 0 | 0 | 0 | `switched` | `switched` |
+  | pushed, 20 N along x over [T − 40, T − 10) | 1.1 mrad, 0.019 rad/s | 4.3 mm | 0.11 m/s | `invalid` (position) | `invalid` (position) |
+  | struck, 100 N along x during tick T − 1 | 0.035 mrad, 0.035 rad/s | 0.027 mm | 0.027 m/s | `invalid` (velocity) | `switched` |
+
+  The strike leaves the plate 0.027 mm from its predicted pose, well inside 2 mm, but moving at
+  0.027 m/s, above 0.01. With velocity compared, the handoff is refused, and the event reports
+  `velocity_error` (0.027, 0) beside `position_error` 2.7e-5. The committed commands continue, and
+  the next request observes the moving plate. Without it, the plan switches, and executes force
+  targets scored on the predicted plate, not the moving one.
+- **With the default check,** exact q and dq, the arm's own joints would refuse both disturbances:
+  the hand is on the plate, so the strike reaches the arm through the contact (dq error 0.035
+  rad/s). The plate's test matters once the arm's tolerances are loosened, as here, and for an
+  object that the arm is not touching at T.
 - The plate's height, the gains and the depths are illustrative. PR 6 fixes them from measured
   forces before any result is recorded, as #104 requires.
 
@@ -869,13 +928,14 @@ mpc.wait()
 
 | | Sphere | Contact force | Policy |
 |---|---|---|---|
-| Scene | `sphere_scene` | your `MjSpec` with a plate | the packaged Panda |
+| Scene | `sphere_scene` | your `MjSpec` with a sprung plate | the packaged Panda |
 | Controller | `CartesianImpedance`, 300 N/m | `CartesianImpedance`, defaults | `Motion`, joint position |
 | Candidates | 15 arcs from the last committed target | 21 depths along +x | 64 proposals from a policy |
 | Rollout termination | the reflex | the reflex, plus a forbidden-link `stop_on_contact` | the reflex, motion faults |
 | Objective | goal, mean force, path; stall rejected | RMS force error | terminal distance and speed |
 | Timing: lead, period, executable | 100 ms, at resolution, whole plan | 50 ms, 50 ms, whole plan | 50 ms, 100 ms, 150 ms |
 | Fallback | hold | hold | stop |
+| Handoff check | the default | the plate's pose and velocity; the arm within tolerances | the default |
 | Run termination | `stop_near` the goal | `stop_in_region` past the plate | `stop_near` the goal |
 | **Identical** | `make_pool`, `pool.rollout`, `RolloutBatch`, `select`, `Mpc`, `PlanRequest`, its scheduling, prediction, handoff and logs | | |
 
@@ -1011,7 +1071,8 @@ from the installed wheel:
 | Cancellation, shutdown, restart | `stop()` while the planner waits, predicts, rolls out, or holds a pending plan: the executor ends, and `wait(1.0)` returns true, with the time reported; `next_request` then returns `ended`, and so does `submit`. A new `Mpc` from a branchable `final_checkpoint()`, with the remaining commands, continues bitwise equal to the uninterrupted run |
 | A planner that never returns | a C++ planner thread blocked in its own code, and (PR 3) a Python `planner=` blocked forever: `stop()`, `wait(1.0)` and destruction end the executor within the bound without the planner. Its later `submit` returns `ended`, and nothing it submits becomes active. Its request remains readable after the `Mpc` is destroyed (copies; a shared handle keeps the core). A subprocess whose `planner=` never returns exits 0 within 10 s of its last statement (the `atexit` hook) |
 | Final checkpoint | `final_result()` for each end: `stop()` and `max_ticks` complete and branchable, and a kernel accepts the checkpoint as a parent; a reflex, a `"stop"` halt and a fault are not branchable, and a kernel refuses the checkpoint; elapsed time equals `steps × timestep`. With PR 5: a `Terminate` at a period boundary is `judge` and branchable; inside `Pool`'s tick it is `judge_step`, and not branchable |
-| Scene bodies at handoff (PR 4) | a free box in the scene is pushed between k and T while the arm's q, dq and contact flag are unchanged at T. With the box in `bodies` the plan is `invalid`, with its position error reported; without it, `switched`. With a position tolerance above the push, `switched` |
+| Scene bodies at handoff (PR 4) | a free box in the scene is pushed between k and T while the arm's q, dq and contact flag are unchanged at T. With the box in `bodies` the plan is `invalid`, with its position error reported; without it, `switched`. With a position tolerance above the push, `switched`. Velocity: a strike in tick T − 1 leaves the box within the position and orientation tolerances but moving. With `velocity` a pair below its speed, the plan is `invalid`, with its velocity error reported; with `velocity=None`, `switched`. Example 2's three cases, as tabled there |
+| Timestamps | from a parent at a nonzero simulated time: every request's `observed_time` equals the executor's `data.time` at the start of tick k, and its `handoff_time` the executor's at the start of tick T, bitwise, and `predicted`'s time; the two differ by `lead` periods; elapsed time is `final_checkpoint`'s time minus the parent's |
 | `JointImpedance` hold (PR 4) | with `"hold"`, a plan whose last executable dq_d is zero is held, (q_d, 0) repeated and flagged `exhausted`; one with a nonzero last dq_d is refused at `submit` with no slot changed, and the run continues unaffected |
 | Worker and buffer ownership | a request stays valid after resolution and after its `Mpc` is destroyed; changing the submitted array after `submit` changes nothing; zero allocations on the executor thread, counted as `mpc_handoff` does; the C++ schedule test under ASan and TSan, as a separate job from timing |
 | Both profiles | everything above on the Panda and the FR3 |
@@ -1084,7 +1145,7 @@ Decisions 1–18 were approved on #175 with their defaults, and with five amendm
 - `JointImpedance`'s hold ("When the executable prefix runs out");
 - a bounded C++ example, and PRs that use only what exists by then ("Implementation").
 
-Decisions 19–24 are new, raised by the amendments, and await review.
+Decisions 19–24, raised by the amendments, were then approved on #175 with their defaults.
 
 1. **Architecture.** Architecture 1, a native executor with a bounded submission API, with
    `planner=` as a thin Python thread over it. *Default: yes.*
