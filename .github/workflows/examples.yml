@@ -25,7 +25,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]  # Linux x86-64, macOS arm64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 55  # #103's replay study, run twice, takes about 11 of them
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -483,8 +483,13 @@ jobs:
               "$RUNNER_TEMP/observations-$k.json" | tee "$RUNNER_TEMP/observations-$k.txt"
           done
           cmp "$RUNNER_TEMP/observations-1.json" "$RUNNER_TEMP/observations-2.json"
-          # docs/observations.md's replay study and its stale-state case (#103): both tasks, both
-          # arms. Each exits 1 unless its numerical checks pass; each report twice, byte-identical.
+
+      - name: The observation replay study and its stale-state case, both arms, twice (#103)
+        # docs/observations.md: both tasks, both arms. Each exits 1 unless its numerical checks
+        # pass; each report twice, byte-identical. About 5 minutes a run on a hosted runner.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP"
           for k in 1 2; do
             python -I "$GITHUB_WORKSPACE/examples/observation_study.py" \
               --out "$RUNNER_TEMP/observation-study-$k.json" \
