@@ -19,3 +19,9 @@ add_executable(rollout_bench ${CMAKE_CURRENT_LIST_DIR}/../rollout_bench.cpp)
 target_link_libraries(rollout_bench PRIVATE mj_franka::mj_franka Eigen3::Eigen)
 target_compile_options(rollout_bench PRIVATE -ffp-contract=off)
 mjf_link_mujoco(rollout_bench)
+# The task-independent Mpc on the wall clock (bench/mpc_timing.cpp, #102), against the same
+# archive: the release candidate's own library, as bench/siddh-final-0-5.sh times it.
+add_executable(mpc_timing ${CMAKE_CURRENT_LIST_DIR}/../mpc_timing.cpp)
+target_link_libraries(mpc_timing PRIVATE mj_franka::mj_franka)
+target_compile_definitions(mpc_timing PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(mpc_timing)
