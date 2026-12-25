@@ -258,7 +258,10 @@ planner.join();
   contact flag equal the prediction. `HandoffCheck` can give tolerances; 0 means bitwise. Its
   `bodies` adds scene bodies: each one's position, orientation and, with `velocity`, its linear
   and angular velocity at T, against the prediction's (the `bodies` trace group's values), with
-  the largest errors in the event.
+  the largest errors in the event. A push on a body that touches nothing can still change the
+  arm at rounding (about 1e-15 rad on the FR3), since the constraint solver iterates over every
+  dof, so the exact default can refuse a plan for it: to let the body's own tolerances decide,
+  give the arm small ones, such as `q` and `dq` of 1e-9.
   Otherwise the plan is `late`, `stale` or `invalid`, a declined decision is `no_winner`, and a
   failed one is `error`. A plan still pending when the run ends is `cancelled`.
 - **The fallback is required.** `kHold` repeats the last command, flagging each such tick
@@ -415,12 +418,21 @@ while not mpc.wait(0.05):                                # releases the GIL
     ticks, events = mpc.ticks(), mpc.events()
 ```
 
-- **The controller** is a configured `CartesianImpedance` (the other controls come later). `Mpc`
-  reads its Panda and configuration, as `make_pool` does, and builds its own executor and
-  predictor. Your control and data are never touched.
+- **The controller** is any control `make_pool` takes: `Controller` (its period is the 10 ms
+  tick), `Motion`, `CartesianMotion`, `TorqueControl`, `JointImpedance` or `CartesianImpedance`.
+  `Mpc` reads its Panda and configuration, as `make_pool` does, and builds its own executor and
+  predictor. Your control and data are never touched. The refusals are C++'s, as `ValueError`:
+  `"hold"` with `TorqueControl`, `Motion` or `CartesianMotion`, a motion with an external torque,
+  and under `"hold"` a `JointImpedance` plan (or the initial commands) whose last dq_d is not
+  zero, at `submit` (`start`).
+- **Commands** have the shape the control's pool takes for one candidate: n × 4 × 4 poses
+  (`CartesianImpedance`, and `CartesianMotion`'s pose type), n × 6 twists, n × 7 joint values
+  (`Controller`'s targets, `Motion`'s commands, `TorqueControl`'s torques), or
+  `{"q_d": ..., "dq_d": ...}`, n × 7 each, for `JointImpedance`.
 - **A `PlanRequest`** holds copies: `decision`, `tick` and `handoff`, `observed_time` and
   `handoff_time`, `checkpoint` (the predicted state, a rollout's parent), `observed`,
-  `committed` (`lead` × 4 × 4) and `start` (the arm at the predicted state, as `batch.start`).
+  `committed` (`lead` commands, in the same form) and `start` (the arm at the predicted state, as
+  `batch.start`).
   It stays valid after its decision resolves and after the `Mpc` is gone. A request whose
   committed commands end in a robot stop (`running` False) is declined without calling `plan`.
 - **Errors.** If `plan` raises, or returns commands `submit` refuses, the decision fails. With
@@ -429,10 +441,19 @@ while not mpc.wait(0.05):                                # releases the GIL
 - **Your own loop.** Without `planner=`, iterate `mpc.requests()` on one thread and answer each
   request with `mpc.submit(request, commands)` or `mpc.decline(request)`. `submit` copies the
   commands and returns a `SubmitStatus`.
-- **The rest is C++'s:** `period`, `execute`, `check` (a `HandoffCheck`), `prediction="none"`,
-  `max_ticks`, `max_decisions`, the deterministic clock with `delay` (one value or one per
-  decision, in seconds), `ticks()`, `events()` and `decisions()` as arrays, `final_checkpoint()`
-  and `final_result()`.
+- **Run termination.** `terminate=` takes the same compiled callbacks as a rollout's
+  (`mf.stop_near`, `stop_on_contact`, `stop_in_region`, or your own), run on the executor: the run
+  ends `TERMINATED`, with the code as `mpc.reason`, unless the robot stopped at the same step.
+- **The tick log.** `trace=` and `bodies=` are a rollout's: `True` (the default) is the kernel's
+  default row, `False` none, or a list of groups, with `bodies=` naming the `bodies` group's.
+  `mpc.trace_columns` names the columns, and each row is the rollout's row for the same commands,
+  in the same layout (poses row-major).
+- **The handoff check.** `HandoffCheck(q=0, dq=0, contact=True, bodies=None, position=0,
+  orientation=0, velocity=None)`, with `bodies` names or ids as a rollout's. `events()` adds
+  `position_error`, `orientation_error` and `velocity_error` (n × 2).
+- **The rest is C++'s:** `period`, `execute`, `prediction="none"`, `max_ticks`, `max_decisions`,
+  the deterministic clock with `delay` (one value or one per decision, in seconds), `ticks()`,
+  `events()` and `decisions()` as arrays, `final_checkpoint()` and `final_result()`.
 - **The GIL.** The executor is native and never takes it. `wait()`, `requests()` and the
   prediction release it. A Python thread that holds it delays only the planner: its plan is then
   late, and the committed commands continue.
@@ -461,11 +482,19 @@ while not mpc.wait(0.05):                                # releases the GIL
 - **The GIL.** While a Python thread holds it for 1 s, the executor keeps ticking. The decision
   being planned is refused as late, the committed commands continue through its handoff, and
   the next decision is handled as declared.
+- **Every control, on the Panda and the FR3.** Three plans switch on each control, each a smooth
+  continuation of the committed commands, and every executed tick equals its plan's rollout row
+  bitwise, in a trace of every group the kernel has. The executor's control is restored once, at
+  `start`, and never at a switch: a count the binding exposes for this check, since a restore
+  from a checkpoint of the same state would otherwise be invisible.
+- **Precedence.** On the five controls other than `CartesianImpedance` (which `mpc_checks`
+  covers), a press onto a table ends the run `reflex`. A `stop_in_region` on the hand that is
+  first entered at the reflex's step loses to it; one entered a tick earlier ends the run
+  `terminated` there, its final result `judge`.
+- **Scene bodies and refusals.** `mpc_controls`' push and strike on a free box, through
+  `HandoffCheck(bodies=["box"])`, and the refusals above.
 
 The report holds no wall time; CI writes it twice and compares the two byte for byte.
-
-The other controls, scene bodies in the handoff check and an application `Terminate` on the
-executor are C++ only for now.
 
 ## Checked from Python
 

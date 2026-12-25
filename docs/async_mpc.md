@@ -1121,6 +1121,30 @@ only in PR 5. Until then, each is a library-internal hook (`src/mpc_access.hpp`,
 - **Example 2's three cases** are its own (PR 6); `mpc_controls` checks the push and the strike
   on a free box.
 
+**Amended from PR 4b's implementation** (Python parity for PRs 4 and 5).
+- **Commands in Python** are converted to the C++ layout in `mj_franka/mpc.py`: poses
+  transposed, and `JointImpedance`'s `{"q_d", "dq_d"}` concatenated. `request.committed` comes
+  back in the same form as the control's commands, a dict for `JointImpedance`.
+- **`trace=True` is the default,** the kernel's default row, as C++'s amended default; `False`
+  gives no row. `bodies=` names the tick log's `bodies` group, and without that group in
+  `trace=` it is a `ValueError`, since the tick log has no terminal record to give them to.
+- **The tick log's poses are row-major in Python,** as a rollout's trace has them: the command
+  group with pose commands, and `CartesianMotion`'s desired pose. Each row then equals the
+  rollout's row for the same commands, bitwise.
+- **`HandoffCheck(bodies=...)`** keeps the names or ids as given, and `Mpc` resolves them
+  against the controller's model at construction, as a rollout's `bodies=`.
+- **"The executor's control is never restored"** is instrumented in every build, not only a test
+  build: the executor's control counts its restores (one integer increment per restore, never on
+  the tick path), and the binding exposes the count once the run has ended, as the private
+  `_executor_restores`. A separate test build would have doubled CI's builds. A restore from a
+  checkpoint of the same state changes no value, so the count is what makes it visible.
+- **The tests' injected force** reaches Python as the private `Mpc(..., _faults=(body, force,
+  from, to))`, so that `tests/test_async_mpc.py` checks the scene-body cases through
+  `HandoffCheck`.
+- **Robot-stop precedence on the other controls** is checked from Python on the five controls
+  besides `CartesianImpedance` (whose check is `mpc_checks`'), on both arms: a `stop_in_region`
+  on the hand first entered at the reflex's step stands in for C++'s `Terminate` at a tick.
+
 ## Qualification
 
 `SphereMpc`'s recorded behavior is the reference. Checks keep #76's three kinds.
