@@ -702,7 +702,8 @@ interface:
 - `StepView`: `model`, `data` (the candidate's own `mjData` after the step), `id`, `candidate`,
   `period` (0-based), `step` and `steps_per_period` (1-based; 10 in `Pool`, 1 in the 1 ms
   kernels), `time`, and `body(id)`, the body's post-integration pose (`BodyPose`: `pos`, `quat` w x
-  y z), computed once per step with `mj_kinematics` on the worker's own scratch `mjData`;
+  y z), computed once per step on the worker's own scratch `mjData`, the same body frame as the
+  `bodies` trace group;
 - `model_id()`: the model it was built for (`mj_franka::model_id`), or 0 for any.
 
 `ContactStop` and `RegionStop` are the built-ins in C++. The callback's state is never in a

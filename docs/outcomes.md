@@ -785,10 +785,10 @@ the text above in these points:
    `RolloutResult`. `batch.start.app_reason` is 0. `cause`, `cause_index` and `cause_value` are
    still left out (PR 1's amendment 1); they follow in a separate PR.
 4. **`StepView`** is a class with a constructor, which the kernels call. Its public read-only
-   members are those of the design, plus `time`. `body()` is inline in the header and computes the
-   pose only, with `mj_kinematics`; it does not compute velocities. It returns NaN for an id that
-   is no body. It shares each worker's kinematics scratch with the `bodies` trace group, which
-   recomputes from the candidate's state.
+   members are those of the design, plus `time`. `body()` calls the `bodies` trace group's own
+   functions, so it reports the same point (the body frame, `xpos` and `xquat`) as those rows. It
+   returns the pose only and NaN for an id that is no body. It shares each worker's kinematics
+   scratch with the `bodies` trace group, which recomputes from the candidate's state.
 5. **Which steps are checked.** The callback is not called for a period that ran no physics step
    (a command rejected before it, `fault`). `begin(id)` is called before the first period of each
    candidate that has one; zero-period candidates run nothing.

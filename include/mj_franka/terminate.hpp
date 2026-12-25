@@ -45,28 +45,12 @@ class StepView {
   int steps_per_period;  // Pool: the tick's substeps; the 1 ms kernels: 1
   double time;           // s, data->time
 
-  // body_id's pose after this step's integration: on its first call in a step, mj_kinematics on
-  // the worker's own scratch mjData from data's qpos and mocap, cached for the rest of the step.
-  // The candidate's own data is never recomputed or written. NaN for an id that is no body.
-  BodyPose body(int body_id) const noexcept {
-    BodyPose p;
-    if (body_id < 0 || body_id >= model->nbody || !scratch_) {
-      p.pos.fill(std::numeric_limits<double>::quiet_NaN());
-      p.quat.fill(std::numeric_limits<double>::quiet_NaN());
-      return p;
-    }
-    if (!posed_) {
-      mjData *k = scratch_;
-      for (int i = 0; i < model->nq; ++i) k->qpos[i] = data->qpos[i];
-      for (int i = 0; i < 3 * model->nmocap; ++i) k->mocap_pos[i] = data->mocap_pos[i];
-      for (int i = 0; i < 4 * model->nmocap; ++i) k->mocap_quat[i] = data->mocap_quat[i];
-      mj_kinematics(model, k);
-      posed_ = true;
-    }
-    for (int i = 0; i < 3; ++i) p.pos[size_t(i)] = scratch_->xpos[3 * body_id + i];
-    for (int i = 0; i < 4; ++i) p.quat[size_t(i)] = scratch_->xquat[4 * body_id + i];
-    return p;
-  }
+  // body_id's pose after this step's integration: its body frame, the same point and values as
+  // the bodies trace group and the terminal body block (docs/outcomes.md, "Selective traces").
+  // On its first call in a step, the same kinematics as those rows on the worker's own scratch
+  // mjData from data's qpos, qvel and mocap, cached for the rest of the step. The candidate's own
+  // data is never recomputed or written. NaN for an id that is no body.
+  BodyPose body(int body_id) const noexcept;
 
  private:
   mjData *scratch_;

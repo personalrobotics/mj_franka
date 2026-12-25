@@ -42,8 +42,7 @@ void check_bodies(const mjModel *m, std::span<const int> bodies) {
                                   std::to_string(m->nbody) + " bodies)");
 }
 
-void body_block(const mjModel *m, const mjData *src, mjData *kin, std::span<const int> bodies,
-                double *out) {
+void pose_bodies(const mjModel *m, const mjData *src, mjData *kin) {
   if (src != kin) {
     std::copy(src->qpos, src->qpos + m->nq, kin->qpos);
     std::copy(src->qvel, src->qvel + m->nv, kin->qvel);
@@ -54,15 +53,24 @@ void body_block(const mjModel *m, const mjData *src, mjData *kin, std::span<cons
   mj_kinematics(m, kin);
   mj_comPos(m, kin);
   mj_comVel(m, kin);
+}
+
+void body_values(const mjModel *m, const mjData *kin, int b, double *out) {
+  std::copy(kin->xpos + 3 * b, kin->xpos + 3 * b + 3, out);
+  std::copy(kin->xquat + 4 * b, kin->xquat + 4 * b + 4, out + 3);
+  // The body frame's (xpos, xquat): mjOBJ_XBODY, not mjOBJ_BODY (the inertial frame, at the
+  // center of mass). World axes (flg_local 0); angular, then linear at the origin.
+  mjtNum vel[6];
+  mj_objectVelocity(m, kin, mjOBJ_XBODY, b, vel, 0);
+  std::copy(vel + 3, vel + 6, out + 7);
+  std::copy(vel, vel + 3, out + 10);
+}
+
+void body_block(const mjModel *m, const mjData *src, mjData *kin, std::span<const int> bodies,
+                double *out) {
+  pose_bodies(m, src, kin);
   for (int b : bodies) {
-    std::copy(kin->xpos + 3 * b, kin->xpos + 3 * b + 3, out);
-    std::copy(kin->xquat + 4 * b, kin->xquat + 4 * b + 4, out + 3);
-    // The body frame's (xpos, xquat): mjOBJ_XBODY, not mjOBJ_BODY (the inertial frame, at the
-    // center of mass). World axes (flg_local 0); angular, then linear at the origin.
-    mjtNum vel[6];
-    mj_objectVelocity(m, kin, mjOBJ_XBODY, b, vel, 0);
-    std::copy(vel + 3, vel + 6, out + 7);
-    std::copy(vel, vel + 3, out + 10);
+    body_values(m, kin, b, out);
     out += kBodyValues;
   }
 }

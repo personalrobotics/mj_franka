@@ -3,12 +3,33 @@
 #include "mj_franka/terminate.hpp"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <string>
 
 #include "mj_franka/model.hpp"
+#include "trace_rows.hpp"
 
 namespace mj_franka {
+
+// The bodies trace group's own functions, so a callback sees the point those rows report.
+BodyPose StepView::body(int body_id) const noexcept {
+  BodyPose p;
+  if (body_id < 0 || body_id >= model->nbody || !scratch_) {
+    p.pos.fill(std::numeric_limits<double>::quiet_NaN());
+    p.quat.fill(std::numeric_limits<double>::quiet_NaN());
+    return p;
+  }
+  if (!posed_) {
+    detail::pose_bodies(model, data, scratch_);
+    posed_ = true;
+  }
+  double v[kBodyValues];
+  detail::body_values(model, scratch_, body_id, v);
+  for (int i = 0; i < 3; ++i) p.pos[size_t(i)] = v[i];
+  for (int i = 0; i < 4; ++i) p.quat[size_t(i)] = v[3 + i];
+  return p;
+}
 
 namespace {
 void check_reason(int reason) {
