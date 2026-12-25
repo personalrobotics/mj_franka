@@ -132,8 +132,10 @@ jobs:
               "$GITHUB_WORKSPACE/examples/make_pool_branching.py" "make-pool-$k.json" \
               | tee "make-pool-$k.txt"
             # #100: TorquePool and JointImpedancePool on both arms.
+            # #101's terminate section uses examples/downstream/terminate.cpp's module, built
+            # against the installed package above.
             python -I "$GITHUB_WORKSPACE/tests/test_batch_kernels.py" "batch-kernels-$k.json" \
-              | tee "batch-kernels-$k.txt"
+              --terminate-module "$RUNNER_TEMP/build-downstream" | tee "batch-kernels-$k.txt"
             # #101: selection, against the native code through select_cases.
             python -I "$GITHUB_WORKSPACE/tests/test_selection.py" "selection-$k.json" \
               --cpp "$RUNNER_TEMP/build-downstream/select_cases" | tee "selection-$k.txt"

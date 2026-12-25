@@ -207,6 +207,24 @@ PASS
 | Python | Panda, FR3 | H | `trace=` groups, `bodies=`, `RolloutBatch.series`, on the six kernels | — | supported | `tests/test_batch_kernels.py::trace groups` (`examples`) | — |
 | C++ | Panda, FR3 | H | `TraceSpec`, `trace_layout`, `parent_outcome` with bodies | the same compiled code, checked through Python | supported | `tests/test_batch_kernels.py::trace groups` (`examples`); `tests/alloc.cpp` (siddh only) | — |
 
+## Application termination (#101)
+
+[outcomes.md](outcomes.md#application-termination-a-compiled-callback): a compiled callback that may stop a candidate during the rollout (`terminate=`), after the robot's own checks, with the statuses `judge` and (inside `Pool`'s tick) `judge_step`, for every kernel's batch.
+
+| Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
+|---|---|---|---|---|---|---|---|
+| Python | Panda, FR3 | H | `terminate=` on the six kernels; `stop_on_contact`, `stop_in_region`; a downstream capsule | — | supported | `tests/test_batch_kernels.py::terminate` (`examples`) | — |
+| C++ | Panda, FR3 | H | `Terminate`, `StepView`, `ContactStop`, `RegionStop` | `find_package(mj_franka)` | supported | `examples/downstream/terminate.cpp` (`examples`); `tests/test_batch_kernels.py::terminate` (`examples`); `tests/alloc.cpp` (siddh only) | — |
+
+## The terminal record's cause (#101)
+
+[api.md](api.md#batches): what ended each candidate beyond its status (`cause`, `cause_index`, `cause_value`): the reflex's load channel, the limit's group and joint, `stop_force`'s force, a fault's check and joint, an application stop.
+
+| Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
+|---|---|---|---|---|---|---|---|
+| Python | Panda, FR3 | H | `batch.terminal.cause`, `cause_index`, `cause_value`; `RolloutCause`; on the six kernels; the standalone controls' `fault_cause` | — | supported | `tests/test_batch_kernels.py::cause` (`examples`); `tests/test_batch_kernels.py::standalone` (`examples`) | — |
+| C++ | Panda, FR3 | H | `RolloutOutcome::cause`, `RolloutCause`, `StopCause`; the controls' `fault_cause()` | the same compiled code, checked through Python | supported | `tests/test_batch_kernels.py::cause` (`examples`); `tests/alloc.cpp` (siddh only) | — |
+
 ## Stateful native laws (#101)
 
 [outcomes.md](outcomes.md#stateful-native-laws): a C++ `TorqueLaw` that declares its state (`state_size`, `save_state`, `restore_state`, `state_id`), carried in each checkpoint's law block by a motion with an external torque and its kernel.
@@ -255,6 +273,7 @@ server aborts the Move with no step), and each has a test.
 | Scores of another length or shape, or not real numbers; an `accept` mask of another length, or a value that is no status; `maximize` not a bool ([docs/outcomes.md](outcomes.md#selection)) | `RolloutBatch.eligible`, `rank`, `select` | `ValueError` / `TypeError`; C++: spans of other sizes, `std::invalid_argument` | `tests/test_selection.py::refusals` (`examples`) |
 | A trace group that is unknown or the kernel's trace has not, an empty group list, the `bodies` group without bodies, an unknown body name or a body id out of range; a trace, group or body of the wrong type; `series` without a trace or of a group not traced ([docs/outcomes.md](outcomes.md#selective-traces)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool`, `MotionPool`, `CartesianMotionPool` (Python); `RolloutBatch.series` | `ValueError` / `TypeError`, before any worker is touched; C++: `std::invalid_argument` | `tests/test_batch_kernels.py::trace groups` (`examples`) |
 | Candidate ids that repeat, number other than one per candidate, or are not integers ([docs/outcomes.md](outcomes.md)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool`, `MotionPool`, `CartesianMotionPool` (Python) | `ValueError` / `TypeError`, before any worker is touched | `tests/test_batch_kernels.py::refusals` (`examples`) |
+| A `terminate=` callback built for another model; a capsule of another name or `mj_franka` version, or holding no callback; an object that is no callback; a built-in's unknown body or geom, reason below 1, NaN bound or lower bound above the upper ([docs/outcomes.md](outcomes.md#application-termination-a-compiled-callback)) | `Pool`, `ImpedancePool`, `TorquePool`, `JointImpedancePool`, `MotionPool`, `CartesianMotionPool`; `stop_on_contact`, `stop_in_region` | `ValueError` / `TypeError`, before any worker is touched; C++: `std::invalid_argument` | `tests/test_batch_kernels.py::terminate` (`examples`) |
 
 ## Settings accepted with no effect and constant feedback fields
 

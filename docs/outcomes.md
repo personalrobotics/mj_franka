@@ -2,9 +2,10 @@
 
 Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
 to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`), PR 2
-(selection), PR 3 (selective traces and bodies) and PR 5 (stateful laws) are implemented, with the
-amendments under "Amendments from implementation (PR 1)", "(PR 2)", "(PR 3)" and "(PR 5)";
-nothing from PRs 4 and 6 is. It
+(selection), PR 3 (selective traces and bodies), PR 4 (application termination) and PR 5
+(stateful laws) are implemented, with the amendments under "Amendments from implementation (PR 1)"
+to "(PR 5)", and the terminal record's cause fields with those under "(cause fields)"; nothing
+from PR 6 is. It
 builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
@@ -764,6 +765,127 @@ from the text above in these points:
 12. **`trace=`** stays positional on the kernels that already took it. On `Pool`, where it is new,
     it is keyword-only.
 
+## Amendments from implementation (PR 4)
+
+PR 4 implements "Application termination", `judge_step`, `app_reason` and E6, and differs from
+the text above in these points:
+1. **Precedence in `Pool`.** At each physics step the reflex comes first. After the tick (complete,
+   or ended early by the reflex or the callback) the monitored limit is evaluated over the steps
+   the tick ran, as `Controller::run` evaluates it, and it also wins over the callback. Only then
+   does the callback's code stop the candidate. The templated judge forms keep their own order
+   (reflex, judge, limit), unchanged, and take no `Terminate`.
+2. **When the callback runs in `Pool`.** It runs right after each physics step's robot check, and
+   before the tick's closing `mj_forward`, also at the tick's last step. So it sees the same
+   post-step state at every step. A `judge_step` tick still runs its closing `mj_forward`, as a
+   tick the reflex ends early does. That changes no integration state, so the child is exactly
+   the state after the stopping step. The trace's last row and the terminal record are taken after
+   it, and the monitor's history advances.
+3. **`app_reason`** is the callback's code whenever it fired at the candidate's last physics step:
+   equal to `reason` for `judge` and `judge_step`, and the overridden code under a robot stop. It
+   is in `RolloutOutcome` (C++) and `batch.terminal.app_reason` (n int32), not in
+   `RolloutResult`. `batch.start.app_reason` is 0. `cause`, `cause_index` and `cause_value` are
+   still left out (PR 1's amendment 1); they follow in a separate PR.
+4. **`StepView`** is a class with a constructor, which the kernels call. Its public read-only
+   members are those of the design, plus `time`. `body()` calls the `bodies` trace group's own
+   functions, so it reports the same point (the body frame, `xpos` and `xquat`) as those rows. It
+   returns the pose only and NaN for an id that is no body. It shares each worker's kinematics
+   scratch with the `bodies` trace group, which recomputes from the candidate's state.
+5. **Which steps are checked.** The callback is not called for a period that ran no physics step
+   (a command rejected before it, `fault`). `begin(id)` is called before the first period of each
+   candidate that has one; zero-period candidates run nothing.
+6. **Copies.** The worker copies are destroyed when the batch ends, also on an exception, so the
+   kernel holds nothing of the callback between calls. All copies are made before any worker
+   holds one, so a `clone()` that throws, or returns null (`std::invalid_argument`), leaves every
+   worker without a copy and the exception reaches the caller; the next batch is a fresh kernel's
+   (tests/test_batch_kernels.py, the downstream module's `clones=`). Each worker's kinematics scratch is made on the calling thread by the
+   first batch with a callback. `tests/alloc.cpp` counts no allocation in batches with a callback.
+   It wraps the callback so that its `clone()` is not counted, since clone is the per-batch
+   allocation the design allows.
+7. **C++ signatures.** Every kernel's `RolloutResult` form ends with
+   `const Terminate *terminate = nullptr, std::span<const std::int64_t> ids = {}` after `spec`.
+   On `Pool` that is the form without a judge. `ids` gives each candidate's `StepView::id`: empty
+   means the index, and another size than n is `std::invalid_argument`. C++ does not check that
+   ids are distinct; Python does, as in PR 1.
+8. **The capsule** points to a `TerminateHandle {version, terminate}` (`terminate.hpp`, which also
+   defines `kTerminateCapsule`). `version` must equal this build's `MJF_VERSION` string exactly;
+   another version, a missing one or a null callback is a `ValueError`. A capsule of another name,
+   an object without `__mj_franka_terminate__`, or one that returns no capsule is a `TypeError`.
+   The callback must outlive the call; the binding holds the capsule for the call's duration.
+9. **The built-ins** are `mj_franka::ContactStop` and `RegionStop` in C++. In Python,
+   `stop_on_contact` and `stop_in_region` return a `mj_franka.Terminate`. Its
+   `__mj_franka_terminate__()` capsule keeps the object alive. Both take keyword-only `reason=1`
+   (at least 1) and `every_step=True`. A side of `stop_on_contact` is a name, a body id or a list of
+   them. A name means a body (all its geoms) if the model has a body of that name, else a geom.
+   `stop_in_region`'s box is closed and its bounds may be infinite.
+10. **The downstream example** (`examples/downstream/terminate.cpp`) is a plain CPython extension
+    module, `terminate_example`, with no binding library. The downstream `CMakeLists.txt` builds it
+    when Python's development headers are found; CI's uv-managed Python has them. Its
+    `ForbiddenContact` has three codes:
+    - 1, success: a body's post-integration position is in a goal box;
+    - 2, rejection: a forbidden contact;
+    - 3: the candidate ran past a per-id step budget.
+    Code 3 shows `begin(id)` and per-candidate state, and the tests use it to show that ids reach
+    the callback. `tests/test_batch_kernels.py` now requires `--terminate-module <dir>`.
+11. **Python's 0.4 dict form** of `Pool`'s batch maps `judge_step` to `Stop.TASK`, as `judge`.
+12. **Tests** (section `terminate` of `tests/test_batch_kernels.py`, both arms):
+    - the transient contact is a free ball passing a gate geom with `margin = gap`, a contact that
+      is detected but applies no force, for 4 physics steps inside one tick;
+    - the region test runs on `MotionPool`, where the stale `xpos` crosses one period later.
+
+## Amendments from implementation (cause fields)
+
+A separate PR after PR 4 adds the terminal record's `cause`, `cause_index` and `cause_value`,
+which PR 1's amendment 1 and PR 4's amendment 3 left out. It differs from the text above in these
+points:
+1. **The values** are `RolloutCause`'s, in C++ (`outcome.hpp`) and Python
+   (`mj_franka.RolloutCause`), not a free integer. [api.md](api.md) lists each value with its
+   index and value; the table there is the normative one.
+2. **One value per limit group.** A limit's group is part of `cause`
+   (`LIMIT_REFERENCE_VELOCITY` to `LIMIT_MEASURED_VELOCITY`), so `cause_index` is the joint alone.
+   The term reported is the tick's largest: the limit use itself, so `cause_value` is the use that
+   stopped it.
+3. **One value per fault check,** in the same way: `cause_index` is the joint, or the axis for a
+   Cartesian check, where the check knows one. The checks that share libfranka's meaning share a
+   value: a joint generator's and the Cartesian inverse kinematics' joint checks are the same
+   `FAULT_JOINT_*`; `message` still tells them apart, and is unchanged.
+4. **The reflex's channel** is the first, in `load`'s order, whose |load| / threshold exceeds 1 at
+   the stopping step: the reflex's own test on the same load. More than one may exceed at that
+   step; the first in order is reported, and `cause_value` is signed.
+5. **Where it is filled.** On the worker, from what the stop code left: the reflex's and
+   `stop_force`'s from the record's own load (the stopping step's, with the same expressions as
+   the checks); a limit's from the controller's `last_limits()` of the stopping tick; a fault's
+   from the check that failed. The generator checks (`generator_checks.hpp`) and
+   `TorqueControl::rate_error` take an optional `StopCause *` that they fill; each standalone
+   control keeps its fault's as `fault_cause()`. No new detection, and no allocation.
+6. **An application stop** is `APPLICATION` with index -1 and value 0, the code staying in
+   `reason`; a robot stop that overrode a callback reports the robot's cause, the code staying in
+   `app_reason`. A fault rejects its period's command before the period steps, so it never
+   coincides with a callback's stop.
+7. **A motion's `stop()`** ends with `stop_force` and has no force: `STOP_FORCE`, -1, 0. The
+   kernels never call it.
+8. **Tests** (section `cause` of `tests/test_batch_kernels.py`, both arms): planted scenarios with
+   a known answer:
+   - a reflex that only one channel can trip (every other threshold 1e9), on `Pool` (channels 9,
+     1 and 3) and `JointImpedancePool` (channel 1);
+   - a limit on one joint (joint 5's jerk limit 100 rad/s³, a 1 mrad step): use 10;
+   - `ImpedancePool`'s `stop_force`;
+   - each raw kernel's planted jump: its check, joint 2 or the translation, and about its size;
+   - finishing while moving;
+   - the fault causes the raw candidates do not plant: a joint walked past its position limit,
+     a joint's and a twist's jerk, an elbow jump, a pose that is no transformation, an elbow sign
+     0.5 and a flipped one (raw `MotionPool` and `CartesianMotionPool`), and a torque law with
+     infinite stiffness (`FAULT_NON_FINITE`, `MotionPool`);
+   - what only a standalone control reaches, through its `fault_cause`: `FAULT_NON_FINITE` on a
+     joint (every batch refuses a non-finite input) and `FAULT_STOP_NOT_AT_REST` (no kernel calls
+     `stop()`); and `restore()` clearing `fault_cause`, which no checkpoint holds;
+   - `FAULT_INVERSE_KINEMATICS` has no scenario: a target leaving the workspace trips a joint
+     check first;
+   - the downstream callback's application stops, and the robot's stop and the callback's on the
+     same step (section `terminate`): the robot's cause fields, the code in `app_reason`, for
+     the reflex on `Pool` and `JointImpedancePool` and `Pool`'s planted jerk limit.
+
+   Every record checked against its standalone control also has its cause agree with its status.
+
 ## Amendments from implementation (PR 5)
 
 PR 5 implements "Stateful native laws" and E12 as the earlier revision of this design gave them:
@@ -805,7 +927,6 @@ that text, or makes it precise, in these points:
 9. **Versioning** needs no new layout value: a law block is identified by its `law_id`, so a
    checkpoint without the law's state, of another law or of another version of it is refused, and
    one with a law block is refused by a motion whose law has none.
-
 ## Open questions (resolved: the proposed defaults)
 
 1. **`select`'s default eligibility.** `complete` and `finished` (proposed, as #101 states), or

@@ -9,6 +9,7 @@
 #include <span>
 #include <vector>
 
+#include "mj_franka/controller.hpp"
 #include "mj_franka/model.hpp"
 #include "mj_franka/outcome.hpp"
 
@@ -30,6 +31,23 @@ bool arm_contact(const mjModel *m, const mjData *d, const std::vector<char> &arm
 void write_outcome(const PandaModel &panda, const mjData *d, const std::vector<char> &arm,
                    const std::array<double, 16> &F_T_EE, const std::array<double, 13> &load,
                    const char *message, RolloutOutcome &out);
+
+// The robot's causes, from what its stop code left (docs/api.md, "The terminal record"):
+// - a reflex's: the first load channel whose |load| / threshold exceeds 1, the reflex's own test
+//   (Controller::after_step2) on the same load, and load / threshold;
+// - a limit's: the LimitUse term equal to the tick's limit use (the first, in LimitUse's order,
+//   group by group and joint by joint), and that use;
+// - stop_force's: the norm of the load's force, CartesianImpedance's own test.
+StopCause reflex_cause(const PandaConfig &config, const std::array<double, 13> &load);
+StopCause limit_cause(const LimitUse &use);
+StopCause stop_force_cause(const std::array<double, 13> &load);
+
+// out's cause fields := cause.
+inline void write_cause(const StopCause &cause, RolloutOutcome &out) {
+  out.cause = cause.cause;
+  out.cause_index = cause.index;
+  out.cause_value = cause.value;
+}
 
 // d := world (mjSTATE_INTEGRATION) as the contract composes a restore: mj_resetData,
 // mj_setState, mj_forward.

@@ -222,12 +222,14 @@ class Motion {
 
   MotionStatus status() const { return status_; }
   const std::string &reason() const { return reason_; }
+  // The check a fault ended the motion with (RolloutCause, its joint or axis and value); else none.
+  const StopCause &fault_cause() const { return cause_; }
   const MotionPeriod &last() const { return p_; }
 
  private:
   friend struct detail::CheckpointAccess;
   friend struct detail::KernelAccess;
-  void end(MotionStatus status, const char *reason);
+  void end(MotionStatus status, const char *reason, StopCause cause = {});
   // Steps 1 to 3 for one command (or stop()'s): the published command and the desired state it
   // gives (in q_d, dq_d, ddq_d), or the fault's reason.
   const char *generate(const double *command, std::array<double, 7> &q_d,
@@ -243,6 +245,8 @@ class Motion {
 
   MotionStatus status_ = MotionStatus::kIdle;
   std::string reason_;
+  StopCause cause_;
+  StopCause generated_;  // generate()'s failing check, for end()
   bool stopping_ = false;
   int stop_periods_ = 0;
   std::array<double, 7> q_d_{}, dq_d_{}, ddq_d_{};
@@ -293,12 +297,16 @@ class MotionPool {
   // (MotionFinish::kGenerator); without laws law_targets must be null. A candidate of 0 periods
   // is an identity rollout. Status: complete, finished, reflex or fault; steps and stop_step as
   // docs/rollout.md defines them.
+  // terminate and ids (docs/outcomes.md, "Application termination"): as Pool's. The callback is
+  // checked after each period's physics step, after the control's own checks; one physics step
+  // per period, so its stop is always judge (stop_step 1), whose child may be branched from.
   void rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, const double *law_targets = nullptr,
                size_t law_stride = 0, const bool *finish = nullptr, double *trace = nullptr,
                size_t trace_stride = 0, RolloutOutcome *outcomes = nullptr,
-               const TraceSpec *spec = nullptr);
+               const TraceSpec *spec = nullptr,
+               const Terminate *terminate = nullptr, std::span<const std::int64_t> ids = {});
 
   // The command period: 1 ms, one physics step.
   double period_s() const { return panda_.model()->opt.timestep; }
@@ -321,7 +329,8 @@ class MotionPool {
   void run(const Checkpoint &parent, const double *commands, size_t commands_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
            const double *law_targets, size_t law_stride, const bool *finish, double *trace,
-           size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec);
+           size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec,
+           const Terminate *terminate, std::span<const std::int64_t> ids);
 
   const PandaModel &panda_;
   MotionConfig c_;

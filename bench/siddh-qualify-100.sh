@@ -237,6 +237,12 @@ EOF
     $CMAKE -S $WB/bench/pygap -B $S/build-gap -G Ninja -DCMAKE_BUILD_TYPE=Release \
       -DCMAKE_PREFIX_PATH="$CD" -DEIGEN3_INCLUDE_DIR=$E > $S/build-gap.log 2>&1 \
       && $CMAKE --build $S/build-gap >> $S/build-gap.log 2>&1 || { tail -30 $S/build-gap.log; die "gap_bench build"; }
+    # tests/test_batch_kernels.py's application stops (#101): examples/downstream's
+    # terminate_example module, built against the wheel with the candidate venv's Python.
+    $CMAKE -S $WB/examples/downstream -B $S/build-terminate -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_PREFIX_PATH="$CD" -DEIGEN3_INCLUDE_DIR=$E -DMJF_PYTHON_EXECUTABLE=$S/pycand/bin/python \
+      > $S/build-terminate.log 2>&1 && $CMAKE --build $S/build-terminate --target terminate_example \
+      >> $S/build-terminate.log 2>&1 || { tail -30 $S/build-terminate.log; die "terminate_example build"; }
     printf '#!/bin/sh\nexec %s -I %s/bench/py_rollout_bench.py "$@"\n' $PYC $WA > $PB
     printf '#!/bin/sh\nexec %s -I %s/bench/py_rollout_bench.py "$@"\n' $PYC $WB > $PX
     printf '#!/bin/sh\nexec %s -I %s/bench/pygap/gap_bench.py "$@"\n' $PYC $WB > $GP
@@ -306,7 +312,8 @@ EOF
     Q=$O/q0
     for k in $(seq 1 $RUNS); do
       stage "q0 run $k of $RUNS: tests/test_batch_kernels.py"
-      (cd $Q && $PYC -I $WB/tests/test_batch_kernels.py $Q/batch-kernels-$k.json > $Q/batch-kernels-$k.txt 2>&1)
+      (cd $Q && $PYC -I $WB/tests/test_batch_kernels.py $Q/batch-kernels-$k.json \
+        --terminate-module $S/build-terminate > $Q/batch-kernels-$k.txt 2>&1)
       echo $? > $Q/batch-kernels-$k.exit; tail -1 $Q/batch-kernels-$k.txt
       stage "q0 run $k of $RUNS: tests/test_rollout_contract.py"
       (cd $Q && $PYC -I $WB/tests/test_rollout_contract.py $Q/contract-$k.json > $Q/contract-$k.txt 2>&1)

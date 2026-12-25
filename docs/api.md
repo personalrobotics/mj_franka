@@ -570,12 +570,70 @@ three keyword-only arguments in Python:
   A duplicate, a wrong length or a non-integer is refused before any worker is touched;
 - `terminal=True`: `batch.terminal`, each candidate's record of the state its child is captured
   from: `time` (n), `q` and `dq` (n × 7), `ee` (n × 4 × 4, row-major, O), `load` (n × 13, at the
-  last physics step), `contact` (n, bool, any contact on an arm body) and `message` (a list of n
-  str, a fault's reason). `time`, `q` and `dq` equal the child's world state bitwise. `batch.start`
+  last physics step), `contact` (n, bool, any contact on an arm body), `message` (a list of n
+  str, a fault's reason) and `app_reason` (n int32, a `terminate=` callback's code at the last
+  step, else 0). `time`, `q` and `dq` equal the child's world state bitwise. `batch.start`
   is the parent's record (`time` a float, `q` (7,), `ee` (4, 4)). `terminal=False` gives `None` for
-  both;
+  both. The record also says what ended the candidate (the cause fields, below);
 - `children=True`: `children=False` gives `batch.children` None, with no copies, and leaves every
   other output bitwise the same.
+
+**The cause fields** of the terminal record, beyond its status: `cause` (n int32, a
+`mj_franka.RolloutCause`), `cause_index` (n int32, -1 when there is none) and `cause_value` (n
+float64). They are what the stop code that set the status already knew; nothing is detected anew.
+`batch.start`'s are `NONE`, -1 and 0.
+
+| Status | `cause` | `cause_index` | `cause_value` |
+|---|---|---|---|
+| `complete`, `finished`, zero periods | `NONE` | -1 | 0 |
+| `judge`, `judge_step` | `APPLICATION` (the code is `reason`) | -1 | 0 |
+| `reflex` | `REFLEX` | the first load channel past its threshold, in `load`'s order: 0-6 the joints' external torque, 7-9 the reflex site's force, 10-12 its moment | `load[index] / reflex_thresholds[index]`, signed, so \|value\| > 1 |
+| `limit` (`Pool`) | `LIMIT_REFERENCE_VELOCITY`, `_ACCELERATION`, `_JERK`, `LIMIT_TORQUE`, `_TORQUE_RATE`, `LIMIT_MEASURED_VELOCITY`: the tick's largest term (the first in that order, then by joint, on a tie) | the joint, 0-6 | its use, the fraction of the Panda limit (> 1) |
+| `stop_force` | `STOP_FORCE` | -1 | `ImpedancePool`: the force's norm at the stop (N); a motion's `stop()`: 0 |
+| `fault` | the check that rejected the command (below); `message` names it as before | its joint 0-6, or axis, else -1 | the checked value, else 0 |
+
+When the robot's stop and a `terminate=` callback's fire on the same step, the status and the
+cause fields are the robot's, exactly as without the callback, and `app_reason` is the callback's
+code. A fault rejects its period's command before that period steps, so the callback is not
+consulted on a faulting period.
+
+The fault causes, with each one's index and value, and where a batch cannot reach one:
+- `FAULT_NON_FINITE`: a command, desired state or torque infinite or NaN. Index -1, value 0, except a
+  joint command or a joint impedance's desired state: the joint, and the value. Every batch refuses
+  a non-finite target, command or law target before any worker is touched, so in a batch it is only
+  a torque law's torque (`MotionPool` or `CartesianMotionPool` with `laws`, such as a
+  `JointImpedanceLaw` with an infinite gain), index -1. The joint forms are standalone only: a
+  `Motion`'s command or a `JointImpedance`'s desired state given to `step`.
+- `FAULT_INVALID_COMMAND`: a pose that is no transformation, or an elbow sign other than ±1. Index
+  -1, value 0.
+- `FAULT_TORQUE_RATE`: `controller_torque_discontinuity`. The first joint past it; |published −
+  last| / 1 ms (N m/s).
+- `FAULT_JOINT_POSITION`, `FAULT_JOINT_VELOCITY`, `FAULT_JOINT_ACCELERATION` and `FAULT_JOINT_JERK`:
+  a joint generator's position limit (`*_position_limits_violation`), velocity limit, velocity
+  discontinuity and acceleration discontinuity, and a Cartesian motion's inverse kinematics' joint
+  checks. The first joint past it, in the robot's order (each joint's checks before the next
+  joint's); the desired position (rad) or the absolute velocity, acceleration or jerk (rad/s,
+  rad/s², rad/s³).
+- `FAULT_CARTESIAN_VELOCITY`, `FAULT_CARTESIAN_ACCELERATION` and `FAULT_CARTESIAN_JERK`: index 0
+  translation, then 1 rotation, the first past its limit; the norm (m/s, m/s², m/s³, or rad/s,
+  rad/s², rad/s³).
+- `FAULT_ELBOW`: `cartesian_motion_generator_elbow_limit_violation`. Index 0 velocity, 1
+  acceleration, 2 jerk, the first past it; its absolute value.
+- `FAULT_ELBOW_SIGN`: index 3; the solution's q4 (rad).
+- `FAULT_INVERSE_KINEMATICS`: index -1; the solver's residual. A Cartesian candidate can reach it,
+  but none of the tests does: a target leaving the workspace trips a joint check first.
+- `FAULT_STOP_NOT_AT_REST`: index -1, value 0. Standalone only: a motion's `stop()` that has not
+  come to rest within `max_stop_periods`; no kernel calls `stop()`.
+- `FAULT_FINISHED_WHILE_MOVING`: index -1, value 0.
+
+In C++ they are `RolloutOutcome::cause` (`mj_franka::RolloutCause`), `cause_index` and
+`cause_value`. The standalone controls give a fault's as `fault_cause()` (a `StopCause`; in Python
+the property `fault_cause`, a tuple `(RolloutCause, index, value)`), `NONE`, -1 and 0 otherwise.
+`start()` and `restore()` clear it. After restoring a faulted checkpoint, the control's status is
+still `fault`, but its `reason` is the bare `"fault"` and `fault_cause()` is `NONE`, -1, 0: neither
+the message nor the cause is part of the checkpoint's layout, and adding the cause would change
+persistent data. To keep it, save it beside the checkpoint, or read it from the batch's terminal
+record.
 
 In C++ the `RolloutResult` forms take a trailing `RolloutOutcome *outcomes` (n records, or null;
 `include/mj_franka/outcome.hpp`), an empty `children` span asks for no children, and
@@ -655,6 +713,68 @@ In C++ the `RolloutResult` forms take a trailing `const TraceSpec *spec` (`Pool`
 `terminal_bodies` block (n × k × `kBodyValues`) and `rows` (above 0: rows past a candidate's end
 are NaN). `kernel.trace_layout(columns, k)` gives a row's width and each group's offset, and
 `parent_outcome(parent, bodies, block)` the parent's bodies.
+
+**Application termination** ([outcomes.md](outcomes.md#application-termination-a-compiled-callback),
+#101). Every kernel's `rollout` takes `terminate=None`, keyword-only: a compiled callback that may
+stop one candidate during the rollout with the application's reason code. The robot's own checks
+always run first and cannot be bypassed: if the reflex stops a candidate at a step where the
+callback also fires (or, in `Pool`, the monitored limit over the tick that ends there), the
+robot's status wins and the callback's code is `batch.terminal.app_reason`.
+- **Built in:** `mj_franka.stop_on_contact(model, a, b, *, reason=1, every_step=True)` stops on a
+  contact between a geom of `a` and one of `b` (each a body name, meaning all its geoms, else a geom
+  name, or a body id, or a list of them). It reads `mjData`'s contact list after the step: the
+  contacts detected at the step's start, whose forces that step applied.
+  `mj_franka.stop_in_region(model, body, lower, upper, *, reason=1, every_step=True)` stops when
+  the body's position after the step's integration is inside the box `lower <= p <= upper` (world
+  frame, m; bounds may be infinite). Both return a `mj_franka.Terminate`. `every_step=False` checks
+  only after a period's last physics step;
+- **Your own:** a C++ `mj_franka::Terminate` (`include/mj_franka/terminate.hpp`) from a compiled
+  extension, passed as its `"mj_franka.terminate.v1"` capsule or as any object whose
+  `__mj_franka_terminate__()` returns one. The capsule holds a `TerminateHandle` naming the
+  `MJF_VERSION` it was built against; another version is a `ValueError`, and anything else a
+  `TypeError`. [examples/downstream/terminate.cpp](../examples/downstream/terminate.cpp) is one,
+  built with that directory's CMake against the installed package;
+- **Statuses:** a stop at a period's last physics step is `judge`, with `reason` the code; its child
+  may be branched from and continues exactly. In `Pool`, a stop after an earlier step of the 10 ms
+  tick is `judge_step` (`RolloutStatus.JUDGE_STEP`, 7): the child is the state after that step
+  (and the tick's closing `mj_forward`), `stop_step` names the step, and it is not branchable. The
+  1 ms kernels run one physics step per period, so their stops are always `judge`;
+- **Refused** before any worker is touched: a callback built for another model (`ValueError`), and
+  the capsule errors above. A callback that never stops leaves every output bitwise the same.
+
+```python
+stop = mj_franka.stop_on_contact(model, ["hand", "left_finger", "right_finger"], "table", reason=2)
+batch = pool.rollout(parent, targets, terminate=stop)
+touched = batch.reason == 2          # with status JUDGE (or JUDGE_STEP inside a Pool tick)
+```
+
+In C++ every kernel's `RolloutResult` form takes a trailing `const Terminate *terminate` and
+`std::span<const std::int64_t> ids` (each candidate's `StepView::id`; empty: its index). The
+interface:
+- `clone()`: once per worker per batch, on the calling thread, before any candidate runs; the
+  copies are destroyed before `rollout` returns, which keeps no reference to the caller's object.
+  It may throw. Every copy is made before any worker holds one, so a `clone()` that throws
+  partway is strongly exception-safe:
+  - the exception reaches the caller (in Python, as that exception's Python translation; a null
+    copy is `std::invalid_argument`, a `ValueError`);
+  - no candidate runs, and the parent is unchanged;
+  - no worker keeps a copy, so the next batch, with a callback or without, is bitwise a fresh
+    kernel's;
+  - only each worker's kinematics scratch may already exist, which holds no state;
+- `begin(id)`: on the worker's copy, before each candidate's first period;
+- `check(const StepView &) noexcept`: after each physics step (`every_step()`), or a period's last
+  only, after the robot's checks. 0 continues, a positive code stops. It runs concurrently with the
+  other workers' copies: it reads its view, writes only its own copy, and must not allocate, lock,
+  throw, do I/O or call Python;
+- `StepView`: `model`, `data` (the candidate's own `mjData` after the step), `id`, `candidate`,
+  `period` (0-based), `step` and `steps_per_period` (1-based; 10 in `Pool`, 1 in the 1 ms
+  kernels), `time`, and `body(id)`, the body's post-integration pose (`BodyPose`: `pos`, `quat` w x
+  y z), computed once per step on the worker's own scratch `mjData`, the same body frame as the
+  `bodies` trace group;
+- `model_id()`: the model it was built for (`mj_franka::model_id`), or 0 for any.
+
+`ContactStop` and `RegionStop` are the built-ins in C++. The callback's state is never in a
+checkpoint: a rollout from a child starts it again with `begin`.
 
 **Stateful laws** ([outcomes.md](outcomes.md#stateful-native-laws), #101). A C++ `TorqueLaw` that
 keeps state from one period to the next, such as an integral term or a filter, declares it and

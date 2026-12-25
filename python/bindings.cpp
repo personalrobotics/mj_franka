@@ -30,7 +30,9 @@
 #include "mj_franka/motion_session.hpp"
 #include "mj_franka/mpc.hpp"
 #include "mj_franka/pool.hpp"
+#include "mj_franka/build_config.hpp"
 #include "mj_franka/select.hpp"
+#include "mj_franka/terminate.hpp"
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
 #include "mj_franka/torque_session.hpp"
@@ -191,6 +193,9 @@ void to_row_major(const double *cols, double *rows);
 // batch.start, the parent's one record (scalars and arrays without the candidate axis).
 struct PyOutcome {
   nb::object time, q, dq, ee, load, contact, message;
+  nb::object app_reason = nb::none();  // a Terminate's code at the last step (int32), else 0
+  // What ended it (RolloutCause, int32), where (int32, -1 for none) and how far (float64).
+  nb::object cause = nb::none(), cause_index = nb::none(), cause_value = nb::none();
   nb::object bodies = nb::none();  // a PyBodies with bodies=, else None
 };
 
@@ -367,6 +372,11 @@ void columns_into(RolloutBatch &b, const Traced &t) {
 // ids, validated and copied before any worker is touched; the terminal record; the children.
 struct Outputs {
   nb::object ids;                        // n int64, read-only, the batch's own
+  std::span<const std::int64_t> id_span;  // its values, for the callback's StepView::id
+  // terminate= (docs/outcomes.md): the compiled callback, and the Python object that keeps it
+  // alive for the call (the capsule, or the object whose __mj_franka_terminate__ returned it).
+  const Terminate *terminate = nullptr;
+  nb::object terminate_owner;
   bool keep = true;                      // children
   bool terminal = true;                  // the terminal record, and the parent's
   std::vector<RolloutOutcome> outcomes;  // n records, with the terminal record
@@ -408,9 +418,49 @@ nb::object ids_of(nb::handle obj, size_t n) {
 }
 
 // The rollout keywords' outputs for n candidates, checked (ids) before any worker is touched.
-Outputs outputs_of(nb::handle ids, bool terminal, bool children, size_t n) {
+// terminate=: None, a capsule named kTerminateCapsule (a TerminateHandle of this mj_franka
+// version), or an object whose __mj_franka_terminate__() returns one. TypeError for anything else
+// or a capsule of another name; ValueError for another version or a null callback. The model is
+// checked by the kernel (std::invalid_argument, ValueError), before any worker is touched.
+const Terminate *terminate_of(nb::handle obj, nb::object &owner) {
+  if (obj.is_none()) return nullptr;
+  nb::object cap = nb::borrow(obj);
+  if (!PyCapsule_CheckExact(obj.ptr())) {
+    if (!nb::hasattr(obj, "__mj_franka_terminate__"))
+      throw nb::type_error(
+          "terminate must be None, a compiled callback (mj_franka.stop_on_contact, "
+          "stop_in_region, or an object with __mj_franka_terminate__()), or its "
+          "\"mj_franka.terminate.v1\" capsule");
+    cap = obj.attr("__mj_franka_terminate__")();
+    if (!PyCapsule_CheckExact(cap.ptr()))
+      throw nb::type_error("__mj_franka_terminate__() must return a \"mj_franka.terminate.v1\" "
+                           "capsule");
+  }
+  const char *name = PyCapsule_GetName(cap.ptr());
+  if (!name || std::strcmp(name, kTerminateCapsule) != 0) {
+    PyErr_Clear();
+    throw nb::type_error(("terminate's capsule is named \"" + std::string(name ? name : "") +
+                          "\", not \"mj_franka.terminate.v1\"").c_str());
+  }
+  const auto *h = static_cast<const TerminateHandle *>(PyCapsule_GetPointer(cap.ptr(), name));
+  if (!h) throw nb::python_error();
+  if (!h->version || std::strcmp(h->version, MJF_VERSION) != 0)
+    throw nb::value_error(("terminate was built against mj_franka " +
+                           std::string(h->version ? h->version : "(none)") + ", not " +
+                           MJF_VERSION + ": rebuild it against this version")
+                              .c_str());
+  if (!h->terminate) throw nb::value_error("terminate's capsule holds no callback");
+  owner = cap;
+  return h->terminate;
+}
+
+Outputs outputs_of(nb::handle ids, bool terminal, bool children, size_t n,
+                   nb::handle terminate = nb::none()) {
   Outputs o;
   o.ids = ids_of(ids, n);
+  const auto held = nb::cast<nb::ndarray<const std::int64_t, nb::c_contig, nb::device::cpu>>(o.ids);
+  o.id_span = {held.data(), n};
+  o.terminate = terminate_of(terminate, o.terminate_owner);
   o.keep = children;
   o.terminal = terminal;
   if (terminal) o.outcomes.resize(n);
@@ -423,6 +473,9 @@ std::span<Checkpoint> children_of(std::vector<Checkpoint> &children, const Outpu
   return {children.data(), size_t(n)};
 }
 
+// A control's fault_cause() as (RolloutCause, index, value).
+nb::tuple cause_tuple(const StopCause &c) { return nb::make_tuple(c.cause, c.index, c.value); }
+
 std::string message_of(const RolloutOutcome &r) {
   return std::string(r.message, strnlen(r.message, sizeof r.message));
 }
@@ -433,8 +486,15 @@ nb::object terminal_of(const std::vector<RolloutOutcome> &r, const Traced &t) {
   auto time = owned<double>({n}), q = owned<double>({n, 7}), dq = owned<double>({n, 7});
   auto ee = owned<double>({n, 4, 4}), load = owned<double>({n, 13});
   auto contact = owned<bool>({n});
+  auto app = owned<std::int32_t>({n});
+  auto cause = owned<std::int32_t>({n}), cause_index = owned<std::int32_t>({n});
+  auto cause_value = owned<double>({n});
   nb::list message;
   for (size_t i = 0; i < n; ++i) {
+    app.data()[i] = r[i].app_reason;
+    cause.data()[i] = static_cast<std::int32_t>(r[i].cause);
+    cause_index.data()[i] = r[i].cause_index;
+    cause_value.data()[i] = r[i].cause_value;
     time.data()[i] = r[i].time;
     std::copy(r[i].q.begin(), r[i].q.end(), q.data() + 7 * i);
     std::copy(r[i].dq.begin(), r[i].dq.end(), dq.data() + 7 * i);
@@ -444,7 +504,8 @@ nb::object terminal_of(const std::vector<RolloutOutcome> &r, const Traced &t) {
     message.append(message_of(r[i]));
   }
   return nb::cast(PyOutcome{nb::cast(time), nb::cast(q), nb::cast(dq), nb::cast(ee),
-                            nb::cast(load), nb::cast(contact), message,
+                            nb::cast(load), nb::cast(contact), message, nb::cast(app),
+                            nb::cast(cause), nb::cast(cause_index), nb::cast(cause_value),
                             t.terminal.empty() ? nb::none()
                                                : bodies_block(t.terminal.data(), n, t, false)});
 }
@@ -459,6 +520,8 @@ nb::object start_of(const RolloutOutcome &r, const Traced &t) {
   std::copy(r.load.begin(), r.load.end(), load.data());
   return nb::cast(PyOutcome{nb::cast(r.time), nb::cast(q), nb::cast(dq), nb::cast(ee),
                             nb::cast(load), nb::cast(r.arm_contact), nb::cast(message_of(r)),
+                            nb::cast(r.app_reason), nb::cast(static_cast<int>(r.cause)),
+                            nb::cast(r.cause_index), nb::cast(r.cause_value),
                             t.start.empty() ? nb::none()
                                             : bodies_block(t.start.data(), 1, t, true)});
 }
@@ -916,6 +979,8 @@ void bind_motion(nb::module_ &m) {
           "ValueError for another motion's checkpoint (layout, model or configuration).")
       .def_prop_ro("status", [](const PyMotion &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyMotion &p) { return p.motion.reason(); })
+      .def_prop_ro("fault_cause", [](const PyMotion &p) { return cause_tuple(p.motion.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyMotion &p) { return p.motion.last(); });
 
   nb::class_<PyMotionPool>(m, "MotionPool")
@@ -945,14 +1010,14 @@ void bind_motion(nb::module_ &m) {
           "rollout",
           [](PyMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
              nb::object finish, nb::object trace, std::optional<In> law_targets, nb::object ids,
-             bool terminal, bool children, nb::object bodies) {
+             bool terminal, bool children, nb::object bodies, nb::object terminate) {
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
             const double *lt = law_targets_of(law_targets, n, T, p.width);
             const std::vector<int> per = periods_of(periods, n, T, "periods");
             const FinishFlags fin = finish_flags(finish, n);
-            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            Outputs o = outputs_of(ids, terminal, children, size_t(n), terminate);
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
@@ -961,14 +1026,14 @@ void bind_motion(nb::module_ &m) {
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
                                             per.data(), n, kids, results.data(), lt,
                                             size_t(p.width) * T, fin.data(), tr.trace(), o.data(),
-                                            tr.spec);
+                                            tr.spec, o.terminate, o.id_span);
               if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
             return batch_of(p.children, results, T, o, tr);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "finish"_a = nb::none(),
           "trace"_a = false, "law_targets"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(),
-          "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
+          "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(), "terminate"_a = nb::none(),
           "Candidate i steps commands[i] (n x T x 7 joint positions or velocities, by the "
           "config's type; its first periods[i] rows, int32) from parent, through the motion's "
           "filter, rate limiter, checks and internal controller. finish (n booleans) makes "
@@ -1257,6 +1322,8 @@ void bind_cartesian(nb::module_ &m) {
           "q"_a, "O_T_EE (4 x 4) of joints q: the robot model's kinematics and end effector.")
       .def_prop_ro("status", [](const PyCartesian &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyCartesian &p) { return p.motion.reason(); })
+      .def_prop_ro("fault_cause", [](const PyCartesian &p) { return cause_tuple(p.motion.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
 
   nb::class_<PyCartesianMotionPool>(m, "CartesianMotionPool")
@@ -1286,7 +1353,7 @@ void bind_cartesian(nb::module_ &m) {
           [](PyCartesianMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
              std::optional<In> elbows, nb::object finish, nb::object trace,
              std::optional<In> law_targets, nb::object ids, bool terminal, bool children,
-             nb::object bodies) {
+             nb::object bodies, nb::object terminate) {
             const bool pose = p.pool.config().type == CartesianType::kPose;
             if (pose)
               check_shape(commands, {-1, -1, 4, 4}, "commands (n x T x 4 x 4 poses)");
@@ -1298,7 +1365,7 @@ void bind_cartesian(nb::module_ &m) {
             const double *lt = law_targets_of(law_targets, n, T, p.width);
             const std::vector<int> per = periods_of(periods, n, T, "periods");
             const FinishFlags fin = finish_flags(finish, n);
-            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            Outputs o = outputs_of(ids, terminal, children, size_t(n), terminate);
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
@@ -1308,14 +1375,14 @@ void bind_cartesian(nb::module_ &m) {
                   p.pool, parent, commands.data(), size_t(pose ? 16 : 6) * T,
                   elbows ? elbows->data() : nullptr, 2 * size_t(T), per.data(), n, kids,
                   results.data(), lt, size_t(p.width) * T, fin.data(), tr.trace(), o.data(),
-                  tr.spec);
+                  tr.spec, o.terminate, o.id_span);
               if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
             return batch_of(p.children, results, T, o, tr);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "elbows"_a = nb::none(),
           "finish"_a = nb::none(), "trace"_a = false, "law_targets"_a = nb::none(), nb::kw_only(),
-          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
+          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(), "terminate"_a = nb::none(),
           "Candidate i steps commands[i] (n x T x 4 x 4 poses, row-major, or n x T x 6 twists, "
           "by the config's type; its first periods[i] rows, int32) and, if given, elbows[i] "
           "(n x T x 2) from parent, through the motion's filter, rate limiter, checks, inverse "
@@ -1649,6 +1716,8 @@ void bind_torque(nb::module_ &m) {
           "Restore a capture() of this control's model: continuing is bitwise the same.")
       .def_prop_ro("status", [](const PyTorque &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyTorque &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyTorque &p) { return cause_tuple(p.control.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyTorque &p) { return p.control.last(); })
       .def_prop_ro("tau_J_d", [](const PyTorque &p) { return p.control.tau_J_d(); });
 
@@ -1668,12 +1737,12 @@ void bind_torque(nb::module_ &m) {
       .def(
           "rollout",
           [](PyTorquePool &p, const Checkpoint &parent, In commands, nb::object periods,
-             nb::object trace, nb::object ids, bool terminal, bool children, nb::object bodies) {
+             nb::object trace, nb::object ids, bool terminal, bool children, nb::object bodies, nb::object terminate) {
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
             const std::vector<int> per = periods_of(periods, n, T, "periods");
-            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            Outputs o = outputs_of(ids, terminal, children, size_t(n), terminate);
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
@@ -1681,13 +1750,13 @@ void bind_torque(nb::module_ &m) {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(p.pool, parent, commands.data(), 7 * size_t(T),
                                             per.data(), n, kids, results.data(), tr.trace(),
-                                            o.data(), tr.spec);
+                                            o.data(), tr.spec, o.terminate, o.id_span);
               if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
             return batch_of(p.children, results, T, o, tr);
           },
           "parent"_a, "commands"_a, "periods"_a = nb::none(), "trace"_a = false, nb::kw_only(),
-          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
+          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(), "terminate"_a = nb::none(),
           "Candidate i runs commands[i] (n x T x 7 joint torques without gravity, N m; its first "
           "periods[i] rows, int32) from parent, through its own filter, rate limiter, rate check "
           "and reflex. Returns a RolloutBatch (docs/rollout.md); with trace, its trace (n x T x "
@@ -1765,6 +1834,8 @@ void bind_joint_impedance(nb::module_ &m) {
           "Restore a capture() of this control's model: continuing is bitwise the same.")
       .def_prop_ro("status", [](const PyJointImpedance &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyJointImpedance &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyJointImpedance &p) { return cause_tuple(p.control.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyJointImpedance &p) { return p.control.last(); });
 
   nb::class_<PyJointImpedancePool>(m, "JointImpedancePool")
@@ -1783,14 +1854,14 @@ void bind_joint_impedance(nb::module_ &m) {
           "rollout",
           [](PyJointImpedancePool &p, const Checkpoint &parent, std::optional<In> q_d_opt,
              std::optional<In> dq_d_opt, nb::object periods, nb::object trace, nb::object ids,
-             bool terminal, bool children, nb::object bodies) {
+             bool terminal, bool children, nb::object bodies, nb::object terminate) {
             if (!q_d_opt || !dq_d_opt) throw nb::type_error("rollout() needs q_d and dq_d");
             In q_d = *q_d_opt, dq_d = *dq_d_opt;
             check_shape(q_d, {-1, -1, 7}, "q_d");
             const int n = static_cast<int>(q_d.shape(0)), T = static_cast<int>(q_d.shape(1));
             check_shape(dq_d, {n, T, 7}, "dq_d (q_d's shape)");
             const std::vector<int> per = periods_of(periods, n, T, "periods");
-            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            Outputs o = outputs_of(ids, terminal, children, size_t(n), terminate);
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, n, T, terminal);
@@ -1798,14 +1869,15 @@ void bind_joint_impedance(nb::module_ &m) {
               nb::gil_scoped_release release;
               detail::KernelAccess::rollout(p.pool, parent, q_d.data(), 7 * size_t(T),
                                             dq_d.data(), 7 * size_t(T), per.data(), n, kids,
-                                            results.data(), tr.trace(), o.data(), tr.spec);
+                                            results.data(), tr.trace(), o.data(), tr.spec,
+                                            o.terminate, o.id_span);
               if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
             return batch_of(p.children, results, T, o, tr);
           },
           "parent"_a, "q_d"_a = nb::none(), "dq_d"_a = nb::none(), "periods"_a = nb::none(),
           "trace"_a = false, nb::kw_only(), "ids"_a = nb::none(),
-          "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
+          "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(), "terminate"_a = nb::none(),
           "Candidate i tracks q_d[i] and dq_d[i] (n x T x 7 each, rad and rad/s; its first "
           "periods[i] rows, int32) from parent. Returns a RolloutBatch (docs/rollout.md); with "
           "trace, its trace (n x T x len(trace_columns)) and valid (n x T). ValueError, before "
@@ -2019,6 +2091,8 @@ void bind_impedance(nb::module_ &m) {
           "data"_a, "checkpoint"_a)
       .def_prop_ro("status", [](const PyImpedance &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyImpedance &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyImpedance &p) { return cause_tuple(p.control.torque_control().fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyImpedance &p) { return p.control.last(); });
 
   nb::class_<PyImpedancePool>(m, "ImpedancePool")
@@ -2037,7 +2111,7 @@ void bind_impedance(nb::module_ &m) {
           [](PyImpedancePool &p, nb::object parent_obj, std::optional<In> targets_opt,
              nb::object periods, std::optional<In> stiffness, std::optional<In> damping,
              nb::object trace, nb::object checkpoint, nb::object ids, bool terminal, bool children,
-             nb::object bodies) {
+             nb::object bodies, nb::object terminate) {
             if (!checkpoint.is_none()) {
               if (!parent_obj.is_none())
                 throw nb::type_error("give parent, not both parent and checkpoint");
@@ -2066,7 +2140,7 @@ void bind_impedance(nb::module_ &m) {
                     gains[i].damping[6 * c + r] = damping->data()[36 * i + 6 * r + c];
                   }
             }
-            Outputs o = outputs_of(ids, terminal, children, size_t(n));
+            Outputs o = outputs_of(ids, terminal, children, size_t(n), terminate);
             const std::span<Checkpoint> kids = children_of(p.children, o, n);
             std::vector<RolloutResult> results(n);
             // Uninitialized: each candidate's worker writes all T of its rows (NaN past its end).
@@ -2076,7 +2150,7 @@ void bind_impedance(nb::module_ &m) {
               detail::ImpedancePoolAccess::rollout_row_major(
                   p.pool, parent, targets.data(), 16 * size_t(T), per.data(), n, kids,
                   results.data(), gains.empty() ? nullptr : gains.data(), tr.trace(), o.data(),
-                  tr.spec);
+                  tr.spec, o.terminate, o.id_span);
               if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
             RolloutBatch out;
@@ -2094,7 +2168,7 @@ void bind_impedance(nb::module_ &m) {
           "parent"_a = nb::none(), "targets"_a = nb::none(), "periods"_a = nb::none(),
           "stiffness"_a = nb::none(), "damping"_a = nb::none(), "trace"_a = false,
           "checkpoint"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(), "terminal"_a = true,
-          "children"_a = true, "bodies"_a = nb::none(),
+          "children"_a = true, "bodies"_a = nb::none(), "terminate"_a = nb::none(),
           "Candidate i runs targets[i] (n x T x 4 x 4 O_T_EE_d; its first periods[i] rows, int32) "
           "from parent, each period's feedback from its own state, with optional per-candidate "
           "gains (n x 6 x 6 each). Returns a RolloutBatch (docs/rollout.md); with trace, its "
@@ -2961,6 +3035,154 @@ void bind_hardware(nb::module_ &h) {
       "the issued q_ref, tau and finished per period. Releases the GIL.");
 }
 
+// ---- application termination (docs/outcomes.md, "Application termination") ----
+
+// A compiled callback built in Python: stop_on_contact's ContactStop or stop_in_region's
+// RegionStop. Its __mj_franka_terminate__() is the capsule a kernel's terminate= reads.
+struct PyTerminate {
+  std::unique_ptr<Terminate> terminate;
+  TerminateHandle handle;
+  std::string kind;
+  int reason = 1;
+};
+
+// The geoms of a side of stop_on_contact: a str or int, or an iterable of them. A str names a
+// body (all its geoms) if the model has a body of that name, else a geom; an int is a body id.
+std::vector<int> contact_geoms(const mjModel *m, nb::handle side, const char *what) {
+  std::vector<nb::handle> items;
+  nb::object held = nb::borrow(side);
+  if (nb::isinstance<nb::str>(side) || PyLong_Check(side.ptr())) {
+    items.push_back(side);
+  } else {
+    if (!nb::hasattr(side, "__iter__"))
+      throw nb::type_error((std::string(what) + " must be a body or geom name, a body id, or a "
+                            "list of them").c_str());
+    held = nb::list(side);
+    for (nb::handle h : held) items.push_back(h);
+  }
+  std::vector<int> geoms;
+  const auto body_geoms = [&](int b) {
+    for (int g = 0; g < m->ngeom; ++g)
+      if (m->geom_bodyid[g] == b) geoms.push_back(g);
+  };
+  for (nb::handle h : items) {
+    if (nb::isinstance<nb::str>(h)) {
+      const std::string name = nb::cast<std::string>(h);
+      if (const int b = mj_name2id(m, mjOBJ_BODY, name.c_str()); b >= 0) {
+        body_geoms(b);
+      } else if (const int g = mj_name2id(m, mjOBJ_GEOM, name.c_str()); g >= 0) {
+        geoms.push_back(g);
+      } else {
+        throw nb::value_error((std::string(what) + ": the model has no body or geom named \"" +
+                               name + "\"").c_str());
+      }
+    } else if (PyLong_Check(h.ptr()) && !PyBool_Check(h.ptr())) {
+      const long b = nb::cast<long>(h);
+      if (b < 0 || b >= m->nbody)
+        throw nb::value_error((std::string(what) + ": body " + std::to_string(b) +
+                               " is not a body of the model").c_str());
+      body_geoms(int(b));
+    } else {
+      throw nb::type_error((std::string(what) + "'s entries must be names (str) or body ids "
+                            "(int)").c_str());
+    }
+  }
+  if (geoms.empty())
+    throw nb::value_error((std::string(what) + " names no geom").c_str());
+  return geoms;
+}
+
+std::array<double, 3> bound_of(nb::handle v, const char *what) {
+  nb::module_ np = nb::module_::import_("numpy");
+  nb::object a = np.attr("asarray")(v, "dtype"_a = "float64");
+  if (nb::cast<size_t>(a.attr("size")) != 3 || nb::cast<size_t>(a.attr("ndim")) != 1)
+    throw nb::value_error((std::string(what) + " must be 3 values (x, y, z; m)").c_str());
+  std::array<double, 3> out;
+  for (size_t i = 0; i < 3; ++i) out[i] = nb::cast<double>(a[nb::int_(i)]);
+  return out;
+}
+
+void bind_terminate(nb::module_ &m) {
+  nb::class_<PyTerminate>(m, "Terminate",
+                          "A compiled callback that may stop a candidate during a rollout "
+                          "(docs/outcomes.md, \"Application termination\"): pass it as a "
+                          "kernel's terminate=. Built by stop_on_contact or stop_in_region.")
+      .def_prop_ro("kind", [](const PyTerminate &t) { return t.kind; })
+      .def_prop_ro("reason", [](const PyTerminate &t) { return t.reason; },
+                   "the reason code it stops with")
+      .def_prop_ro("every_step", [](const PyTerminate &t) { return t.terminate->every_step(); },
+                   "True: checked after every physics step; False: after a period's last only")
+      .def_prop_ro("model_id", [](const PyTerminate &t) { return t.terminate->model_id(); },
+                   "the model it was built for (Checkpoint.model_id's identity)")
+      .def(
+          "__mj_franka_terminate__",
+          [](nb::handle self) {
+            PyTerminate &t = nb::cast<PyTerminate &>(self);
+            PyObject *cap = PyCapsule_New(&t.handle, kTerminateCapsule, [](PyObject *c) {
+              Py_XDECREF(static_cast<PyObject *>(PyCapsule_GetContext(c)));
+            });
+            if (!cap) throw nb::python_error();
+            Py_INCREF(self.ptr());  // the capsule keeps this object, and so its callback, alive
+            PyCapsule_SetContext(cap, self.ptr());
+            return nb::steal(cap);
+          },
+          "The \"mj_franka.terminate.v1\" capsule of this callback (docs/api.md).")
+      .def("__repr__", [](const PyTerminate &t) {
+        return "<mj_franka.Terminate " + t.kind + " reason=" + std::to_string(t.reason) + ">";
+      });
+
+  m.def(
+      "stop_on_contact",
+      [](nb::object model, nb::handle a, nb::handle b, int reason, bool every_step) {
+        const mjModel *mm = address_of<const mjModel>(model, "MjModel");
+        const std::vector<int> ga = contact_geoms(mm, a, "a"), gb = contact_geoms(mm, b, "b");
+        auto t = std::make_unique<PyTerminate>();
+        t->terminate = std::make_unique<ContactStop>(mm, ga, gb, reason, every_step);
+        t->handle = {MJF_VERSION, t->terminate.get()};
+        t->kind = "stop_on_contact", t->reason = reason;
+        return t.release();
+      },
+      "model"_a, "a"_a, "b"_a, nb::kw_only(), "reason"_a = 1, "every_step"_a = true,
+      nb::rv_policy::take_ownership,
+      "A compiled callback (Terminate) that stops a candidate with reason (>= 1) when a contact "
+      "is between a geom of a and a geom of b. a and b are each a name or a list: a body's name "
+      "(all its geoms) if the model has such a body, else a geom's name; or a body id. It reads "
+      "mjData's contact list after the step, which holds the contacts detected at the step's "
+      "start: the ones whose forces that step applied. every_step=False checks only after a "
+      "period's last physics step. ValueError for a name or id the model has not.");
+  m.def(
+      "stop_in_region",
+      [](nb::object model, nb::handle body, nb::handle lower, nb::handle upper, int reason,
+         bool every_step) {
+        const mjModel *mm = address_of<const mjModel>(model, "MjModel");
+        int id = -1;
+        if (nb::isinstance<nb::str>(body)) {
+          const std::string name = nb::cast<std::string>(body);
+          id = mj_name2id(mm, mjOBJ_BODY, name.c_str());
+          if (id < 0)
+            throw nb::value_error(("the model has no body named \"" + name + "\"").c_str());
+        } else if (PyLong_Check(body.ptr()) && !PyBool_Check(body.ptr())) {
+          id = nb::cast<int>(body);
+        } else {
+          throw nb::type_error("body must be a body's name (str) or id (int)");
+        }
+        auto t = std::make_unique<PyTerminate>();
+        t->terminate = std::make_unique<RegionStop>(mm, id, bound_of(lower, "lower"),
+                                                    bound_of(upper, "upper"), reason, every_step);
+        t->handle = {MJF_VERSION, t->terminate.get()};
+        t->kind = "stop_in_region", t->reason = reason;
+        return t.release();
+      },
+      "model"_a, "body"_a, "lower"_a, "upper"_a, nb::kw_only(), "reason"_a = 1,
+      "every_step"_a = true, nb::rv_policy::take_ownership,
+      "A compiled callback (Terminate) that stops a candidate with reason (>= 1) when body's "
+      "position after the step's integration is inside the box lower <= p <= upper (world "
+      "frame, m; bounds may be infinite). It reads the post-integration pose "
+      "(StepView::body), not mjData's xpos, which still describes the step's start. "
+      "every_step=False checks only after a period's last physics step. ValueError for a body "
+      "the model has not, a NaN bound or lower above upper.");
+}
+
 }  // namespace
 
 NB_MODULE(_core, m) {
@@ -3020,6 +3242,7 @@ NB_MODULE(_core, m) {
   bind_joint_impedance(m);
   bind_impedance(m);
   bind_mpc(m);
+  bind_terminate(m);
 
   nb::enum_<TargetMapping>(m, "TargetMapping", nb::is_arithmetic())
       .value("DIRECT", TargetMapping::kDirect)
@@ -3078,7 +3301,37 @@ NB_MODULE(_core, m) {
       .value("LIMIT", RolloutStatus::kLimit)
       .value("JUDGE", RolloutStatus::kJudge)
       .value("STOP_FORCE", RolloutStatus::kStopForce)
-      .value("FAULT", RolloutStatus::kFault);
+      .value("FAULT", RolloutStatus::kFault)
+      .value("JUDGE_STEP", RolloutStatus::kJudgeStep);
+  using RC = RolloutCause;
+  nb::enum_<RC>(m, "RolloutCause", nb::is_arithmetic(),
+                "What ended a candidate, beyond its status: batch.terminal.cause, with "
+                "cause_index and cause_value (docs/api.md, \"The terminal record\").")
+      .value("NONE", RC::kNone)
+      .value("APPLICATION", RC::kApplication)
+      .value("REFLEX", RC::kReflex)
+      .value("LIMIT_REFERENCE_VELOCITY", RC::kLimitReferenceVelocity)
+      .value("LIMIT_REFERENCE_ACCELERATION", RC::kLimitReferenceAcceleration)
+      .value("LIMIT_REFERENCE_JERK", RC::kLimitReferenceJerk)
+      .value("LIMIT_TORQUE", RC::kLimitTorque)
+      .value("LIMIT_TORQUE_RATE", RC::kLimitTorqueRate)
+      .value("LIMIT_MEASURED_VELOCITY", RC::kLimitMeasuredVelocity)
+      .value("STOP_FORCE", RC::kStopForce)
+      .value("FAULT_NON_FINITE", RC::kFaultNonFinite)
+      .value("FAULT_INVALID_COMMAND", RC::kFaultInvalidCommand)
+      .value("FAULT_TORQUE_RATE", RC::kFaultTorqueRate)
+      .value("FAULT_JOINT_POSITION", RC::kFaultJointPosition)
+      .value("FAULT_JOINT_VELOCITY", RC::kFaultJointVelocity)
+      .value("FAULT_JOINT_ACCELERATION", RC::kFaultJointAcceleration)
+      .value("FAULT_JOINT_JERK", RC::kFaultJointJerk)
+      .value("FAULT_CARTESIAN_VELOCITY", RC::kFaultCartesianVelocity)
+      .value("FAULT_CARTESIAN_ACCELERATION", RC::kFaultCartesianAcceleration)
+      .value("FAULT_CARTESIAN_JERK", RC::kFaultCartesianJerk)
+      .value("FAULT_ELBOW", RC::kFaultElbow)
+      .value("FAULT_ELBOW_SIGN", RC::kFaultElbowSign)
+      .value("FAULT_INVERSE_KINEMATICS", RC::kFaultInverseKinematics)
+      .value("FAULT_STOP_NOT_AT_REST", RC::kFaultStopNotAtRest)
+      .value("FAULT_FINISHED_WHILE_MOVING", RC::kFaultFinishedWhileMoving);
   nb::class_<RolloutBatch>(m, "RolloutBatch",
                            "One batch's outcome, from either kernel (docs/rollout.md).")
       .def_ro("children", &RolloutBatch::children)
@@ -3122,6 +3375,16 @@ NB_MODULE(_core, m) {
       .def_ro("load", &PyOutcome::load,
               "the reflex's load at the last physics step, as the trace's (n x 13); zero if none")
       .def_ro("contact", &PyOutcome::contact, "whether a contact involves an arm body (n, bool)")
+      .def_ro("app_reason", &PyOutcome::app_reason,
+              "a compiled callback's code if it fired at the last physics step: the reason of "
+              "a judge or judge_step stop, or the code a robot stop at the same step overrode; "
+              "else 0 (n int32)")
+      .def_ro("cause", &PyOutcome::cause,
+              "what ended it, a RolloutCause value (n int32; RolloutCause.NONE if nothing did)")
+      .def_ro("cause_index", &PyOutcome::cause_index,
+              "the cause's load channel, joint or axis (n int32; -1 for none; docs/api.md)")
+      .def_ro("cause_value", &PyOutcome::cause_value,
+              "how far: the cause's checked value (n float64; docs/api.md)")
       .def_ro("message", &PyOutcome::message,
               "a fault's check, as the control's reason (a list of n str; empty otherwise)")
       .def_ro("bodies", &PyOutcome::bodies,
@@ -3287,7 +3550,7 @@ NB_MODULE(_core, m) {
           "rollout",
           [](PyPool &p, const Checkpoint &parent, In targets, nb::object periods, bool forward,
              nb::object ticks, nb::object ids, bool terminal, bool children, nb::object trace,
-             nb::object bodies) {
+             nb::object bodies, nb::object terminate) {
             check_shape(targets, {-1, -1, 7}, "targets");
             const size_t B = targets.shape(0), T = targets.shape(1);
             if (!ticks.is_none()) {
@@ -3296,7 +3559,7 @@ NB_MODULE(_core, m) {
               periods = ticks;
             }
             const std::vector<int> per = periods_of(periods, B, static_cast<int>(T), "periods");
-            Outputs o = outputs_of(ids, terminal, children, B);
+            Outputs o = outputs_of(ids, terminal, children, B, terminate);
             std::vector<Checkpoint> kids(o.keep ? B : 0);
             std::vector<RolloutResult> results(B);
             Traced tr = traced_of(p.pool, p.model, trace, bodies, int(B), int(T), terminal);
@@ -3304,7 +3567,8 @@ NB_MODULE(_core, m) {
               nb::gil_scoped_release release;
               p.pool.rollout(parent, targets.data(), T * 7, per.data(), static_cast<int>(B), kids,
                              results.data(), forward, o.data(), tr.trace(),
-                             size_t(T) * size_t(tr.layout.row), &tr.spec);
+                             size_t(T) * size_t(tr.layout.row), &tr.spec, o.terminate,
+                             o.id_span);
               if (o.terminal) o.start = p.pool.parent_outcome(parent, tr.bodies, tr.start_bodies());
             }
             RolloutBatch out;
@@ -3326,7 +3590,9 @@ NB_MODULE(_core, m) {
             for (size_t i = 0; i < B; ++i) {
               const RolloutResult &r = results[i];
               const Stop st = r.status == RolloutStatus::kReflex  ? Stop::kReflex
-                              : r.status == RolloutStatus::kJudge ? Stop::kTask
+                              : r.status == RolloutStatus::kJudge ||
+                                      r.status == RolloutStatus::kJudgeStep
+                                  ? Stop::kTask
                               : r.status == RolloutStatus::kLimit ? Stop::kLimit
                                                                   : Stop::kNone;
               stop.data()[i] = static_cast<std::int32_t>(st);
@@ -3339,7 +3605,7 @@ NB_MODULE(_core, m) {
           },
           "parent"_a, "targets"_a, "periods"_a = nb::none(), "forward"_a = true,
           "ticks"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(), "terminal"_a = true,
-          "children"_a = true, "trace"_a = false, "bodies"_a = nb::none(),
+          "children"_a = true, "trace"_a = false, "bodies"_a = nb::none(), "terminate"_a = nb::none(),
           "Branch children from one parent Checkpoint: candidate i runs targets[i] (n x T x 7; "
           "its first periods[i] rows, int32, default T) to the first reflex or limit stop. "
           "Returns a RolloutBatch (docs/rollout.md); children carry the parent's extra. "

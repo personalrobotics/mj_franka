@@ -27,6 +27,13 @@ TraceLayout trace_layout(const char *kernel, TraceColumns columns, int command, 
 // Throws std::invalid_argument unless every id names a body of m.
 void check_bodies(const mjModel *m, std::span<const int> bodies);
 
+// kin := src's qpos, qvel and mocap, then mj_kinematics, mj_comPos and mj_comVel: what
+// body_values reads. src itself is only read; src may be kin.
+void pose_bodies(const mjModel *m, const mjData *src, mjData *kin);
+
+// out (kBodyValues) := body b's values in the bodies group's order, from kin after pose_bodies.
+void body_values(const mjModel *m, const mjData *kin, int b, double *out);
+
 // out (bodies.size() x kBodyValues) := each body's world position, quaternion (w, x, y, z), and
 // linear then angular velocity at its origin (world axes), after mj_kinematics, mj_comPos and
 // mj_comVel on kin from src's qpos, qvel and mocap. src itself is only read; src may be kin.

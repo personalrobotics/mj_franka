@@ -3,6 +3,8 @@
 #include "outcome.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <utility>
 #include <cstring>
 
 #include "panda_kinematics.hpp"
@@ -48,9 +50,40 @@ void write_outcome(const PandaModel &panda, const mjData *d, const std::vector<c
   out.O_T_EE = pose(panda, d, F_T_EE);
   out.load = load;
   out.arm_contact = arm_contact(panda.model(), d, arm);
+  out.app_reason = 0;  // the kernel sets a callback's code and the cause after this
+  write_cause(StopCause{}, out);
   const size_t n = message ? std::min(std::strlen(message), sizeof out.message - 1) : 0;
   if (n) std::memcpy(out.message, message, n);
   std::memset(out.message + n, 0, sizeof out.message - n);
+}
+
+StopCause reflex_cause(const PandaConfig &config, const std::array<double, 13> &load) {
+  for (int i = 0; i < 13; ++i)
+    if (std::abs(load[i]) / config.reflex_thresholds[i] > 1.0)
+      return StopCause{RolloutCause::kReflex, i, load[i] / config.reflex_thresholds[i]};
+  return StopCause{RolloutCause::kReflex};
+}
+
+StopCause limit_cause(const LimitUse &u) {
+  using C = RolloutCause;
+  const std::array<std::pair<C, const std::array<double, 7> *>, 6> groups{{
+      {C::kLimitReferenceVelocity, &u.reference_velocity},
+      {C::kLimitReferenceAcceleration, &u.reference_acceleration},
+      {C::kLimitReferenceJerk, &u.reference_jerk},
+      {C::kLimitTorque, &u.torque},
+      {C::kLimitTorqueRate, &u.torque_rate},
+      {C::kLimitMeasuredVelocity, &u.measured_velocity},
+  }};
+  StopCause out{C::kLimitReferenceVelocity, 0, -1.0};
+  for (const auto &[cause, terms] : groups)
+    for (int j = 0; j < 7; ++j)
+      if ((*terms)[j] > out.value) out = StopCause{cause, j, (*terms)[j]};
+  return out;
+}
+
+StopCause stop_force_cause(const std::array<double, 13> &load) {
+  const double *f = load.data() + 7;
+  return StopCause{RolloutCause::kStopForce, -1, std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2])};
 }
 
 void restore_world(const mjModel *m, mjData *d, std::span<const double> world) {
