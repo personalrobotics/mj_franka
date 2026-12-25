@@ -621,8 +621,9 @@ kernel's `rollout` takes `trace=` and, keyword-only, `bodies=`:
   `q_d` then `dq_d`; poses 16 row-major); `desired` is `MotionPool`'s `q_d`, `dq_d`, `ddq_d` (21) or
   `CartesianMotionPool`'s `O_T_EE_c` (16, row-major), `O_dP_EE_c` and `O_ddP_EE_c` (28);
 - `bodies=None`, or a list of body names or ids of the kernel's model. Each requested body gets 13
-  values in the world frame: position (3, m), quaternion (4, w x y z), linear then angular velocity
-  (6, m/s, rad/s). They are post-integration: each worker computes them with `mj_kinematics`,
+  values of its body frame (`xpos`, `xquat`, not the center of mass), in world axes: the origin's
+  position (3, m), the quaternion (4, w x y z), the origin's linear velocity, then the angular
+  velocity (6, m/s, rad/s). They are post-integration: each worker computes them with `mj_kinematics`,
   `mj_comPos` and `mj_comVel` on a scratch `mjData` of its own, never on the candidate's. With
   `terminal=True`, `batch.terminal.bodies` and `batch.start.bodies` hold them at each child and
   at the parent (`ids` (k), `pos` (n × k × 3), `quat` (n × k × 4), `vel` (n × k × 6); `start`'s

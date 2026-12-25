@@ -194,8 +194,9 @@ struct PyOutcome {
   nb::object bodies = nb::none();  // a PyBodies with bodies=, else None
 };
 
-// The requested bodies at a record's state (docs/outcomes.md): world-frame position (m),
-// quaternion (w, x, y, z), and linear then angular velocity (m/s, rad/s), with the bodies' ids.
+// The requested bodies at a record's state (docs/outcomes.md), each of its body frame (xpos,
+// xquat) in world axes: the origin's position (m), the quaternion (w, x, y, z), the origin's linear
+// velocity then the angular velocity (m/s, rad/s), with the bodies' ids.
 struct PyBodies {
   nb::object ids, pos, quat, vel;
 };
@@ -3125,10 +3126,11 @@ NB_MODULE(_core, m) {
                        "The requested bodies at a record's state, in the world frame, after "
                        "the last physics step (docs/outcomes.md).")
       .def_ro("ids", &PyBodies::ids, "the bodies' ids, in the order given (k int32)")
-      .def_ro("pos", &PyBodies::pos, "m: position (n x k x 3)")
+      .def_ro("pos", &PyBodies::pos, "m: the body frame's origin (n x k x 3)")
       .def_ro("quat", &PyBodies::quat, "orientation as a unit quaternion w, x, y, z (n x k x 4)")
       .def_ro("vel", &PyBodies::vel,
-              "linear (m/s) then angular (rad/s) velocity, in the world frame (n x k x 6)");
+              "the origin's linear (m/s) then the angular (rad/s) velocity, in world axes "
+              "(n x k x 6)");
   nb::class_<RunResult>(m, "RunResult")
       .def_ro("stop", &RunResult::stop)
       .def_ro("task_code", &RunResult::task_code)

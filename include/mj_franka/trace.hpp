@@ -20,8 +20,9 @@ enum class TraceGroup : unsigned {
   kTau = 7,         // 7: the joint torque the arm received, without gravity (N m)
   kCommand = 8,     // the kernel's per-period input
   kDesired = 9,     // the kernel's desired state, where it has one
-  kBodies = 10,     // 13 per body: position (3), quaternion w, x, y, z (4), linear and angular
-                    // velocity (6); world frame
+  kBodies = 10,     // 13 per body, all of its body frame (xpos, xquat) in world axes: position
+                    // (3), quaternion w, x, y, z (4), linear velocity at the frame's origin and
+                    // angular velocity (6)
 };
 inline constexpr int kTraceGroups = 11;
 
