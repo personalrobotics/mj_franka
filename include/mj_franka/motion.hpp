@@ -218,12 +218,14 @@ class Motion {
 
   MotionStatus status() const { return status_; }
   const std::string &reason() const { return reason_; }
+  // The check a fault ended the motion with (RolloutCause, its joint or axis and value); else none.
+  const StopCause &fault_cause() const { return cause_; }
   const MotionPeriod &last() const { return p_; }
 
  private:
   friend struct detail::CheckpointAccess;
   friend struct detail::KernelAccess;
-  void end(MotionStatus status, const char *reason);
+  void end(MotionStatus status, const char *reason, StopCause cause = {});
   // Steps 1 to 3 for one command (or stop()'s): the published command and the desired state it
   // gives (in q_d, dq_d, ddq_d), or the fault's reason.
   const char *generate(const double *command, std::array<double, 7> &q_d,
@@ -239,6 +241,8 @@ class Motion {
 
   MotionStatus status_ = MotionStatus::kIdle;
   std::string reason_;
+  StopCause cause_;
+  StopCause generated_;  // generate()'s failing check, for end()
   bool stopping_ = false;
   int stop_periods_ = 0;
   std::array<double, 7> q_d_{}, dq_d_{}, ddq_d_{};

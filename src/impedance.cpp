@@ -280,6 +280,13 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
                             st == MotionStatus::kFault ? ctl.reason().c_str() : nullptr,
                             outcomes[i]);
       outcomes[i].app_reason = app;
+      const std::array<double, 13> &load = stepped ? ctl.last().torque.load : kNoLoad;
+      StopCause cause;
+      if (judged) cause = StopCause{RolloutCause::kApplication};
+      else if (st == MotionStatus::kReflex) cause = detail::reflex_cause(panda_.config(), load);
+      else if (st == MotionStatus::kStopped) cause = detail::stop_force_cause(load);
+      else if (st == MotionStatus::kFault) cause = ctl.torque_control().fault_cause();
+      detail::write_cause(cause, outcomes[i]);
     }
     if (results) {
       RolloutResult r;

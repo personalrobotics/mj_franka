@@ -150,6 +150,8 @@ class CartesianMotion {
 
   MotionStatus status() const { return status_; }
   const std::string &reason() const { return reason_; }
+  // The check a fault ended the motion with (RolloutCause, its joint or axis and value); else none.
+  const StopCause &fault_cause() const { return cause_; }
   const CartesianPeriod &last() const { return p_; }
   const std::array<double, 7> &q_d() const { return q_d_; }
   // The robot's desired state now: after start() or the last period.
@@ -163,9 +165,9 @@ class CartesianMotion {
  private:
   friend struct detail::CheckpointAccess;
   friend struct detail::KernelAccess;
-  void end(MotionStatus status, const char *reason);
+  void end(MotionStatus status, const char *reason, StopCause cause = {});
   // A fault found before the period's physics step: the period records the arm as measured.
-  const CartesianPeriod &fault(const mjData *d, const char *reason);
+  const CartesianPeriod &fault(const mjData *d, const char *reason, StopCause cause = {});
   // Steps 1 to 5's command, desired state and checks for one command (null: re-send the last
   // published one, unconverted): the new desired state in n, or the fault's reason.
   const char *generate(const double *command, const double *elbow, CartesianDesired &n);
@@ -182,6 +184,8 @@ class CartesianMotion {
 
   MotionStatus status_ = MotionStatus::kIdle;
   std::string reason_;
+  StopCause cause_;
+  StopCause generated_;  // generate()'s failing check, for fault()
   bool stopping_ = false;
   int stop_periods_ = 0;
   // The last command sent through libfranka (a pose, or a twist in the first 6) and elbow: the

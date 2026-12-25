@@ -75,11 +75,13 @@ class JointImpedance {
 
   MotionStatus status() const { return status_; }
   const std::string &reason() const { return reason_; }
+  // The check a fault ended the control with (RolloutCause, its joint and value); else none.
+  const StopCause &fault_cause() const { return cause_; }
   const JointImpedanceStep &last() const { return p_; }
 
  private:
   friend struct detail::CheckpointAccess;
-  void end(MotionStatus status, const char *reason);
+  void end(MotionStatus status, const char *reason, StopCause cause = {});
 
   const PandaModel &panda_;
   PandaModel one_;  // the arm with a one-period tick: the internal controller's physics step
@@ -87,6 +89,7 @@ class JointImpedance {
   std::array<double, 7> stiffness_{}, damping_{};  // the servo's K and D, per joint
   MotionStatus status_ = MotionStatus::kIdle;
   std::string reason_;
+  StopCause cause_;
   JointImpedanceStep p_;
 };
 

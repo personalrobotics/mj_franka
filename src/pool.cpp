@@ -220,8 +220,17 @@ void Pool::save_child(Worker &w, const RunResult &r, bool within, Checkpoint &ch
   child.control_mut()[0] = static_cast<double>(s);
 }
 
-void Pool::save_outcome(const Worker &w, RolloutOutcome &out) const {
-  detail::write_outcome(p_, w.data, arm_, F_T_EE_, w.controller.last_tick().load, nullptr, out);
+void Pool::save_outcome(const Worker &w, const RunResult &r, RolloutOutcome &out) const {
+  const std::array<double, 13> &load = w.controller.last_tick().load;
+  detail::write_outcome(p_, w.data, arm_, F_T_EE_, load, nullptr, out);
+  switch (r.stop) {
+    case Stop::kNone: break;
+    case Stop::kReflex: detail::write_cause(detail::reflex_cause(p_.config(), load), out); break;
+    case Stop::kLimit:
+      detail::write_cause(detail::limit_cause(w.controller.last_limits()), out);
+      break;
+    case Stop::kTask: detail::write_cause(StopCause{RolloutCause::kApplication}, out); break;
+  }
 }
 
 void Pool::zero_outcome(const Checkpoint &parent, Worker &w, RolloutOutcome &out) const {

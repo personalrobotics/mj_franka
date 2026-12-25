@@ -35,13 +35,15 @@ void JointImpedance::start(mjData *d) {
   controller_.reset(q.data());
   status_ = MotionStatus::kRunning;
   reason_.clear();
+  cause_ = StopCause{};
   p_ = JointImpedanceStep{};
   p_.period = -1;
 }
 
-void JointImpedance::end(MotionStatus status, const char *reason) {
+void JointImpedance::end(MotionStatus status, const char *reason, StopCause cause) {
   status_ = status;
   reason_ = reason;
+  cause_ = cause;
   p_.status = status;
 }
 
@@ -61,7 +63,9 @@ const JointImpedanceStep &JointImpedance::step(mjData *d, const double *q_d, con
         p_.dq[i] = d->qvel[panda_.dadr[i]];
       }
       p_.tau.fill(0.0);
-      end(MotionStatus::kFault, "the desired state is infinite or NaN");
+      end(MotionStatus::kFault, "the desired state is infinite or NaN",
+          StopCause{RolloutCause::kFaultNonFinite, j,
+                    std::isfinite(p_.q_d[j]) ? p_.dq_d[j] : p_.q_d[j]});
       return p_;
     }
   }
@@ -109,6 +113,7 @@ void JointImpedance::restore(mjData *d, const Checkpoint &checkpoint) {
                         .data();
   status_ = static_cast<MotionStatus>(static_cast<int>(x[0]));
   reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  cause_ = StopCause{};
   p_ = JointImpedanceStep{};
   p_.period = static_cast<std::int64_t>(x[1]);
   p_.status = status_;

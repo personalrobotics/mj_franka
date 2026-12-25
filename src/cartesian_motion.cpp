@@ -161,27 +161,30 @@ void CartesianMotion::start(mjData *d) {
   }
   status_ = MotionStatus::kRunning;
   reason_.clear();
+  cause_ = StopCause{};
   stopping_ = false;
   stop_periods_ = stop_ramp_ = 0;
   p_ = CartesianPeriod{};
   p_.period = -1;
 }
 
-void CartesianMotion::end(MotionStatus status, const char *reason) {
+void CartesianMotion::end(MotionStatus status, const char *reason, StopCause cause) {
   status_ = status;
   reason_ = reason;
+  cause_ = cause;
   p_.status = status;
   p_.flags |= kMotionLast;
 }
 
-const CartesianPeriod &CartesianMotion::fault(const mjData *d, const char *reason) {
+const CartesianPeriod &CartesianMotion::fault(const mjData *d, const char *reason,
+                                              StopCause cause) {
   for (int j = 0; j < 7; ++j) {
     p_.q[j] = d->qpos[panda_.qadr[j]];
     p_.dq[j] = d->qvel[panda_.dadr[j]];
   }
   p_.tau.fill(0.0);
   p_.O_T_EE = forward(p_.q);
-  end(MotionStatus::kFault, reason);
+  end(MotionStatus::kFault, reason, cause);
   return p_;
 }
 
@@ -190,6 +193,12 @@ const char *CartesianMotion::generate(const double *command, const double *elbow
   const bool pose = c_.type == CartesianType::kPose;
   const int width = pose ? 16 : 6;
   const PandaConfig &pc = one_.config();
+  using C = RolloutCause;
+  generated_ = StopCause{};
+  const auto fail = [&](C what, const char *error) {
+    generated_ = StopCause{what};
+    return error;
+  };
   if (!command && !stopping_) {
     // A finish that skips the generator (an external torque's): libfranka re-sends the last
     // published command and elbow, unconverted.
@@ -221,7 +230,7 @@ const char *CartesianMotion::generate(const double *command, const double *elbow
       else p_.elbow_command = {0.0, 0.0};
     }
     if (!finite(p_.command.data(), width) || (p_.elbow && !finite(p_.elbow_command.data(), 2)))
-      return "the command is infinite or NaN";
+      return fail(C::kFaultNonFinite, "the command is infinite or NaN");
 
     // 2. The published command: libfranka's ControlLoop::convertMotion against the robot's
     // desired Cartesian state (reference, bitwise), except that libfranka 0.21.3 (the FR3) takes a
@@ -245,7 +254,8 @@ const char *CartesianMotion::generate(const double *command, const double *elbow
       }
       if (c_.limit_rate) {
         if (!fr::is_homogeneous(p_.published))
-          return "O_T_EE_c is invalid transformation matrix. Has to be column major!";
+          return fail(C::kFaultInvalidCommand,
+                      "O_T_EE_c is invalid transformation matrix. Has to be column major!");
         p_.published = fr::limit_pose(lim.translational_velocity, lim.translational_acceleration,
                                       lim.translational_jerk, lim.rotational_velocity,
                                       lim.rotational_acceleration, lim.rotational_jerk,
@@ -253,8 +263,9 @@ const char *CartesianMotion::generate(const double *command, const double *elbow
                                       &limited);
       }
       if (!finite(p_.published.data(), 16) || !fr::is_homogeneous(p_.published))
-        return "libfranka: Attempt to set invalid transformation in motion generator. Has to be "
-               "column major!";
+        return fail(C::kFaultInvalidCommand,
+                    "libfranka: Attempt to set invalid transformation in motion generator. Has "
+                    "to be column major!");
     } else {
       std::array<double, 6> v{};
       std::copy(p_.command.begin(), p_.command.begin() + 6, v.begin());
@@ -270,7 +281,8 @@ const char *CartesianMotion::generate(const double *command, const double *elbow
                             O_ddP_EE_c_, &limited);
       }
       std::copy(v.begin(), v.end(), p_.published.begin());
-      if (!finite(v.data(), 6)) return "Commanding value is infinite or NaN.";
+      if (!finite(v.data(), 6))
+        return fail(C::kFaultNonFinite, "Commanding value is infinite or NaN.");
     }
     if (limited) p_.flags |= kMotionLimited;
     p_.elbow_published = {0.0, 0.0};
@@ -283,8 +295,9 @@ const char *CartesianMotion::generate(const double *command, const double *elbow
                                lim.elbow_jerk, e, reference_elbow, delbow_c_, ddelbow_c_);
       p_.elbow_published = {e, p_.elbow_command[1]};
       if (!std::isfinite(e) || !(p_.elbow_published[1] == -1.0 || p_.elbow_published[1] == 1.0))
-        return "Invalid elbow configuration given! Only +1 or -1 are allowed for the sign of the "
-               "4th joint.";
+        return fail(C::kFaultInvalidCommand,
+                    "Invalid elbow configuration given! Only +1 or -1 are allowed for the sign "
+                    "of the 4th joint.");
     }
   }
 
@@ -300,16 +313,20 @@ const char *CartesianMotion::generate(const double *command, const double *elbow
   // 4. The robot's Cartesian checks (model), at the profile's documented limits, named as
   // libfranka names the errors (generator_checks.hpp, shared with the FCI shim).
   if (const char *error = generator_checks::cartesian_error(pc, dP, ddP, O_ddP_EE_c_, del, ddel,
-                                                            ddelbow_c_))
+                                                            ddelbow_c_, &generated_))
     return error;
 
   // 5. The checks the inverse kinematics implies.
   p_.ik_iterations = n.ik_iterations;
   p_.ik_residual = n.ik_residual;
-  if (!n.ik_converged) return "no inverse kinematics solution near the desired joints (model)";
+  if (!n.ik_converged) {
+    generated_ = StopCause{C::kFaultInverseKinematics, -1, n.ik_residual};
+    return "no inverse kinematics solution near the desired joints (model)";
+  }
   const std::array<double, 7> q_d = n.q_d, dq_d = n.dq_d, ddq_d = n.ddq_d;
   if (const char *error =
-          generator_checks::cartesian_joint_error(panda_, pc, el[1], q_d, dq_d, ddq_d))
+          generator_checks::cartesian_joint_error(panda_, pc, el[1], q_d, dq_d, ddq_d,
+                                                  &generated_))
     return error;
   return nullptr;
 }
@@ -333,12 +350,14 @@ void CartesianMotion::conclude(bool reflex, bool finished) {
     if (at_rest(O_dP_EE_c_, delbow_c_, dq_d_, c_.rest_velocity))
       end(MotionStatus::kStopped, "stopped");
     else if (stop_periods_ >= stop_ramp_ + c_.max_stop_periods)
-      end(MotionStatus::kFault, "the stop did not reach rest");
+      end(MotionStatus::kFault, "the stop did not reach rest",
+          StopCause{RolloutCause::kFaultStopNotAtRest});
   } else if (finished) {
     if (at_rest(O_dP_EE_c_, delbow_c_, dq_d_, c_.rest_velocity))
       end(MotionStatus::kFinished, "finished");
     else
-      end(MotionStatus::kFault, "motion_finished_while_moving");
+      end(MotionStatus::kFault, "motion_finished_while_moving",
+          StopCause{RolloutCause::kFaultFinishedWhileMoving});
   }
 }
 
@@ -353,7 +372,7 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   p_.status = MotionStatus::kRunning;
 
   CartesianDesired n;
-  if (const char *error = generate(command, elbow, n)) return fault(d, error);
+  if (const char *error = generate(command, elbow, n)) return fault(d, error, generated_);
   commit(n);
 
   if (internal_) {
@@ -365,7 +384,8 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
     std::array<double, 7> published{};
     if (!x.publish(o, &kUnused, false, p_.tau_task, p_.tau_requested, published, p_.coriolis,
                    p_.flags))
-      return fault(d, "the internal controller's torque is infinite or NaN (model)");
+      return fault(d, "the internal controller's torque is infinite or NaN (model)",
+                   StopCause{RolloutCause::kFaultNonFinite});
     p_.tau_published = published;
     const bool reflex = x.apply(d, published, p_.tau, p_.q, p_.dq);
     p_.time = d->time;
@@ -412,16 +432,24 @@ const CartesianPeriod &CartesianMotion::step(mjData *d, const double *command,
   CartesianDesired n;
   const double *c = generator ? (stopping_ ? O_T_EE_c_.data() : command) : nullptr;
   const char *error = nullptr;
+  StopCause cause;  // the failing check's
+  const StopCause non_finite{RolloutCause::kFaultNonFinite};
   if (x.control_first()) {
-    if (!run_law()) error = "Commanding value is infinite or NaN.";
-    else error = generate(c, elbow, n);
+    if (!run_law()) {
+      error = "Commanding value is infinite or NaN.", cause = non_finite;
+    } else {
+      error = generate(c, elbow, n);
+      cause = generated_;
+    }
   } else {
     error = generate(c, elbow, n);
-    if (!error && !run_law()) error = "Commanding value is infinite or NaN.";
+    cause = generated_;
+    if (!error && !run_law()) error = "Commanding value is infinite or NaN.", cause = non_finite;
   }
   p_.tau_published = published;
-  if (!error) error = x.rate_error(published);  // the robot's torque rate check (model, A4)
-  if (error) return fault(d, error);
+  // The robot's torque rate check (model, A4)
+  if (!error) error = x.rate_error(published, &cause);
+  if (error) return fault(d, error, cause);
   last_published_ = p_.published;
   last_elbow_published_ = p_.elbow_published;
   last_had_elbow_ = p_.elbow;
@@ -537,6 +565,7 @@ void CartesianMotion::restore(mjData *d, const Checkpoint &checkpoint) {
   std::copy(x, x + 16, last_command_.begin()), x += 16;
   std::copy(x, x + 2, last_elbow_.begin());
   reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  cause_ = StopCause{};
   p_ = CartesianPeriod{};
   p_.period = period;
   p_.status = status_;
