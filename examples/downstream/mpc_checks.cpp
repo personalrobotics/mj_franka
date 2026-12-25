@@ -21,7 +21,8 @@
 //     elapsed time is steps x timestep; a restart from a branchable one continues bitwise;
 //   - shutdown without the planner: with a planner that never returns, stop() and wait(1.0) end
 //     the executor, and so does destruction, on both clocks; a planner inside next_request when
-//     the Mpc is destroyed gets kEnded; after the end, submit and next_request return kEnded; the
+//     the Mpc is destroyed (it signals so first) gets kEnded; a stuck planner's request stays
+//     whole after the Mpc is gone; after the end, submit and next_request return kEnded; the
 //     deterministic wait ends kTimeout at its bound;
 //   - submit refuses an empty, too long or non-finite plan and answers obsolete for a decision
 //     that is not outstanding;
@@ -45,6 +46,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <limits>
 #include <map>
 #include <memory>
@@ -675,7 +677,9 @@ int main(int argc, char **argv) {
       late_request = mpc->next_request(q, 0.05);
     });
     while (!got) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the executor goes on, or waits
+    // Let the executor run on (real time) or reach its wait (deterministic); the checks below
+    // hold either way, so nothing depends on this sleep's length.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const auto t = Clock::now();
     mpc->stop();
     const bool ended = mpc->wait(1.0);
@@ -700,44 +704,58 @@ int main(int argc, char **argv) {
                    mjf::to_string(late_request), static_cast<long long>(allocations));
   }
 
-  // 10. Destruction without the planner: one stuck in its own code (holding nothing), and one
-  // inside next_request.
+  // 10. Destruction without the planner, ordered by signals, not sleeps: a planner stuck in its
+  // own code (holding a request, and nothing of the Mpc's), and one inside next_request. Each
+  // signals where it is before destruction begins.
   {
     mjf::MpcOptions o = base;
     o.clock = mjf::MpcClock::kRealTime;
     auto mpc = std::make_unique<Mpc>(*s.panda, o, s.config);
-    std::atomic<bool> got{false}, release{false};
     mpc->start(s.home, initial.data(), 50);
     Mpc *raw = mpc.get();
-    std::thread stuck([raw, &got, &release] {
-      mjf::PlanRequest q;
+    std::promise<void> holding, release;
+    std::shared_future<void> released = release.get_future().share();
+    mjf::PlanRequest q;  // the planner's: it outlives the Mpc
+    std::thread stuck([raw, &holding, released, &q] {
       while (raw->next_request(q, 0.05) != mjf::RequestStatus::kReady) {
       }
-      got = true;  // from here on it never touches the Mpc
-      while (!release) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      holding.set_value();  // from here on it never touches the Mpc
+      released.wait();
     });
-    while (!got) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    holding.get_future().wait();
     auto t = Clock::now();
     mpc.reset();
     const double stuck_took = seconds_since(t);
-    release = true;
+    release.set_value();
     stuck.join();
     check(stuck_took < 1.0, "destruction with a stuck planner took over 1 s");
+    // The request is the caller's copy: still whole after the Mpc is gone.
+    mjData *d = mj_makeData(s.m);
+    mjf::CartesianImpedance control(*s.panda, s.config);
+    control.restore(d, q.predicted);
+    const bool request_whole = q.decision == 1 && d->time == q.handoff_time &&
+                               q.committed.size() == static_cast<size_t>(16 * lead);
+    mj_deleteData(d);
+    check(request_whole, "destruction: the planner's request is not whole after the Mpc is gone");
 
+    // Inside next_request: the hook runs once the call is counted in progress and waiting.
+    std::promise<void> inside;
+    std::atomic<bool> armed{false};
+    o.faults.on_request_wait = [&inside, &armed] {
+      if (armed.exchange(false)) inside.set_value();
+    };
     mpc = std::make_unique<Mpc>(*s.panda, o, s.config);
     mpc->start(s.home, initial.data(), 50);
     raw = mpc.get();
-    std::atomic<bool> inside{false};
     mjf::RequestStatus last = mjf::RequestStatus::kReady;
-    std::thread waiting([raw, &inside, &last] {
-      mjf::PlanRequest q;
-      while (raw->next_request(q, 0.05) != mjf::RequestStatus::kReady) {
+    std::thread waiting([raw, &armed, &last] {
+      mjf::PlanRequest r;
+      while (raw->next_request(r, 0.05) != mjf::RequestStatus::kReady) {
       }
-      inside = true;
-      last = raw->next_request(q, 30.0);  // decision 1 unanswered: nothing comes until the end
+      armed = true;
+      last = raw->next_request(r, 30.0);  // decision 1 unanswered: nothing comes until the end
     });
-    while (!inside) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    inside.get_future().wait();
     t = Clock::now();
     mpc.reset();
     const double waiting_took = seconds_since(t);
@@ -748,10 +766,10 @@ int main(int argc, char **argv) {
                 "destruction:", stuck_took * 1e3, waiting_took * 1e3);
     if (g_report)
       std::fprintf(g_report,
-                   ",\n    \"destruction\": {\"stuck_within_1s\": %s, \"next_request\": \"%s\", "
-                   "\"next_request_within_1s\": %s}",
-                   stuck_took < 1.0 ? "true" : "false", mjf::to_string(last),
-                   waiting_took < 1.0 ? "true" : "false");
+                   ",\n    \"destruction\": {\"stuck_within_1s\": %s, \"request_whole\": %s, "
+                   "\"next_request\": \"%s\", \"next_request_within_1s\": %s}",
+                   stuck_took < 1.0 ? "true" : "false", request_whole ? "true" : "false",
+                   mjf::to_string(last), waiting_took < 1.0 ? "true" : "false");
   }
 
   // 11. The deterministic wait's bound: a planner that never answers ends the run kTimeout.

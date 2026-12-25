@@ -253,6 +253,9 @@ struct MpcFaults {
   std::vector<std::int64_t> republish_after;
   std::vector<std::int64_t> full_slots;
   std::int64_t stop_in_wait = -1;
+  // Called by next_request on the planner's thread once the call is counted in progress and has
+  // found no request, before it waits: a positive signal that a call is inside the library.
+  std::function<void()> on_request_wait;
   int body = -1;
   std::array<double, 3> force{0, 0, 0};
   std::int64_t from = -1, to = -1;
@@ -351,12 +354,20 @@ template <class Control>
 class Mpc {
  public:
   using Config = typename MpcControl<Control>::Config;
-  // The PandaModel's mjModel must outlive the object. Throws std::invalid_argument for invalid
-  // options, including a missing fallback.
+  // The PandaModel and its mjModel must outlive the object, and so every shared handle to it.
+  // Throws std::invalid_argument for invalid options, including a missing fallback.
   Mpc(const PandaModel &panda, MpcOptions options, Config config = {});
-  // Stops the executor and joins it, without the planner (docs/async_mpc.md, "Shutdown"). A
-  // planner call in progress returns kEnded first; join the planner thread before calling into
-  // a destroyed Mpc.
+  // Stops the executor and joins it, without the planner (docs/async_mpc.md, "Shutdown").
+  //
+  // Lifetime. The Mpc owns the executor thread and the state it shares with the planner's calls;
+  // the executor is always joined before that state is freed, and a PlanRequest is the caller's
+  // copy, valid after the Mpc is gone. A planner thread that may outlive the application's use of
+  // the Mpc holds it by std::shared_ptr: then the last holder destroys it, never during a call.
+  // Otherwise the planner thread is joined first. The one call that may overlap destruction is
+  // one already in progress when destruction begins (known to be, for example, by a signal from
+  // inside it): it returns kEnded (next_request within about 0.1 ms; the others contain no
+  // application code and return at once), and the destructor waits for it to leave. A call that
+  // starts during or after destruction is undefined, as for any C++ object.
   ~Mpc();
   Mpc(const Mpc &) = delete;
   Mpc &operator=(const Mpc &) = delete;

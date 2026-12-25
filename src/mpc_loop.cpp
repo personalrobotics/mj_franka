@@ -66,9 +66,10 @@ const char *to_string(RequestStatus s) {
   return "?";
 }
 
-// Everything the executor and the planner share, and the executor's own state. Held by shared
-// ownership (docs/async_mpc.md, "Nothing dangles"); the executor thread is always joined before
-// it is freed.
+// Everything the executor and the planner share, and the executor's own state, owned by the Mpc
+// (mpc.hpp, ~Mpc: "Lifetime"). The executor thread holds a raw pointer to it, and is always joined
+// before it is freed. A planner call counts itself in calls while it runs; the destructor waits
+// for that count to reach 0 after the join.
 template <class Control>
 struct Mpc<Control>::Core {
   static constexpr int W = MpcControl<Control>::kCommandWidth;
@@ -476,8 +477,9 @@ Mpc<Control>::~Mpc() {
   if (!core_) return;
   core_->stop.store(true, std::memory_order_release);
   if (executor_.joinable()) executor_.join();
-  // A planner call in progress sees the end and returns: next_request within about 0.1 ms, the
-  // others at once (they contain no application code).
+  // A planner call in progress sees the end (the executor sets done before it returns) and
+  // leaves: next_request within about 0.1 ms, the others at once. Its last access is its count's
+  // decrement, which this acquire pairs with; the core is freed after this loop.
   for (int spins = 0; core_->calls.load(std::memory_order_acquire) > 0;) pause(spins);
 }
 
@@ -510,9 +512,9 @@ void Mpc<Control>::start(const Checkpoint &parent, const double *initial, int n)
   a.length = n, a.decision = 0;
   a.state.store(Core::Plan::kActive);
   c.first_request = std::max(0, n - c.o.lead);
-  c.started.store(true);
-  c.status.store(MpcStatus::kRunning, std::memory_order_release);
   c.t0 = Clock::now();
+  c.status.store(MpcStatus::kRunning, std::memory_order_release);
+  c.started.store(true, std::memory_order_release);
   executor_ = std::thread([p = core_.get()] { p->executor(); });
 }
 
@@ -527,6 +529,7 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   for (int spins = 0;; pause(spins)) {
     if (c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
     if (c.snap.seq.load(std::memory_order_acquire) > c.handed) break;
+    if (spins == 0 && c.o.faults.on_request_wait) c.o.faults.on_request_wait();
     if (timeout_s >= 0 && Clock::now() >= until) return RequestStatus::kTimeout;
   }
   // The snapshot is the planner's until this decision is answered and resolved.

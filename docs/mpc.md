@@ -249,8 +249,21 @@ planner.join();
 - **Shutdown does not need the planner.** `stop()`, `wait()` and the destructor end and join the
   executor alone, whatever the planner is doing. The executor checks the stop flag at the start
   of each tick and again when the real-time clock wakes for it, so no command is applied after a
-  `stop()` that returned before the tick began. A planner call in progress returns `kEnded`. A
-  planner thread is joined before the `Mpc` is destroyed, or holds a `std::shared_ptr` to it.
+  `stop()` that returned before the tick began.
+- **Ownership and lifetime.**
+  - The `Mpc` owns the executor thread, its `mjData` and control, the predictor, the snapshot,
+    the plan slots and the logs. The executor holds no reference of its own, and is always
+    joined before they are freed.
+  - A `PlanRequest` is the caller's copy, valid after the decision resolves and after the `Mpc`
+    is gone. Submitted commands are copied into a slot, so the caller's array may change once
+    `submit` returns.
+  - A planner thread that may outlive the application's use of the `Mpc` holds it by
+    `std::shared_ptr`, so that the last holder destroys it, never during a call. Otherwise, join
+    the planner thread before destroying the `Mpc`.
+  - The only call that may overlap destruction is one already in progress when it begins. It
+    returns `kEnded`, and the destructor waits for it to leave. A call that starts during or
+    after destruction is undefined, as for any C++ object.
+  - The `PandaModel` and its `mjModel` outlive the `Mpc`, and so every shared handle to it.
 - **The final checkpoint.** `final_checkpoint()` is the executor's state where the run ended.
   `final_result()` gives its status as a rollout's (#101):
   - after `stop()`, `max_ticks`, `max_decisions`, an error or a timeout it is `complete`, and so
@@ -298,8 +311,10 @@ scripted planner, without rollouts:
   it as a parent. A restart from a `max_ticks` end continues bitwise.
 - **Shutdown.** With a planner that never returns, `stop()` and `wait(1.0)` end the executor on
   both clocks, and so does destruction. A `next_request` in progress returns `kEnded`, and so
-  do later calls. The deterministic wait ends `timeout`. A stop planted while the executor waits
-  for tick 60 ends the run after exactly 60 ticks.
+  do later calls; the planner signals that it is inside `next_request` (a test hook) before
+  destruction begins, so no sleep orders the two. A stuck planner's request is whole after the
+  `Mpc` is destroyed. The deterministic wait ends `timeout`. A stop planted while the executor
+  waits for tick 60 ends the run after exactly 60 ticks.
 - **Refusals.** `submit` refuses an empty, too long or non-finite plan.
 - **A busy answer.** With every slot planted full, a submission and a decline each return `busy`,
   and the same answer retried is queued. The run equals one without the fault, tick for tick.
