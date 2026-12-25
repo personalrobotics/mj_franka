@@ -59,11 +59,16 @@ const char *TorqueControl::rate_error(const std::array<double, 7> &published) co
 }
 
 const char *TorqueControl::rate_error(const std::array<double, 7> &published,
-                                      const std::array<double, 7> &tau_J_d) const {
+                                      const std::array<double, 7> &tau_J_d,
+                                      StopCause *cause) const {
   const double max = panda_.config().max_torque_rate;
-  for (int j = 0; j < 7; ++j)
-    if (!(std::abs(published[j] - tau_J_d[j]) / fr::kDeltaT <= max))
+  for (int j = 0; j < 7; ++j) {
+    const double rate = std::abs(published[j] - tau_J_d[j]) / fr::kDeltaT;
+    if (!(rate <= max)) {
+      if (cause) *cause = StopCause{RolloutCause::kFaultTorqueRate, j, rate};
       return "controller_torque_discontinuity";
+    }
+  }
   return nullptr;
 }
 
@@ -78,13 +83,15 @@ void TorqueControl::start(mjData *d, const std::array<double, 7> &tau_J_d) {
   tau_J_d_ = tau_J_d;
   status_ = MotionStatus::kRunning;
   reason_.clear();
+  cause_ = StopCause{};
   p_ = TorqueStep{};
   p_.period = -1;
 }
 
-void TorqueControl::end(MotionStatus status, const char *reason) {
+void TorqueControl::end(MotionStatus status, const char *reason, StopCause cause) {
   status_ = status;
   reason_ = reason;
+  cause_ = cause;
   p_.status = status;
 }
 
@@ -116,7 +123,8 @@ const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
   if (!finite(p_.published)) {
     p_.q = q, p_.dq = dq;
     p_.applied.fill(0.0);
-    end(MotionStatus::kFault, "Commanding value is infinite or NaN.");
+    end(MotionStatus::kFault, "Commanding value is infinite or NaN.",
+        StopCause{RolloutCause::kFaultNonFinite});
     return p_;
   }
   if (c_.limit_rate) {
@@ -127,10 +135,11 @@ const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
   }
   // The robot's rate check (model), on the torque it receives: refused before it is applied.
   if (check_rate_) {
-    if (const char *error = rate_error(p_.published)) {
+    StopCause cause;
+    if (const char *error = rate_error(p_.published, tau_J_d_, &cause)) {
       p_.q = q, p_.dq = dq;
       p_.applied.fill(0.0);
-      end(MotionStatus::kFault, error);
+      end(MotionStatus::kFault, error, cause);
       return p_;
     }
   }
@@ -205,6 +214,7 @@ void TorqueControl::restore(mjData *d, const Checkpoint &checkpoint) {
   status_ = static_cast<MotionStatus>(static_cast<int>(x[0]));
   std::copy(x + 2, x + 9, tau_J_d_.begin());
   reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  cause_ = StopCause{};
   p_ = TorqueStep{};
   p_.period = static_cast<std::int64_t>(x[1]);
   p_.status = status_;

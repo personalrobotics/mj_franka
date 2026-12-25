@@ -90,15 +90,17 @@ void Motion::start(mjData *d) {
   }
   status_ = MotionStatus::kRunning;
   reason_.clear();
+  cause_ = StopCause{};
   stopping_ = false;
   stop_periods_ = 0;
   p_ = MotionPeriod{};
   p_.period = -1;
 }
 
-void Motion::end(MotionStatus status, const char *reason) {
+void Motion::end(MotionStatus status, const char *reason, StopCause cause) {
   status_ = status;
   reason_ = reason;
+  cause_ = cause;
   p_.status = status;
   p_.flags |= kMotionLast;
 }
@@ -114,7 +116,7 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
 
   std::array<double, 7> q_d, dq_d, ddq_d;
   if (const char *error = generate(command, q_d, dq_d, ddq_d)) {
-    end(MotionStatus::kFault, error);
+    end(MotionStatus::kFault, error, generated_);
     return p_;
   }
   q_d_ = q_d, dq_d_ = dq_d, ddq_d_ = ddq_d;
@@ -135,7 +137,8 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
         p_.dq[j] = d->qvel[panda_.dadr[j]];
       }
       p_.tau.fill(0.0);
-      end(MotionStatus::kFault, "the internal controller's torque is infinite or NaN (model)");
+      end(MotionStatus::kFault, "the internal controller's torque is infinite or NaN (model)",
+          StopCause{RolloutCause::kFaultNonFinite});
       return p_;
     }
     p_.tau_published = published;
@@ -160,6 +163,7 @@ const char *Motion::generate(const double *command, std::array<double, 7> &q_d,
                              std::array<double, 7> &dq_d, std::array<double, 7> &ddq_d) {
   const bool position = c_.type == MotionType::kJointPosition;
   const PandaConfig &pc = one_.config();
+  generated_ = StopCause{};
 
   // 1. The published command: libfranka's ControlLoop::convertMotion of the caller's command, or
   // of stop()'s rest command (the desired position held, or zero velocity), which a
@@ -179,7 +183,10 @@ const char *Motion::generate(const double *command, std::array<double, 7> &q_d,
       for (int j = 0; j < 7; ++j) p_.command[j] = command[j];
     }
     for (int j = 0; j < 7; ++j) {
-      if (!std::isfinite(p_.command[j])) return "the command is infinite or NaN";
+      if (!std::isfinite(p_.command[j])) {
+        generated_ = StopCause{RolloutCause::kFaultNonFinite, j, p_.command[j]};
+        return "the command is infinite or NaN";
+      }
     }
     // The reference the command is filtered and limited against: the desired state, except
     // that libfranka 0.21.3 (the FR3) takes a position motion's first command as its own
@@ -226,7 +233,7 @@ const char *Motion::generate(const double *command, std::array<double, 7> &q_d,
 
   // 3. The robot's continuity checks on the command (model), at the profile's nominal limits,
   // named as libfranka names the errors (generator_checks.hpp, shared with the FCI shim).
-  return generator_checks::joint_error(panda_, pc, q_d, dq_d, ddq_d, ddq_d_);
+  return generator_checks::joint_error(panda_, pc, q_d, dq_d, ddq_d, ddq_d_, &generated_);
 }
 
 void Motion::conclude(bool reflex, bool finished) {
@@ -237,12 +244,14 @@ void Motion::conclude(bool reflex, bool finished) {
     if (at_rest(dq_d_, c_.rest_velocity))
       end(MotionStatus::kStopped, "stopped");
     else if (stop_periods_ >= c_.max_stop_periods)
-      end(MotionStatus::kFault, "the stop did not reach rest");
+      end(MotionStatus::kFault, "the stop did not reach rest",
+          StopCause{RolloutCause::kFaultStopNotAtRest});
   } else if (finished) {
     if (at_rest(dq_d_, c_.rest_velocity))
       end(MotionStatus::kFinished, "finished");
     else
-      end(MotionStatus::kFault, "motion_finished_while_moving");
+      end(MotionStatus::kFault, "motion_finished_while_moving",
+          StopCause{RolloutCause::kFaultFinishedWhileMoving});
   }
 }
 
@@ -276,24 +285,31 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, const double 
                      p_.flags);
   };
   const char *error = nullptr;
+  StopCause cause;  // the failing check's
+  const StopCause non_finite{RolloutCause::kFaultNonFinite};
   if (x.control_first()) {
-    if (!run_law()) error = "Commanding value is infinite or NaN.";
-    else error = generate(generator ? (stopping_ ? q_d_.data() : command) : nullptr, q_d, dq_d,
-                          ddq_d);
+    if (!run_law()) {
+      error = "Commanding value is infinite or NaN.", cause = non_finite;
+    } else {
+      error = generate(generator ? (stopping_ ? q_d_.data() : command) : nullptr, q_d, dq_d,
+                       ddq_d);
+      cause = generated_;
+    }
   } else {
     error = generate(generator ? (stopping_ ? q_d_.data() : command) : nullptr, q_d, dq_d, ddq_d);
-    if (!error && !run_law()) error = "Commanding value is infinite or NaN.";
+    cause = generated_;
+    if (!error && !run_law()) error = "Commanding value is infinite or NaN.", cause = non_finite;
   }
   p_.tau_published = published;
   // The robot's torque rate check (model, A4), after its generator checks.
-  if (!error) error = x.rate_error(published);
+  if (!error) error = x.rate_error(published, &cause);
   if (error) {
     for (int j = 0; j < 7; ++j) {
       p_.q[j] = d->qpos[panda_.qadr[j]];
       p_.dq[j] = d->qvel[panda_.dadr[j]];
     }
     p_.tau.fill(0.0);
-    end(MotionStatus::kFault, error);
+    end(MotionStatus::kFault, error, cause);
     return p_;
   }
   last_published_ = p_.published;
@@ -379,6 +395,7 @@ void Motion::restore(mjData *d, const Checkpoint &checkpoint) {
   std::copy(x, x + 7, ddq_d_.begin()), x += 7;
   std::copy(x, x + 7, last_published_.begin());
   reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  cause_ = StopCause{};
   p_ = MotionPeriod{};
   p_.period = period;
   p_.status = status_;

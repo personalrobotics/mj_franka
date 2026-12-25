@@ -28,6 +28,7 @@
 
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/controller.hpp"
+#include "mj_franka/outcome.hpp"
 #include "mj_franka/model.hpp"
 #include "mj_franka/motion.hpp"
 #include "mj_franka/pool.hpp"
@@ -104,13 +105,14 @@ class TorqueControl {
   // published torque changes faster than the profile's max_torque_rate (1000 N m/s) from the
   // last published one (tau_J_d) on any joint, |published - tau_J_d| / 1 ms > max_torque_rate;
   // nullptr otherwise. Both are commanded torques, without gravity. libfranka's limiter, at
-  // kMaxTorqueRate = 1000 - 1e-3 N m/s, keeps every torque it publishes inside it.
+  // kMaxTorqueRate = 1000 - 1e-3 N m/s, keeps every torque it publishes inside it. A failing
+  // check is recorded in cause, if given: the first joint past it and its rate.
   const char *rate_error(const std::array<double, 7> &published) const;
   // The same check from another last published torque: the one the robot reported, where it
   // differs from the one this control holds (an FCI server's state, published at another
   // precision than it received the torque).
   const char *rate_error(const std::array<double, 7> &published,
-                         const std::array<double, 7> &tau_J_d) const;
+                         const std::array<double, 7> &tau_J_d, StopCause *cause = nullptr) const;
 
   // The model's Coriolis and centrifugal torque on the arm at d's state, qfrc_bias -
   // qfrc_gravcomp: franka::Model::coriolis's counterpart.
@@ -127,13 +129,15 @@ class TorqueControl {
 
   MotionStatus status() const { return status_; }
   const std::string &reason() const { return reason_; }
+  // The check a fault ended the control with (RolloutCause, its joint and value); else none.
+  const StopCause &fault_cause() const { return cause_; }
   const TorqueStep &last() const { return p_; }
   // The last published torque: the robot's tau_J_d.
   const std::array<double, 7> &tau_J_d() const { return tau_J_d_; }
 
  private:
   friend struct detail::CheckpointAccess;
-  void end(MotionStatus status, const char *reason);
+  void end(MotionStatus status, const char *reason, StopCause cause = {});
 
   const PandaModel &panda_;
   TorqueConfig c_;
@@ -145,6 +149,7 @@ class TorqueControl {
 
   MotionStatus status_ = MotionStatus::kIdle;
   std::string reason_;
+  StopCause cause_;
   std::array<double, 7> tau_J_d_{};
   TorqueStep p_;
 };

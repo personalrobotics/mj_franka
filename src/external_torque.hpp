@@ -145,8 +145,9 @@ class ExternalTorque {
 
   // The robot's torque rate check (model, #97 A4): the plant's (TorqueControl::rate_error),
   // against the last published torque, which the plant holds as this stream does.
-  const char *rate_error(const std::array<double, 7> &published) const {
-    return plant_.rate_error(published);
+  // A failing check is recorded in cause, if given.
+  const char *rate_error(const std::array<double, 7> &published, StopCause *cause = nullptr) const {
+    return plant_.rate_error(published, plant_.tau_J_d(), cause);
   }
 
   // The robot applies the published torque for one physics step (and the reflex), leaving d

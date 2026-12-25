@@ -342,7 +342,7 @@ class Pool {
       }
       if (c.children) c.pool->save_child(w, r, within, c.children[i]);
       if (c.outcomes) {
-        c.pool->save_outcome(w, c.outcomes[i]);
+        c.pool->save_outcome(w, r, c.outcomes[i]);
         c.outcomes[i].app_reason = app_reason;
       }
       c.pool->end_item(*c.parent, i, w, spec, *c.layout, row, r.ticks, false);
@@ -351,9 +351,9 @@ class Pool {
   }
   void copy_parent(const Checkpoint &parent, Checkpoint &child) const;
   void save_child(Worker &w, const RunResult &r, bool within, Checkpoint &child) const;
-  // A candidate's terminal record from its worker's state after its run; a zero-period one's, the
-  // parent's restored on its worker.
-  void save_outcome(const Worker &w, RolloutOutcome &out) const;
+  // A candidate's terminal record from its worker's state after its run r, with r's cause; a
+  // zero-period one's, the parent's restored on its worker.
+  void save_outcome(const Worker &w, const RunResult &r, RolloutOutcome &out) const;
   void zero_outcome(const Checkpoint &parent, Worker &w, RolloutOutcome &out) const;
   void restore_item(const Batch &b, int i, Worker &w) const;
   void save_item(const Batch &b, int i, Worker &w, const RunResult &r) const;

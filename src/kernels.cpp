@@ -242,6 +242,20 @@ const std::array<double, 13> &load_of(const CartesianMotion &m, const CartesianP
   return stepped ? detail::KernelAccess::load(m) : kNoLoad;
 }
 
+// What ended a candidate (docs/api.md, "The terminal record"): the callback's stop, else the
+// control's status, with load its last physics step's. A motion's stop() has no force.
+template <class Control>
+StopCause cause_of(const Control &c, bool judged, const PandaConfig &config,
+                   const std::array<double, 13> &load) {
+  if (judged) return StopCause{RolloutCause::kApplication};
+  switch (c.status()) {
+    case MotionStatus::kReflex: return detail::reflex_cause(config, load);
+    case MotionStatus::kStopped: return StopCause{RolloutCause::kStopForce};
+    case MotionStatus::kFault: return c.fault_cause();
+    default: return StopCause{};
+  }
+}
+
 // The worker's restore of the parent (with a planted defect in a test build).
 template <class Control>
 void restore_worker(Control &ctl, mjData *d, const Checkpoint &parent) {
@@ -408,6 +422,7 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const Pan
                             c.status() == MotionStatus::kFault ? c.reason().c_str() : nullptr,
                             outcomes[i]);
       outcomes[i].app_reason = app;
+      detail::write_cause(cause_of(c, judged, panda.config(), *load), outcomes[i]);
     }
     if (bodies) detail::body_block(m, d, kin, spec.bodies, bodies);
     if (results) {

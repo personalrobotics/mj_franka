@@ -194,6 +194,8 @@ void to_row_major(const double *cols, double *rows);
 struct PyOutcome {
   nb::object time, q, dq, ee, load, contact, message;
   nb::object app_reason = nb::none();  // a Terminate's code at the last step (int32), else 0
+  // What ended it (RolloutCause, int32), where (int32, -1 for none) and how far (float64).
+  nb::object cause = nb::none(), cause_index = nb::none(), cause_value = nb::none();
   nb::object bodies = nb::none();  // a PyBodies with bodies=, else None
 };
 
@@ -471,6 +473,9 @@ std::span<Checkpoint> children_of(std::vector<Checkpoint> &children, const Outpu
   return {children.data(), size_t(n)};
 }
 
+// A control's fault_cause() as (RolloutCause, index, value).
+nb::tuple cause_tuple(const StopCause &c) { return nb::make_tuple(c.cause, c.index, c.value); }
+
 std::string message_of(const RolloutOutcome &r) {
   return std::string(r.message, strnlen(r.message, sizeof r.message));
 }
@@ -482,9 +487,14 @@ nb::object terminal_of(const std::vector<RolloutOutcome> &r, const Traced &t) {
   auto ee = owned<double>({n, 4, 4}), load = owned<double>({n, 13});
   auto contact = owned<bool>({n});
   auto app = owned<std::int32_t>({n});
+  auto cause = owned<std::int32_t>({n}), cause_index = owned<std::int32_t>({n});
+  auto cause_value = owned<double>({n});
   nb::list message;
   for (size_t i = 0; i < n; ++i) {
     app.data()[i] = r[i].app_reason;
+    cause.data()[i] = static_cast<std::int32_t>(r[i].cause);
+    cause_index.data()[i] = r[i].cause_index;
+    cause_value.data()[i] = r[i].cause_value;
     time.data()[i] = r[i].time;
     std::copy(r[i].q.begin(), r[i].q.end(), q.data() + 7 * i);
     std::copy(r[i].dq.begin(), r[i].dq.end(), dq.data() + 7 * i);
@@ -495,6 +505,7 @@ nb::object terminal_of(const std::vector<RolloutOutcome> &r, const Traced &t) {
   }
   return nb::cast(PyOutcome{nb::cast(time), nb::cast(q), nb::cast(dq), nb::cast(ee),
                             nb::cast(load), nb::cast(contact), message, nb::cast(app),
+                            nb::cast(cause), nb::cast(cause_index), nb::cast(cause_value),
                             t.terminal.empty() ? nb::none()
                                                : bodies_block(t.terminal.data(), n, t, false)});
 }
@@ -509,7 +520,9 @@ nb::object start_of(const RolloutOutcome &r, const Traced &t) {
   std::copy(r.load.begin(), r.load.end(), load.data());
   return nb::cast(PyOutcome{nb::cast(r.time), nb::cast(q), nb::cast(dq), nb::cast(ee),
                             nb::cast(load), nb::cast(r.arm_contact), nb::cast(message_of(r)),
-                            nb::cast(r.app_reason), t.start.empty() ? nb::none()
+                            nb::cast(r.app_reason), nb::cast(static_cast<int>(r.cause)),
+                            nb::cast(r.cause_index), nb::cast(r.cause_value),
+                            t.start.empty() ? nb::none()
                                             : bodies_block(t.start.data(), 1, t, true)});
 }
 
@@ -966,6 +979,8 @@ void bind_motion(nb::module_ &m) {
           "ValueError for another motion's checkpoint (layout, model or configuration).")
       .def_prop_ro("status", [](const PyMotion &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyMotion &p) { return p.motion.reason(); })
+      .def_prop_ro("fault_cause", [](const PyMotion &p) { return cause_tuple(p.motion.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyMotion &p) { return p.motion.last(); });
 
   nb::class_<PyMotionPool>(m, "MotionPool")
@@ -1307,6 +1322,8 @@ void bind_cartesian(nb::module_ &m) {
           "q"_a, "O_T_EE (4 x 4) of joints q: the robot model's kinematics and end effector.")
       .def_prop_ro("status", [](const PyCartesian &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyCartesian &p) { return p.motion.reason(); })
+      .def_prop_ro("fault_cause", [](const PyCartesian &p) { return cause_tuple(p.motion.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
 
   nb::class_<PyCartesianMotionPool>(m, "CartesianMotionPool")
@@ -1699,6 +1716,8 @@ void bind_torque(nb::module_ &m) {
           "Restore a capture() of this control's model: continuing is bitwise the same.")
       .def_prop_ro("status", [](const PyTorque &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyTorque &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyTorque &p) { return cause_tuple(p.control.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyTorque &p) { return p.control.last(); })
       .def_prop_ro("tau_J_d", [](const PyTorque &p) { return p.control.tau_J_d(); });
 
@@ -1815,6 +1834,8 @@ void bind_joint_impedance(nb::module_ &m) {
           "Restore a capture() of this control's model: continuing is bitwise the same.")
       .def_prop_ro("status", [](const PyJointImpedance &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyJointImpedance &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyJointImpedance &p) { return cause_tuple(p.control.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyJointImpedance &p) { return p.control.last(); });
 
   nb::class_<PyJointImpedancePool>(m, "JointImpedancePool")
@@ -2070,6 +2091,8 @@ void bind_impedance(nb::module_ &m) {
           "data"_a, "checkpoint"_a)
       .def_prop_ro("status", [](const PyImpedance &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyImpedance &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyImpedance &p) { return cause_tuple(p.control.torque_control().fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyImpedance &p) { return p.control.last(); });
 
   nb::class_<PyImpedancePool>(m, "ImpedancePool")
@@ -3276,6 +3299,35 @@ NB_MODULE(_core, m) {
       .value("STOP_FORCE", RolloutStatus::kStopForce)
       .value("FAULT", RolloutStatus::kFault)
       .value("JUDGE_STEP", RolloutStatus::kJudgeStep);
+  using RC = RolloutCause;
+  nb::enum_<RC>(m, "RolloutCause", nb::is_arithmetic(),
+                "What ended a candidate, beyond its status: batch.terminal.cause, with "
+                "cause_index and cause_value (docs/api.md, \"The terminal record\").")
+      .value("NONE", RC::kNone)
+      .value("APPLICATION", RC::kApplication)
+      .value("REFLEX", RC::kReflex)
+      .value("LIMIT_REFERENCE_VELOCITY", RC::kLimitReferenceVelocity)
+      .value("LIMIT_REFERENCE_ACCELERATION", RC::kLimitReferenceAcceleration)
+      .value("LIMIT_REFERENCE_JERK", RC::kLimitReferenceJerk)
+      .value("LIMIT_TORQUE", RC::kLimitTorque)
+      .value("LIMIT_TORQUE_RATE", RC::kLimitTorqueRate)
+      .value("LIMIT_MEASURED_VELOCITY", RC::kLimitMeasuredVelocity)
+      .value("STOP_FORCE", RC::kStopForce)
+      .value("FAULT_NON_FINITE", RC::kFaultNonFinite)
+      .value("FAULT_INVALID_COMMAND", RC::kFaultInvalidCommand)
+      .value("FAULT_TORQUE_RATE", RC::kFaultTorqueRate)
+      .value("FAULT_JOINT_POSITION", RC::kFaultJointPosition)
+      .value("FAULT_JOINT_VELOCITY", RC::kFaultJointVelocity)
+      .value("FAULT_JOINT_ACCELERATION", RC::kFaultJointAcceleration)
+      .value("FAULT_JOINT_JERK", RC::kFaultJointJerk)
+      .value("FAULT_CARTESIAN_VELOCITY", RC::kFaultCartesianVelocity)
+      .value("FAULT_CARTESIAN_ACCELERATION", RC::kFaultCartesianAcceleration)
+      .value("FAULT_CARTESIAN_JERK", RC::kFaultCartesianJerk)
+      .value("FAULT_ELBOW", RC::kFaultElbow)
+      .value("FAULT_ELBOW_SIGN", RC::kFaultElbowSign)
+      .value("FAULT_INVERSE_KINEMATICS", RC::kFaultInverseKinematics)
+      .value("FAULT_STOP_NOT_AT_REST", RC::kFaultStopNotAtRest)
+      .value("FAULT_FINISHED_WHILE_MOVING", RC::kFaultFinishedWhileMoving);
   nb::class_<RolloutBatch>(m, "RolloutBatch",
                            "One batch's outcome, from either kernel (docs/rollout.md).")
       .def_ro("children", &RolloutBatch::children)
@@ -3323,6 +3375,12 @@ NB_MODULE(_core, m) {
               "a compiled callback's code if it fired at the last physics step: the reason of "
               "a judge or judge_step stop, or the code a robot stop at the same step overrode; "
               "else 0 (n int32)")
+      .def_ro("cause", &PyOutcome::cause,
+              "what ended it, a RolloutCause value (n int32; RolloutCause.NONE if nothing did)")
+      .def_ro("cause_index", &PyOutcome::cause_index,
+              "the cause's load channel, joint or axis (n int32; -1 for none; docs/api.md)")
+      .def_ro("cause_value", &PyOutcome::cause_value,
+              "how far: the cause's checked value (n float64; docs/api.md)")
       .def_ro("message", &PyOutcome::message,
               "a fault's check, as the control's reason (a list of n str; empty otherwise)")
       .def_ro("bodies", &PyOutcome::bodies,

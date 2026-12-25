@@ -572,9 +572,66 @@ three keyword-only arguments in Python:
   str, a fault's reason) and `app_reason` (n int32, a `terminate=` callback's code at the last
   step, else 0). `time`, `q` and `dq` equal the child's world state bitwise. `batch.start`
   is the parent's record (`time` a float, `q` (7,), `ee` (4, 4)). `terminal=False` gives `None` for
-  both;
+  both. The record also says what ended the candidate (the cause fields, below);
 - `children=True`: `children=False` gives `batch.children` None, with no copies, and leaves every
   other output bitwise the same.
+
+**The cause fields** of the terminal record, beyond its status: `cause` (n int32, a
+`mj_franka.RolloutCause`), `cause_index` (n int32, -1 when there is none) and `cause_value` (n
+float64). They are what the stop code that set the status already knew; nothing is detected anew.
+`batch.start`'s are `NONE`, -1 and 0.
+
+| Status | `cause` | `cause_index` | `cause_value` |
+|---|---|---|---|
+| `complete`, `finished`, zero periods | `NONE` | -1 | 0 |
+| `judge`, `judge_step` | `APPLICATION` (the code is `reason`) | -1 | 0 |
+| `reflex` | `REFLEX` | the first load channel past its threshold, in `load`'s order: 0-6 the joints' external torque, 7-9 the reflex site's force, 10-12 its moment | `load[index] / reflex_thresholds[index]`, signed, so \|value\| > 1 |
+| `limit` (`Pool`) | `LIMIT_REFERENCE_VELOCITY`, `_ACCELERATION`, `_JERK`, `LIMIT_TORQUE`, `_TORQUE_RATE`, `LIMIT_MEASURED_VELOCITY`: the tick's largest term (the first in that order, then by joint, on a tie) | the joint, 0-6 | its use, the fraction of the Panda limit (> 1) |
+| `stop_force` | `STOP_FORCE` | -1 | `ImpedancePool`: the force's norm at the stop (N); a motion's `stop()`: 0 |
+| `fault` | the check that rejected the command (below); `message` names it as before | its joint 0-6, or axis, else -1 | the checked value, else 0 |
+
+When the robot's stop and a `terminate=` callback's fire on the same step, the status and the
+cause fields are the robot's, exactly as without the callback, and `app_reason` is the callback's
+code. A fault rejects its period's command before that period steps, so the callback is not
+consulted on a faulting period.
+
+The fault causes, with each one's index and value, and where a batch cannot reach one:
+- `FAULT_NON_FINITE`: a command, desired state or torque infinite or NaN. Index -1, value 0, except a
+  joint command or a joint impedance's desired state: the joint, and the value. Every batch refuses
+  a non-finite target, command or law target before any worker is touched, so in a batch it is only
+  a torque law's torque (`MotionPool` or `CartesianMotionPool` with `laws`, such as a
+  `JointImpedanceLaw` with an infinite gain), index -1. The joint forms are standalone only: a
+  `Motion`'s command or a `JointImpedance`'s desired state given to `step`.
+- `FAULT_INVALID_COMMAND`: a pose that is no transformation, or an elbow sign other than ±1. Index
+  -1, value 0.
+- `FAULT_TORQUE_RATE`: `controller_torque_discontinuity`. The first joint past it; |published −
+  last| / 1 ms (N m/s).
+- `FAULT_JOINT_POSITION`, `FAULT_JOINT_VELOCITY`, `FAULT_JOINT_ACCELERATION` and `FAULT_JOINT_JERK`:
+  a joint generator's position limit (`*_position_limits_violation`), velocity limit, velocity
+  discontinuity and acceleration discontinuity, and a Cartesian motion's inverse kinematics' joint
+  checks. The first joint past it, in the robot's order (each joint's checks before the next
+  joint's); the desired position (rad) or the absolute velocity, acceleration or jerk (rad/s,
+  rad/s², rad/s³).
+- `FAULT_CARTESIAN_VELOCITY`, `FAULT_CARTESIAN_ACCELERATION` and `FAULT_CARTESIAN_JERK`: index 0
+  translation, then 1 rotation, the first past its limit; the norm (m/s, m/s², m/s³, or rad/s,
+  rad/s², rad/s³).
+- `FAULT_ELBOW`: `cartesian_motion_generator_elbow_limit_violation`. Index 0 velocity, 1
+  acceleration, 2 jerk, the first past it; its absolute value.
+- `FAULT_ELBOW_SIGN`: index 3; the solution's q4 (rad).
+- `FAULT_INVERSE_KINEMATICS`: index -1; the solver's residual. A Cartesian candidate can reach it,
+  but none of the tests does: a target leaving the workspace trips a joint check first.
+- `FAULT_STOP_NOT_AT_REST`: index -1, value 0. Standalone only: a motion's `stop()` that has not
+  come to rest within `max_stop_periods`; no kernel calls `stop()`.
+- `FAULT_FINISHED_WHILE_MOVING`: index -1, value 0.
+
+In C++ they are `RolloutOutcome::cause` (`mj_franka::RolloutCause`), `cause_index` and
+`cause_value`. The standalone controls give a fault's as `fault_cause()` (a `StopCause`; in Python
+the property `fault_cause`, a tuple `(RolloutCause, index, value)`), `NONE`, -1 and 0 otherwise.
+`start()` and `restore()` clear it. After restoring a faulted checkpoint, the control's status is
+still `fault`, but its `reason` is the bare `"fault"` and `fault_cause()` is `NONE`, -1, 0: neither
+the message nor the cause is part of the checkpoint's layout, and adding the cause would change
+persistent data. To keep it, save it beside the checkpoint, or read it from the batch's terminal
+record.
 
 In C++ the `RolloutResult` forms take a trailing `RolloutOutcome *outcomes` (n records, or null;
 `include/mj_franka/outcome.hpp`), an empty `children` span asks for no children, and

@@ -3,8 +3,9 @@
 Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
 to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`), PR 2
 (selection), PR 3 (selective traces and bodies) and PR 4 (application termination) are
-implemented, with the amendments under "Amendments from implementation (PR 1)" to "(PR 4)";
-nothing from PRs 5–6 is. It
+implemented, with the amendments under "Amendments from implementation (PR 1)" to "(PR 4)",
+and the terminal record's cause fields with those under "(cause fields)"; nothing from PRs 5–6
+is. It
 builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
@@ -830,6 +831,60 @@ the text above in these points:
     - the transient contact is a free ball passing a gate geom with `margin = gap`, a contact that
       is detected but applies no force, for 4 physics steps inside one tick;
     - the region test runs on `MotionPool`, where the stale `xpos` crosses one period later.
+
+## Amendments from implementation (cause fields)
+
+A separate PR after PR 4 adds the terminal record's `cause`, `cause_index` and `cause_value`,
+which PR 1's amendment 1 and PR 4's amendment 3 left out. It differs from the text above in these
+points:
+1. **The values** are `RolloutCause`'s, in C++ (`outcome.hpp`) and Python
+   (`mj_franka.RolloutCause`), not a free integer. [api.md](api.md) lists each value with its
+   index and value; the table there is the normative one.
+2. **One value per limit group.** A limit's group is part of `cause`
+   (`LIMIT_REFERENCE_VELOCITY` to `LIMIT_MEASURED_VELOCITY`), so `cause_index` is the joint alone.
+   The term reported is the tick's largest: the limit use itself, so `cause_value` is the use that
+   stopped it.
+3. **One value per fault check,** in the same way: `cause_index` is the joint, or the axis for a
+   Cartesian check, where the check knows one. The checks that share libfranka's meaning share a
+   value: a joint generator's and the Cartesian inverse kinematics' joint checks are the same
+   `FAULT_JOINT_*`; `message` still tells them apart, and is unchanged.
+4. **The reflex's channel** is the first, in `load`'s order, whose |load| / threshold exceeds 1 at
+   the stopping step: the reflex's own test on the same load. More than one may exceed at that
+   step; the first in order is reported, and `cause_value` is signed.
+5. **Where it is filled.** On the worker, from what the stop code left: the reflex's and
+   `stop_force`'s from the record's own load (the stopping step's, with the same expressions as
+   the checks); a limit's from the controller's `last_limits()` of the stopping tick; a fault's
+   from the check that failed. The generator checks (`generator_checks.hpp`) and
+   `TorqueControl::rate_error` take an optional `StopCause *` that they fill; each standalone
+   control keeps its fault's as `fault_cause()`. No new detection, and no allocation.
+6. **An application stop** is `APPLICATION` with index -1 and value 0, the code staying in
+   `reason`; a robot stop that overrode a callback reports the robot's cause, the code staying in
+   `app_reason`. A fault rejects its period's command before the period steps, so it never
+   coincides with a callback's stop.
+7. **A motion's `stop()`** ends with `stop_force` and has no force: `STOP_FORCE`, -1, 0. The
+   kernels never call it.
+8. **Tests** (section `cause` of `tests/test_batch_kernels.py`, both arms): planted scenarios with
+   a known answer:
+   - a reflex that only one channel can trip (every other threshold 1e9), on `Pool` (channels 9,
+     1 and 3) and `JointImpedancePool` (channel 1);
+   - a limit on one joint (joint 5's jerk limit 100 rad/s³, a 1 mrad step): use 10;
+   - `ImpedancePool`'s `stop_force`;
+   - each raw kernel's planted jump: its check, joint 2 or the translation, and about its size;
+   - finishing while moving;
+   - the fault causes the raw candidates do not plant: a joint walked past its position limit,
+     a joint's and a twist's jerk, an elbow jump, a pose that is no transformation, an elbow sign
+     0.5 and a flipped one (raw `MotionPool` and `CartesianMotionPool`), and a torque law with
+     infinite stiffness (`FAULT_NON_FINITE`, `MotionPool`);
+   - what only a standalone control reaches, through its `fault_cause`: `FAULT_NON_FINITE` on a
+     joint (every batch refuses a non-finite input) and `FAULT_STOP_NOT_AT_REST` (no kernel calls
+     `stop()`); and `restore()` clearing `fault_cause`, which no checkpoint holds;
+   - `FAULT_INVERSE_KINEMATICS` has no scenario: a target leaving the workspace trips a joint
+     check first;
+   - the downstream callback's application stops, and the robot's stop and the callback's on the
+     same step (section `terminate`): the robot's cause fields, the code in `app_reason`, for
+     the reflex on `Pool` and `JointImpedancePool` and `Pool`'s planted jerk limit.
+
+   Every record checked against its standalone control also has its cause agree with its status.
 
 ## Open questions (resolved: the proposed defaults)
 
