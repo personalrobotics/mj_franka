@@ -3,13 +3,17 @@
 // uninterrupted run (docs/rollout.md, docs/contract.md).
 //
 // Layout, one contiguous buffer: [world: mjSTATE_INTEGRATION | controller: kStateSize |
-// control: control_size() | extra]. The world part includes the constraint solver's warmstart.
-// control is the state of the control that wrote the checkpoint (its layout()); a tick
-// checkpoint's control block is its status. extra is the caller's own state (a command
-// generator's, such as assembly's commanded TCP pose); the library carries it untouched.
+// control: control_size() | law: law_size() | extra]. The world part includes the constraint
+// solver's warmstart. control is the state of the control that wrote the checkpoint (its
+// layout()); a tick checkpoint's control block is its status. law is the state of the torque law
+// a motion with an external torque runs (TorqueLaw::save_state, docs/outcomes.md, "Stateful
+// native laws"): empty for every other checkpoint and for a law that declares none. extra is the
+// caller's own state (a command generator's, such as assembly's commanded TCP pose); the library
+// carries it untouched.
 //
 // A checkpoint records the identity it restores into: the PandaModel (model_id, config_id), the
-// layout, and the configuration of the control that wrote it (control_config_id, docs/rollout.md).
+// layout, the configuration of the control that wrote it (control_config_id, docs/rollout.md),
+// and the law's state identity (law_id, its TorqueLaw::state_id(); 0 when law_size() is 0).
 // It owns its bytes; restoring reads them only, so one checkpoint can be restored by many workers
 // at once, and as often as needed.
 #pragma once
@@ -76,32 +80,44 @@ class Checkpoint {
   // Throws std::invalid_argument, naming what differs, unless this checkpoint's model, controller
   // configuration and world size are panda's (any layout).
   void check(const PandaModel &panda) const;
-  // The same, and the layout and control configuration too.
+  // The same, and the layout and control configuration too, and no law block.
   void check(const PandaModel &panda, Layout layout, std::uint64_t control_config_id) const;
+  // The same, and a law block of law_size doubles with identity law_id (both 0 for none).
+  void check(const PandaModel &panda, Layout layout, std::uint64_t control_config_id, int law_size,
+             std::uint64_t law_id) const;
   bool compatible(const PandaModel &panda) const;
   bool compatible(const PandaModel &panda, Layout layout, std::uint64_t control_config_id) const;
+  bool compatible(const PandaModel &panda, Layout layout, std::uint64_t control_config_id,
+                  int law_size, std::uint64_t law_id) const;
 
   std::uint64_t model_id() const { return model_id_; }
   std::uint64_t config_id() const { return config_id_; }
   Layout layout() const { return layout_; }
   std::uint64_t control_config_id() const { return control_config_id_; }
+  // The identity of the law state's meaning (TorqueLaw::state_id()), 0 without a law block.
+  std::uint64_t law_id() const { return law_id_; }
   // How the control that wrote it ended: a tick checkpoint's status, or the 1 ms control's
   // (complete while it runs).
   RolloutStatus status() const;
   bool empty() const { return buf_.empty(); }
   int world_size() const { return nint_; }
   int control_size() const { return n_control_; }
+  int law_size() const { return n_law_; }
   int extra_size() const { return n_extra_; }
   std::span<const double> world() const { return {buf_.data(), size_t(nint_)}; }
   std::span<const double> controller() const { return {buf_.data() + nint_, size_t(kStateSize)}; }
   std::span<const double> control() const {
     return {buf_.data() + nint_ + kStateSize, size_t(n_control_)};
   }
+  // The law's state, which the motion that wrote it owns (read-only here).
+  std::span<const double> law() const {
+    return {buf_.data() + nint_ + kStateSize + n_control_, size_t(n_law_)};
+  }
   std::span<const double> extra() const {
-    return {buf_.data() + nint_ + kStateSize + n_control_, size_t(n_extra_)};
+    return {buf_.data() + nint_ + kStateSize + n_control_ + n_law_, size_t(n_extra_)};
   }
   std::span<double> extra() {
-    return {buf_.data() + nint_ + kStateSize + n_control_, size_t(n_extra_)};
+    return {buf_.data() + nint_ + kStateSize + n_control_ + n_law_, size_t(n_extra_)};
   }
   // The whole buffer, in the layout above.
   std::span<const double> data() const { return buf_; }
@@ -117,11 +133,14 @@ class Checkpoint {
   friend struct detail::CheckpointAccess;
   friend class Pool;
   void shape(const PandaModel &panda, Layout layout, std::uint64_t control_config_id,
-             int n_control, int n_extra);
+             int n_control, int n_extra, int n_law = 0, std::uint64_t law_id = 0);
   std::span<double> control_mut() { return {buf_.data() + nint_ + kStateSize, size_t(n_control_)}; }
-  std::uint64_t model_id_ = 0, config_id_ = 0, control_config_id_ = 0;
+  std::span<double> law_mut() {
+    return {buf_.data() + nint_ + kStateSize + n_control_, size_t(n_law_)};
+  }
+  std::uint64_t model_id_ = 0, config_id_ = 0, control_config_id_ = 0, law_id_ = 0;
   Layout layout_ = Layout::kTick;
-  int nint_ = 0, n_control_ = 0, n_extra_ = 0;
+  int nint_ = 0, n_control_ = 0, n_law_ = 0, n_extra_ = 0;
   std::vector<double> buf_;
 };
 

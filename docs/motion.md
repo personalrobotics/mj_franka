@@ -190,9 +190,11 @@ same in both versions; the sources show it is not, and each profile follows its 
 rest target (`TorqueLaw.rest_target`; zero for `JointImpedanceLaw`) until the joints are at rest.
 
 **Checkpoints.** `capture()` and `restore()` save and restore the whole motion, both streams and
-the world: continuing from a restored checkpoint is bitwise the same. A law's own state, if it
-has any, is the caller's. `MotionPool` and `CartesianMotionPool` run batches from one with one law
-per worker; each law must declare that it keeps no state (`TorqueLaw::state_size()` 0) until #101
+the world: continuing from a restored checkpoint is bitwise the same. A law that declares state
+(`TorqueLaw::state_size()` above 0, with a `state_id()`) has it saved into the checkpoint's law
+block and restored from it; an undeclared law's state, if it has any, is the caller's
+([outcomes.md](outcomes.md#stateful-native-laws), #101). `MotionPool` and `CartesianMotionPool`
+run batches from one with one law per worker; each law must declare its state, 0 for none
 ([rollout.md](rollout.md), #100).
 
 **What it is not.** There is no second controller: with zero task torque the arm does not follow

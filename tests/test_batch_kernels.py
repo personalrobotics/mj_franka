@@ -154,7 +154,9 @@ Checks, for each arm and kernel:
   qualify      CartesianMotionPool: the standalone CartesianMotion's fault and early end in a
                fault named as libfranka names the robot's errors (cartesian_motion_generator_*),
                recorded in the report
-  laws         with an external torque: both native laws declare no state (state_size 0); each
+  laws         with an external torque: both native laws declare no state (state_size 0,
+               state_id 0), so the parent and every child have no law block (Checkpoint.law
+               empty, law_id 0; docs/outcomes.md, "Stateful native laws"); each
                worker's law is the pool's own copy (new gains on the caller's CartesianImpedanceLaw
                change no batch of the existing pool, and do change a new pool's); refused: a law
                target nonfinite (also in a batch the workers check), of the wrong shape, missing,
@@ -2353,6 +2355,10 @@ def law_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, cmd_c):
           f"{RC(int(b.terminal.cause[1])).name} {int(b.terminal.cause_index[1])}")
     check("laws", f"{sec}: the law declares no state (state_size 0)", kernel.law.state_size == 0,
           str(kernel.law.state_size))
+    blocks = [free_p] + [c for c in b.children]
+    check("laws", f"{sec}: no law block in the parent or any child (law empty, law_id 0)",
+          all(c.law.shape == (0,) and c.law_id == 0 for c in blocks),
+          str(sorted({(c.law.shape, c.law_id) for c in blocks})))
 
 
 def cartesian_law_checks(arm):
@@ -3680,6 +3686,9 @@ def main():
         check("laws", f"{robot}: JointImpedanceLaw and CartesianImpedanceLaw declare no state",
               mj_franka.hardware.JointImpedanceLaw().state_size == 0
               and mj_franka.hardware.CartesianImpedanceLaw().state_size == 0)
+        check("laws", f"{robot}: JointImpedanceLaw and CartesianImpedanceLaw have state_id 0",
+              mj_franka.hardware.JointImpedanceLaw().state_id == 0
+              and mj_franka.hardware.CartesianImpedanceLaw().state_id == 0)
         for label, velocity in (("joint position, JointImpedanceLaw", False),
                                 ("joint velocity, JointImpedanceLaw", True)):
             k = MotLaw(arm, label, velocity)

@@ -49,11 +49,12 @@
 //                 worker runs a candidate in both runs, and either run fails if they do not; a law
 //                 that declares no state but keeps some fails A, B, A (the declaration is
 //                 trusted, not verified)
-//   D4            per arm, for both kernels: a law declaring state (12) or leaving it undeclared
-//                 (-1) is refused at construction, before any worker, naming its position and
-//                 #101; laws declaring 0 are accepted, and both native laws declare 0; a law given
-//                 twice, a null law, no laws, laws without external_torque and external_torque
-//                 without laws are refused
+//   D4            per arm, for both kernels: a law declaring state (12) with state_id 0, or
+//                 leaving it undeclared (-1), is refused at construction, before any worker, naming
+//                 its position (a law with state and a state_id is tests/law_state.cpp's); laws
+//                 declaring 0 are accepted, and both native laws declare 0; a law given twice, a
+//                 null law, no laws, laws without external_torque and external_torque without
+//                 laws are refused
 //
 // Writes <artifact.json>: per arm, kernel and defect, which checks hold, and digests of the clean
 // children; no timings, so two runs produce the same bytes (compare with cmp). Exits 1 if any
@@ -1537,9 +1538,10 @@ int main(int argc, char **argv) {
       json << "}" << ",\n";
     }
     {
-      // D4 (docs/rollout.md): a law that declares state, or leaves it undeclared, is refused at
-      // construction, naming its position and #101, before any worker is built: laws 0 to 2
-      // there have target width 0, which a worker's motion would refuse first. A law declaring 0
+      // D4 (docs/rollout.md): a law that declares state with state_id 0 (docs/outcomes.md), or
+      // leaves it undeclared, is refused at construction, naming its position, before any worker
+      // is built: laws 0 to 2 there have target width 0, which a worker's motion would refuse
+      // first. A law declaring 0
       // is accepted, and both native laws declare 0. Also refused: a law given twice, a null
       // law, no laws, laws without external_torque, and external_torque without laws.
       MotionConfig ext, plain;
@@ -1570,10 +1572,11 @@ int main(int argc, char **argv) {
       } checks[] = {
           {"a worker's motion refuses target width 0",
            refused([&] { Motion mo(panda, ext, w0); }, {"target width"})},
-          {"law 3 declares state 12: refused before any worker",
-           both({&w0, &w1, &w2, &stateful}, {"law 3 declares state (state_size 12)", "#101"})},
+          {"law 3 declares state 12 with state_id 0: refused before any worker",
+           both({&w0, &w1, &w2, &stateful},
+                {"law 3 declares state (state_size 12) with state_id 0"})},
           {"law 1 leaves its state undeclared (-1): refused",
-           both({&a, &undeclared}, {"law 1 does not declare its state (state_size -1)", "#101"})},
+           both({&a, &undeclared}, {"law 1 does not declare its state (state_size -1)"})},
           {"laws declaring 0 are accepted", accepted},
           {"JointImpedanceLaw and CartesianImpedanceLaw declare 0",
            JointImpedanceLaw().state_size() == 0 && CartesianImpedanceLaw().state_size() == 0},

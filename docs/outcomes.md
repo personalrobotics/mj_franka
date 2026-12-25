@@ -2,10 +2,10 @@
 
 Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
 to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`), PR 2
-(selection), PR 3 (selective traces and bodies) and PR 4 (application termination) are
-implemented, with the amendments under "Amendments from implementation (PR 1)" to "(PR 4)",
-and the terminal record's cause fields with those under "(cause fields)"; nothing from PRs 5–6
-is. It
+(selection), PR 3 (selective traces and bodies), PR 4 (application termination) and PR 5
+(stateful laws) are implemented, with the amendments under "Amendments from implementation (PR 1)"
+to "(PR 5)", and the terminal record's cause fields with those under "(cause fields)"; nothing
+from PR 6 is. It
 builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
@@ -885,6 +885,52 @@ points:
      the reflex on `Pool` and `JointImpedancePool` and `Pool`'s planted jerk limit.
 
    Every record checked against its standalone control also has its cause agree with its status.
+
+## Amendments from implementation (PR 5)
+
+PR 5 implements "Stateful native laws" and E12 as the earlier revision of this design gave them:
+the law block between control and extra, with `law_size` and `law_id`; D4 lifted for
+`state_size() >= 0`; undeclared laws and laws defined in Python still refused. It differs from
+that text, or makes it precise, in these points:
+1. **The checkpoint's interface.** `Checkpoint::law()` (read-only), `law_size()` and `law_id()`;
+   Python's `Checkpoint.law` (a copy) and `Checkpoint.law_id`, and `TorqueLaw.state_id`.
+   `check(panda, layout, control_config_id, law_size, law_id)` and `compatible(...)` with the same
+   arguments compare the law block after everything else; the three-argument forms now also
+   require no law block. A mismatch names both blocks (their sizes and ids).
+2. **`law_id` is 0 whenever `law_size` is 0.** A law that declares no state has no block, whatever
+   its `state_id()`, so its checkpoints are exactly today's.
+3. **Read once.** A motion reads its law's `state_size()` and `state_id()` at construction, as it
+   reads `target_width()`, and its checkpoints keep that shape and identity.
+4. **The standalone motions.** A `Motion` or `CartesianMotion` whose law declares state with
+   `state_id()` 0 is refused at construction (`std::invalid_argument`); the earlier revision named
+   only the kernels' refusal. An undeclared law (−1) still gives checkpoints without a law block,
+   its state the caller's, as before. `TorqueSession` is unchanged.
+5. **A kernel's laws** must also have law 0's `state_size()`, not only its `state_id()`. The
+   refusals name the law's position and docs/outcomes.md, no longer "until #101".
+   `tests/batch_kernels.cpp`'s D4 entry for a law declaring state is now "law 3 declares state 12
+   with state_id 0", since a law with state and a `state_id` is accepted; its other entries and its
+   children's digests are unchanged.
+6. **Order.** `capture` writes the block with `save_state` straight into the checkpoint's buffer.
+   `restore` checks the identity, the law block's included, and every block's size before it
+   changes anything, then restores the blocks, the law's with `restore_state`. Neither allocates
+   once the checkpoint has its shape (`tests/alloc.cpp`, both law kernels, with and without a
+   trace).
+7. **Python** cannot construct a law with state that a kernel takes: a law defined in Python is
+   refused (rollout.md, amendment 27), and the native laws declare none. The stateful paths are
+   therefore checked in C++: `tests/law_state.cpp` (ctest, both arms, both law kernels) and
+   [examples/downstream/stateful_law.cpp](../examples/downstream/stateful_law.cpp), which CI builds
+   against the installed package and runs. Python checks that the native laws' checkpoints have no
+   law block (`tests/test_batch_kernels.py`).
+8. **The planted defects.** A worker's restore that leaves its law with the state the previous
+   candidate left (`kSkipLawState`, as a skipped `restore_state`) fails A, B, A and the split; a
+   law that declares 0 but keeps its state fails A, B, A.
+9. **Versioning** needs no new layout value: a law block is identified by its `law_id`, so a
+   checkpoint without the law's state, of another law or of another version of it is refused, and
+   one with a law block is refused by a motion whose law has none.
+10. **With application termination** (PR 4) a law kernel's judge stop ends a candidate like any
+    other: its child holds the law's state at the stop, bitwise the standalone motion's after
+    the same periods, and a batch from it continues as the uninterrupted candidate does; its
+    terminal record's cause is `application` (`tests/law_state.cpp`, judge stop).
 
 ## Open questions (resolved: the proposed defaults)
 
