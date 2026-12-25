@@ -409,3 +409,447 @@ further.
 2. Held.
 3. Held.
 4. Held: largest spread 304 bytes.
+
+## #100's combined qualification (declared 2026-12-24, before any instrument or run)
+
+This qualifies the four kernels #100 adds, `TorquePool`, `JointImpedancePool`, `MotionPool`
+and `CartesianMotionPool` (laws included), and requalifies `Pool` and `ImpedancePool`. It
+runs once, on one candidate, before #100 closes: the mode-switch check, the horizon sweep and
+the timing, as docs/rollout.md's "Tests and evidence, per mode" requires. The allocation and
+bitwise continuation checks of that table still hold as they are. The gates and limits above
+(G1 to G3, 1.05 and 1.10) are unchanged.
+
+**The candidate** is #100's final head, make_pool included, built as the gate run for #99 was:
+- native from source, with the same flags, MuJoCo and Eigen;
+- Python from the CI-built manylinux cp312 wheel, in the 0.4.0 venv's pinned packages.
+
+If #163 or make_pool change in review after the run, the units their diff touches rerun. The rest
+stand.
+
+**The modes.** Ten new modes: docs/rollout.md's mode table less `Pool` and `ImpedancePool`.
+- `MotionPool`: joint position, joint velocity, and each under the internal Cartesian
+  impedance controller;
+- `CartesianMotionPool`: pose and twist, and each under the internal controller;
+- `TorquePool`;
+- `JointImpedancePool`;
+- one `MotionPool` with a `JointImpedanceLaw`, and one `CartesianMotionPool` with a
+  `CartesianImpedanceLaw` (external torque, #97).
+
+That is 12 counting the four internal-controller variants. Below, the internal-controller
+variants are folded into their kernel's units, except in Q1.
+
+### Q1, mode switch (correctness)
+
+`tests/test_batch_kernels.py` gains the "mode switch" section, with a C++ counterpart where the
+C++ consumer is built. Both arms run it.
+- **Every ordered pair of distinct layouts,** from the 12 modes plus `tick` (Pool) and `torque`
+  (ImpedancePool). Take a child of the first mode's batch from a parent in contact, and switch it
+  to the second mode as docs/rollout.md's "Switching modes from a child" does.
+  - The new parent equals, bitwise, a standalone control of the second mode started from a fresh
+    `mjData` given the child's world state.
+  - A batch from it equals that control's standalone continuation.
+- **No child is accepted as a parent of another layout.** Each such parent is refused before any
+  worker is touched.
+- Children that are finished and stopped are switched too, where the source mode can reach them.
+- **A planted defect must fail:** a switch that keeps the old control's filter state, or skips
+  `start()`.
+- The report is run twice, and the two copies are compared with `cmp`.
+
+### Q2, the calling thread (horizon sweep)
+
+The instrument is #153's, `bench/pygap` at 407a6a3, extended to every kernel. MuJoCo's timer
+callback is left as the `mujoco` package sets it. The calling thread's on-CPU time per call
+(schedstat, `thread_run_s`) is the measured quantity. Above one worker the caller only waits
+(`src/pool.cpp`), so that time is the call's own work.
+- **Points:** for every kernel and mode above, the Panda, free:
+  - n = 64, 16 workers, CPUs 0–15;
+  - T in {1000, 2000, 4000} periods (Pool: ticks);
+  - with and without trace;
+  - Python and native.
+
+  At these sizes every 1 ms mode's checks run on the workers (above 2^14 values per worker).
+- **Fit:** per kernel, mode, side and trace setting, t = a + c n T over the three T, giving the
+  calling thread's cost c per candidate-period.
+- **Pairs:** 10, AB/BA alternated as in `sweep.py`. A is native and B is Python, on the
+  candidate.
+- **Gate (Q2):** c ≤ 1 ns per candidate-period, in Python and native, on every new mode with and
+  without trace, and on ImpedancePool.
+  - The reference is ImpedancePool's 36 ns on 0.4.0 (#153).
+  - What the rule still allows is Python's `valid` mask, one byte per period, about 0.1 ns.
+  - Pool is reported, not gated: it checks 7 values per tick on the calling thread by design
+    ("The calling thread").
+- **Planted control (must fail Q2):** the same Python points with float32 targets. The binding
+  converts these on the calling thread (amendment 4 of #100). Predicted c is at least 4 ns for
+  `TorquePool` and at least 8 ns for `CartesianMotionPool` pose. If the control does not fail,
+  the sweep cannot see the defect it gates, and Q2 is void, not passed.
+
+### Q3, timing
+
+`bench/rollout_bench.cpp` and `bench/py_rollout_bench.py` gain the new modes, each with #105's
+batch: 32 candidates × 1000 periods, the same paths, free and contact. The existing cases are
+unchanged and give the same digests. Trials are #105's: paired processes, 3 warm-up and 10 timed
+repetitions, the median repetition, and a percentile bootstrap of the median paired ratio (10,000
+resamples, seed 0), on CPUs 0–15 of a quiet siddh.
+- **Q3a, Pool and ImpedancePool against the frozen baseline.** The gate run for #99, repeated on
+  this candidate: G1, G2 and G3, 40 pairs, the same frozen A. The G3 memory figure uses the
+  amended byte-count instrument (`bench/rollout_memory.cpp`, amendment 2's tolerance), as it
+  passed for #99.
+- **Q3b, trace against no trace** (reported). Each new mode, on the Panda, free and contact, at 1
+  and 16 workers: 40 units, 20 pairs, B = with trace, A = without.
+- **Q3c, batch against a standalone loop** (reported). Each new mode, on the Panda, contact, at 1
+  worker. A is the native standalone control run per candidate in a loop: restore the parent,
+  step the periods, capture the child. B is the native kernel. The digests must be equal. 10
+  units, 20 pairs.
+- **Q3d, Python against native** (reported). Each new mode, on the Panda, free and contact, at 1
+  and 16 workers, paired as G2 is: NA PA NB PB, with A = ImpedancePool's unit of the same scene
+  and workers and B = the new mode's. The ratio of ratios, (PB/NB) / (PA/NA), compares each new
+  binding's overhead with ImpedancePool's on the same build. #153's `mjcb_time` hook is on both
+  sides and cancels.
+- **Allocation:** ctest `alloc` passes on the candidate's build, with every kernel with and
+  without trace and the fault paths.
+
+### Predictions (scored, not gates)
+
+1. **Q1:** every pair passes and the planted defect fails, on both arms.
+2. **Q2:**
+   - c ≤ 0.3 ns on every gated series;
+   - Pool's c is 2–6 ns (7 values per tick checked serially);
+   - the planted control's c is at least 4 ns.
+3. **Q3a:** G1, G2 and G3 pass. Every ratio is within [0.98, 1.02], and every output is equal.
+   Since #99's gate run, the only changes to these loops are #161's step accounting in
+   ImpedancePool (one time comparison per period) and TorqueControl reserving its reason string
+   at construction.
+4. **Q3b:** the median ratio is in [1.00, 1.03] at 1 worker and [1.00, 1.05] at 16 workers. A
+   trace row is 25 doubles per 1 ms step of about 20 µs.
+5. **Q3c:** the median ratio is in [0.97, 1.02]. The kernel adds one read-only validation pass
+   and reuses its children; the loop allocates nothing either.
+6. **Q3d:** the median ratio of ratios is in [0.98, 1.02] on every unit. Every binding follows the
+   calling-thread rule and does the same per-call work.
+
+### Running it
+
+One job script, `bench/siddh-qualify-100.sh`, runs Q1, Q2 and Q3 in that order. Its log
+`runs/<TS>-qualify-100.log` starts with:
+- the candidate's commit and whether its tree is clean;
+- the frozen artifacts' sha256 values, each checked;
+- the host's load and the package versions.
+
+It ends with `EXIT=`. Results go in `results/release_0_5_q100.json`.
+- **Progress:** one line per pair or test section, with the elapsed time, the completed and
+  total units, and the latest summary written. Each summary is written atomically when its
+  comparison ends, and a partial run is marked incomplete.
+- **Stall threshold:** 20 minutes with no new log line. A watcher checks the process, the log's
+  age and `EXIT=`, and reports.
+- **Smoke run first:** 1 pair per comparison, Q1 once, and one deliberately killed process, to
+  exercise the logging, the failure path and the resume. Only then the full run.
+- **Expected counts,** asserted by the job:
+  - Q2: 10 modes and ImpedancePool and Pool, × 3 T × 2 trace × 2 sides, plus the control, per pair;
+  - Q3a: 28 native and 12 Python units, 40 pairs;
+  - Q3b: 40 units, 20 pairs;
+  - Q3c: 10 units, 20 pairs;
+  - Q3d: 40 units, 20 pairs.
+
+A failed gate is reported as a failure, with its data. It is not waived, or rerun with other
+settings, without an amendment here declared before the rerun.
+
+### Amendment 1 to #100's qualification (2026-12-24, before any instrument or run)
+
+The reported comparisons are cut to shorten the run, from about 10–11 hours to about 4.5. Nothing
+gated changes: Q1, Q2's gate and planted control, and Q3a (G1 to G3, 40 pairs, the frozen A) stay
+as declared.
+- **Q2:** 5 pairs, not 10. The gate, 1 ns per candidate-period, is far from the 36 ns defect it
+  targets, and the calling thread's on-CPU time is a direct measurement.
+- **Q3b:** contact only. That is 20 units, 10 pairs.
+- **Q3c:** 10 pairs.
+- **Q3d:** contact only, 10 pairs. ImpedancePool's reference is shared: in each pair and each
+  worker count, ImpedancePool's native and Python processes run once, and every new mode's ratio
+  is formed against them. That is 20 units. The pair order rotates the modes and alternates the
+  reference's place, first or last.
+- **Intervals:** with 10 pairs, a reported interval is about twice as wide as at 40, about ±2%.
+  The predictions keep their ranges.
+- **Expected counts,** replacing the declared ones for these stages:
+  - Q2: 5 pairs;
+  - Q3b: 20 units, 10 pairs;
+  - Q3c: 10 units, 10 pairs;
+  - Q3d: 20 units plus 2 shared reference cells, 10 pairs.
+
+### Amendment 2 to #100's qualification (2026-12-24, before any instrument or run)
+
+It widens the coverage to #100's acceptance list as stated for its close. Nothing declared is
+loosened, and MuJoCo stays 3.14.0 with its timer callback as the `mujoco` package sets it.
+- **Q0, the correctness suite, from the candidate's wheel on siddh** (new, gated). It runs
+  before any timing.
+  - **Scope:** `tests/test_batch_kernels.py`, `tests/test_rollout_contract.py` and the example of
+    #100's final PR, on both arms. Together they give every mode free and in contact, batch
+    against standalone, uninterrupted against restored, siblings A, B, A, permuted candidates,
+    1, 4 and 16 workers, second generation, prefix replay, early exit, the fault, the reflex,
+    `finish` and the step accounting, refusals, D4 and make_pool.
+  - **Native:** ctest on the candidate's build, `alloc` and `batch_kernels` included.
+  - Each report is run twice and compared with `cmp`.
+  - **Gate:** everything passes and both copies are identical.
+- **Q2, short horizons** (reported). It adds T = 10 and 100 at n = 64 and 16 workers. These
+  points are not in the fit: #153 found their intervals as wide as [0.91, 1.22], from the pool's
+  hand-off latency.
+- **Q3b:** free and contact are restored, at 1 and 16 workers. That is 40 units, 10 pairs.
+- **Q3c:** both arms, contact, 1 worker. That is 20 units, 10 pairs.
+- **Q4, memory per worker of the new kernels** (reported). This is the byte-count instrument of
+  G3 amendment 2 (`bench/rollout_memory.cpp`), extended to the ten new modes on the Panda, in
+  contact, at 1 and 16 workers. Memory per worker is (R(16) − R(1)) / 15, against ImpedancePool's
+  on the same build.
+  - **Prediction:** within [0.9, 1.3] of ImpedancePool's. Every kernel's worker holds one
+    `mjData` and its control, and the motion kernels' controls are of the same size.
+- **Expected counts,** replacing amendment 1's for these stages:
+  - Q2: 5 pairs, with points T in {10, 100, 1000, 2000, 4000};
+  - Q3b: 40 units, 10 pairs;
+  - Q3c: 20 units, 10 pairs;
+  - Q4: 10 modes and ImpedancePool, 2 worker counts, 5 repeats.
+
+### Amendment 3 to #100's qualification (2026-12-24, after the instruments were built, before any run)
+
+Building the instruments showed that six declared points could not be run as written. Each is
+resolved below, and no gate or limit changes.
+1. **"The same paths" for each mode.** #105's paths are Cartesian impedance targets.
+   - **The Cartesian modes cannot take them as commands.** Their sin² profile starts with a step
+     in acceleration, and every `CartesianMotion` candidate faults within 8 periods
+     (`cartesian_motion_generator_joint_velocity_discontinuity`).
+   - **So each mode takes what ImpedancePool did along the same path**
+     (`bench/q100_modes.hpp`, `.py`):
+     - the joint modes take the joints it tracked, or their per-period velocities;
+     - the pose modes take the forward kinematics of those joints;
+     - twist takes those poses' per-period differences: the translation, and the rotation from
+       the skew part of R_k R_(k−1)^T. With translation only, twist faults on the joint velocity
+       limit at period 624;
+     - `TorquePool` takes the torques `CartesianImpedance` requested.
+   - **Outcome:** in free space every candidate completes. In contact, 10 of 32 end early, as in
+     ImpedancePool.
+   - **Digests:** native and Python are equal for every mode and scene, with and without trace,
+     and so are the loop's and the kernel's.
+2. **Pool has no trace** (its trace is #101's). Q2 runs Pool without one, so per pair there are
+   11 series × 2 trace settings, plus Pool: 23 series.
+3. **The measured quantity is the calling thread's on-CPU time,** which #153's instrument
+   records as `self_run_s`. The declared `thread_run_s` is its field for the other threads. Q2
+   fits `self_run_s` and records both.
+4. **The planted control** runs in Python only, since native code takes no float32:
+   - modes: `TorquePool` and `CartesianMotionPool` pose, the two with predictions;
+   - with and without trace;
+   - T in {1000, 2000, 4000}.
+
+   That is 12 processes per pair.
+5. **Pool's horizons in Q2** match the other kernels' simulated time, not their period count:
+   T in {1, 10, 100, 200, 400} ticks, that is 10 ms to 4 s, as 10 to 4000 periods are. Pool is
+   reported, not gated, and its fit uses 100, 200 and 400. Its cost per candidate-period is
+   reported per tick, and per 1 ms period (divided by 10).
+6. **Python's Q2 timing window** releases the previous repetition's result, with its trace,
+   before the probes start, so freeing it is not timed.
+
+### Amendment 4 to #100's qualification (2026-12-24, after the smoke run, before the full run)
+
+The smoke run (siddh `20261224T132902Z`, 1 pair, a shared host, timings not scored) found two
+defects in the instruments. Neither touches a gate, a limit or a prediction.
+1. **Q2's native series with trace timed the bench's own trace reset.** `gap_bench.cpp` filled the
+   whole `n × T × 25` trace with NaN between the calling thread's probes, about 200 bytes per
+   candidate-period. This gave c of 7.5–22.6 ns on every native series with trace, against
+   −0.94 to 0.76 ns without. The reset now runs before the probes. The wall-clock window was already
+   outside it, and the kernel still writes every row, so outputs and digests are unchanged. The
+   Python side allocates through the binding and did no such fill.
+2. **G3's process count included CMake's `InstallScripts.json`** from the two patched arms' build
+   trees: 130 found against 128 expected. The count now excludes build trees.
+
+The smoke's Python Q2 series were −2.2 to 2.1 ns, on one pair under a load of 3–9 from another
+job. Values below zero show that pair's noise. They are not scored, and the full run decides them.
+The planted float32 control gave 12.5–26.2 ns, so it fails Q2 as it must.
+
+### Amendment 5 to #100's qualification (2026-12-24, during the full run, before the re-run)
+
+**What the full run found.** The full run (siddh `20261224T140417Z`, candidate 666d66b) failed Q2's gate on two Python series with trace:
+- `joint_law-trace` at 1.51 ns;
+- `joint_position-trace` at 1.46 ns.
+
+Every traced Python series ran above its untraced twin, by about 0.5–0.8 ns per candidate-period. The native traced series stayed near 0.2 ns. The cause is the binding's `valid` mask: it was zeroed, then filled one row at a time, on the calling thread. Q2 had allowed it about 0.1 ns. That estimate was wrong on siddh, although on macOS the mask costs about that.
+
+The fix is #167. It builds each candidate's rows with two `memset`s and leaves every output unchanged. The full run's results are reported as measured, Q2's failures included.
+
+**The re-run.** It runs after the full run ends.
+- **Candidate:** `qualify-100` with #167 merged through main, and its CI wheel.
+- **Stages:** `ONLY="setup digests q0 q1 q2 q3a_g2"` in `bench/siddh-qualify-100.sh`. Everything else is as declared: points, pairs (Q2: 5; G2: 40), gates and limits.
+- **Stages not re-run:** #167 changes only the Python extension's result conversion with trace, so the rest of the full run stands for the merged candidate:
+  - G1, G3 and Q3b–Q4 measure native code, or Python without trace (Q3d).
+- **Stages re-run:**
+  - Q0 and Q1, because the wheel changes;
+  - Q2;
+  - G2, whose ImpedancePool units with trace go through the changed path.
+
+**Predictions** (scored):
+1. Q0 and Q1 pass.
+2. Q2 passes: c ≤ 1 ns on every gated series.
+   - The median over the 11 series of the traced minus untraced Python c is at most 0.3 ns.
+   - The native series repeat the full run's to within 0.5 ns each.
+   - The float32 controls fail as before: at least 4 ns for `TorquePool` and 8 ns for `CartesianMotionPool` pose.
+3. G2 passes, and every unit's outputs are equal.
+
+**Rules for the result:**
+- A gated series that still fails is a missed prediction and a failed Q2. It is reported as such.
+- No pairs are added, and no further run happens without a new amendment.
+- The Python side's per-point scatter in the full run was about ±0.1–0.2 ms. That puts a failure from noise within reach of a series near the gate, and it would still count as a failure.
+
+### Amendment 6 to #100's qualification (2026-12-24, after the re-run, before its Q2 run)
+
+**What the re-run found.** The re-run (siddh `20261224T171923Z`, candidate ce079f3) passed Q0, Q1 and G2 and failed Q2 on two Python series with trace:
+- `joint_impedance-trace` at 1.01 ns;
+- `pose-trace` at 1.07 ns.
+
+The two series that failed the full run passed. Three of amendment 5's predictions missed:
+- the gate;
+- traced minus untraced Python c, with a median of 0.457 ns against at most 0.3;
+- the native repeat, with a largest difference of 0.576 ns against at most 0.5.
+
+Both runs and their predictions stand as reported.
+
+**Why more pairs.** The 95% bootstrap intervals on c from both runs' saved process outputs are wide. With the method declared below, the median width over the gated series is:
+- Python: 1.84 ns in the full run and 2.74 ns in the re-run;
+- native: 0.62 and 0.53 ns.
+
+At 5 pairs the gate cannot resolve its own 1 ns threshold on the Python side. Which series failed changed between runs, which is what noise of that size predicts.
+
+The traced Python series also carry a systematic cost of about 0.46 ns per candidate-period, left after #167. It is recorded as a follow-up performance issue and is not optimized here.
+
+**The Q2 run.**
+- **Candidate unchanged:** ce079f3's library, Python package and CI wheel (sha256 c677de84…).
+  - The job runs from the `qualify-100` commit that holds this amendment.
+  - Its difference from ce079f3 outside `bench/` is empty. The launcher checks this before starting.
+- **Stages:** `ONLY="setup digests q2"` (`setup digests q0 q1 q2` after the second correction), `Q2_PAIRS=20` and `Q2_FIT_ONLY=1` in `bench/siddh-qualify-100.sh` (see the correction below).
+- **Unchanged from Q2 as declared:** points, workloads, the estimator, the 1 ns gate, which series are gated, and the planted float32 controls with their bounds.
+- **What changes:** the number of pairs, from 5 to 20.
+- **Added and reported, not gated:**
+  - each series' 95% percentile bootstrap interval on c (`sweep.py`: 10,000 resamples of the pair indices, seed 0; one draw serves a series' three horizons, each refit);
+  - the gated series whose interval's upper end is above 1 ns.
+- **Acceptance statistic:** unchanged. Q2 passes if the point estimate c ≤ 1 ns on every gated series and every control fails.
+- **Timing conditions:**
+  - the run starts only on a quiet host, with siddh's 1-minute load below 2 for 10 minutes;
+  - a smoke run (`SMOKE=1`, the same stages) goes first and must end `EXIT=0`.
+
+**Predictions** (scored by `bench/q100_score.py`):
+1. Q2 passes. This is likely, not certain: given the 0.46 ns systematic cost and the noise at 20 pairs, we estimate about a one-in-five chance that some series crosses 1 ns.
+2. The median over the 11 series of traced minus untraced Python c is in [0.2, 0.7] ns. The residual persists.
+3. The median interval width over the gated series is at most 1.4 ns for Python and at most 0.4 ns for native, about half of what 5 pairs gave.
+4. Every native gated c is at most 0.7 ns.
+5. The float32 controls fail as before: at least 4 ns for `TorquePool` and at least 8 ns for `CartesianMotionPool` pose.
+
+**Rules for the result:**
+- This is the last Q2 run.
+- If it passes, Q2 is satisfied, and #100 closes once its other acceptance criteria are met.
+- If any gated series is above 1 ns, Q2 fails. The failure is reported, and the next step is discussed. There are no further runs, pairs or threshold changes without that discussion.
+- An interval's upper end above 1 ns is reported. It does not fail the gate, and it does not rescue a failing point estimate.
+
+**Correction to amendment 6 (2026-12-24, 22:55 UTC, before the smoke or the run).** Two changes save time. Nothing had been measured: the launcher was still waiting for a quiet host, and it was stopped by hand, its log ending `EXIT=5`.
+- **Only the horizons the fits use are run.** These are T in {1000, 2000, 4000} periods, Pool's {100, 200, 400} ticks, and the controls' as before. The 1 ms kernels' T = 10 and 100, and Pool's T = 1 and 10, are dropped.
+  - No c, gate or control reads the dropped points. They were descriptive only.
+  - They took 5 of the re-run's 23 minutes of Q2.
+  - Q2 becomes 81 points and 150 processes a pair: 3,000 processes at 20 pairs.
+- **The wait after the smoke** needs the 1-minute load below 2 for 3 minutes, not 10. The smoke is then the only recent load. The wait before the smoke is unchanged.
+
+Everything else in amendment 6 stands, including its predictions and rules.
+
+**Second correction (2026-12-24, 23:10 UTC, after the smoke, before the run).** The smoke `20261224T230740Z-a6smoke` ended `EXIT=2` after 62 s, with nothing timed. The job refuses any timing stage unless Q0 and Q1 passed in the same run, and amendment 6's stages left both out. The stages become `ONLY="setup digests q0 q1 q2"`. Q0 and Q1 run again on the same wheel and gate as declared. The smoke is repeated with these stages before the run. The run's commit also holds the README's list of batch kernels and the two earlier runs' results. The launcher's check that the library is ce079f3's therefore excludes `bench/`, `results/` and `README.md`. The run uses ce079f3's CI wheel, as declared.
+
+## #100's qualification results (2026-12-24)
+
+There were two complete runs on siddh before amendment 6, and amendment 6's Q2 run decided Q2
+(below):
+- **The full run,** `20261224T140417Z`, candidate 666d66b.
+  - Its log ends `EXIT=0`, with every stage complete and every process count exact.
+  - The host was quiet throughout: every process was the run's own, except one 21-day-old single-threaded job of another project. That job was also present for the baseline and the #99 gate run. Load was 1.1–3.3 between stages, and up to 9.4 during the run's own 16-worker stages.
+- **Amendment 5's re-run,** `20261224T171923Z`, candidate ce079f3 (#167 merged). It ran Q0, Q1, Q2 and G2.
+  - Its log ends `EXIT=0`, with every stage it ran complete and every process count exact.
+  - Its final collect failed: the status `not run` was written unquoted into `stages.json` (fixed in 7a4c155). Every stage's `.done` checksum verified. The results were collected again into `release_0_5_q100-recollected.json` beside the original, which was left unchanged.
+
+The collected results are:
+- the full run's in `results/release_0_5_q100.json`;
+- the re-run's in `results/release_0_5_q100_rerun.json`.
+
+`bench/q100_score.py` scores the predictions below from them. `bench/pygap/refit.py` recomputes each Q2 fit and its bootstrap interval (amendment 6) from a run's per-process outputs, and checks the fit against the stored summary.
+
+### Gates
+
+| Gate | Full run (666d66b) | Re-run (ce079f3) |
+|---|---|---|
+| Q0: correctness from the wheel, twice, `cmp` | pass | pass |
+| Q1: mode switch, 164 ordered pairs per arm, Python and C++ | pass | pass |
+| Q2: c ≤ 1 ns on every gated series | **fail**: `joint_law-trace` (Python) 1.505 ns, `joint_position-trace` (Python) 1.455 ns | **fail**: `joint_impedance-trace` (Python) 1.011 ns, `pose-trace` (Python) 1.073 ns |
+| Q2's planted control must fail | it fails: 13.5–25.9 ns | it fails: 11.8–27.7 ns |
+| G1 | pass (28 units, outputs equal) | not re-run |
+| G2 | pass (12 units, outputs equal) | pass (12 units, outputs equal; quotients 0.879–1.010) |
+| G3: alloc and amended memory | pass (ratios 0.99999993–1.0000092; controls valid) | not re-run |
+| Q3c: outputs equal | pass (20 units) | not re-run |
+
+Both Q2 failures are results and stay in this record. Q2's verdict for the merged candidate is amendment 6's run.
+
+### Predictions, scored
+
+Full run:
+1. **Q1** (every pair passes, the planted defects fail): **hit**.
+2. **Q2:**
+   - **c ≤ 0.3 ns on every gated series: miss.** 13 of the 44 gated series are above 0.3 ns:
+     - 9 Python series and one native series with trace;
+     - three untraced Python series, at 0.32–0.57 ns.
+
+     The Python side's scatter per point is about ±0.1–0.2 ms over a fit span of 192,000 candidate-periods, which is ±0.5–1 ns of slope. The 0.3 ns bound was tighter than this instrument resolves on Python. With trace, Python also carried the mask's systematic 0.5–0.8 ns.
+   - **Pool's c in [2, 6] ns per candidate-tick:** native 2.29 ns, **hit**; Python 6.76 ns, **miss**. Pool is reported, not gated.
+   - **The control at least 4 ns** (TorquePool) and 8 ns (pose): 13.5, 13.5, 16.0 and 25.9 ns, **hit**.
+3. **Q3a:**
+   - **G1, G2 and G3 pass, every output equal: hit.**
+   - **Every G1 ratio in [0.98, 1.02]: miss** on the fast side. The two capture units are 0.971 (`capture-joint`) and 0.973 (`capture-torque`). Every other unit is in range, and the median is 1.004.
+   - **Every G2 quotient in [0.98, 1.02]: miss** on the fast side. ImpedancePool at 16 workers gives 0.880–0.927, because 0.4.0's Python overhead there (r_A 1.19–1.23) falls to 1.08–1.10. This is #153's calling-thread fix. The other eight units are 0.991–1.007.
+4. **Q3b:** median ratio 1.028 at 1 worker, in [1.00, 1.03], **hit**; 1.028 at 16 workers, in [1.00, 1.05], **hit**. Units range from 0.960 to 1.059.
+5. **Q3c:** median ratio 1.001, in [0.97, 1.02], **hit**. Units range from 0.998 to 1.008, and every output is equal.
+6. **Q3d: every unit in [0.98, 1.02]: miss** on the fast side. 14 of 20 units are below 0.98, at 0.936–0.979, and none is above 1.02. The new bindings' Python overhead (r_B 1.03–1.11) is at or below ImpedancePool's (r_A 1.10–1.11). The highest is `torque` at 16 workers: 1.102 against 1.100, a ratio of ratios of 0.997.
+7. **Q4:** memory per worker 0.9999–1.0005 of ImpedancePool's 14,872,939 bytes, in [0.9, 1.3], **hit**.
+
+Amendment 5's re-run:
+1. **Q0 and Q1 pass: hit.**
+2. **Q2 passes: miss**, as in the table.
+   - **Median of traced minus untraced Python c ≤ 0.3 ns: miss**, at 0.457 ns over 11 series. The full run gave 0.663.
+   - **Native series repeat the full run's within 0.5 ns: miss.** The largest difference is 0.576 ns, on `pose_law-trace`.
+   - **The controls fail as before: hit** (11.8–27.7 ns).
+3. **G2 passes with every output equal: hit.**
+
+### What the misses change
+
+No gate was relaxed, and no limit or prediction was moved after measuring.
+
+**The Q2 gate failures** have two parts:
+- **A systematic traced Python cost.** #167 reduced it by about 0.2 ns, and about 0.46 ns remains.
+  - It appears only at T = 4000, where every traced Python point takes 12,501 page faults per call: the 51.2 MB trace, above glibc's 32 MiB mmap threshold.
+  - A linear fit reads that per-call step as slope.
+  - It is recorded in #169 and is not optimized here.
+- **Noise near the gate.** At 5 pairs, the 95% intervals on c from `bench/pygap/refit.py` have median widths of 1.84 ns (full run) and 2.74 ns (re-run) on Python, and 0.62 and 0.53 ns natively. The gate could not resolve its own threshold, so amendment 6 runs Q2 once at 20 pairs.
+
+**The other misses** are predictions that were too pessimistic about the candidate (G1 capture, G2 at 16 workers, Q3d), or too tight for the instrument (Q2's 0.3 ns and the native repeat, Pool's Python c). None touches a gate.
+
+### Amendment 6's Q2 run (2026-12-25)
+
+**The run.** siddh `20261224T233206Z`, with the stages `setup digests q0 q1 q2`.
+- **Candidate:** commit 067bece, whose library and wheel are ce079f3's. The wheel's sha256 is c677de84….
+- **Points:** 20 pairs, the fit horizons only, 3,000 of 3,000 processes.
+- **The log** ends `EXIT=0`, and the results are complete: `results/release_0_5_q100_a6.json`.
+- **The host:** load 0.2 before the run, and at most 9.8 during the run's own 16-worker stage. The other project's job had ended before the quiet wait.
+- **Before the run:** the smoke `20261224T232049Z-a6smoke` ended `EXIT=0`. An earlier smoke had ended `EXIT=2` (amendment 6's second correction).
+
+**Gates:**
+- **Q0:** pass. Its summary is byte-identical to the re-run's (sha256 501cb2a5…), as expected on the same wheel.
+- **Q1:** pass.
+- **Q2: pass.**
+  - Every gated series has c ≤ 1 ns. The largest is 0.543 ns, `joint_position` in Python. The largest native c is 0.312 ns.
+  - No gated series' 95% interval reaches above 1 ns.
+  - The float32 controls fail it, as they must, at 12.0–27.6 ns.
+
+Q2 is satisfied for the merged candidate. The two earlier failures stay in this record.
+
+**Predictions, scored:**
+1. **Q2 passes: hit.**
+2. **Median of traced minus untraced Python c in [0.2, 0.7] ns: miss,** at 0.196 ns over 11 series. The traced excess is smaller at 20 pairs than the 5-pair runs suggested, at 0.663 and 0.457 ns. Natively, traced minus untraced is about 0.2–0.3 ns on every series, which is the native trace's own cost on the calling thread.
+3. **Median interval width:** Python 1.10 ns, against at most 1.4, **hit**; native 0.13 ns, against at most 0.4, **hit**.
+4. **Every native gated c ≤ 0.7 ns: hit** (at most 0.312 ns).
+5. **The controls fail as before: hit.**
+
+**What the miss changes:** nothing about a gate. The prediction assumed the 5-pair runs' traced excess. At 20 pairs that excess is near the floor of what the run resolves. #169 keeps the T = 4000 page-fault step, which is measured directly and does not depend on this fit.
