@@ -383,10 +383,11 @@ int main(int argc, char **argv) {
     if (rows[t * kWidth + kEeX] >= x_end) end_tick = static_cast<std::int64_t>(t);
   const size_t span_ticks = end_tick < 0 ? ticks.size() : static_cast<size_t>(end_tick) + 1;
   double sum2 = 0, max_err = 0, max_settled = 0, min_force = INFINITY;
+  std::int64_t max_tick = -1;
   for (size_t t = 0; t < span_ticks; ++t) {
     const double f = rows[t * kWidth + kFz], e = std::abs(f - kWant);
     sum2 += e * e;
-    max_err = std::max(max_err, e);
+    if (e > max_err) max_err = e, max_tick = static_cast<std::int64_t>(t);
     if (t >= 500) max_settled = std::max(max_settled, e);
     min_force = std::min(min_force, f);
   }
@@ -443,8 +444,9 @@ int main(int argc, char **argv) {
                "\"end_tick\": %lld, \"final_steps\": %lld},\n",
                mjf::to_string(status), status_name(final_result.status), ticks.size(),
                static_cast<long long>(end_tick), final_result.steps);
-  std::fprintf(out, " \"force\": {\"rms\": %.17g, \"max\": %.17g, \"max_settled\": %.17g, "
-               "\"min_force\": %.17g},\n", rms, max_err, max_settled, min_force);
+  std::fprintf(out, " \"force\": {\"rms\": %.17g, \"max\": %.17g, \"max_tick\": %lld, "
+               "\"max_settled\": %.17g, \"min_force\": %.17g},\n", rms, max_err,
+               static_cast<long long>(max_tick), max_settled, min_force);
   std::fprintf(out, " \"events\": {");
   for (auto it = kinds.begin(); it != kinds.end(); ++it)
     std::fprintf(out, "%s\"%s\": %d", it == kinds.begin() ? "" : ", ", it->first.c_str(),
