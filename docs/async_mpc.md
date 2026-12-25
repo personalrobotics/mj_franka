@@ -1,7 +1,9 @@
 # Planning while the arm moves: task-independent asynchronous MPC (0.5, #102)
 
-Status: **design, for review on #102**. Nothing here is implemented. Names marked *proposed* do not
-exist yet; every other name is in the code today, on `main` or in #101's open PRs, as marked.
+Status: **design, approved on #175 (2026-12-24) with five amendments**, which are folded into the
+text below and listed under "Decisions". Nothing here is implemented yet. Names marked *proposed*
+do not exist yet; every other name is in the code today, on `main` or in #101's open PRs, as
+marked.
 
 This design builds on:
 - the rollout and checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md));
@@ -202,6 +204,38 @@ reads a Python object.
 - **`prediction="none"`** (the stale baseline, as `SphereMpc`'s `stale`): the request's checkpoint
   is x(k), and no handoff check applies. It exists to measure what prediction buys (#52, evidence 3).
 
+### The handoff check
+
+At T the executor compares what it measures with what the plan was scored from. `HandoffCheck`
+(*proposed*) declares what is compared and how closely:
+
+| Field | Compared | Tolerance | Default |
+|---|---|---|---|
+| `q`, `dq` | the arm's joints and velocities | the largest absolute difference per joint (rad, rad/s) | 0 |
+| `contact` | the arm-contact flag | equal, or not compared | compared |
+| `bodies` | named scene bodies: names or ids, resolved and checked as rollout's `bodies=` | none | none |
+| `position` | each body's frame origin | the distance between origins (m) | 0 |
+| `orientation` | each body's orientation | the rotation angle between the two, 2 acos(\|⟨q̂, q⟩\|) (rad) | 0 |
+| `velocity` | each body's linear and angular velocity | the largest norm of the difference: a pair (m/s, rad/s), or None for not compared | None |
+
+- **A tolerance of 0 means bitwise equality** of the compared values: q, dq, or a body's position
+  (3), quaternion (4) or velocity (6). A NaN never passes.
+- **The body values reuse #101's observation machinery.** They are the 13 values per body of the
+  terminal record's body block and the `bodies` trace group: the body frame's position and
+  quaternion, then its linear and angular velocity, in world axes and after integration. One
+  function computes them (`body_block`, internal to the library, on `main`) from qpos, qvel and
+  mocap on a scratch `mjData`:
+  - the predictor computes x̂(T)'s values on its own scratch;
+  - the executor computes x(T)'s on a scratch it owns, once per handoff, without allocating.
+
+  Both sides therefore use the same arithmetic, and an exact prediction compares bitwise.
+- **The default is unchanged:** q, dq and the contact flag, exactly, as `SphereMpc` checks today. It
+  is sound for what it claims, the arm's own state, and that is the only state an arm-only scene
+  has. It cannot see a scene object that moved while the arm did not. An application with
+  movable objects names them in `bodies` (decision 19).
+- **The event records the errors:** q_error and dq_error as today, plus the largest body position
+  and orientation errors.
+
 ### When a submitted plan becomes active
 
 At the start of every tick t, the executor does the following, in this order. Steps 1–6 read only
@@ -217,12 +251,13 @@ atomics and preallocated buffers.
    - with d ≤ T, the plan is `pending`;
    - with d > T, it is `late`, and is resolved.
 4. **Handoff.** If the pending plan's T is t, compare the measured state with x̂(T) under the
-   `HandoffCheck`. If they agree, the plan is `switched`: it becomes active at index 0. If not, it
+   `HandoffCheck` (above). If they agree, the plan is `switched`: it becomes active at index 0. If not, it
    is `invalid`. Either way the decision is resolved.
-5. **Request.** If no decision is outstanding and t ≥ k_{n+1}, capture x(t) and c[t, t + lead) and
-   publish request n + 1.
-6. **End of decisions.** With `max_decisions` reached, nothing outstanding and the active plan
-   exhausted, the run ends `exhausted`.
+5. **Budget.** With `max_ticks` set, the run ends `exhausted` at tick `max_ticks`, after that
+   tick's poll and handoff and before anything else: exactly `max_ticks` ticks are executed.
+6. **Request.** If no decision is outstanding and t ≥ k_{n+1}, capture x(t) and c[t, t + lead) and
+   publish request n + 1. With `max_decisions` reached, nothing outstanding and the active plan
+   exhausted, the run ends `exhausted` instead.
 7. **Command.** Apply the active plan's next command, or the fallback's once it is exhausted.
 8. **Step** the control one period. The robot's checks run first. A robot stop ends the run with the
    robot's status. Then the application's `Terminate`, if any, runs after each physics step, with
@@ -256,23 +291,93 @@ The acceptance rules that follow from this order:
 - **The deterministic clock's wait** is bounded by `deterministic_timeout` (default 60 s of wall
   time). It then ends the run `timeout`. The real-time clock has no such wait.
 - **Cancellation.** A request is cancelled when the run ends while it is outstanding: the planner's
-  next `submit` returns `ended`, and `next_request` returns nothing. A batch in progress is not
+  next `submit` returns `ended`, and so does `next_request`. A batch in progress is not
   interrupted. Kernels cannot cancel a batch, and this design does not add that.
+
+### Shutdown, independent of the planner
+
+The executor stops and is joined without the planner's cooperation.
+- **`stop()`** sets a flag and returns. The executor reads it at the start of its next tick, and on
+  the deterministic clock inside its bounded wait (at least every 0.1 ms). It then ends the run.
+- **`wait(timeout)`** waits for the executor thread alone, and joins it. It never waits for a
+  planner.
+- **Destruction** stops the executor, joins it, and returns. The bound is the same: one period, plus
+  the operating system's wakeup latency. The functional check is `wait(1.0)` returning True after
+  `stop()`, with the measured time reported.
+- **The planner's library calls never block shutdown.** `next_request`, `submit`, `decline` and
+  `fail` contain no application code. `next_request` wakes on the end of the run within 1 ms, and
+  its prediction steps at most `lead` periods. After the run has ended:
+  - `next_request` returns `ended`;
+  - `submit`, `decline` and `fail` return `ended`, and the result is discarded.
+
+**A planner that never returns.** A Python `planner=` that blocks forever, or a C++ planner thread
+busy in its own code, is abandoned:
+- `stop()`, `wait()` and destruction end the executor within the bound above, whatever the planner
+  is doing;
+- the planner thread is not joined. Python's is a daemon thread. When it eventually calls into the
+  library, it gets `ended`, and whatever it computed is discarded;
+- **at interpreter exit,** an `atexit` hook that mj_franka registers stops and joins every executor
+  still running. It releases the GIL while it joins, and the executor never needs the GIL. An
+  abandoned daemon planner is then frozen by the interpreter at finalization, as Python freezes
+  every daemon thread. No native thread of the library runs after finalization, and the exit
+  status is the program's own.
+
+**Nothing dangles.** The executor's buffers are separate from what a stalled planner can still reach:
+- **The core:** the snapshot, the predictor, the plan slots and the logs are held by shared
+  ownership. The `Mpc` holds it, and so does each planner handle: Python's planner thread, or a
+  C++ `std::shared_ptr<Mpc<...>>` that the application gives its thread. The core is freed when
+  the last holder lets go, always after the executor thread has been joined. The executor never
+  touches the core after it ends.
+- **A request** is the caller's copy: its checkpoints and committed commands are its own (C++
+  `PlanRequest` by value, Python's as NumPy arrays and `Checkpoint` objects). An abandoned planner's
+  request stays valid for as long as it is kept.
+- **Plan slots** are written only inside `submit`, under the core's ownership. After the end,
+  `submit` writes nothing.
+- **C++ without a shared handle:** join the planner thread before destroying the `Mpc`, as the
+  example below does. Calling into a destroyed `Mpc` is undefined, as for any C++ object.
+
+### The final checkpoint
+
+Once the run has ended, `final_checkpoint()` (*proposed*) is the executor's state where it
+stopped. The executor writes it into a preallocated buffer as its last act. `final_result()`
+(*proposed*) describes it as a `RolloutResult`, with #101's meanings ([outcomes.md](outcomes.md)):
+
+| How the run ended | `status` | State | Branchable |
+|---|---|---|---|
+| `stop()`, `max_ticks`, `max_decisions`, a planner error or a timeout | `complete` | at the tick boundary | yes |
+| an executor `Terminate` at a period boundary (PR 5) | `judge`, `reason` its code | at the period boundary | yes |
+| an executor `Terminate` inside `Pool`'s 10 ms tick (PR 5, needs #173) | `judge_step` | after the stopping physics step, not at a tick boundary | **no** |
+| the collision reflex | `reflex` | after the stopping step (inside `Pool`'s tick: a partial tick) | no |
+| a monitored limit, `Controller` | `limit` | at the tick's end | no |
+| a rejected command | `fault` | where it was rejected, before that period's physics step | no |
+| the `"stop"` fallback: a halt, or a motion's `stop()` brought to rest | `stop_force` (#100's mapping of `stopped`) | where it halted | no |
+
+- **The same rule as a child.** `branchable(final_result().status)` is true exactly when #101's
+  rule says a child of that status is: `complete` and `judge`. A restart from `final_checkpoint()`
+  is meant for those only. A partial tick's state can be inspected, but it is not a parent for
+  exact continuation.
+- **The other fields:**
+  - `periods` counts the ticks attempted, including a last partial or rejected one;
+  - `steps` counts the physics steps executed;
+  - `stop_step` is the stopping step within the last tick, or 0;
+  - elapsed simulated time is `steps × timestep`, which is `final_checkpoint`'s time minus the
+    parent's (#101's elapsed-time amendment).
 
 ### Ownership and lifetime
 
 | Item | Owner | Lifetime and allocation |
 |---|---|---|
 | The executor's `mjData` and control | the `Mpc` | from construction; built from the control's configuration, as `make_pool` reads it. Your `data` and control are never touched. |
-| The predictor's `mjData` and control | the `Mpc` | from construction; used only inside `next_request` |
-| The snapshot (x(k) and c[k, T)) | the `Mpc` | one, reused; written by the executor only while no request is outstanding |
+| The predictor's `mjData` and control | the core (shared) | from construction; used only inside `next_request` |
+| The snapshot (x(k) and c[k, T)) | the core (shared) | one, reused; written by the executor only while no request is outstanding |
 | A C++ `PlanRequest` | the caller | `next_request` fills it, and allocates only on first use. It is the caller's, valid after the decision resolves. |
 | A Python `PlanRequest` | the request | copies: valid after resolution, and after the `Mpc` is gone |
 | Submitted commands | copied into a slot at `submit` | the caller's array may change or be freed when `submit` returns |
-| Plan slots | the `Mpc` | allocated at construction; never resized |
+| Plan slots | the core (shared) | allocated at construction; never resized; written only by `submit` before the end |
+| The core: snapshot, predictor, slots, logs | shared by the `Mpc` and each planner handle | freed by the last holder, after the executor is joined |
 | The pool | the application | the `Mpc` never uses it. Rollouts run on the planner's thread and the pool's workers. |
 | A `Terminate` | the caller | cloned once at `start`, on the calling thread; the executor uses only its copy |
-| The final checkpoint | the `Mpc`, copied out | `final_checkpoint()`, once the run has ended: a parent for a new `Mpc` (restart) |
+| The final checkpoint | the core, copied out | `final_checkpoint()`, once the run has ended; a parent for a new `Mpc` only when branchable |
 
 `Mpc` has one planning caller at a time: `next_request`, `submit`, `decline` and `fail` are called
 from one thread. Logs are drained from any one thread.
@@ -306,11 +411,22 @@ So `fallback` is required and has no default:
 
 | `fallback` | What the executor does | Allowed with |
 |---|---|---|
-| `"hold"` | repeats the last executed command, and flags each such tick `exhausted`. Decisions continue: a later plan may switch. | targets the control tracks: `Controller`'s joint targets, `CartesianImpedance`'s pose, `JointImpedance`'s `q_d` and `dq_d` |
+| `"hold"` | repeats the last executed command, and flags each such tick `exhausted`. Decisions continue: a later plan may switch. | targets the control tracks: `Controller`'s joint targets, `CartesianImpedance`'s pose, and `JointImpedance`'s desired state if its `dq_d` is zero (below) |
 | `"stop"` | ends the run `exhausted` through the control's own stop: `Motion` and `CartesianMotion` decelerate to rest (`stop()`), then end; the torque-based controls halt (`TorqueControl::halt`) | every control |
 
 `"hold"` with a velocity, twist, torque or motion-generator mode is a `ValueError` at
-construction. The application can always make a plan end safely itself, for example by planning
+construction.
+
+**`JointImpedance` holds only a desired state at rest.** Its command is (q_d, dq_d).
+- Repeating a nonzero dq_d against a fixed q_d is not a hold. The law K (q_d − q) + D (dq_d − dq)
+  then keeps a damping torque D dq_d pushing the arm, toward no state that is ever reached.
+- Zeroing dq_d at exhaustion would avoid that, but it executes a command no rollout scored. Its
+  torque steps by D dq_d, which `JointImpedance` neither filters nor rate-limits.
+- **The rule:** with `"hold"`, the last executable command of every plan, and of the initial
+  commands, must have dq_d exactly zero. `submit` (and `start`) refuse any other with
+  `std::invalid_argument` (`ValueError`) before touching a slot. The held command is then the
+  scored one, unchanged.
+- An application that ends plans while moving uses `"stop"`. The application can always make a plan end safely itself, for example by planning
 to rest within its horizon. The executor does not judge that.
 
 ### How a run ends, and precedence
@@ -340,7 +456,7 @@ tick, as #101's E5 rule does in rollouts.
 | Executable prefix exhausted | the declared fallback: `"hold"` repeats the last command, `"stop"` ends the run through the control's stop |
 | State deviates from prediction | `invalid` at T; the committed commands continue; the next request is issued at that tick, from the actual state |
 | Robot reflex or fault | the run ends at that tick with the robot's status; the outstanding request is cancelled; nothing restarts it |
-| User requests stop | `stop()`: the run ends at the next tick boundary; the planner's next call learns it; `wait()` joins |
+| User requests stop | `stop()`: the run ends at the next tick boundary; `wait()` joins the executor without waiting for the planner, whose next call returns `ended` |
 
 ### Responsibilities
 
@@ -367,11 +483,11 @@ class Mpc:                                     # proposed: mj_franka.Mpc
                  execute=None,                 # s: the longest prefix of a plan to execute; None: all
                  planner=None,                 # plan(request) -> commands, a dict of inputs, or None
                  on_error="stop",              # or "continue"
-                 check=None,                   # a HandoffCheck; None: exact
+                 check=None,                   # a HandoffCheck; None: q, dq, contact, exact
                  prediction="exact",           # or "none": the stale baseline
                  terminate=None,               # a Terminate (#101), run on the executor
                  trace=False, bodies=None,     # the tick log's rows, as rollout's trace groups
-                 max_decisions=None,
+                 max_decisions=None, max_ticks=None,
                  clock=MpcClock.REAL_TIME,
                  delay=None,                   # DETERMINISTIC: s after k, one value or per decision
                  executor_cpu=None): ...       # pin the executor thread
@@ -383,7 +499,8 @@ class Mpc:                                     # proposed: mj_franka.Mpc
     def ticks(self): ...                       # each drained since the last call, as SphereMpc's
     def events(self): ...
     def decisions(self): ...
-    def final_checkpoint(self): ...            # once ended: a parent to restart from
+    def final_checkpoint(self): ...            # once ended: where the executor stopped
+    def final_result(self): ...                # its RolloutResult: status, periods, steps, ...
 
     # Without planner=, your own loop, on any one thread:
     def requests(self): ...                    # yields PlanRequests; the GIL is released while waiting
@@ -409,13 +526,15 @@ class Mpc:                                     # proposed: mj_franka.Mpc
   | `start` | x̂(T)'s `RolloutOutcome` (q, dq, ee, contact), as `batch.start` |
   | `running` | False if the committed commands end in a robot stop before T |
 
-- **`HandoffCheck`** (*proposed*): `q`, `dq` (rad, rad/s; 0 means bitwise equality) and
-  `contact` (bool: arm contact must agree). The default is `SphereMpc`'s rule.
+- **`HandoffCheck`** (*proposed*):
+  `HandoffCheck(q=0, dq=0, contact=True, bodies=None, position=0, orientation=0, velocity=None)`,
+  as "The handoff check" defines. The default is `SphereMpc`'s rule.
 - **`mf.stop_near`** (*proposed*, decision 10): a built-in `Terminate` that stops when the
   control's end effector is within a radius of a point. It is the one new built-in, and makes the
   sphere's goal check available without compiling.
 - **Records.**
-  - `events()`: kind, decision, tick, handoff, delivered, q_error and dq_error, as `MpcEvent`.
+  - `events()`: kind, decision, tick, handoff, delivered, q_error and dq_error, as `MpcEvent`,
+    and the body position and orientation errors.
   - `decisions()`: per decision, the ticks k, T, d and the resolution tick, the outcome, and the
     wall times of the snapshot, the request returned, the submission, the executor seeing it, and
     the resolution.
@@ -436,6 +555,9 @@ enum class MpcPrediction : int { kExact = 0, kNone = 1 };   // #103 adds an esti
 struct HandoffCheck {
   double q = 0.0, dq = 0.0;   // rad, rad/s: max |measured - predicted|; 0 is bitwise
   bool contact = true;        // the arm-contact flags must agree
+  std::vector<int> bodies;    // body ids, as TraceSpec::bodies (PR 4)
+  double position = 0.0, orientation = 0.0;          // m, rad
+  std::optional<std::array<double, 2>> velocity;     // m/s, rad/s; none: not compared
 };
 
 struct MpcOptions {
@@ -446,9 +568,10 @@ struct MpcOptions {
   std::optional<MpcFallback> fallback;   // required: the constructor throws without one
   MpcPrediction prediction = MpcPrediction::kExact;
   HandoffCheck check{};
-  const Terminate *terminate = nullptr;   // include/mj_franka/terminate.hpp (#101 PR 4)
+  const Terminate *terminate = nullptr;   // PR 5: include/mj_franka/terminate.hpp (#173)
   TraceSpec trace{};          // the tick log's rows; none by default
   int max_decisions = 0;      // 0: no limit
+  std::int64_t max_ticks = 0; // 0: no limit; else the run ends after this many ticks
   MpcClock clock = MpcClock::kRealTime;
   std::vector<int> delay;     // deterministic: periods after k, per decision
   int default_delay = 1;
@@ -467,6 +590,7 @@ struct PlanRequest {
 };
 
 enum class SubmitStatus : int { kQueued = 0, kObsolete = 1, kEnded = 2, kBusy = 3 };
+enum class RequestStatus : int { kReady = 0, kTimeout = 1, kEnded = 2 };
 
 // Control: Controller, Motion, CartesianMotion, TorqueControl, JointImpedance or
 // CartesianImpedance, explicitly instantiated in the library. The control's arguments are its
@@ -482,11 +606,13 @@ class Mpc {
   double period_s() const;
 
   void start(const Checkpoint &parent, const double *initial, int n);
-  // The planner's side, one thread: false once the run has ended or on timeout (see status()).
-  bool next_request(PlanRequest &out, double timeout_s);
+  // The planner's side, one thread. kTimeout: no request within timeout_s, the run goes on;
+  // kEnded: the run has ended, and no request will come.
+  RequestStatus next_request(PlanRequest &out, double timeout_s);
   SubmitStatus submit(std::int64_t decision, const double *commands, int n);  // copies; never waits
   SubmitStatus decline(std::int64_t decision);
-  SubmitStatus fail(std::int64_t decision, const char *message);
+  // A planner error: the decision resolves as kError; with stop, the run then ends kError.
+  SubmitStatus fail(std::int64_t decision, const char *message, bool stop = true);
 
   void stop();
   bool wait(double timeout_s = -1.0);
@@ -496,7 +622,9 @@ class Mpc {
   std::vector<MpcTickRecord> ticks(std::vector<double> *rows = nullptr);
   std::vector<MpcEvent> events();
   std::vector<MpcRecord> decisions();
+  const char *error() const;  // the last fail()'s message, or empty
   Checkpoint final_checkpoint() const;   // once ended
+  RolloutResult final_result() const;    // its status, periods, steps and stop_step
 };
 
 }  // namespace mj_franka
@@ -505,6 +633,9 @@ class Mpc {
 - **Commands** are the per-period inputs a kernel takes, concatenated, in its C++ layout:
   column-major poses, q_d then dq_d. `submit` throws `std::invalid_argument`, before touching any
   slot, for `n < 1`, `n > horizon` or a non-finite value.
+- **Ending a wait.** `wait(timeout_s)` returns false if the executor is still running at the
+  timeout, and true once it has ended and been joined. A negative timeout waits without bound.
+  Use one only when something else bounds the run: `max_ticks`, `max_decisions` or a stop.
 - **`MpcStatus` gains** `kTerminated`, `kFault`, `kError` and `kTimeout`. `MpcEventKind` gains
   `kError` and `kCancelled`. The existing values keep their numbers. `kReached` stays
   `SphereMpc`'s.
@@ -607,7 +738,8 @@ approach[:, :3, 3] = T0[:3, 3] + f[:, None] * (np.array(task.start()) - T0[:3, 3
 
 mpc = mf.Mpc(controller, planner=plan, lead=0.1, horizon=3.5, fallback="hold",
              terminate=mf.stop_near(controller, goal, task.goal_tolerance),
-             clock=mf.MpcClock.DETERMINISTIC, delay=0.04)
+             clock=mf.MpcClock.DETERMINISTIC, delay=0.04,
+             max_ticks=20000)                           # at most 20 s: wait() is bounded
 mpc.start(controller.capture(data), approach)
 mpc.wait()
 print(mpc.status, mpc.reason, len(mpc.decisions()))
@@ -662,7 +794,8 @@ def plan(request):
 
 mpc = mf.Mpc(controller, planner=plan, lead=0.05, period=0.05, horizon=1.0, fallback="hold",
              terminate=mf.stop_in_region(model, "hand", [x_end, -np.inf, -np.inf],
-                                         [np.inf, np.inf, np.inf]))
+                                         [np.inf, np.inf, np.inf]),
+             max_ticks=10000)                           # at most 10 s
 T0 = controller.pose(data)                              # 1.5 s down to 5 cm below the surface
 s = np.minimum(np.arange(1, 2001) / 1500, 1.0)[:, None]
 initial = np.tile(T0, (2000, 1, 1))
@@ -676,7 +809,7 @@ mpc.wait()
   RMS force error over each candidate's valid periods.
 - **`fallback="hold"` is this application's choice.** Holding a pose target below the surface keeps
   pressing at that depth. `"stop"` would halt torque control while in contact.
-- The plate's height, the gains and the depths are illustrative. PR 5 fixes them from measured
+- The plate's height, the gains and the depths are illustrative. PR 6 fixes them from measured
   forces before any result is recorded, as #104 requires.
 
 ### 3. A learned policy: propose, simulate, score, execute a prefix
@@ -716,7 +849,7 @@ def plan(request):
 
 mpc = mf.Mpc(controller, planner=plan, lead=0.05, period=0.1, horizon=0.3, execute=0.15,
              fallback="stop",                            # a motion decelerates to rest
-             terminate=mf.stop_near(controller, goal, 0.01))
+             terminate=mf.stop_near(controller, goal, 0.01), max_ticks=30000)   # at most 30 s
 mpc.start(controller.capture(data), np.tile(data.qpos[:7], (100, 1)))   # 100 ms at rest
 mpc.wait()
 ```
@@ -756,6 +889,7 @@ internally (`examples/downstream/mpc_sphere.cpp`, *proposed*):
 #include <mj_franka/mpc.hpp>
 #include <mj_franka/select.hpp>
 
+#include <cstdio>
 #include <memory>
 #include <span>
 #include <thread>
@@ -773,8 +907,9 @@ int main(int argc, char **argv) {
   mjf::MpcOptions options;
   options.lead = 100, options.horizon = 3500, options.fallback = mjf::MpcFallback::kHold;
   options.clock = mjf::MpcClock::kDeterministic, options.default_delay = 40;
+  options.max_decisions = 100;                          // the run's budget, as SphereMpc's
   GoalReached goal(panda, config, task);                // a Terminate: the tool within 10 mm
-  options.terminate = &goal;
+  options.terminate = &goal;                            // PR 5
   mjf::Mpc<mjf::CartesianImpedance> mpc(panda, options, config);
 
   mjf::ImpedancePool pool(panda, config, 15);
@@ -788,7 +923,10 @@ int main(int argc, char **argv) {
   mpc.start(home_checkpoint(panda, config), approach(task).data(), 3500);
   std::thread planner([&] {
     mjf::PlanRequest request;
-    while (mpc.next_request(request, 0.1)) {
+    for (;;) {
+      const mjf::RequestStatus got = mpc.next_request(request, 0.1);
+      if (got == mjf::RequestStatus::kEnded) break;
+      if (got == mjf::RequestStatus::kTimeout) continue;  // the run goes on; ask again
       if (!request.running) { mpc.decline(request.decision); continue; }
       sphere_arcs(task, request.committed.data() + 16 * (options.lead - 1) + 12, targets);
       pool.rollout(request.predicted, targets.data(), size_t(H) * 16, periods.data(), n, {},
@@ -799,15 +937,34 @@ int main(int argc, char **argv) {
       else mpc.submit(request.decision, targets.data() + size_t(best) * H * 16, H);
     }
   });
-  mpc.wait();
-  planner.join();
+  int code = 0;
+  if (!mpc.wait(120.0)) {                               // bounded: a stuck run is a failure
+    std::fprintf(stderr, "the run did not end within 120 s: stopping it\n");
+    mpc.stop();
+    mpc.wait(1.0);
+    code = 1;
+  }
+  planner.join();                                       // next_request has returned kEnded
+  std::printf("%s after %lld ticks\n", mjf::to_string(mpc.status()),
+              static_cast<long long>(mpc.final_result().periods));
+  if (mpc.status() == mjf::MpcStatus::kError || mpc.status() == mjf::MpcStatus::kTimeout) {
+    std::fprintf(stderr, "error: %s\n", mpc.error());
+    code = 1;
+  }
   mj_deleteModel(model);
+  return code;
 }
 ```
 
 `sphere_arcs`, `sphere_cost`, `GoalReached`, `approach` and `home_checkpoint` are the
 application's, about 120 lines moved from `src/mpc.cpp`. The planner thread is the only thread
 the application writes. It holds no lock and sees no slot or deadline.
+- **Timeouts.** A `next_request` timeout is not the end of the run: the loop asks again, and only
+  `kEnded` ends it. `wait` is bounded. A run that has not ended by then is stopped and reported
+  as a failure.
+- **Its PR 1 form.** `Terminate` arrives with PR 5, so PR 1's `examples/downstream/mpc_sphere.cpp`
+  ends the run with `max_ticks` set to the goal tick of a `SphereMpc` run in the same process. It
+  then compares the two logs (below).
 
 ## SphereMpc as a downstream application
 
@@ -851,7 +1008,11 @@ from the installed wheel:
 | Fallback | `"hold"`: held ticks flagged, a later switch accepted; `"stop"`: a `Motion` decelerates to rest and ends `exhausted`, a torque control halts; `"hold"` with velocity or torque modes refused at construction |
 | Perturbation during planning | a push on the executor's arm alone between k and T: `invalid`, committed commands continue, the next request at that tick switches; with tolerances, a push below them is accepted and reported |
 | Robot and application stops | a reflex between k and T ends the run at that tick, the outstanding request is cancelled and a late `submit` returns `ended`; a `Terminate` ends it `terminated` with its code; a reflex and a `Terminate` at the same step: the reflex wins |
-| Cancellation, shutdown, restart | `stop()` while the planner waits, predicts, rolls out, or holds a pending plan: ends within one period, and `wait` joins; the destructor during `next_request` returns false and joins; a new `Mpc` from `final_checkpoint()` with the remaining commands continues bitwise equal to the uninterrupted run |
+| Cancellation, shutdown, restart | `stop()` while the planner waits, predicts, rolls out, or holds a pending plan: the executor ends, and `wait(1.0)` returns true, with the time reported; `next_request` then returns `ended`, and so does `submit`. A new `Mpc` from a branchable `final_checkpoint()`, with the remaining commands, continues bitwise equal to the uninterrupted run |
+| A planner that never returns | a C++ planner thread blocked in its own code, and (PR 3) a Python `planner=` blocked forever: `stop()`, `wait(1.0)` and destruction end the executor within the bound without the planner. Its later `submit` returns `ended`, and nothing it submits becomes active. Its request remains readable after the `Mpc` is destroyed (copies; a shared handle keeps the core). A subprocess whose `planner=` never returns exits 0 within 10 s of its last statement (the `atexit` hook) |
+| Final checkpoint | `final_result()` for each end: `stop()` and `max_ticks` complete and branchable, and a kernel accepts the checkpoint as a parent; a reflex, a `"stop"` halt and a fault are not branchable, and a kernel refuses the checkpoint; elapsed time equals `steps × timestep`. With PR 5: a `Terminate` at a period boundary is `judge` and branchable; inside `Pool`'s tick it is `judge_step`, and not branchable |
+| Scene bodies at handoff (PR 4) | a free box in the scene is pushed between k and T while the arm's q, dq and contact flag are unchanged at T. With the box in `bodies` the plan is `invalid`, with its position error reported; without it, `switched`. With a position tolerance above the push, `switched` |
+| `JointImpedance` hold (PR 4) | with `"hold"`, a plan whose last executable dq_d is zero is held, (q_d, 0) repeated and flagged `exhausted`; one with a nonzero last dq_d is refused at `submit` with no slot changed, and the run continues unaffected |
 | Worker and buffer ownership | a request stays valid after resolution and after its `Mpc` is destroyed; changing the submitted array after `submit` changes nothing; zero allocations on the executor thread, counted as `mpc_handoff` does; the C++ schedule test under ASan and TSan, as a separate job from timing |
 | Both profiles | everything above on the Panda and the FR3 |
 
@@ -893,7 +1054,7 @@ pinned and unpinned, as in [mpc.md](mpc.md#timing-on-one-host).
 - This page becomes the normative contract when PR 1 lands. [mpc.md](mpc.md) keeps the sphere
   demonstration and links here for the machinery.
 - The two figures go in this page now. The README's "4. Execute and observe" links here from its
-  sphere sentence once the Python API exists (PR 5).
+  sphere sentence with the examples (PR 6).
 - #101's guide (`docs/futures.md`) gains one question, "How do I plan while the arm moves?", that
   links here.
 
@@ -901,19 +1062,29 @@ pinned and unpinned, as in [mpc.md](mpc.md#timing-on-one-host).
 
 Each PR carries its own tests and documentation. Each is reviewed before the next starts.
 
-| PR | Contents | Acceptance |
-|---|---|---|
-| **1. The executor, C++** | `Mpc<CartesianImpedance>`, `MpcOptions`, `PlanRequest`, `submit`, `decline`, `fail`, the deterministic clock, logs, `final_checkpoint`; `examples/downstream/mpc_sphere.cpp` | C++ downstream parity with today's `mpc_handoff` logs; schedule, every-tick and fallback (hold) checks; zero executor allocations; ASan and TSan |
-| **2. `SphereMpc` on `Mpc`** | the wrapper; the sphere code moved out of the executor; `RolloutResult` | wrapper parity: `mpc_handoff` and `tests/test_mpc.py` unchanged, byte-identical logs |
-| **3. Python** | `mf.Mpc`, `PlanRequest`, `requests`, `submit`, `decline`, `planner=`, `on_error` | Python sphere; GIL independence; ownership; shutdown and restart |
-| **4. Every control** | the other five instantiations, `HandoffCheck` tolerances, `"stop"` fallbacks, executor `Terminate`, `stop_near`, the tick log's trace groups | continuity on each control and both arms; refusals; robot and application stops; precedence |
-| **5. Examples and documentation** | the contact-force and policy examples, the README link, `docs/futures.md`'s question, this page as the contract | every example runs from the installed wheel in CI; deterministic outputs recorded |
-| **6. Timing** | `bench/mpc_timing.cpp` over `Mpc`, Python cases | #76's thresholds on siddh; the reported measures |
+| PR | Contents | Uses only | Acceptance |
+|---|---|---|---|
+| **1. The executor, C++** | `Mpc<CartesianImpedance>`, `MpcOptions` (with `max_ticks` and the test faults), `HandoffCheck` (q, dq, contact), `PlanRequest`, `RequestStatus`, `submit`, `decline`, `fail`, both fallbacks, the deterministic clock, logs, bounded shutdown, `final_checkpoint` and `final_result`; `examples/downstream/mpc_sphere.cpp` and `mpc_checks.cpp` | `main` | `mpc_sphere`: `SphereMpc`'s four `mpc_handoff` runs reproduced by the downstream planner, ticks, events and decisions bitwise, up to `SphereMpc`'s goal tick; `mpc_checks`: schedule, every tick, both fallbacks, shutdown with a planner that never returns, final checkpoint branchability, zero executor allocations; each report written twice and compared |
+| **2. `SphereMpc` on `Mpc`** | the wrapper; the sphere code moved out of the executor; `RolloutResult` | PR 1 | wrapper parity: `mpc_handoff` and `tests/test_mpc.py` unchanged, byte-identical logs |
+| **3. Python** | `mf.Mpc`, `PlanRequest`, `requests`, `submit`, `decline`, `planner=`, `on_error`, the shared core and the `atexit` hook | PR 1 | the Python sphere planner against the C++ log, ended by `max_ticks`; GIL independence; a `planner=` that never returns, and the exiting subprocess; ownership |
+| **4. Scene bodies and every control** | `HandoffCheck`'s bodies; the other five instantiations, including `JointImpedance`'s hold rule; the tick log's trace groups | PR 1–3 and `main`'s `body_block` | the scene-body check; the `JointImpedance` hold; continuity on each control and both arms; refusals; robot stops and precedence |
+| **5. Run termination** | an executor `Terminate`, with `StepView::id`; `stop_near`; `judge` and `judge_step` final results | #173 merged | the sphere ending at its goal without `max_ticks`, bitwise as before; the final-checkpoint rows for `judge` and `judge_step`; precedence with a reflex at the same step |
+| **6. Examples and documentation** | the three Python examples, the C++ sphere with `GoalReached`, the README link, `docs/futures.md`'s question, this page as the contract | PR 1–5 and #173 | every example runs from the installed wheel in CI; deterministic outputs recorded |
+| **7. Timing** | `bench/mpc_timing.cpp` over `Mpc`, Python cases | PR 1–6 | #76's thresholds on siddh; the reported measures |
 
-PR 4 needs #101's PR 4 (#173) merged, for `Terminate`. PRs 1–3 do not, and can proceed while #101
-finishes.
+Each PR promises only tests and examples that use what exists by then. PR 5 waits for #173; PRs 1–4
+do not.
 
-## Decisions for review
+## Decisions
+
+Decisions 1–18 were approved on #175 with their defaults, and with five amendments:
+- scene bodies in the handoff check ("The handoff check");
+- executor shutdown independent of the planner ("Shutdown, independent of the planner");
+- the final checkpoint's branchability in #101's terms ("The final checkpoint");
+- `JointImpedance`'s hold ("When the executable prefix runs out");
+- a bounded C++ example, and PRs that use only what exists by then ("Implementation").
+
+Decisions 19–24 are new, raised by the amendments, and await review.
 
 1. **Architecture.** Architecture 1, a native executor with a bounded submission API, with
    `planner=` as a thin Python thread over it. *Default: yes.*
@@ -952,6 +1123,23 @@ finishes.
     executor's. *Default: include, in PR 4.*
 18. **Performance gates.** No new gates; #76's real-time thresholds on siddh, zero executor
     allocation and #105's G1–G3. *Default: yes.*
+19. **The default handoff check** stays the arm's q, dq and contact flag. Scenes with movable objects
+    name them in `bodies`. *Default: yes.* The alternative, comparing the whole integration state
+    bitwise in exact mode, would also catch unnamed objects. It has no counterpart on a robot, and
+    it would refuse plans on state no application asked about.
+20. **Body velocities at handoff** are compared only on request (`velocity=None` by default), since a
+    pose error already shows a moved object. *Default: not compared.*
+21. **An abandoned planner.** Python's `planner=` thread is a daemon. `stop()`, `wait()` and
+    destruction never join it, its later results are discarded as `ended`, and an `atexit` hook
+    joins the executors. *Default: yes.*
+22. **The final record** is `final_result()`, a `RolloutResult` with #101's statuses and
+    branchability, beside `final_checkpoint()`. *Default: yes; no new result type.*
+23. **`JointImpedance` hold:** allowed only when the last executable dq_d is zero, and refused at
+    `submit` otherwise. *Default: refuse.* The alternative, zeroing dq_d at exhaustion, executes an
+    unscored torque step.
+24. **`max_ticks`,** a tick budget after which the run ends `exhausted`. PR 1's parity check needs
+    it before `Terminate` exists (PR 5), and it bounds any run. `next_request` returns a
+    `RequestStatus`, so a timeout and the end of the run are told apart. *Default: both.*
 
 ## Not in #102
 
