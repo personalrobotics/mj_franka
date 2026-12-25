@@ -141,6 +141,12 @@ The arm keeps executing its committed targets, and may touch the sphere, while t
   switches, or is refused. The first is taken `lead` ticks before the approach ends. There is no
   replanning period to choose: the arm replans as fast as the lead allows.
 
+The executor is the task-independent `Mpc<CartesianImpedance>` ("The executor without the
+sphere", below), and the planner is #38's sphere as an application of it. `SphereMpc` adds the
+goal check, which ends the run `reached` at the first tick, once a decision has been executed,
+whose starting tool position is within `goal_tolerance` of the goal. Its logs are the ones it
+always wrote: `mpc_handoff`'s four runs give byte-identical reports.
+
 `lead` is the one timing parameter: it is the bound on planning time. The executor switches to a
 delivered plan only at its handoff tick T, and only if every one of these holds:
 

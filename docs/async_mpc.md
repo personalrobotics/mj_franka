@@ -1048,6 +1048,16 @@ same build. The run also moves from `ImpedancePool`'s deprecated 0.4 result form
 which `src/mpc.cpp` already marks as #102's ("the MPC loop moves to RolloutResult with #102"). That
 changes no physics.
 
+**Amended from PR 2's implementation.** The wrapper needs two behaviors that the public API gains
+only in PR 5. Until then, each is a library-internal hook (`src/mpc_access.hpp`, not installed):
+- **The goal check.** It runs at the start of each tick, after the poll and the handoff, as
+  `SphereMpc`'s always has. It ends the run `reached`. PR 5's `Terminate` replaces it.
+- **Every observed decision recorded.** A request already issued is predicted and returned even if
+  the run ends meanwhile, so `SphereMpc` records it, as it always has. Its answer is then `ended`.
+  Public `Mpc` keeps returning `ended` at once.
+
+`mpc_handoff`'s report and printout are byte-identical to the previous build's.
+
 ## Qualification
 
 `SphereMpc`'s recorded behavior is the reference. Checks keep #76's three kinds.
