@@ -25,7 +25,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]  # Linux x86-64, macOS arm64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 55  # #103's replay study, run twice, takes about 11 of them
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -91,6 +91,12 @@ jobs:
           cmp "$RUNNER_TEMP/mpc-sphere-cpp-1.json" "$RUNNER_TEMP/mpc-sphere-cpp-2.json"
           cmp "$RUNNER_TEMP/mpc-checks-1.json" "$RUNNER_TEMP/mpc-checks-2.json"
           cmp "$RUNNER_TEMP/mpc-controls-1.json" "$RUNNER_TEMP/mpc-controls-2.json"
+          # docs/observations.md (#103): observation mode's schedule rules from C++. Twice.
+          for k in 1 2; do
+            "$RUNNER_TEMP/build-downstream/mpc_observe" --out "$RUNNER_TEMP/mpc-observe-$k.json" \
+              | tee "$RUNNER_TEMP/mpc-observe-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/mpc-observe-1.json" "$RUNNER_TEMP/mpc-observe-2.json"
           # docs/api.md#models (#119): an installed model edited with MuJoCo's mjSpec API in C++;
           # tests/test_model_editing.py compares it with mj_franka.models.spec().
           for robot in panda fr3; do
@@ -478,6 +484,23 @@ jobs:
           done
           cmp "$RUNNER_TEMP/observations-1.json" "$RUNNER_TEMP/observations-2.json"
 
+      - name: The observation replay study and its stale-state case, both arms, twice (#103)
+        # docs/observations.md: both tasks, both arms. Each exits 1 unless its numerical checks
+        # pass; each report twice, byte-identical. About 5 minutes a run on a hosted runner.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP"
+          for k in 1 2; do
+            python -I "$GITHUB_WORKSPACE/examples/observation_study.py" \
+              --out "$RUNNER_TEMP/observation-study-$k.json" \
+              | tee "$RUNNER_TEMP/observation-study-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/observation_stale.py" \
+              --out "$RUNNER_TEMP/observation-stale-$k.json" \
+              | tee "$RUNNER_TEMP/observation-stale-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/observation-study-1.json" "$RUNNER_TEMP/observation-study-2.json"
+          cmp "$RUNNER_TEMP/observation-stale-1.json" "$RUNNER_TEMP/observation-stale-2.json"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -487,6 +510,9 @@ jobs:
             ${{ runner.temp }}/requirements.txt
             ${{ runner.temp }}/doc_check.txt
             ${{ runner.temp }}/observations-*.json
+            ${{ runner.temp }}/observation-study-*
+            ${{ runner.temp }}/observation-stale-*
+            ${{ runner.temp }}/mpc-observe-*
             ${{ runner.temp }}/quickstart.txt
             ${{ runner.temp }}/press-cpp.txt
             ${{ runner.temp }}/press-fr3-cpp.txt

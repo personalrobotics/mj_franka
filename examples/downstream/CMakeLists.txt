@@ -63,6 +63,11 @@ add_executable(mpc_checks mpc_checks.cpp)
 target_link_libraries(mpc_checks PRIVATE mj_franka::mj_franka)
 target_compile_definitions(mpc_checks PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(mpc_checks)
+# Observation mode's schedule rules (docs/observations.md, #103), with a scripted planner.
+add_executable(mpc_observe mpc_observe.cpp)
+target_link_libraries(mpc_observe PRIVATE mj_franka::mj_franka)
+target_compile_definitions(mpc_observe PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(mpc_observe)
 # The same executor on every control and both arms, against the controls' rollout kernels, with a
 # scene body in the handoff check (docs/async_mpc.md, PR 4); offline.
 add_executable(mpc_controls mpc_controls.cpp)
