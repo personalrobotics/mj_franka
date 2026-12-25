@@ -216,6 +216,15 @@ PASS
 | Python | Panda, FR3 | H | `terminate=` on the six kernels; `stop_on_contact`, `stop_in_region`; a downstream capsule | — | supported | `tests/test_batch_kernels.py::terminate` (`examples`) | — |
 | C++ | Panda, FR3 | H | `Terminate`, `StepView`, `ContactStop`, `RegionStop` | `find_package(mj_franka)` | supported | `examples/downstream/terminate.cpp` (`examples`); `tests/test_batch_kernels.py::terminate` (`examples`); `tests/alloc.cpp` (siddh only) | — |
 
+## The terminal record's cause (#101)
+
+[api.md](api.md#batches): what ended each candidate beyond its status (`cause`, `cause_index`, `cause_value`): the reflex's load channel, the limit's group and joint, `stop_force`'s force, a fault's check and joint, an application stop.
+
+| Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
+|---|---|---|---|---|---|---|---|
+| Python | Panda, FR3 | H | `batch.terminal.cause`, `cause_index`, `cause_value`; `RolloutCause`; on the six kernels | — | supported | `tests/test_batch_kernels.py::cause` (`examples`); `tests/test_batch_kernels.py::standalone` (`examples`) | — |
+| C++ | Panda, FR3 | H | `RolloutOutcome::cause`, `RolloutCause`, `StopCause`; the controls' `fault_cause()` | the same compiled code, checked through Python | supported | `tests/test_batch_kernels.py::cause` (`examples`); `tests/alloc.cpp` (siddh only) | — |
+
 ## MPC (`SphereMpc`)
 
 [mpc.md](mpc.md): planning while the arm moves, in native simulation.
