@@ -106,6 +106,7 @@ jobs:
           mkdir "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
           python -I "$GITHUB_WORKSPACE/tests/doc_check.py" "$GITHUB_WORKSPACE/README.md" \
             "$GITHUB_WORKSPACE/docs/guide.md" "$GITHUB_WORKSPACE/docs/api.md" \
+            "$GITHUB_WORKSPACE/docs/futures.md" \
             --output cpp-press="$RUNNER_TEMP/press-cpp.txt" --output cpp-timed="$RUNNER_TEMP/timed-cpp.txt" \
             --output cpp-joint-motion="$RUNNER_TEMP/joint-motion-cpp.txt" \
             | tee "$RUNNER_TEMP/doc_check.txt"
@@ -144,6 +145,36 @@ jobs:
           python -I -W always::DeprecationWarning "$GITHUB_WORKSPACE/examples/press.py" \
             > press.txt 2> press-warnings.txt
           grep -q "RolloutBatch\['stop'\] is 0.4's dict form" press-warnings.txt
+
+      - name: "Evaluate multiple futures: the examples twice, and #38's reference (#101)"
+        # docs/futures.md's examples from the installed wheel; each report is written twice and
+        # must be byte-identical. terminate_example is built here against the wheel's CMake package
+        # alone, as docs/futures.md shows. tests/check_mpc_weights.py applies #38's pinned
+        # reference (tests/mpc_reference.py) to mpc_weights.py's candidates: the same behaviors,
+        # rejections and winners.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cmake -S examples/downstream -B "$RUNNER_TEMP/terminate-wheel" \
+            -DCMAKE_PREFIX_PATH="$(python -I -c 'import mj_franka; print(mj_franka.get_cmake_dir())')" \
+            -DMJF_PYTHON_EXECUTABLE="$(which python)"
+          cmake --build "$RUNNER_TEMP/terminate-wheel" --target terminate_example -j
+          mkdir -p "$RUNNER_TEMP/futures" && cd "$RUNNER_TEMP/futures"
+          for k in 1 2; do
+            python -I "$GITHUB_WORKSPACE/examples/scoring.py" "scoring-$k.json" | tee "scoring-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/plan_expand.py" "plan-expand-$k.json" \
+              | tee "plan-expand-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/mpc_weights.py" "mpc-weights-$k.json" \
+              --traces "mpc-weights-$k.npz" | tee "mpc-weights-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/policy_batch.py" "policy-batch-$k.json" \
+              | tee "policy-batch-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/downstream/terminate.py" \
+              "$RUNNER_TEMP/terminate-wheel" "terminate-$k.json" | tee "terminate-$k.txt"
+          done
+          cmp scoring-1.json scoring-2.json && cmp plan-expand-1.json plan-expand-2.json
+          cmp mpc-weights-1.json mpc-weights-2.json && cmp policy-batch-1.json policy-batch-2.json
+          cmp terminate-1.json terminate-2.json
+          python -I "$GITHUB_WORKSPACE/tests/check_mpc_weights.py" mpc-weights-1.json \
+            mpc-weights-1.npz | tee check-mpc-weights.txt
 
       - name: Check the command and feedback matrix's tests and jobs (#98)
         # docs/matrix.md: every test it names exists and is run by the job it names; doc_check
@@ -356,6 +387,8 @@ jobs:
             ${{ runner.temp }}/press-fr3-cpp.txt
             ${{ runner.temp }}/branch-again-cpp.txt
             ${{ runner.temp }}/rollout/
+            ${{ runner.temp }}/futures/*.json
+            ${{ runner.temp }}/futures/*.txt
             ${{ runner.temp }}/spec-edit-*
             ${{ runner.temp }}/wheel-consumer.json
             ${{ runner.temp }}/wheel-consumer.txt
