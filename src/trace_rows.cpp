@@ -50,14 +50,17 @@ void body_block(const mjModel *m, const mjData *src, mjData *kin, std::span<cons
     std::copy(src->mocap_pos, src->mocap_pos + 3 * m->nmocap, kin->mocap_pos);
     std::copy(src->mocap_quat, src->mocap_quat + 4 * m->nmocap, kin->mocap_quat);
   }
+  // mj_objectVelocity reads cvel (mj_comVel), expressed about subtree_com (mj_comPos).
   mj_kinematics(m, kin);
   mj_comPos(m, kin);
   mj_comVel(m, kin);
   for (int b : bodies) {
     std::copy(kin->xpos + 3 * b, kin->xpos + 3 * b + 3, out);
     std::copy(kin->xquat + 4 * b, kin->xquat + 4 * b + 4, out + 3);
-    mjtNum vel[6];  // angular, then linear
-    mj_objectVelocity(m, kin, mjOBJ_BODY, b, vel, 0);
+    // The body frame's (xpos, xquat): mjOBJ_XBODY, not mjOBJ_BODY (the inertial frame, at the
+    // center of mass). World axes (flg_local 0); angular, then linear at the origin.
+    mjtNum vel[6];
+    mj_objectVelocity(m, kin, mjOBJ_XBODY, b, vel, 0);
     std::copy(vel + 3, vel + 6, out + 7);
     std::copy(vel, vel + 3, out + 10);
     out += kBodyValues;

@@ -730,9 +730,10 @@ from the text above in these points:
    robot model's kinematics (`PandaModel`, not `mj_kinematics`) of the joints measured after the
    period's physics step, so it describes the integrated state. It is unchanged, bitwise, and
    `ee_rotation` uses the same pose. Only the bodies use `mj_kinematics`.
-6. **Bodies.** Each requested body has 13 values: `xpos`, `xquat` (w, x, y, z), then
-   `mj_objectVelocity`'s world-frame velocity (`flg_local` 0) as linear then angular, at the
-   body's origin. They are computed by `mj_kinematics`, `mj_comPos` and `mj_comVel` on each
+6. **Bodies.** Each requested body has 13 values, all of its body frame (`xpos`, `xquat`, not
+   the inertial frame at the center of mass), in world axes: the frame's origin, its
+   orientation (w, x, y, z), the linear velocity of the origin, then the angular velocity. The
+   velocity is `mj_objectVelocity`'s for `mjOBJ_XBODY` with `flg_local` 0. They are computed by `mj_kinematics`, `mj_comPos` and `mj_comVel` on each
    worker's own scratch `mjData`, from the candidate's `qpos`, `qvel` and mocap; the candidate's
    own `mjData` is never recomputed. The velocity is always included (open question 3). Ids
    follow the requested order. MuJoCo's body names are
