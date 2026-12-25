@@ -190,6 +190,21 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/check_mpc_weights.py" mpc-weights-1.json \
             mpc-weights-1.npz | tee check-mpc-weights.txt
 
+      - name: "Hold a force while sliding along a sprung plate, reflex on, both arms, twice (#104)"
+        # docs/plate.md: the program exits 1 unless every declared success, refusal and force check
+        # passes; it runs from the installed wheel outside the checkout, and each report is written
+        # twice and must be byte-identical.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          mkdir -p "$RUNNER_TEMP/plate" && cd "$RUNNER_TEMP/plate"
+          for robot in panda fr3; do
+            for k in 1 2; do
+              python -I "$GITHUB_WORKSPACE/examples/plate_slide.py" --robot "$robot" \
+                --out "plate-$robot-$k.json" | tee "plate-$robot-$k.txt"
+            done
+            cmp "plate-$robot-1.json" "plate-$robot-2.json"
+          done
+
       - name: Check the command and feedback matrix's tests and jobs (#98)
         # docs/matrix.md: every test it names exists and is run by the job it names; doc_check
         # runs tests/check_matrix.py through the page's own block.
@@ -403,6 +418,7 @@ jobs:
             ${{ runner.temp }}/rollout/
             ${{ runner.temp }}/futures/*.json
             ${{ runner.temp }}/futures/*.txt
+            ${{ runner.temp }}/plate/
             ${{ runner.temp }}/spec-edit-*
             ${{ runner.temp }}/wheel-consumer.json
             ${{ runner.temp }}/wheel-consumer.txt
