@@ -142,10 +142,10 @@ The arm keeps executing its committed targets, and may touch the sphere, while t
   replanning period to choose: the arm replans as fast as the lead allows.
 
 The executor is the task-independent `Mpc<CartesianImpedance>` ("The executor without the
-sphere", below), and the planner is #38's sphere as an application of it. `SphereMpc` adds the
-goal check, which ends the run `reached` at the first tick, once a decision has been executed,
-whose starting tool position is within `goal_tolerance` of the goal. Its logs are the ones it
-always wrote: `mpc_handoff`'s four runs give byte-identical reports.
+sphere", below), and the planner is #38's sphere as an application of it. `SphereMpc`'s goal is
+a `Terminate` on the executor: once a decision has been executed, the run ends `reached` after
+the first physics step that leaves the tool within `goal_tolerance` of the goal. Its logs are the
+ones it always wrote: `mpc_handoff`'s four runs give byte-identical reports.
 
 `lead` is the one timing parameter: it is the bound on planning time. The executor switches to a
 delivered plan only at its handoff tick T, and only if every one of these holds:
@@ -251,9 +251,20 @@ planner.join();
 - **The fallback is required.** `kHold` repeats the last command, flagging each such tick
   exhausted. `kStop` halts the control and ends the run `exhausted`. Under it, no request is
   issued whose committed window would run past the active plan.
-- **The run ends** `stopped` (`stop()`), `exhausted` (`max_ticks`, `max_decisions`, or the stop
-  fallback), `reflex` or `fault` (the robot), `error` (`fail`), or `timeout` (the deterministic
-  clock's wait for the planner, after `deterministic_timeout_s`).
+- **The run ends** `stopped` (`stop()`), `terminated` (the application's `Terminate`, below),
+  `exhausted` (`max_ticks`, `max_decisions`, or the stop fallback), `reflex` or `fault` (the
+  robot), `error` (`fail`), or `timeout` (the deterministic clock's wait for the planner, after
+  `deterministic_timeout_s`).
+- **Run termination.** `options.terminate` takes the same compiled `Terminate` a rollout's
+  `terminate` does ([outcomes.md](outcomes.md#application-termination-a-compiled-callback)).
+  `start()` refuses one built for another model, then clones it on the calling thread, which then
+  no longer needs it, and calls the copy's `begin(0)` once: its state carries across plan
+  switches. The executor calls `check()` after each physics step, after the robot's own checks,
+  with `StepView::id` the active plan's decision, `candidate` 0 and `period` the tick. A nonzero
+  code ends the run `terminated` after that tick, with the code as `reason()`, unless the robot
+  stopped at the same step: then the robot's status wins, and `reason()` is 0. The built-in
+  `NearStop` (Python `stop_near(controller, point, radius)`) stops when the end effector, the
+  control's ee trace's, is within a radius of a point in the base frame.
 - **Shutdown does not need the planner.** `stop()`, `wait()` and the destructor end and join the
   executor alone, whatever the planner is doing. `next_request` also checks for the end before
   each period of its prediction and before returning a request. The executor checks the stop flag at the start
@@ -277,6 +288,8 @@ planner.join();
   `final_result()` gives its status as a rollout's (#101):
   - after `stop()`, `max_ticks`, `max_decisions`, an error or a timeout it is `complete`, and so
     branchable;
+  - after a `Terminate` it is `judge`, with the code as `reason` and `stop_step` 1: the state at
+    the period's end, branchable;
   - after a reflex (`reflex`), a fault (`fault`) or the stop fallback's halt (`stop_force`) it is
     not, and the kernels refuse it as a parent.
 
@@ -296,7 +309,9 @@ mpc_checks --out mpc-checks.json
 [examples/downstream/mpc_sphere.cpp](../examples/downstream/mpc_sphere.cpp) is #38's sphere as
 an application: its candidate arcs, its scoring and `select` on its own planning thread. It runs
 each of `mpc_handoff`'s four runs with `SphereMpc` and with `Mpc`, in one process. `Mpc` ends at
-`SphereMpc`'s goal tick through `max_ticks`. Every tick (plan, index, flags and trace row),
+the goal through the application's `GoalReached`, a `Terminate` over the built-in `NearStop`, and
+must end `terminated` after as many ticks as `SphereMpc` takes to reach it, its final result
+`judge`. Every tick (plan, index, flags and trace row),
 every event and every resolved decision (its ticks, its predicted state and its winner) must be
 equal, bitwise:
 
@@ -317,7 +332,13 @@ scripted planner, without rollouts:
 - **The handoff check.** A push between k and T makes the plan `invalid`. With tolerances above
   the push, it switches, and so it does without prediction, with the error reported.
 - **Both fallbacks and every end:** the final checkpoint's status and whether a kernel accepts
-  it as a parent. A restart from a `max_ticks` end continues bitwise.
+  it as a parent. A restart from a `max_ticks` end continues bitwise, and so does one from a
+  `Terminate`'s.
+- **Run termination.** Every tick's `StepView::id` is that tick's active decision. A stop at a
+  tick ends the run `terminated` after it, with its code. `NearStop` ends a move at the first tick
+  whose trace row is within its radius. A callback of another model is refused at `start()`. At
+  the step where the reflex stops a press, a `Terminate` loses to it; one step earlier, it ends
+  the run.
 - **Shutdown.** With a planner that never returns, `stop()` and `wait(1.0)` end the executor on
   both clocks, and so does destruction. A `next_request` in progress returns `kEnded`, and so
   do later calls. The planner signals that it is inside `next_request` (a test hook) before
@@ -403,8 +424,8 @@ while not mpc.wait(0.05):                                # releases the GIL
 
 The report holds no wall time; CI writes it twice and compares the two byte for byte.
 
-Scene bodies in the handoff check, the other controls and an application `Terminate` on the
-executor come in later steps of #102.
+Scene bodies in the handoff check and the other controls come in later steps of #102. An
+application `Terminate` on the executor is C++ only for now.
 
 ## Checked from Python
 

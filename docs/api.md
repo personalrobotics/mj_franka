@@ -110,7 +110,8 @@ out-of-tree program.
   `Mpc(controller, lead=, horizon=, fallback=, planner=)`, in seconds) is `SphereMpc`'s executor
   and handoff rules without its task: the application plans on its own thread with
   `next_request` (Python: `requests()`), `submit`, `decline` and `fail`, or in Python with a
-  `planner=` callable, and the run's end is a checkpoint with a rollout's status:
+  `planner=` callable; an application `Terminate` can end the run (C++ only for now), and the
+  run's end is a checkpoint with a rollout's status:
   [mpc.md](mpc.md#the-executor-without-the-sphere), [from Python](mpc.md#from-python).
 - **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
   TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation
@@ -734,8 +735,11 @@ robot's status wins and the callback's code is `batch.terminal.app_reason`.
   contacts detected at the step's start, whose forces that step applied.
   `mj_franka.stop_in_region(model, body, lower, upper, *, reason=1, every_step=True)` stops when
   the body's position after the step's integration is inside the box `lower <= p <= upper` (world
-  frame, m; bounds may be infinite). Both return a `mj_franka.Terminate`. `every_step=False` checks
-  only after a period's last physics step;
+  frame, m; bounds may be infinite). `mj_franka.stop_near(controller, point, radius, *, reason=1,
+  every_step=True)` stops when the controller's end effector (the origin of its ee trace's pose,
+  in the robot's base frame, from the joints after the step) is within `radius` of `point`; it is
+  built for the controller's Panda and end effector. Each returns a `mj_franka.Terminate`.
+  `every_step=False` checks only after a period's last physics step;
 - **Your own:** a C++ `mj_franka::Terminate` (`include/mj_franka/terminate.hpp`) from a compiled
   extension, passed as its `"mj_franka.terminate.v1"` capsule or as any object whose
   `__mj_franka_terminate__()` returns one. The capsule holds a `TerminateHandle` naming the
@@ -781,7 +785,10 @@ interface:
   `bodies` trace group;
 - `model_id()`: the model it was built for (`mj_franka::model_id`), or 0 for any.
 
-`ContactStop` and `RegionStop` are the built-ins in C++. The callback's state is never in a
+`ContactStop`, `RegionStop` and `NearStop` (`NearStop(panda, F_T_NE, NE_T_EE, point, radius,
+reason, every_step)`, the end effector of a configuration's `F_T_NE` and `NE_T_EE`) are the
+built-ins in C++. `MpcOptions::terminate` runs the same objects on `Mpc`'s executor
+([mpc.md](mpc.md#the-executor-without-the-sphere)). The callback's state is never in a
 checkpoint: a rollout from a child starts it again with `begin`.
 
 **Stateful laws** ([outcomes.md](outcomes.md#stateful-native-laws), #101). A C++ `TorqueLaw` that

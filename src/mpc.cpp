@@ -32,6 +32,22 @@ constexpr int kApproach = 3500;
 
 double norm3(const double *a) { return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]); }
 
+// The goal, once a decision has been executed: the tool within goal_tolerance of it, after a
+// physics step (NearStop, the control's own forward kinematics) of a plan other than the approach.
+class GoalReached final : public Terminate {
+ public:
+  GoalReached(const PandaModel &panda, const ImpedanceConfig &c, const SphereTask &task)
+      : near_(panda, c.F_T_NE, c.NE_T_EE, task.goal(), task.goal_tolerance) {}
+  std::unique_ptr<Terminate> clone() const override {
+    return std::make_unique<GoalReached>(*this);
+  }
+  int check(const StepView &v) noexcept override { return v.id > 0 ? near_.check(v) : 0; }
+  std::uint64_t model_id() const noexcept override { return near_.model_id(); }
+
+ private:
+  NearStop near_;
+};
+
 // A candidate's status in 0.4's ImpedanceResult form, which MpcDecision::status records: the
 // control's MotionStatus where its rollout ended (running: every period).
 int motion_status(RolloutStatus s) {
@@ -110,6 +126,7 @@ const char *to_string(MpcEventKind k) {
 // The executor, the snapshot, the prediction, the slots and the handoff rules are Mpc's; the
 // candidates, their scoring, the goal check and the decision records are the sphere's.
 struct SphereMpc::Impl {
+  std::unique_ptr<GoalReached> goal;  // the run's Terminate (Mpc clones it at start)
   std::unique_ptr<Mpc<CartesianImpedance>> mpc;
   std::unique_ptr<ImpedancePool> pool;
   std::array<double, 16> T0{};  // the tool pose at home: every target's orientation
@@ -155,18 +172,9 @@ SphereMpc::SphereMpc(const PandaModel &panda, MpcConfig config)
   o.faults.body = link7, o.faults.force = c_.perturb_force;
   o.faults.from = c_.perturb_from, o.faults.to = c_.perturb_to;
   o.on_executor_start = c_.on_executor_start;
+  s.goal = std::make_unique<GoalReached>(panda, c_.impedance, c_.task);
+  o.terminate = s.goal.get();
   s.mpc = std::make_unique<Mpc<CartesianImpedance>>(panda, std::move(o), c_.impedance);
-  // The goal, once a decision has been executed: the tool (the last period's row) within
-  // goal_tolerance of it.
-  const std::array<double, 3> goal = c_.task.goal();
-  const double tolerance = c_.task.goal_tolerance;
-  detail::MpcAccess::set_end_check(
-      *s.mpc,
-      [goal, tolerance](std::int64_t decision, const double *row) {
-        const double dd[3] = {row[8] - goal[0], row[9] - goal[1], row[10] - goal[2]};
-        return decision > 0 && norm3(dd) <= tolerance;
-      },
-      MpcStatus::kReached);
   detail::MpcAccess::plan_after_end(*s.mpc);
   s.pool = std::make_unique<ImpedancePool>(panda, c_.impedance, c_.workers, c_.pin);
 
@@ -268,7 +276,11 @@ bool SphereMpc::wait(double timeout_s) {
   return true;
 }
 
-MpcStatus SphereMpc::status() const { return s_->mpc->status(); }
+// The goal's Terminate ends the run kTerminated: SphereMpc's kReached.
+MpcStatus SphereMpc::status() const {
+  const MpcStatus s = s_->mpc->status();
+  return s == MpcStatus::kTerminated ? MpcStatus::kReached : s;
+}
 
 std::vector<MpcTick> SphereMpc::ticks() {
   Impl &s = *s_;

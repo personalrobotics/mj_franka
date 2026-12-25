@@ -3513,6 +3513,45 @@ void bind_terminate(nb::module_ &m) {
       "(StepView::body), not mjData's xpos, which still describes the step's start. "
       "every_step=False checks only after a period's last physics step. ValueError for a body "
       "the model has not, a NaN bound or lower above upper.");
+  m.def(
+      "stop_near",
+      [](nb::handle controller, nb::handle point, double radius, int reason, bool every_step) {
+        // The control's end effector, as its pool's ee trace (NearStop, terminate.hpp).
+        const Panda *panda = nullptr;
+        std::array<double, 16> F_T_NE = kFrankaHandF_T_NE, NE_T_EE = kIdentityTransform;
+        if (PyImpedance *c = nullptr; nb::try_cast<PyImpedance *>(controller, c) && c) {
+          panda = c->panda, F_T_NE = c->control.config().F_T_NE, NE_T_EE = c->control.config().NE_T_EE;
+        } else if (PyMotion *c = nullptr; nb::try_cast<PyMotion *>(controller, c) && c) {
+          panda = c->panda, F_T_NE = c->motion.config().F_T_NE, NE_T_EE = c->motion.config().NE_T_EE;
+        } else if (PyCartesian *c = nullptr; nb::try_cast<PyCartesian *>(controller, c) && c) {
+          panda = c->panda, F_T_NE = c->motion.config().F_T_NE, NE_T_EE = c->motion.config().NE_T_EE;
+        } else if (PyTorque *c = nullptr; nb::try_cast<PyTorque *>(controller, c) && c) {
+          panda = c->panda;
+        } else if (PyJointImpedance *c = nullptr; nb::try_cast<PyJointImpedance *>(controller, c) && c) {
+          panda = c->panda;
+        } else if (PyController *c = nullptr; nb::try_cast<PyController *>(controller, c) && c) {
+          panda = c->panda;
+        } else {
+          throw nb::type_error("stop_near takes a Controller, Motion, CartesianMotion, "
+                               "TorqueControl, JointImpedance or CartesianImpedance");
+        }
+        auto t = std::make_unique<PyTerminate>();
+        t->terminate = std::make_unique<NearStop>(panda->panda, F_T_NE, NE_T_EE,
+                                                  bound_of(point, "point"), radius, reason,
+                                                  every_step);
+        t->handle = {MJF_VERSION, t->terminate.get()};
+        t->kind = "stop_near", t->reason = reason;
+        return t.release();
+      },
+      "controller"_a, "point"_a, "radius"_a, nb::kw_only(), "reason"_a = 1,
+      "every_step"_a = true, nb::rv_policy::take_ownership,
+      "A compiled callback (Terminate) that stops with reason (>= 1) when the controller's end "
+      "effector is within radius (m) of point: the origin of O_T_EE, the pose of the control's "
+      "ee trace and terminal record, in the robot's base frame, from the measured joints after "
+      "the step. Built for the controller's Panda and end effector (its configuration's F_T_NE "
+      "and NE_T_EE; the Franka Hand's for Controller, TorqueControl and JointImpedance). "
+      "TypeError for another controller type; ValueError for a non-finite point, or a radius "
+      "that is negative or not finite.");
 }
 
 }  // namespace
