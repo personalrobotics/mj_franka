@@ -9,13 +9,16 @@
 # python3), CMAKE a cmake (default cmake; Ninja is used when on PATH), JOBS the build's parallelism
 # (default: every CPU). For each sanitizer:
 #   1. the library (MJF_TESTS=OFF) built with -fsanitize=<s> -fno-omit-frame-pointer -g -O1 and
-#      installed into <out dir>/<s>/prefix;
+#      installed into <out dir>/<s>/prefix. With GCC, ASan adds --param=asan-globals=0: GCC 13's
+#      ASan metadata for the internal-linkage constants of franka_rate.hpp points into sections
+#      the linker discards, so the downstream link fails. Heap, stack and use-after-free checks
+#      are unaffected; overflows of global arrays go unchecked under GCC only;
 #   2. examples/downstream against that install, with the same flags: mpc_checks (the executor's
 #      schedule, fallbacks, shutdown, final checkpoint, termination), mpc_handoff (SphereMpc's
 #      deterministic schedule), mpc_sphere (the C++ sphere planner on Mpc against SphereMpc) and
 #      mpc_controls (every control and both arms);
 #   3. each program run once, with halt_on_error=1 (ASan with leak detection where the platform
-#      has it), its output in <out dir>/<s>/<program>.log and its report in <program>.json.
+#      has it; TSan with bench/tsan.supp, and on Linux with address randomization off), its output in <out dir>/<s>/<program>.log and its report in <program>.json.
 # <out dir>/<s>/summary.json lists each program's exit status and the sanitizer reports found in
 # its log ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer", "WARNING: ThreadSanitizer"), and
 # <out dir>/summary.json both sanitizers'. Exit status 0 only if every program exited 0 with no
@@ -40,7 +43,8 @@ for SAN in $SANS; do
   [ -e "$S" ] && { echo "$S exists; runs are never overwritten"; exit 2; }
   mkdir -p "$S"
   FLAGS="-fsanitize=$SAN -fno-omit-frame-pointer -g -O1"
-  say "$SAN: the library"
+  [ $SAN = address ] && c++ --version | head -1 | grep -qv clang && FLAGS="$FLAGS --param=asan-globals=0"
+  say "$SAN: the library ($FLAGS)"
   "$CMAKE" -S "$SRC" -B "$S/build" $GEN -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMJF_TESTS=OFF \
     -DCMAKE_CXX_FLAGS="$FLAGS" -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="" \
     -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=$SAN" -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=$SAN" \
@@ -59,12 +63,15 @@ for SAN in $SANS; do
   echo "warnings: library $(grep -c 'warning:' "$S/build.log"), downstream $(grep -c 'warning:' "$S/build-downstream.log")"
   export ASAN_OPTIONS=halt_on_error=1:abort_on_error=0:detect_stack_use_after_return=1:strict_init_order=1
   case $(uname -s) in Linux) ASAN_OPTIONS=$ASAN_OPTIONS:detect_leaks=1 ;; esac
-  export TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
+  export TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1:suppressions=$(cd "$(dirname "$0")" && pwd)/tsan.supp
+  # TSan maps its shadow at fixed addresses; with Linux's high mmap randomization it aborts at
+  # start ("unexpected memory mapping"), so its programs run with randomization off.
+  RUN=""; [ $SAN = thread ] && [ "$(uname -s)" = Linux ] && RUN="setarch $(uname -m) -R"
   { echo "{"; first=1
     for P in $PROGRAMS; do
       say "$SAN: run $P" >&2
       t0=$(date +%s)
-      "$S/build-downstream/$P" --out "$S/$P.json" > "$S/$P.log" 2>&1
+      $RUN "$S/build-downstream/$P" --out "$S/$P.json" > "$S/$P.log" 2>&1
       rc=$?
       n=$(grep -cE "ERROR: (Address|Leak)Sanitizer|WARNING: ThreadSanitizer" "$S/$P.log")
       echo "$P: exit $rc, $n sanitizer reports, $(( $(date +%s) - t0 )) s; $(tail -1 "$S/$P.log")" >&2
