@@ -70,6 +70,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -80,6 +81,7 @@
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/motion.hpp"
+#include "mj_franka/pool.hpp"
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
 
@@ -112,11 +114,12 @@ std::uint64_t fnv(const std::vector<Checkpoint> &cs) {
   return h;
 }
 
-// The packaged arm with a table whose top is 1 cm below the hand's end effector frame at home.
+// The packaged arm with a table whose top is drop (1 cm) below the hand's end effector frame at
+// home.
 struct Scene {
   mjModel *m = nullptr;
   PandaModel *panda = nullptr;
-  Scene(const char *xml, const PandaConfig &cfg) {
+  Scene(const char *xml, const PandaConfig &cfg, double drop = 0.01) {
     char err[1000] = "";
     mjSpec *spec = mj_parseXML(xml, nullptr, err, sizeof err);
     if (!spec) throw std::runtime_error(err);
@@ -132,7 +135,7 @@ struct Scene {
     }
     mj_deleteData(d);
     mj_deleteModel(bare);
-    const double top = ee[14] - 0.01;
+    const double top = ee[14] - drop;
     mjsGeom *g = mjs_addGeom(mjs_findBody(spec, "world"), nullptr);
     g->type = mjGEOM_BOX;
     g->size[0] = g->size[1] = 0.2, g->size[2] = top / 2;
@@ -398,6 +401,519 @@ bool equals_standalone(Kernel &k, const Run &r, int i, const std::vector<double>
   k.standalone(cmd, rows, res, child);
   return same(res, r.results[i]) && r.children[i] == child &&
          same_rows(rows.data(), r.trace.data() + size_t(i) * T * W, T, k.cols);
+}
+
+
+// ---------------- mode switch (docs/rollout.md, "Switching modes from a child") ----------------
+//
+// The 14 modes of tests/test_batch_kernels.py's mode switch, with its candidates and checks: hold,
+// push and (a motion) finish children of a batch from one world in contact; a continuation within
+// a layout (hold split at its half) against a switch, which is a fresh start at the child's world
+// and not a continuation; every ordered pair of distinct layouts, its refusal, its new parent and
+// that parent's continuation; and the two planted switches.
+
+enum SwitchKind { kSwTick, kSwImpedance, kSwTorque, kSwJointImpedance, kSwJoint, kSwVelocity,
+                  kSwPose, kSwTwist };
+constexpr int kSwN = 300, kSwL = 100;
+
+struct SwitchMode {
+  std::string name, layout;
+  SwitchKind kind;
+  MotionConfig mc{};
+  CartesianConfig cc{};
+  int law = 0;  // 1 JointImpedanceLaw, 2 CartesianImpedanceLaw
+  bool tick() const { return kind == kSwTick; }
+  bool finishes() const { return kind >= kSwJoint; }
+  int w() const { return kind == kSwPose || kind == kSwImpedance ? 16 : kind == kSwTwist ? 6 : 7; }
+  int we() const { return kind == kSwJointImpedance || law == 1 ? 7 : law == 2 ? 16 : 0; }
+  int stride(int n) const { return n * (w() + we()); }
+};
+
+std::unique_ptr<TorqueLaw> make_law(int law) {
+  if (law == 1) return std::make_unique<JointImpedanceLaw>();
+  if (law == 2) return std::make_unique<CartesianImpedanceLaw>();
+  return nullptr;
+}
+
+// A mode's standalone control.
+struct SwitchControl {
+  const SwitchMode &m;
+  const PandaModel &p;
+  std::unique_ptr<TorqueLaw> law;
+  std::unique_ptr<Controller> tick;
+  std::unique_ptr<CartesianImpedance> imp;
+  std::unique_ptr<TorqueControl> tq;
+  std::unique_ptr<JointImpedance> ji;
+  std::unique_ptr<Motion> mo;
+  std::unique_ptr<CartesianMotion> cm;
+  SwitchControl(const SwitchMode &mode, const PandaModel &panda)
+      : m(mode), p(panda), law(make_law(mode.law)) {
+    switch (m.kind) {
+      case kSwTick: tick = std::make_unique<Controller>(p); break;
+      case kSwImpedance: imp = std::make_unique<CartesianImpedance>(p); break;
+      case kSwTorque: tq = std::make_unique<TorqueControl>(p); break;
+      case kSwJointImpedance: ji = std::make_unique<JointImpedance>(p); break;
+      case kSwJoint:
+      case kSwVelocity:
+        mo = law ? std::make_unique<Motion>(p, m.mc, *law) : std::make_unique<Motion>(p, m.mc);
+        break;
+      default:
+        cm = law ? std::make_unique<CartesianMotion>(p, m.cc, *law)
+                 : std::make_unique<CartesianMotion>(p, m.cc);
+    }
+  }
+  // start(), or for the tick Controller reset with the measured joints.
+  void start(mjData *d) {
+    if (tick) tick->reset(d->qpos);
+    else if (imp) imp->start(d);
+    else if (tq) tq->start(d);
+    else if (ji) ji->start(d);
+    else if (mo) mo->start(d);
+    else cm->start(d);
+  }
+  Checkpoint capture(const mjData *d) const {
+    return tick ? Checkpoint::capture(p, d, *tick) : imp ? imp->capture(d) : tq ? tq->capture(d)
+           : ji ? ji->capture(d) : mo ? mo->capture(d) : cm->capture(d);
+  }
+  void restore(mjData *d, const Checkpoint &c) {
+    if (tick) c.restore(p, d, *tick);
+    else if (imp) imp->restore(d, c);
+    else if (tq) tq->restore(d, c);
+    else if (ji) ji->restore(d, c);
+    else if (mo) mo->restore(d, c);
+    else cm->restore(d, c);
+  }
+  MotionStatus status() const {
+    return imp ? imp->status() : tq ? tq->status() : ji ? ji->status() : mo ? mo->status()
+                                                                      : cm->status();
+  }
+};
+
+// The candidates' commands from parent world q: per candidate, T x w commands then T x we extra
+// (dq_d, or the law's targets). hold; push, the hand into the table; press (Pool's continuation, a
+// 0.01 rad press within the limit monitor's limits); finish, hold finished at its last period.
+std::vector<double> switch_commands(const SwitchMode &m, const CartesianImpedance &ee,
+                                    const double *q, const std::vector<std::string> &names,
+                                    int n) {
+  const int w = m.w(), we = m.we(), stride = m.stride(n);
+  std::vector<double> out(names.size() * size_t(stride), 0.0);
+  std::array<double, 7> q0;
+  std::copy(q, q + 7, q0.begin());
+  const std::array<double, 16> P = ee.forward(q0);
+  for (size_t i = 0; i < names.size(); ++i) {
+    double *c = out.data() + i * stride, *e = c + size_t(n) * w;
+    const bool push = names[i] == "push", press = names[i] == "press";
+    const double top = m.kind == kSwImpedance ? 1.0 : m.law == 2 ? 0.5 : 0.1;
+    double z = 0.0;
+    std::array<double, 7> prev = q0;
+    for (int k = 0; k < n; ++k) {
+      if (m.kind == kSwTorque) {
+        if (push) c[7 * k + 1] = 20.0 * std::min(1.0, k / 50.0);
+      } else if (m.kind == kSwVelocity) {
+        if (push) c[7 * k + 1] = 0.5;
+      } else if (m.kind == kSwTick || m.kind == kSwJoint || m.kind == kSwJointImpedance) {
+        std::array<double, 7> t = q0;
+        if (push) t[1] += 0.4 * std::min(1.0, (k + 1.0) / (m.tick() ? 5 : 50));
+        if (press) t[1] += 0.01 * (1 - std::cos(M_PI * std::min(1.0, (k + 1.0) / 10))) / 2;
+        std::copy(t.begin(), t.end(), c + 7 * k);
+        if (m.kind == kSwJointImpedance)
+          for (int j = 0; j < 7; ++j) e[7 * k + j] = (t[j] - prev[j]) / 0.001;
+        prev = t;
+      } else {  // impedance, pose, twist: the end effector down at up to top m/s
+        const double vz = push ? -top * (1 - std::cos(M_PI * std::min(1.0, k / 100.0))) / 2 : 0;
+        z += vz * 0.001;
+        if (m.kind == kSwTwist) {
+          c[6 * k + 2] = vz;
+        } else {
+          std::array<double, 16> X = P;
+          X[14] += z;
+          std::copy(X.begin(), X.end(), c + 16 * k);
+          if (m.law == 2) std::copy(X.begin(), X.end(), e + 16 * k);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// A mode's kernel on 2 workers, with its own laws.
+struct SwitchKernel {
+  const SwitchMode &m;
+  const PandaModel &p;
+  std::vector<std::unique_ptr<TorqueLaw>> laws;
+  std::vector<TorqueLaw *> ptrs;
+  std::unique_ptr<Pool> tick;
+  std::unique_ptr<ImpedancePool> imp;
+  std::unique_ptr<TorquePool> tq;
+  std::unique_ptr<JointImpedancePool> ji;
+  std::unique_ptr<MotionPool> mo;
+  std::unique_ptr<CartesianMotionPool> cm;
+  SwitchKernel(const SwitchMode &mode, const PandaModel &panda) : m(mode), p(panda) {
+    for (int i = 0; m.law && i < 2; ++i) {
+      laws.push_back(make_law(m.law));
+      ptrs.push_back(laws.back().get());
+    }
+    const std::span<TorqueLaw *const> on(ptrs);
+    switch (m.kind) {
+      case kSwTick: tick = std::make_unique<Pool>(p, 2); break;
+      case kSwImpedance: imp = std::make_unique<ImpedancePool>(p, ImpedanceConfig{}, 2); break;
+      case kSwTorque: tq = std::make_unique<TorquePool>(p, TorqueConfig{}, true, 2); break;
+      case kSwJointImpedance: ji = std::make_unique<JointImpedancePool>(p, 2); break;
+      case kSwJoint:
+      case kSwVelocity:
+        mo = m.law ? std::make_unique<MotionPool>(p, m.mc, on)
+                   : std::make_unique<MotionPool>(p, m.mc, 2);
+        break;
+      default:
+        cm = m.law ? std::make_unique<CartesianMotionPool>(p, m.cc, on)
+                   : std::make_unique<CartesianMotionPool>(p, m.cc, 2);
+    }
+  }
+  // cmds as switch_commands gives them for n periods; periods per candidate.
+  void rollout(const Checkpoint &parent, const std::vector<double> &cmds, int n,
+               const std::vector<int> &periods, const std::vector<char> &fin,
+               std::vector<Checkpoint> &children, std::vector<RolloutResult> &results) {
+    const int k = int(periods.size());
+    children.resize(k), results.resize(k);
+    const size_t stride = m.stride(n);
+    const double *c = cmds.data(), *e = c + size_t(n) * m.w();
+    std::unique_ptr<bool[]> finish(new bool[k]);
+    for (int i = 0; i < k; ++i) finish[i] = fin[i];
+    if (tick) tick->rollout(parent, c, stride, periods.data(), k, children, results.data());
+    else if (imp) imp->rollout(parent, c, stride, periods.data(), k, children, results.data());
+    else if (tq) tq->rollout(parent, c, stride, periods.data(), k, children, results.data());
+    else if (ji)
+      ji->rollout(parent, c, stride, e, stride, periods.data(), k, children, results.data());
+    else if (mo)
+      mo->rollout(parent, c, stride, periods.data(), k, children, results.data(),
+                  m.law ? e : nullptr, m.law ? stride : 0, finish.get());
+    else
+      cm->rollout(parent, c, stride, nullptr, 0, periods.data(), k, children, results.data(),
+                  m.law ? e : nullptr, m.law ? stride : 0, finish.get());
+  }
+};
+
+// Candidate i's first n periods run alone from parent: its child, periods and status.
+struct Alone {
+  Checkpoint child;
+  int periods;
+  RolloutStatus status;
+};
+Alone switch_alone(const SwitchMode &m, const PandaModel &p, const Checkpoint &parent,
+                   const std::vector<double> &cmds, int stride_n, int i, int n, bool finish) {
+  mjData *d = mj_makeData(p.model());
+  SwitchControl c(m, p);
+  c.restore(d, parent);
+  const double *cmd = cmds.data() + size_t(i) * m.stride(stride_n),
+               *e = cmd + size_t(stride_n) * m.w();
+  Alone a{Checkpoint{}, 0, RolloutStatus::kComplete};
+  if (c.tick) {
+    for (; a.periods < n && a.status == RolloutStatus::kComplete; ++a.periods) {
+      const TickResult &r = c.tick->tick(d, cmd + 7 * a.periods);
+      const double use = c.tick->limit_use(d);
+      if (r.reflex) a.status = RolloutStatus::kReflex;
+      else if (use > 1.0) a.status = RolloutStatus::kLimit;
+    }
+  } else {
+    const int w = m.w(), we = m.we();
+    for (; a.periods < n && c.status() == MotionStatus::kRunning; ++a.periods) {
+      const int k = a.periods;
+      const bool fin = finish && k == n - 1;
+      const MotionFinish f = fin ? MotionFinish::kGenerator : MotionFinish::kNone;
+      if (c.imp) c.imp->step(d, cmd + 16 * k);
+      else if (c.tq) c.tq->step(d, cmd + 7 * k);
+      else if (c.ji) c.ji->step(d, cmd + 7 * k, e + 7 * k);
+      else if (c.mo && m.law) c.mo->step(d, cmd + w * k, e + we * k, f);
+      else if (c.mo) c.mo->step(d, cmd + w * k, fin);
+      else if (m.law) c.cm->step(d, cmd + w * k, nullptr, e + we * k, f);
+      else c.cm->step(d, cmd + w * k, nullptr, fin);
+    }
+    a.status = status_of(c.status());
+  }
+  a.child = c.capture(d);
+  mj_deleteData(d);
+  return a;
+}
+
+// A batch's child against the standalone capture, bitwise. A Pool child the limit monitor stopped
+// records that status, which Checkpoint::capture cannot give: there every other block is compared.
+bool same_child(const Checkpoint &child, const Checkpoint &alone, RolloutStatus s) {
+  if (child.layout() != Layout::kTick || s != RolloutStatus::kLimit) return child == alone;
+  const auto eq = [](std::span<const double> a, std::span<const double> b) {
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(double)) == 0;
+  };
+  return eq(child.world(), alone.world()) && eq(child.controller(), alone.controller()) &&
+         eq(child.extra(), alone.extra()) && child.status() == RolloutStatus::kLimit;
+}
+
+void set_world(const mjModel *m, mjData *d, std::span<const double> world) {
+  mj_setState(m, d, world.data(), mjSTATE_INTEGRATION);
+  mj_forward(m, d);
+}
+
+// docs/rollout.md's switch: a running parent of mode's layout from child's world state, through
+// d (reused) and a new control.
+Checkpoint switch_to(const SwitchMode &m, const PandaModel &p, const Checkpoint &child, mjData *d) {
+  set_world(p.model(), d, child.world());
+  SwitchControl c(m, p);
+  c.start(d);
+  return c.capture(d);
+}
+
+std::vector<SwitchMode> switch_modes() {
+  std::vector<SwitchMode> v;
+  const auto motion = [](bool velocity, bool internal, bool external) {
+    MotionConfig c;
+    if (velocity) c.type = MotionType::kJointVelocity;
+    if (internal) c.controller = InternalController::kCartesianImpedance;
+    c.external_torque = external;
+    return c;
+  };
+  const auto cart = [](bool twist, bool internal, bool external) {
+    CartesianConfig c;
+    if (twist) c.type = CartesianType::kVelocity;
+    if (internal) c.controller = InternalController::kCartesianImpedance;
+    c.external_torque = external;
+    return c;
+  };
+  v.push_back({"Pool", "tick", kSwTick});
+  v.push_back({"ImpedancePool", "torque", kSwImpedance});
+  v.push_back({"TorquePool", "torque", kSwTorque});
+  v.push_back({"JointImpedancePool", "joint_impedance", kSwJointImpedance});
+  v.push_back({"MotionPool (joint position)", "motion_joint_impedance", kSwJoint,
+               motion(false, false, false)});
+  v.push_back({"MotionPool (joint velocity)", "motion_joint_impedance", kSwVelocity,
+               motion(true, false, false)});
+  v.push_back({"MotionPool (joint position, internal Cartesian)", "motion", kSwJoint,
+               motion(false, true, false)});
+  v.push_back({"MotionPool (joint velocity, internal Cartesian)", "motion", kSwVelocity,
+               motion(true, true, false)});
+  v.push_back({"MotionPool (joint position, JointImpedanceLaw)", "motion", kSwJoint,
+               motion(false, false, true), {}, 1});
+  v.push_back({"CartesianMotionPool (pose)", "cartesian_motion", kSwPose, {},
+               cart(false, false, false)});
+  v.push_back({"CartesianMotionPool (twist)", "cartesian_motion", kSwTwist, {},
+               cart(true, false, false)});
+  v.push_back({"CartesianMotionPool (pose, internal Cartesian)", "cartesian_motion_external",
+               kSwPose, {}, cart(false, true, false)});
+  v.push_back({"CartesianMotionPool (twist, internal Cartesian)", "cartesian_motion_external",
+               kSwTwist, {}, cart(true, true, false)});
+  v.push_back({"CartesianMotionPool (pose, CartesianImpedanceLaw)", "cartesian_motion_external",
+               kSwPose, {}, cart(false, false, true), 2});
+  return v;
+}
+
+const char *status_name(RolloutStatus s) {
+  return s == RolloutStatus::kComplete   ? "complete"
+         : s == RolloutStatus::kFinished ? "finished"
+         : s == RolloutStatus::kReflex   ? "reflex"
+         : s == RolloutStatus::kLimit    ? "limit"
+         : s == RolloutStatus::kFault    ? "fault"
+                                         : "other";
+}
+
+// Runs the mode switch on one arm, appending its JSON object; returns the failures.
+int mode_switch(const char *robot, const char *xml, const PandaConfig &cfg, std::ostream &json) {
+  Scene sc(xml, cfg, 0.02);
+  const PandaModel &panda = *sc.panda;
+  const mjModel *m = sc.m;
+  const CartesianImpedance ee(panda);
+  int failures = 0;
+  std::vector<std::pair<std::string, bool>> out;
+  const auto check = [&](const std::string &section, const std::string &name, bool ok) {
+    failures += !ok;
+    std::printf("%-6s %s: %s %s\n", robot, section.c_str(), name.c_str(), ok ? "ok" : "FAIL");
+    out.push_back({section + ": " + name, ok});
+  };
+  // The world in contact: JointImpedance from home, joint 2 forward until the hand meets the
+  // table, then held 100 periods.
+  mjData *d = mj_makeData(m);
+  mj_resetDataKeyframe(m, d, mj_name2id(m, mjOBJ_KEY, "home"));
+  mj_forward(m, d);
+  std::vector<double> world0;
+  {
+    JointImpedance lead(panda);
+    lead.start(d);
+    std::array<double, 7> qt, zero{};
+    for (int j = 0; j < 7; ++j) qt[j] = d->qpos[j];
+    int held = -1;
+    for (int t = 0; t < 4000; ++t) {
+      if (held < 0 && sc.on_table(d)) held = t;
+      if (held < 0) qt[1] += 0.00002;
+      else if (t - held >= 100) break;
+      lead.step(d, qt.data(), zero.data());
+    }
+    if (lead.status() != MotionStatus::kRunning) throw std::runtime_error("the lead stopped");
+    world0.resize(mj_stateSize(m, mjSTATE_INTEGRATION));
+    mj_getState(m, d, world0.data(), mjSTATE_INTEGRATION);
+  }
+  const std::vector<SwitchMode> modes = switch_modes();
+  std::vector<std::unique_ptr<SwitchKernel>> kernels;
+  std::vector<Checkpoint> parents;
+  std::vector<std::vector<std::pair<std::string, Checkpoint>>> children(modes.size());
+  std::vector<std::vector<RolloutStatus>> statuses(modes.size());
+  const auto q_of = [&](const Checkpoint &c) {
+    mjData *e = mj_makeData(m);
+    mj_setState(m, e, c.world().data(), mjSTATE_INTEGRATION);
+    std::array<double, 7> q;
+    for (int j = 0; j < 7; ++j) q[j] = e->qpos[j];
+    mj_deleteData(e);
+    return q;
+  };
+  mjData *scratch = mj_makeData(m);  // the switch's data, reused throughout
+  for (size_t a = 0; a < modes.size(); ++a) {
+    const SwitchMode &mode = modes[a];
+    kernels.push_back(std::make_unique<SwitchKernel>(mode, panda));
+    SwitchKernel &k = *kernels.back();
+    set_world(m, d, world0);
+    {
+      SwitchControl c(mode, panda);
+      c.start(d);
+      parents.push_back(c.capture(d));
+    }
+    const int n = mode.tick() ? kSwN / 10 : kSwN, l = mode.tick() ? kSwL / 10 : kSwL;
+    std::vector<std::string> names{"hold", "push"};
+    if (mode.finishes()) names.push_back("finish");
+    std::vector<char> fin;
+    for (const auto &x : names) fin.push_back(x == "finish");
+    const std::array<double, 7> q = q_of(parents[a]);
+    const std::vector<double> cmds = switch_commands(mode, ee, q.data(), names, n);
+    std::vector<Checkpoint> ch;
+    std::vector<RolloutResult> res;
+    k.rollout(parents[a], cmds, n, std::vector<int>(names.size(), n), fin, ch, res);
+    bool ok = true;
+    std::string got;
+    for (size_t i = 0; i < names.size(); ++i) {
+      children[a].push_back({names[i], ch[i]});
+      statuses[a].push_back(res[i].status);
+      const RolloutStatus want = names[i] == "hold"   ? RolloutStatus::kComplete
+                                 : names[i] == "push" ? RolloutStatus::kReflex
+                                                      : RolloutStatus::kFinished;
+      ok = ok && (res[i].status == want ||
+                  (names[i] == "push" && res[i].status == RolloutStatus::kFault));
+      got += (i ? ", " : "") + names[i] + " " + status_name(res[i].status);
+    }
+    check("mode switch: new parent", mode.name + "'s children from the contact parent (" + got + ")",
+          ok);
+    // continuation, same layout: hold split at its half and continued from the half's child
+    {
+      const std::vector<char> no{0};
+      const std::vector<double> hold = switch_commands(mode, ee, q.data(), {"hold"}, n);
+      const int half = n / 2;
+      std::vector<Checkpoint> hc, rc;
+      std::vector<RolloutResult> hr, rr;
+      k.rollout(parents[a], hold, n, {half}, no, hc, hr);
+      std::vector<double> tail(size_t(mode.stride(n - half)));
+      for (int x = 0; x < n - half; ++x) {
+        std::copy_n(hold.data() + size_t(half + x) * mode.w(), mode.w(),
+                    tail.data() + size_t(x) * mode.w());
+        std::copy_n(hold.data() + size_t(n) * mode.w() + size_t(half + x) * mode.we(), mode.we(),
+                    tail.data() + size_t(n - half) * mode.w() + size_t(x) * mode.we());
+      }
+      k.rollout(hc[0], tail, n - half, {n - half}, no, rc, rr);
+      check("mode switch: continuation",
+            mode.name + ": hold split at " + std::to_string(half) +
+                " and continued from its child equals the uninterrupted run",
+            rc[0] == ch[0] && rr[0].status == res[0].status &&
+                hr[0].periods + rr[0].periods == res[0].periods);
+      // a switch into the same mode is not a continuation
+      const Checkpoint &child = ch[0];
+      const Checkpoint fresh_start = switch_to(mode, panda, child, scratch);
+      mjData *e = mj_makeData(m);
+      set_world(m, e, child.world());
+      SwitchControl f(mode, panda);
+      f.start(e);
+      const Checkpoint oracle = f.capture(e);
+      mj_deleteData(e);
+      const std::array<double, 7> qc = q_of(child);
+      const std::vector<double> again = switch_commands(mode, ee, qc.data(), {"hold"}, l);
+      std::vector<Checkpoint> c1, c2;
+      std::vector<RolloutResult> r1, r2;
+      k.rollout(fresh_start, again, l, {l}, no, c1, r1);
+      k.rollout(child, again, l, {l}, no, c2, r2);
+      const bool same_world = std::memcmp(fresh_start.world().data(), child.world().data(),
+                                          child.world().size() * sizeof(double)) == 0;
+      check("mode switch: continuation",
+            mode.name + ": restarted at its hold child's world, a fresh start's parent with the "
+                        "child's world, not a continuation: its blocks and its continuation "
+                        "differ from the child's",
+            fresh_start == oracle && same_world && !(fresh_start == child) && !(c1[0] == c2[0]));
+    }
+  }
+  int switches = 0, pairs = 0, kept = 0, skipped = 0;
+  for (size_t a = 0; a < modes.size(); ++a)
+    for (size_t b = 0; b < modes.size(); ++b) {
+      const SwitchMode &A = modes[a], &B = modes[b];
+      if (A.layout == B.layout) continue;
+      ++pairs;
+      SwitchKernel &k = *kernels[b];
+      const int l = B.tick() ? kSwL / 10 : kSwL;
+      bool ok = true;
+      for (const auto &[cname, child] : children[a]) {
+        const std::array<double, 7> q = q_of(child);
+        const std::vector<double> cmds =
+            switch_commands(B, ee, q.data(), {"hold", B.tick() ? "press" : "push"}, l);
+        const std::vector<char> no{0, 0};
+        std::vector<Checkpoint> cc;
+        std::vector<RolloutResult> cr;
+        const std::string want_a = "a " + A.layout + " checkpoint", want_b = "not a " + B.layout;
+        const bool r_ok = refused([&] { k.rollout(child, cmds, l, {l, l}, no, cc, cr); },
+                                  {want_a.c_str(), want_b.c_str()});
+        const Checkpoint np = switch_to(B, panda, child, scratch);
+        mjData *e = mj_makeData(m);
+        set_world(m, e, child.world());
+        Checkpoint oracle;
+        {
+          SwitchControl f(B, panda);
+          f.start(e);
+          oracle = f.capture(e);
+        }
+        const bool p_ok = np == oracle;
+        {  // planted: restored from its own hold child, given the world, not started
+          SwitchControl old(B, panda);
+          old.restore(e, children[b][0].second);
+          set_world(m, e, child.world());
+          kept += !(old.capture(e) == oracle);
+        }
+        {  // planted: start() skipped
+          SwitchControl none(B, panda);
+          set_world(m, e, child.world());
+          skipped += !(none.capture(e) == oracle);
+        }
+        mj_deleteData(e);
+        ++switches;
+        k.rollout(np, cmds, l, {l, l}, no, cc, cr);
+        bool c_ok = true;
+        for (int i = 0; i < 2; ++i) {
+          const Alone s = switch_alone(B, panda, np, cmds, l, i, l, false);
+          c_ok = c_ok && same_child(cc[i], s.child, s.status) && cr[i].periods == s.periods &&
+                 cr[i].status == s.status;
+        }
+        if (!(r_ok && p_ok && c_ok))
+          std::printf("  %s child: refused %d, parent %d, continuation %d\n", cname.c_str(), r_ok,
+                      p_ok, c_ok);
+        ok = ok && r_ok && p_ok && c_ok;
+      }
+      check("mode switch: new parent", A.name + " -> " + B.name, ok);
+    }
+  check("mode switch: new parent",
+        "every ordered pair of distinct layouts (" + std::to_string(pairs) + " of 14 modes)",
+        pairs == 164 && modes.size() == 14);
+  check("mode switch: planted",
+        "a switch that keeps the old control's state fails every switch (" +
+            std::to_string(kept) + " of " + std::to_string(switches) + ")",
+        kept == switches);
+  check("mode switch: planted",
+        "a switch that skips start() fails every switch (" + std::to_string(skipped) + " of " +
+            std::to_string(switches) + ")",
+        skipped == switches);
+  mj_deleteData(scratch);
+  mj_deleteData(d);
+  json << "    \"" << robot << "\": {";
+  for (size_t i = 0; i < out.size(); ++i)
+    json << (i ? ", " : "") << "\n      \"" << out[i].first << "\": " << (out[i].second ? "true" : "false");
+  json << "\n    }";
+  return failures;
 }
 
 }  // namespace
@@ -1089,6 +1605,12 @@ int main(int argc, char **argv) {
     }
     json << "  }" << (std::strcmp(robot.name, "fr3") ? ",\n" : ",\n");
   }
+  json << "  \"mode switch\": {\n";
+  for (const auto &robot : robots) {
+    failures += mode_switch(robot.name, robot.xml, robot.cfg, json);
+    json << (std::strcmp(robot.name, "fr3") ? ",\n" : "\n");
+  }
+  json << "  },\n";
   json << "  \"pass\": " << (failures ? "false" : "true") << "\n}\n";
   const std::string tmp = artifact + ".part";
   FILE *f = std::fopen(tmp.c_str(), "wb");

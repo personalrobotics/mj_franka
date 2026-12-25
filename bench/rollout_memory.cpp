@@ -4,7 +4,9 @@
 //   rollout_memory <case> <robot.xml> <panda|fr3> <workers> <batches>
 //
 // The scene, parents, paths and batches are bench/rollout_bench.cpp's, so the same source builds
-// against 0.4.0 and 0.5. Cases: pool-{free,contact}, impedance-{free,contact}[-trace].
+// against 0.4.0 and 0.5. Cases: pool-{free,contact}, impedance-{free,contact}[-trace], and #100's
+// ten modes as bench/rollout_bench.cpp runs them, <mode>-{free,contact}[-trace]
+// (bench/q100_modes.hpp; #100's qualification, Q4), whose parent and commands are set up in setup.
 //
 // Every allocation is counted by its usable size, with the bytes live at each phase:
 // - On Linux (glibc), by replacing malloc, calloc, realloc, free, posix_memalign, aligned_alloc
@@ -50,6 +52,7 @@
 
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/pool.hpp"
+#include "q100_modes.hpp"
 
 namespace mem {
 constinit std::atomic<long long> allocs{0}, frees{0}, allocated{0}, live{0}, high{0};
@@ -213,7 +216,13 @@ int main(int argc, char **argv) {
   if (workers < 1 || batches < 1) fail("workers >= 1, batches >= 1");
   const char *known[] = {"pool-free", "pool-contact", "impedance-free", "impedance-contact",
                          "impedance-free-trace", "impedance-contact-trace"};
-  if (std::none_of(std::begin(known), std::end(known), [&](const char *k) { return kase == k; }))
+  const size_t dash = kase.find('-');
+  const std::string mode = kase.substr(0, dash);
+  const std::string rest = dash == std::string::npos ? "" : kase.substr(dash);
+  const bool mode_case = q100::is_mode(mode) && (rest == "-free" || rest == "-contact" ||
+                                                 rest == "-free-trace" || rest == "-contact-trace");
+  if (!mode_case &&
+      std::none_of(std::begin(known), std::end(known), [&](const char *k) { return kase == k; }))
     fail("unknown case " + kase);
   const bool contact = kase.find("contact") != std::string::npos;
   const bool traced = kase.size() > 6 && kase.compare(kase.size() - 6, 6, "-trace") == 0;
@@ -293,10 +302,17 @@ int main(int argc, char **argv) {
       }
     }
   }
+  std::unique_ptr<q100::Mode> mb;
+  std::vector<RolloutResult> mresults(kItems);
+  if (mode_case)
+    mb = std::make_unique<q100::Mode>(panda, mode, kItems, kPeriods, targets.data(), ci_parent,
+                                      workers);
   std::vector<Checkpoint> children(kItems);  // empty: the first batch reshapes them
   const auto batch = [&](ImpedancePool *ip, Pool *jp) {
     if (traced) std::fill(trace.begin(), trace.end(), NAN);
-    if (jp)
+    if (mb)
+      mb->run(children, mresults.data(), traced ? trace.data() : nullptr, traced ? tw : 0);
+    else if (jp)
       jp->rollout(joint_parent, joints.data(), size_t(kTicks) * 7, ticks.data(), kItems, children,
                   jresults.data());
     else
@@ -311,8 +327,10 @@ int main(int argc, char **argv) {
   h[0] = mem::high.load();
 
   mem::high.store(mem::live.load());
-  ImpedancePool *ipool = pool_case ? nullptr : new ImpedancePool(panda, config, workers);
+  ImpedancePool *ipool =
+      pool_case || mode_case ? nullptr : new ImpedancePool(panda, config, workers);
   Pool *jpool = pool_case ? new Pool(panda, workers) : nullptr;
+  if (mb) mb->make_kernel();
   const Mark m2 = mark();
   h[1] = mem::high.load();
 
@@ -328,11 +346,14 @@ int main(int argc, char **argv) {
 
   long long early = 0;
   for (int i = 0; i < kItems; ++i)
-    early += pool_case ? jresults[i].ticks < ticks[i] : iresults[i].periods < kPeriods;
+    early += mode_case   ? mresults[i].periods < kPeriods
+             : pool_case ? jresults[i].ticks < ticks[i]
+                         : iresults[i].periods < kPeriods;
 
   mem::high.store(mem::live.load());
   delete ipool;
   delete jpool;
+  if (mb) mb->drop_kernel();
   const Mark m5 = mark();
   h[4] = mem::high.load();
   const std::string out[] = {phase("setup", m0, m1, h[0]), phase("build", m1, m2, h[1]),
@@ -351,6 +372,7 @@ int main(int argc, char **argv) {
               mj_versionString());
   for (size_t i = 0; i < std::size(out); ++i) std::printf("%s%s", i ? ", " : "", out[i].c_str());
   std::printf("}}\n");
+  mb.reset();
   mj_deleteData(d);
   mj_deleteModel(m);
   mj_deleteSpec(spec);
