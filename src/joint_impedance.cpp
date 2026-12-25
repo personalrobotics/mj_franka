@@ -47,6 +47,11 @@ void JointImpedance::end(MotionStatus status, const char *reason, StopCause caus
   p_.status = status;
 }
 
+void JointImpedance::halt(const char *reason) {
+  if (status_ != MotionStatus::kRunning) throw std::logic_error("no control is running");
+  end(MotionStatus::kStopped, reason);
+}
+
 const JointImpedanceStep &JointImpedance::step(mjData *d, const double *q_d, const double *dq_d) {
   if (status_ != MotionStatus::kRunning) throw std::logic_error("no control is running");
   ++p_.period;

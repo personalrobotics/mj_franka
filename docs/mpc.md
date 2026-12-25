@@ -198,9 +198,9 @@ the first decision selects a slide 9 cm wide; with `--w-contact 0.5`, a 16 cm de
 
 ## The executor without the sphere
 
-`Mpc<CartesianImpedance>` ([mpc.hpp](../include/mj_franka/mpc.hpp), #102) is `SphereMpc`'s
-executor, snapshot, prediction, plan slots and handoff rules, without its task. The application
-plans on its own thread, from requests the executor issues:
+`Mpc<Control>` ([mpc.hpp](../include/mj_franka/mpc.hpp), #102) is `SphereMpc`'s executor,
+snapshot, prediction, plan slots and handoff rules, without its task, on any of the six controls
+`make_pool` batches. The application plans on its own thread, from requests the executor issues:
 
 ```cpp
 mjf::MpcOptions options;
@@ -225,6 +225,16 @@ if (!mpc.wait(120.0)) {                                 // bounded; a stuck run 
 planner.join();
 ```
 
+- **The control** is the template argument, with its kernel's arguments:
+  `Mpc<CartesianImpedance>(panda, options, impedance_config)`, `Mpc<Motion>(panda, options,
+  motion_config)`, `Mpc<CartesianMotion>(panda, options, cartesian_config)`,
+  `Mpc<TorqueControl>(panda, options, torque_config, check_rate)`, and `Mpc<Controller>(panda,
+  options)` and `Mpc<JointImpedance>(panda, options)`. A command is the kernel's per-period input
+  in its C++ layout (`command_width()` doubles): 7 joint values for `Controller` (one 10 ms tick
+  per period), `Motion` and `TorqueControl`; q_d then dq_d (14) for `JointImpedance`; a
+  column-major pose (16) for `CartesianImpedance`, and a pose or a twist (6) for
+  `CartesianMotion`. A motion with an external torque is refused. Each period is the control's
+  own kernel's arithmetic, so an executed plan's ticks equal its rollout's trace bitwise.
 - **A request** carries its decision id; the tick k of its observation and its handoff
   T = k + `lead`; x(k) as `observed`; the commands committed over [k, T); and `predicted`, the
   state at T from which candidates branch. `next_request` computes the prediction on the
@@ -245,12 +255,20 @@ planner.join();
   never sees: it changes nothing, the decision stays outstanding, and the same answer can be
   retried.
 - **Acceptance** is `SphereMpc`'s: a plan that arrives by T switches at T, if q, dq and the
-  contact flag equal the prediction. `HandoffCheck` can give tolerances; 0 means bitwise.
+  contact flag equal the prediction. `HandoffCheck` can give tolerances; 0 means bitwise. Its
+  `bodies` adds scene bodies: each one's position, orientation and, with `velocity`, its linear
+  and angular velocity at T, against the prediction's (the `bodies` trace group's values), with
+  the largest errors in the event.
   Otherwise the plan is `late`, `stale` or `invalid`, a declined decision is `no_winner`, and a
   failed one is `error`. A plan still pending when the run ends is `cancelled`.
 - **The fallback is required.** `kHold` repeats the last command, flagging each such tick
-  exhausted. `kStop` halts the control and ends the run `exhausted`. Under it, no request is
-  issued whose committed window would run past the active plan.
+  exhausted. It is refused for `TorqueControl`, `Motion` and `CartesianMotion`, and a
+  `JointImpedance` plan under it (and the initial commands) must end with dq_d exactly zero.
+  `kStop` ends the run `exhausted` through the control's own stop: the torque controls halt,
+  `Motion` and `CartesianMotion` decelerate to rest first (`stop()`; a `Motion`'s goes through
+  its rate limiter, and without one the robot rejects it: the run ends `fault`), and `Controller`
+  ends at the tick. Under it, no request is issued whose committed window would run past the
+  active plan.
 - **The run ends** `stopped` (`stop()`), `terminated` (the application's `Terminate`, below),
   `exhausted` (`max_ticks`, `max_decisions`, or the stop fallback), `reflex` or `fault` (the
   robot), `error` (`fail`), or `timeout` (the deterministic clock's wait for the planner, after
@@ -289,21 +307,24 @@ planner.join();
   - after `stop()`, `max_ticks`, `max_decisions`, an error or a timeout it is `complete`, and so
     branchable;
   - after a `Terminate` it is `judge`, with the code as `reason` and `stop_step` 1: the state at
-    the period's end, branchable;
+    the period's end, branchable. Inside `Controller`'s tick it is `judge_step`, the state after
+    that physics step (`stop_step`), not branchable, as `Pool`'s;
   - after a reflex (`reflex`), a fault (`fault`) or the stop fallback's halt (`stop_force`) it is
     not, and the kernels refuse it as a parent.
 
   `periods` counts the ticks attempted and `steps` the physics steps. The elapsed simulated time
   is `steps` × timestep.
-- **The logs** are `ticks(&rows)` (with `SphereMpc`'s trace row), `events()` and `decisions()`.
-  The executor's tick never allocates.
+- **The logs** are `ticks(&rows)`, `events()` and `decisions()`. A row is the control's kernel's
+  trace row after the period, of `options.trace`'s groups and bodies (default: the kernel's
+  default trace, `SphereMpc`'s row for `CartesianImpedance`). The executor's tick never allocates.
 
-Two programs check it on the deterministic clock. CI runs each twice, and the reports match byte
-for byte:
+Three programs check it on the deterministic clock. CI runs each twice, and the reports match
+byte for byte:
 
 ```sh
 mpc_sphere --out mpc-sphere-cpp.json      # exits 1 on a failed check
 mpc_checks --out mpc-checks.json
+mpc_controls --out mpc-controls.json
 ```
 
 [examples/downstream/mpc_sphere.cpp](../examples/downstream/mpc_sphere.cpp) is #38's sphere as
@@ -353,6 +374,25 @@ scripted planner, without rollouts:
 - **Times.** From a parent at 7.25 s, every request's `observed_time` and `handoff_time` equal
   the executor's `data.time` at the start of ticks k and T, bitwise.
 - **Allocation.** The executor thread allocates nothing.
+
+[examples/downstream/mpc_controls.cpp](../examples/downstream/mpc_controls.cpp) runs every
+control on the Panda and the FR3, each model with a free box that touches nothing:
+- **Continuity.** On each control, three plans switch at their handoffs, each continuing the last
+  committed command smoothly. Every executed tick equals, bitwise, the trace row of that plan's
+  rollout on the control's own pool from the request's predicted state. A `CartesianMotion`
+  proposal 1 cm off at T faults in its rollout. Under the stop fallback the final checkpoint is
+  not branchable.
+- **The scene body.** A push on the box between k and T, the arm unchanged, makes the plan
+  `invalid` with the box in `bodies`, and lets it switch without it or with a position tolerance
+  above the push. A strike at T − 1 leaves the box within its pose tolerances but moving: the plan
+  is `invalid` with a velocity tolerance below its speed, and switches without velocity.
+- **`JointImpedance`'s hold.** A plan ending at dq_d zero is held, (q_d, 0) repeated in the tick
+  log's command group, and a later plan switches. One ending with dq_d not zero is refused at
+  `submit`, and the run equals one without it; at `start()` too.
+- **Refusals and stops.** Hold with the torque and motion controls, and a motion with an external
+  torque, are refused at construction. A torque over the rate limit ends the run `fault`. A
+  `Terminate` inside `Controller`'s tick ends it `judge_step`, refused by `Pool` as a parent; at
+  the tick's last step, `judge`, from which `Pool` branches.
 
 ### From Python
 
@@ -424,8 +464,8 @@ while not mpc.wait(0.05):                                # releases the GIL
 
 The report holds no wall time; CI writes it twice and compares the two byte for byte.
 
-Scene bodies in the handoff check and the other controls come in later steps of #102. An
-application `Terminate` on the executor is C++ only for now.
+The other controls, scene bodies in the handoff check and an application `Terminate` on the
+executor are C++ only for now.
 
 ## Checked from Python
 
