@@ -507,8 +507,8 @@ link.
   cost = np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1) + 0.002 * peak
 
   best = batch.select(cost, accept=batch.branchable())   # 5. select a continuable future
-  print("offset", offsets[best], "peak force", peak[best])
   if best is not None:                                 # 6. branch again from where it ended
+      print("offset", offsets[best], "peak force", peak[best])
       child = batch.children[best]
       batch = pool.rollout(child, reaches(batch.terminal.ee[best]))
   ```
@@ -958,6 +958,15 @@ PR 6 writes "Documentation and examples", and differs from the text above in the
 6. **The measurements** are those of PR 4's integrated head on siddh (`bench/trace_cost.py`),
    reported in [futures.md](futures.md#9-how-do-i-do-this-efficiently-for-thousands-of-candidates)
    as sizes. The vectorized-scoring and n = 4096 rows of "Performance" were not measured.
+7. **The README shows only the rollout API.** Its program builds the kernel, rolls out from a
+   parent, reads the outcomes, selects and branches again; the scene and the 25 arcs come from
+   [examples/sphere_reaches.py](../examples/sphere_reaches.py), which `examples/scoring.py` uses
+   too. The program imports it from the checkout's `examples/`, so `tests/doc_check.py` runs it in
+   the repository's root (`<!-- check: python NAME repo -->`) against the installed package.
+8. **No selection is indexed before it is checked.** `select` returns None and `rank` an empty
+   array when no candidate qualifies; every example and documented program handles that case
+   before it indexes a result. The draft above printed `offsets[best]` before its check; it now
+   prints inside it.
 
 ## Open questions (resolved: the proposed defaults)
 
