@@ -66,6 +66,9 @@ class JointImpedance {
   // physics step. d must be as start(), restore() or the last step left it: call mj_forward after
   // changing it. Throws std::logic_error unless running.
   const JointImpedanceStep &step(mjData *d, const double *q_d, const double *dq_d);
+  // End the control now, before the next period, with status stopped and this reason (an Mpc's
+  // stop fallback, as TorqueControl::halt). Throws std::logic_error unless running.
+  void halt(const char *reason);
 
   // The control's whole state with d's, and its restoration, which leaves d current: continuing
   // from a restored checkpoint is bitwise the same as continuing from the captured state.

@@ -1090,6 +1090,37 @@ only in PR 5. Until then, each is a library-internal hook (`src/mpc_access.hpp`,
 - **Python's `Mpc(..., terminate=)`** needs PR 3's `mf.Mpc`, so it comes with PR 4. PR 5 adds
   `mf.stop_near`, which rollouts take now.
 
+**Amended from PR 4's implementation.**
+- **The constructor.** `Mpc(panda, options, Config config = {})`, with `MpcControl<Control>::Config`
+  the kernel's configuration: `ImpedanceConfig`, `MotionConfig`, `CartesianConfig`,
+  `TorqueConfig`, and the empty `MpcNoConfig` for `Controller` and `JointImpedance`, which take
+  none. `Mpc<TorqueControl>` has one more form, `(panda, options, config, check_rate)`, as
+  `TorquePool`'s. These are the kernels' arguments, as proposed, without a variadic template.
+- **A motion with an external torque** (`MotionConfig::external_torque`, a law beside the
+  generator) is refused at construction: a plan carries the generator's commands only, so the
+  law's targets have nowhere to come from.
+- **The tick log's default** is the control's kernel's default trace, not none. That keeps
+  `SphereMpc`'s row for `CartesianImpedance`, and `mpc_handoff`'s logs are byte-identical.
+- **The stop fallback per control.** `JointImpedance` gains `halt(reason)`, as `TorqueControl`
+  has, so both torque controls halt (`stop_force`, not branchable). `Controller` has no stop of
+  its own: the run ends `exhausted` at the tick boundary, `complete` and branchable. `Motion`'s
+  `stop()` holds the desired position, which decelerates through its rate limiter; with
+  `limit_rate` off the robot rejects the hold as a velocity discontinuity, and the run ends
+  `fault`. When every decision has been made and the last plan runs out, the run ends
+  `exhausted` without the fallback, under either one, as in PR 1.
+- **A body's errors** are reported in the event only for the bodies checked, and its velocity
+  errors only when `velocity` is compared. The test scene's free box touches nothing, yet a push
+  on it can still change the arm at rounding: the constraint solver's iterations run over every
+  dof, the box's included. On the FR3 the arm's q differs by about 1e-15 at T; on the Panda it
+  happened not to. `mpc_controls` therefore compares the arm with 1e-9 tolerances, and the box
+  with the declared ones.
+- **The discontinuity check** uses `CartesianMotion` with its rate limiter off. Under a rate
+  limiter, as `Motion`'s default, a jump in a proposal is limited, not rejected.
+- **Python's `Mpc`** with `terminate=`, `bodies`, `trace` and the other controls needs PR 3's
+  `mf.Mpc`; it follows it. PR 4 is C++: `examples/downstream/mpc_controls.cpp`.
+- **Example 2's three cases** are its own (PR 6); `mpc_controls` checks the push and the strike
+  on a free box.
+
 ## Qualification
 
 `SphereMpc`'s recorded behavior is the reference. Checks keep #76's three kinds.

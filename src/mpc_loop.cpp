@@ -21,6 +21,8 @@
 #include "mj_franka/mpc.hpp"
 #include "mpc_access.hpp"
 #include "mpc_log.hpp"
+#include "mpc_plant.hpp"
+#include "trace_rows.hpp"
 
 namespace mj_franka {
 
@@ -73,8 +75,7 @@ const char *to_string(RequestStatus s) {
 // for that count to reach 0 after the join.
 template <class Control>
 struct Mpc<Control>::Core {
-  static constexpr int W = MpcControl<Control>::kCommandWidth;
-  static constexpr int R = MpcControl<Control>::kRowWidth;
+  using Plant = detail::MpcPlant<Control>;
   static constexpr int kSlots = 5;
 
   // A plan slot. The planner writes a free slot and marks it ready; the executor takes it, and
@@ -88,6 +89,7 @@ struct Mpc<Control>::Core {
     int length = 0;
     std::array<double, 7> q{}, dq{};
     std::vector<double> commands;  // capacity x W
+    std::vector<double> bodies;    // the check's bodies predicted at T: nb x kBodyValues
   };
 
   // The executor's snapshot for one decision: x(k) and the committed commands over [k, k + lead).
@@ -102,22 +104,30 @@ struct Mpc<Control>::Core {
 
   struct TickEntry {
     MpcTickRecord record;
-    std::array<double, R> row{};
+    std::vector<double> row;  // layout.row
   };
 
-  Core(const PandaModel &p, MpcOptions opts, const Config &config)
-      : panda(p), o(std::move(opts)), control(p, config), predictor(p, config) {}
+  Core(const PandaModel &p, MpcOptions opts, const Config &config, bool check_rate)
+      : panda(p), o(std::move(opts)), control(p, config, check_rate),
+        predictor(p, config, check_rate), W(control.width()) {}
   ~Core() {
     if (d) mj_deleteData(d);
     if (pd) mj_deleteData(pd);
     if (kin) mj_deleteData(kin);
+    if (pkin) mj_deleteData(pkin);
   }
 
   const PandaModel &panda;
-  const MpcOptions o;
-  Control control, predictor;  // the executor's and the planner's
+  MpcOptions o;  // its trace's bodies point to trace_bodies
+  Plant control, predictor;  // the executor's and the planner's
+  const int W;               // doubles per command
+  std::vector<int> trace_bodies;  // the tick log's bodies (o.trace.bodies)
+  TraceLayout layout;             // the tick log's rows
+  int nb = 0;                     // the handoff check's bodies
   mjData *d = nullptr, *pd = nullptr;
-  mjData *kin = nullptr;  // the Terminate's StepView scratch (StepView::body), the executor's
+  // The executor's kinematics scratch (StepView::body, the trace's and the check's bodies), and
+  // the predictor's (the check's bodies at the predicted T).
+  mjData *kin = nullptr, *pkin = nullptr;
   std::unique_ptr<Terminate> term;  // the executor's copy of options.terminate (start())
   std::vector<char> arm;  // per body: part of the arm (the contact flag)
   std::int64_t period_ns = 0;
@@ -140,6 +150,7 @@ struct Mpc<Control>::Core {
   std::vector<double> previous;  // the last submitted plan (the republish fault)
   int previous_length = 0;
   std::int64_t planted_full = 0;  // the newest decision the full-slots fault has refused
+  std::vector<double> record_bodies;  // the handed request's predicted bodies (the check's)
   char error[256] = {};
   // The end: written by the executor before done.
   Checkpoint end_state;
@@ -158,6 +169,9 @@ struct Mpc<Control>::Core {
     return n - 1 < static_cast<std::int64_t>(o.delay.size()) ? o.delay[n - 1] : o.default_delay;
   }
   void executor();
+  bool compare_bodies(const Plan &p, double &position, double &orientation,
+                      std::array<double, 2> &velocity);
+  std::vector<double> rows, measured;  // the executor's row, and the check's bodies measured at T
   Plan *free_slot(const Plan *other);
   void publish(Plan &p, std::int64_t decision, MpcAnswer answer, bool stop_run,
                const double *commands, int length);
@@ -176,17 +190,17 @@ void Mpc<Control>::Core::executor() {
   // The outstanding decision (-1: none), its delivery tick (deterministic), how many have been
   // requested, the last request's tick, and the earliest tick for the next.
   std::int64_t awaited = -1, delivery = -1, requested = 0, last_k = 0, next_k = first_request;
-  std::array<double, R> row{};
-  {
-    std::array<double, 7> q;
-    for (int j = 0; j < 7; ++j) q[j] = row[1 + j] = d->qpos[panda.qadr[j]];
-    const std::array<double, 16> T = control.forward(q);
-    std::copy(T.begin() + 12, T.begin() + 15, row.begin() + 8);
-    row[11] = arm_contact(d) ? 1.0 : 0.0;
-  }
-  auto event = [&](MpcEventKind kind, const Plan &p, std::int64_t tick, double qe, double dqe) {
+  std::vector<double> &row = rows;
+  std::array<double, 13> load{};  // the last period's load (none before the first)
+  struct BodyErrors {
+    double position = 0, orientation = 0;
+    std::array<double, 2> velocity{};
+  };
+  auto event = [&](MpcEventKind kind, const Plan &p, std::int64_t tick, double qe, double dqe,
+                   const BodyErrors &b) {
     if (!events.push([&](MpcEvent &e) {
-          e = {kind, p.decision, tick, p.handoff, p.delivered, qe, dqe};
+          e = {kind, p.decision, tick, p.handoff, p.delivered, qe, dqe,
+               b.position, b.orientation, b.velocity};
         })) {
       dropped.fetch_add(1);
       dropped_events.fetch_add(1);
@@ -204,8 +218,9 @@ void Mpc<Control>::Core::executor() {
       static_cast<std::int64_t>(std::min(o.deterministic_timeout_s, 1e9) * 1e9));
   MpcStatus end = MpcStatus::kStopped;
   std::int64_t tick = 0, periods = 0, steps = 0;
-  int stop_step = 0, judged = 0;  // judged: the Terminate's code, at a period boundary
-  const mjModel *m = panda.model();
+  int stop_step = 0, judged = 0;  // judged: the Terminate's code
+  bool within = false;    // the Terminate stopped inside Controller's tick (judge_step)
+  bool stopping = false;  // the stop fallback has stopped the control
   for (;; ++tick) {
     // 1. Stop: before the real-time clock's wait for the tick, and again once it wakes, so that
     // a stop() during the wait applies no further command.
@@ -240,7 +255,7 @@ void Mpc<Control>::Core::executor() {
       if (det && p.delivered > tick) continue;
       if (!det) p.delivered = tick;
       if (p.decision <= max_seen) {  // not the outstanding decision: nothing to resolve
-        event(MpcEventKind::kStale, p, tick, 0, 0);
+        event(MpcEventKind::kStale, p, tick, 0, 0, {});
         free_slot(p);
         continue;
       }
@@ -253,7 +268,7 @@ void Mpc<Control>::Core::executor() {
       event(p.answer == MpcAnswer::kFailed     ? MpcEventKind::kError
             : p.answer == MpcAnswer::kDeclined ? MpcEventKind::kNoWinner
                                                : MpcEventKind::kLate,
-            p, tick, 0, 0);
+            p, tick, 0, 0, {});
       resolve(p, tick);
       failed = failed || (p.answer == MpcAnswer::kFailed && p.stop_run);
       free_slot(p);
@@ -265,7 +280,7 @@ void Mpc<Control>::Core::executor() {
     // 4. The handoff: switch if the state measured at T is the one predicted.
     if (pending && pending->handoff == tick) {
       double qe = 0.0, dqe = 0.0;
-      bool same = !o.check.contact || row[11] == (pending->contact ? 1.0 : 0.0);
+      bool same = !o.check.contact || arm_contact(d) == pending->contact;
       for (int j = 0; j < 7; ++j) {
         const double q = d->qpos[panda.qadr[j]], dq = d->qvel[panda.dadr[j]];
         const double eq = std::abs(q - pending->q[j]), edq = std::abs(dq - pending->dq[j]);
@@ -273,12 +288,14 @@ void Mpc<Control>::Core::executor() {
         dqe = std::max(dqe, edq);
         same = same && eq <= o.check.q && edq <= o.check.dq;
       }
+      BodyErrors be;
+      if (nb > 0) same = compare_bodies(*pending, be.position, be.orientation, be.velocity) && same;
       resolve(*pending, tick);
       if (pending->validate && !same) {
-        event(MpcEventKind::kInvalid, *pending, tick, qe, dqe);
+        event(MpcEventKind::kInvalid, *pending, tick, qe, dqe, be);
         free_slot(*pending);
       } else {
-        event(MpcEventKind::kSwitched, *pending, tick, qe, dqe);
+        event(MpcEventKind::kSwitched, *pending, tick, qe, dqe, be);
         free_slot(*active);
         active = pending;
         active->state.store(Plan::kActive, std::memory_order_release);
@@ -302,7 +319,7 @@ void Mpc<Control>::Core::executor() {
       control.capture_into(d, snap.state);
       for (int j = 0; j < o.lead; ++j)
         std::copy(command(index + j), command(index + j) + W, snap.committed.begin() + W * j);
-      std::copy(row.begin() + 12, row.begin() + 25, snap.load.begin());
+      snap.load = load;
       snap.tick = tick, snap.handoff = tick + o.lead, snap.time = d->time, snap.wall = wall;
       awaited = ++requested;
       last_k = tick;
@@ -315,12 +332,16 @@ void Mpc<Control>::Core::executor() {
       end = MpcStatus::kExhausted;  // every decision made, and the last plan has run out
       break;
     }
-    // 7. The command, or the fallback's.
+    // 7. The command, or the fallback's. Under stop, the control's own stop: a halt ends the run
+    // here; a motion's stop() decelerates to rest over the next periods, its commands ignored.
     if (index >= active->length) {
-      if (stop_fallback) {
-        control.halt("plan exhausted");  // short: no allocation
-        end = MpcStatus::kExhausted;
-        break;
+      if (stop_fallback && !stopping) {
+        control.halt();  // a short reason: no allocation
+        stopping = true;
+        if (!control.decelerates()) {
+          end = MpcStatus::kExhausted;
+          break;
+        }
       }
       flags |= kMpcExhausted;
     }
@@ -329,55 +350,53 @@ void Mpc<Control>::Core::executor() {
       const bool on = tick == o.faults.from;
       for (int i = 0; i < 3; ++i) d->xfrc_applied[6 * o.faults.body + i] = on ? o.faults.force[i] : 0;
     }
-    // 8. One period.
-    const double before = d->time;
-    const ImpedanceStep &st = control.step(d, c);
+    // 8. One period, the robot's checks, then the application's Terminate after each physics
+    // step (as the control's kernel runs it). A period whose command was rejected ran no step,
+    // and is not checked.
+    const detail::PlantPeriod pp =
+        control.step(d, c, term.get(), kin, active->decision, static_cast<int>(tick));
     ++periods;
-    const bool stepped = d->time != before;
-    steps += stepped;
-    row[0] = st.torque.time;
-    std::copy(st.torque.q.begin(), st.torque.q.end(), row.begin() + 1);
-    const std::array<double, 16> P = control.forward(st.torque.q);
-    std::copy(P.begin() + 12, P.begin() + 15, row.begin() + 8);
-    row[11] = arm_contact(d) ? 1.0 : 0.0;
-    std::copy(st.torque.load.begin(), st.torque.load.end(), row.begin() + 12);
-    const MotionStatus ms = control.status();
-    if (ms != MotionStatus::kRunning) flags |= kMpcReflex;
-    // The application's Terminate, after the robot's checks of the step (as a kernel runs it). A
-    // period whose command was rejected ran no step, and is not checked.
-    const int app = term && stepped ? term->check(StepView(m, d, kin, active->decision, 0,
-                                                           static_cast<int>(tick), 1, 1))
-                                    : 0;
+    steps += pp.steps;
+    if (layout.row > 0)
+      control.row(layout, d, kin, arm, trace_bodies, c, pp.stepped, row.data());
+    load = control.load(pp.stepped);
+    const bool running = control.running();
+    if (!running) flags |= kMpcReflex;
     // 9. The log.
     if (!ticks.push([&](TickEntry &k) {
           k.record = {tick, wall, active->decision, index, flags};
-          k.row = row;
+          std::copy(row.begin(), row.end(), k.row.begin());
         })) {
       dropped.fetch_add(1);
       dropped_ticks.fetch_add(1);
     }
     ++index;
-    if (ms != MotionStatus::kRunning) {  // the robot's stop wins over the application's
-      end = ms == MotionStatus::kReflex ? MpcStatus::kReflex : MpcStatus::kFault;
-      stop_step = stepped ? 1 : 0;
+    if (!running) {  // the robot's stop wins over the application's
+      const RolloutStatus rs = control.status();
+      end = stopping && rs == RolloutStatus::kStopForce ? MpcStatus::kExhausted  // at rest
+            : rs == RolloutStatus::kReflex             ? MpcStatus::kReflex
+                                                       : MpcStatus::kFault;
+      stop_step = pp.steps;
       break;
     }
-    if (app != 0) {
+    if (pp.code != 0) {
       end = MpcStatus::kTerminated;
-      judged = app;
-      stop_step = 1;
+      judged = pp.code;
+      within = pp.within;
+      stop_step = pp.steps;
       break;
     }
   }
   // On any end: a pending plan is cancelled, and the outstanding request with it.
   if (pending) {
-    event(MpcEventKind::kCancelled, *pending, tick, 0, 0);
+    event(MpcEventKind::kCancelled, *pending, tick, 0, 0, {});
     free_slot(*pending);
   }
   control.capture_into(d, end_state);
-  robot = rollout_status(control.status());
+  robot = control.status();
   reason = judged;
-  result.status = judged ? RolloutStatus::kJudge : robot;
+  result.status = !judged ? robot : within ? RolloutStatus::kJudgeStep : RolloutStatus::kJudge;
+  if (judged && within) control.finish(end_state, RolloutStatus::kJudgeStep);  // not a parent
   result.reason = judged;
   result.periods = static_cast<int>(periods);
   result.steps = steps;
@@ -385,6 +404,49 @@ void Mpc<Control>::Core::executor() {
   status.store(end, std::memory_order_release);
   done.store(true, std::memory_order_release);
   stop.store(true, std::memory_order_release);
+}
+
+// The handoff check's bodies (mpc.hpp, HandoffCheck): x(T)'s 13 values per body, computed on the
+// executor's scratch as the predictor computed x_hat(T)'s, against the plan's. A tolerance of 0
+// compares the values bitwise; a NaN never passes. The errors are the largest over the bodies.
+template <class Control>
+bool Mpc<Control>::Core::compare_bodies(const Plan &p, double &position, double &orientation,
+                                        std::array<double, 2> &velocity) {
+  const mjModel *m = panda.model();
+  detail::body_block(m, d, kin, o.check.bodies, measured.data());
+  auto equal = [](const double *a, const double *b, int n) {
+    for (int i = 0; i < n; ++i)
+      if (!(a[i] == b[i])) return false;  // NaN: never equal
+    return true;
+  };
+  auto dist = [](const double *a, const double *b) {
+    const double x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return std::sqrt(x * x + y * y + z * z);
+  };
+  auto within = [&](double err, double tol, const double *a, const double *b, int n) {
+    return tol == 0 ? equal(a, b, n) : err <= tol;  // a NaN error fails err <= tol
+  };
+  const bool velocities = o.check.velocity.has_value();
+  bool same = true;
+  for (int i = 0; i < nb; ++i) {
+    const double *x = measured.data() + size_t(i) * kBodyValues;
+    const double *y = p.bodies.data() + size_t(i) * kBodyValues;
+    const double e = dist(x, y);
+    const double dot = std::abs(x[3] * y[3] + x[4] * y[4] + x[5] * y[5] + x[6] * y[6]);
+    const double a = 2.0 * std::acos(std::min(1.0, dot));
+    position = std::max(position, e);
+    orientation = std::max(orientation, std::isnan(dot) ? dot : a);
+    same = same && within(e, o.check.position, x, y, 3) &&
+           within(std::isnan(dot) ? dot : a, o.check.orientation, x + 3, y + 3, 4);
+    if (velocities) {
+      const double v = dist(x + 7, y + 7), w = dist(x + 10, y + 10);
+      velocity[0] = std::max(velocity[0], v);
+      velocity[1] = std::max(velocity[1], w);
+      same = same && within(v, (*o.check.velocity)[0], x + 7, y + 7, 3) &&
+             within(w, (*o.check.velocity)[1], x + 10, y + 10, 3);
+    }
+  }
+  return same;
 }
 
 // A free slot other than other, or nullptr. Only the planner's thread takes a free slot (the
@@ -404,6 +466,7 @@ void Mpc<Control>::Core::publish(Plan &p, std::int64_t decision, MpcAnswer kind,
   p.validate = o.prediction == MpcPrediction::kExact;
   p.contact = record.contact, p.q = record.q, p.dq = record.dq;
   if (commands) std::copy(commands, commands + static_cast<size_t>(W) * length, p.commands.begin());
+  std::copy(record_bodies.begin(), record_bodies.end(), p.bodies.begin());
   p.state.store(Plan::kReady, std::memory_order_release);
 }
 
@@ -457,30 +520,53 @@ struct Call {
 }  // namespace
 
 template <class Control>
-Mpc<Control>::Mpc(const PandaModel &panda, MpcOptions o, Config config) {
+Mpc<Control>::Mpc(const PandaModel &panda, MpcOptions o, Config config)
+    : Mpc(panda, std::move(o), std::move(config), true, 0) {}
+
+template <class Control>
+Mpc<Control>::Mpc(const PandaModel &panda, MpcOptions o, Config config, bool check_rate)
+  requires std::is_same_v<Control, TorqueControl>
+    : Mpc(panda, std::move(o), std::move(config), check_rate, 0) {}
+
+template <class Control>
+Mpc<Control>::Mpc(const PandaModel &panda, MpcOptions o, Config config, bool check_rate, int) {
   auto bad = [](const char *what) { throw std::invalid_argument(std::string("Mpc: ") + what); };
   if (o.lead < 1) bad("lead must be at least 1 period");
   if (o.horizon < 1) bad("horizon must be at least 1 period");
   if (o.period < 0 || o.execute < 0) bad("period and execute cannot be negative");
   if (!o.fallback) bad("a fallback is required: hold or stop (docs/async_mpc.md)");
+  if (*o.fallback == MpcFallback::kHold)
+    if (const char *why = Core::Plant::hold_refusal(config)) bad(why);
   if (o.max_decisions < 0 || o.max_ticks < 0) bad("max_decisions and max_ticks cannot be negative");
   if (o.tick_log < 1 || o.event_log < 1 || o.decision_log < 1) bad("every log needs an entry");
-  if (!(o.check.q >= 0) || !(o.check.dq >= 0)) bad("handoff tolerances must be at least 0");
+  if (!(o.check.q >= 0) || !(o.check.dq >= 0) || !(o.check.position >= 0) ||
+      !(o.check.orientation >= 0) ||
+      (o.check.velocity && (!((*o.check.velocity)[0] >= 0) || !((*o.check.velocity)[1] >= 0))))
+    bad("handoff tolerances must be at least 0");
   if (o.clock == MpcClock::kDeterministic &&
       (o.default_delay < 1 || std::any_of(o.delay.begin(), o.delay.end(), [](int x) { return x < 1; })))
     bad("deterministic delays must be at least 1 period");
   if (!(o.deterministic_timeout_s > 0)) bad("deterministic_timeout_s must be positive");
   const mjModel *m = panda.model();
+  detail::check_bodies(m, o.check.bodies);
+  detail::check_bodies(m, o.trace.bodies);
   const MpcFaults &f = o.faults;
   if ((f.from >= 0 || f.to >= 0) && (f.body < 1 || f.body >= m->nbody))
     bad("a fault's force needs a body of the model");
-  core_ = std::make_shared<Core>(panda, std::move(o), config);
+  std::vector<int> trace_bodies(o.trace.bodies.begin(), o.trace.bodies.end());
+  core_ = std::make_shared<Core>(panda, std::move(o), config, check_rate);
   Core &c = *core_;
+  c.trace_bodies = std::move(trace_bodies);
+  c.o.trace.bodies = c.trace_bodies;
+  c.o.trace.terminal_bodies = nullptr, c.o.trace.rows = 0;
+  c.layout = c.control.layout(c.o.trace.columns, static_cast<int>(c.trace_bodies.size()));
+  c.nb = static_cast<int>(c.o.check.bodies.size());
   c.d = mj_makeData(m);
   c.pd = mj_makeData(m);
   c.kin = mj_makeData(m);
-  if (!c.d || !c.pd || !c.kin) throw std::runtime_error("Mpc: mj_makeData failed");
-  c.period_ns = static_cast<std::int64_t>(std::llround(m->opt.timestep * 1e9));
+  c.pkin = mj_makeData(m);
+  if (!c.d || !c.pd || !c.kin || !c.pkin) throw std::runtime_error("Mpc: mj_makeData failed");
+  c.period_ns = static_cast<std::int64_t>(std::llround(m->opt.timestep * c.control.substeps() * 1e9));
   const int first = m->jnt_bodyid[m->actuator_trnid[2 * panda.actuators[0]]];  // link1
   c.arm.assign(m->nbody, 0);
   for (int b = 1; b < m->nbody; ++b) {
@@ -488,10 +574,19 @@ Mpc<Control>::Mpc(const PandaModel &panda, MpcOptions o, Config config) {
     while (a > 0 && a != first) a = m->body_parentid[a];
     c.arm[b] = a == first;
   }
-  for (auto &p : c.slots) p.commands.assign(static_cast<size_t>(c.o.horizon) * Core::W, 0.0);
-  c.snap.committed.assign(static_cast<size_t>(c.o.lead) * Core::W, 0.0);
-  c.previous.assign(static_cast<size_t>(c.o.horizon) * Core::W, 0.0);
-  c.ticks.init(c.o.tick_log, typename Core::TickEntry{});
+  const size_t W = static_cast<size_t>(c.W), body_values = size_t(c.nb) * kBodyValues;
+  for (auto &p : c.slots) {
+    p.commands.assign(static_cast<size_t>(c.o.horizon) * W, 0.0);
+    p.bodies.assign(body_values, 0.0);
+  }
+  c.record_bodies.assign(body_values, 0.0);
+  c.measured.assign(body_values, 0.0);
+  c.rows.assign(static_cast<size_t>(c.layout.row), 0.0);
+  c.snap.committed.assign(static_cast<size_t>(c.o.lead) * W, 0.0);
+  c.previous.assign(static_cast<size_t>(c.o.horizon) * W, 0.0);
+  typename Core::TickEntry shape;
+  shape.row.assign(static_cast<size_t>(c.layout.row), 0.0);
+  c.ticks.init(c.o.tick_log, shape);
   c.events.init(c.o.event_log, MpcEvent{});
   c.decisions.init(c.o.decision_log, MpcRecord{});
 }
@@ -514,7 +609,17 @@ const MpcOptions &Mpc<Control>::options() const {
 
 template <class Control>
 double Mpc<Control>::period_s() const {
-  return core_->panda.model()->opt.timestep;
+  return core_->panda.model()->opt.timestep * core_->control.substeps();
+}
+
+template <class Control>
+int Mpc<Control>::command_width() const {
+  return core_->W;
+}
+
+template <class Control>
+int Mpc<Control>::row_width() const {
+  return core_->layout.row;
 }
 
 template <class Control>
@@ -522,8 +627,9 @@ void Mpc<Control>::start(const Checkpoint &parent, const double *initial, int n)
   Core &c = *core_;
   if (c.started.load()) throw std::logic_error("Mpc: a run starts once");
   if (n < 1 || !initial) throw std::invalid_argument("Mpc: start needs at least one command");
-  if (!finite(initial, static_cast<size_t>(n) * Core::W))
+  if (!finite(initial, static_cast<size_t>(n) * c.W))
     throw std::invalid_argument("Mpc: an initial command is not finite");
+  c.control.check_plan(initial, n, *c.o.fallback == MpcFallback::kHold);
   // The application's Terminate: refused for another model, then cloned here, on the calling
   // thread, before anything of the run changes.
   std::unique_ptr<Terminate> term;
@@ -536,14 +642,14 @@ void Mpc<Control>::start(const Checkpoint &parent, const double *initial, int n)
     if (!term) throw std::invalid_argument("Mpc: the terminate callback's clone() returned null");
   }
   c.control.restore(c.d, parent);
-  if (c.control.status() != MotionStatus::kRunning)
+  if (!c.control.running())
     throw std::invalid_argument("Mpc: the parent's control is not running");
   c.snap.state = c.control.capture(c.d);
   c.end_state = c.control.capture(c.d);
   typename Core::Plan &a = c.slots[0];
-  if (a.commands.size() < static_cast<size_t>(n) * Core::W)
-    a.commands.resize(static_cast<size_t>(n) * Core::W);
-  std::copy(initial, initial + static_cast<size_t>(n) * Core::W, a.commands.begin());
+  if (a.commands.size() < static_cast<size_t>(n) * c.W)
+    a.commands.resize(static_cast<size_t>(n) * c.W);
+  std::copy(initial, initial + static_cast<size_t>(n) * c.W, a.commands.begin());
   a.length = n, a.decision = 0;
   a.state.store(Core::Plan::kActive);
   c.first_request = std::max(0, n - c.o.lead);
@@ -578,10 +684,11 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   const std::int64_t n = sn.seq.load(std::memory_order_acquire);
   c.handed = n;
   out.decision = n, out.tick = sn.tick, out.handoff = sn.handoff;
-  // The time at T: CartesianImpedance's period is one physics step, and MuJoCo adds timestep to
-  // data.time once per step, so this sum is the executor's data.time at T bitwise.
+  // The time at T: MuJoCo adds timestep to data.time once per physics step, substeps per period,
+  // so this sum is the executor's data.time at T bitwise.
   out.observed_time = out.handoff_time = sn.time;
-  for (int j = 0; j < c.o.lead; ++j) out.handoff_time += c.panda.model()->opt.timestep;
+  for (int j = 0; j < c.o.lead * c.control.substeps(); ++j)
+    out.handoff_time += c.panda.model()->opt.timestep;
   out.observed = sn.state;
   out.committed.assign(sn.committed.begin(), sn.committed.end());
   // The state at T: the committed commands over [k, T) once, in private, exactly as the
@@ -590,15 +697,15 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
   c.predictor.restore(c.pd, sn.state);
   bool stepped = false;
   if (c.o.prediction == MpcPrediction::kExact)
-    for (int j = 0; j < c.o.lead && c.predictor.status() == MotionStatus::kRunning; ++j) {
+    for (int j = 0; j < c.o.lead && c.predictor.running(); ++j) {
       if (!c.plan_after_end && c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
-      c.predictor.step(c.pd, sn.committed.data() + Core::W * j);
+      c.predictor.step(c.pd, sn.committed.data() + size_t(c.W) * j, nullptr, nullptr, 0, j);
       stepped = true;
       if (c.o.faults.on_prediction_step) c.o.faults.on_prediction_step(n, j);
     }
   // Nor is a request returned once the run has ended: its submission could only be kEnded.
   if (!c.plan_after_end && c.done.load(std::memory_order_acquire)) return RequestStatus::kEnded;
-  out.running = c.predictor.status() == MotionStatus::kRunning;
+  out.running = c.predictor.running();
   c.predictor.capture_into(c.pd, out.predicted);
   RolloutOutcome &s = out.start;
   s = RolloutOutcome{};
@@ -607,8 +714,9 @@ RequestStatus Mpc<Control>::next_request(PlanRequest &out, double timeout_s) {
     s.q[j] = c.pd->qpos[c.panda.qadr[j]];
     s.dq[j] = c.pd->qvel[c.panda.dadr[j]];
   }
-  s.O_T_EE = c.predictor.forward(s.q);
-  s.load = stepped ? c.predictor.last().torque.load : sn.load;
+  s.O_T_EE = c.predictor.pose(s.q);
+  s.load = stepped ? c.predictor.load(true) : sn.load;
+  if (c.nb > 0) detail::body_block(c.panda.model(), c.pd, c.pkin, c.o.check.bodies, c.record_bodies.data());
   s.arm_contact = c.arm_contact(c.pd);
   MpcRecord &r = c.record;
   r = MpcRecord{};
@@ -625,8 +733,10 @@ SubmitStatus Mpc<Control>::submit(std::int64_t decision, const double *commands,
   const Call call(c.calls);
   if (n < 1 || n > c.o.horizon || !commands)
     throw std::invalid_argument("Mpc: a plan needs 1 to horizon commands");
-  if (!finite(commands, static_cast<size_t>(n) * Core::W))
+  if (!finite(commands, static_cast<size_t>(n) * c.W))
     throw std::invalid_argument("Mpc: a plan's command is not finite");
+  c.control.check_plan(commands, c.o.execute > 0 ? std::min(n, c.o.execute) : n,
+                       *c.o.fallback == MpcFallback::kHold);
   return c.answer(decision, MpcAnswer::kSubmitted, commands, n, nullptr, false);
 }
 
@@ -682,10 +792,11 @@ template <class Control>
 std::vector<MpcTickRecord> Mpc<Control>::ticks(std::vector<double> *rows) {
   const auto entries = core_->ticks.drain();
   std::vector<MpcTickRecord> out(entries.size());
-  if (rows) rows->resize(entries.size() * Core::R);
+  const size_t R = static_cast<size_t>(core_->layout.row);
+  if (rows) rows->resize(entries.size() * R);
   for (size_t i = 0; i < entries.size(); ++i) {
     out[i] = entries[i].record;
-    if (rows) std::copy(entries[i].row.begin(), entries[i].row.end(), rows->begin() + Core::R * i);
+    if (rows) std::copy(entries[i].row.begin(), entries[i].row.end(), rows->begin() + R * i);
   }
   return out;
 }
@@ -725,6 +836,11 @@ RolloutResult Mpc<Control>::final_result() const {
 }
 
 template class Mpc<CartesianImpedance>;
+template class Mpc<Controller>;
+template class Mpc<Motion>;
+template class Mpc<CartesianMotion>;
+template class Mpc<TorqueControl>;
+template class Mpc<JointImpedance>;
 
 void detail::MpcAccess::plan_after_end(Mpc<CartesianImpedance> &mpc) {
   if (mpc.core_->started.load()) throw std::logic_error("Mpc: plan_after_end is set before start");

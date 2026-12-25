@@ -106,10 +106,12 @@ out-of-tree program.
   from the predicted state at the next handoff and delivers the winner to start there. Neither
   thread takes the GIL; `wait()` releases it, and `ticks()`, `events()` and `decisions()` copy
   the bounded logs out as arrays: [mpc.md](mpc.md#planning-while-the-arm-moves).
-- **`Mpc<CartesianImpedance>(const PandaModel&, MpcOptions, ImpedanceConfig)`** (C++ only for now)
-  is `SphereMpc`'s executor and handoff rules without its task: the application plans on its own
-  thread with `next_request`, `submit`, `decline` and `fail`, an application `Terminate` can end
-  the run, and the run's end is a checkpoint with a rollout's status:
+- **`Mpc<Control>(const PandaModel&, MpcOptions, ...)`** (C++ only for now), on any of the six
+  controls with its kernel's arguments (`Mpc<CartesianImpedance>(panda, options,
+  impedance_config)`, `Mpc<Controller>(panda, options)`), is `SphereMpc`'s executor and handoff
+  rules without its task: the application plans on its own thread with `next_request`, `submit`,
+  `decline` and `fail`, the handoff check can include scene bodies, an application `Terminate`
+  can end the run, and the run's end is a checkpoint with a rollout's status:
   [mpc.md](mpc.md#the-executor-without-the-sphere).
 - **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
   TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation

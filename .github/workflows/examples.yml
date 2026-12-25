@@ -84,9 +84,13 @@ jobs:
               | tee "$RUNNER_TEMP/mpc-sphere-cpp-$k.txt"
             "$RUNNER_TEMP/build-downstream/mpc_checks" --out "$RUNNER_TEMP/mpc-checks-$k.json" \
               | tee "$RUNNER_TEMP/mpc-checks-$k.txt"
+            # Every control and both arms against their rollout kernels; a scene body at handoff.
+            "$RUNNER_TEMP/build-downstream/mpc_controls" --out "$RUNNER_TEMP/mpc-controls-$k.json" \
+              | tee "$RUNNER_TEMP/mpc-controls-$k.txt"
           done
           cmp "$RUNNER_TEMP/mpc-sphere-cpp-1.json" "$RUNNER_TEMP/mpc-sphere-cpp-2.json"
           cmp "$RUNNER_TEMP/mpc-checks-1.json" "$RUNNER_TEMP/mpc-checks-2.json"
+          cmp "$RUNNER_TEMP/mpc-controls-1.json" "$RUNNER_TEMP/mpc-controls-2.json"
           # docs/api.md#models (#119): an installed model edited with MuJoCo's mjSpec API in C++;
           # tests/test_model_editing.py compares it with mj_franka.models.spec().
           for robot in panda fr3; do
