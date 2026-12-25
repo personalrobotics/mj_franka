@@ -242,6 +242,7 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda | H | — | — | supported | `examples/downstream/mpc_handoff.cpp` (`examples`) | — |
 | Python | Panda, FR3 | H | — | — | supported; real-time thresholds diagnostic on hosted runners | `tests/test_mpc.py::parity` (`examples`); `examples/mpc_sphere.py` (`examples`) | — |
+| Python `Mpc` (`CartesianImpedance`) | Panda | H | — | — | supported | `tests/test_async_mpc.py::sphere` (`examples`) | other controls, scene bodies and an executor `Terminate`: later steps of #102 |
 | `fci.Arm`, served clients, `FrankaRobot`, `FrankyRun` | — | — | — | — | not offered | — | — |
 
 ## Refusals

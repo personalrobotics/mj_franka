@@ -25,7 +25,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]  # Linux x86-64, macOS arm64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -431,6 +431,13 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_mpc.py" "$RUNNER_TEMP/mpc-report.json" \
             --cpp "$RUNNER_TEMP/mpc-handoff.json" --timing diagnostic \
             | tee -a "$RUNNER_TEMP/mpc-sphere.txt"
+          # docs/mpc.md#from-python (#102): mf.Mpc with planners in Python, against the same log;
+          # shutdown without the planner, the atexit hook and the GIL. Twice, byte-identical.
+          for k in 1 2; do
+            python -I "$GITHUB_WORKSPACE/tests/test_async_mpc.py" "$RUNNER_TEMP/async-mpc-$k.json" \
+              --cpp "$RUNNER_TEMP/mpc-handoff.json" | tee "$RUNNER_TEMP/async-mpc-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/async-mpc-1.json" "$RUNNER_TEMP/async-mpc-2.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
@@ -479,6 +486,7 @@ jobs:
             ${{ runner.temp }}/torque-session-report.json
             ${{ runner.temp }}/mpc-sphere.json
             ${{ runner.temp }}/mpc-report.json
+            ${{ runner.temp }}/async-mpc-*
             ${{ runner.temp }}/mpc-sphere.txt
             ${{ runner.temp }}/mpc-sphere-fr3.json
             ${{ runner.temp }}/mpc-sphere-fr3.txt

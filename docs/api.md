@@ -106,13 +106,16 @@ out-of-tree program.
   from the predicted state at the next handoff and delivers the winner to start there. Neither
   thread takes the GIL; `wait()` releases it, and `ticks()`, `events()` and `decisions()` copy
   the bounded logs out as arrays: [mpc.md](mpc.md#planning-while-the-arm-moves).
-- **`Mpc<Control>(const PandaModel&, MpcOptions, ...)`** (C++ only for now), on any of the six
-  controls with its kernel's arguments (`Mpc<CartesianImpedance>(panda, options,
-  impedance_config)`, `Mpc<Controller>(panda, options)`), is `SphereMpc`'s executor and handoff
-  rules without its task: the application plans on its own thread with `next_request`, `submit`,
-  `decline` and `fail`, the handoff check can include scene bodies, an application `Terminate`
-  can end the run, and the run's end is a checkpoint with a rollout's status:
-  [mpc.md](mpc.md#the-executor-without-the-sphere).
+- **`Mpc<Control>(const PandaModel&, MpcOptions, ...)`**, on any of the six controls with its
+  kernel's arguments (`Mpc<CartesianImpedance>(panda, options, impedance_config)`,
+  `Mpc<Controller>(panda, options)`), is `SphereMpc`'s executor and handoff rules without its
+  task: the application plans on its own thread with `next_request`, `submit`, `decline` and
+  `fail`, the handoff check can include scene bodies, an application `Terminate` can end the run,
+  and the run's end is a checkpoint with a rollout's status:
+  [mpc.md](mpc.md#the-executor-without-the-sphere). Python's `Mpc(controller, lead=, horizon=,
+  fallback=, planner=)` takes seconds and plans with a `planner=` callable or with `requests()`,
+  `submit` and `decline`, on `CartesianImpedance`, without scene bodies or a `Terminate` for now:
+  [from Python](mpc.md#from-python).
 - **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
   TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation
   with `run_simulated` or on a robot with `FrankaRobot::run`. A `TorqueLaw` is your own law in
