@@ -1,6 +1,7 @@
 // Model-predictive control while the arm moves (docs/mpc.md, issue #52). Simulation only.
 //
-// SphereMpc runs #38's sphere reach (examples/mpc_sphere.py) with two native threads:
+// SphereMpc runs #38's sphere reach (examples/mpc_sphere.py) on Mpc<CartesianImpedance> (below),
+// with #38's planner as its application, so two native threads:
 //   - the executor steps its own simulated arm (CartesianImpedance on its own mjData) every 1 ms
 //     tick, applying the committed target;
 //   - the planner replans continuously: for each decision it takes the executor's snapshot at
@@ -190,14 +191,14 @@ class SphereMpc {
   void stop();
   // Wait for the run to end (timeout_s < 0: forever). True if it ended.
   bool wait(double timeout_s = -1.0);
-  MpcStatus status() const { return status_.load(std::memory_order_acquire); }
+  MpcStatus status() const;
 
   // Copy out what has been logged since the last call, oldest first.
   std::vector<MpcTick> ticks();
   std::vector<MpcEvent> events();
   std::vector<MpcDecision> decisions();
-  std::int64_t dropped_ticks() const { return tick_dropped_.load(); }
-  std::int64_t dropped_events() const { return event_dropped_.load(); }
+  std::int64_t dropped_ticks() const;
+  std::int64_t dropped_events() const;
   std::int64_t dropped_decisions() const { return decision_dropped_.load(); }
 
   // The candidate targets for reference r0 (n x horizon x 16, column-major poses), as
@@ -205,21 +206,15 @@ class SphereMpc {
   std::vector<double> candidates(const std::array<double, 3> &r0) const;
 
  private:
-  struct Plan;
-  struct Snapshot;
-  struct Impl;
-  void executor();
+  struct Impl;  // Mpc<CartesianImpedance> and the sphere's planner (src/mpc.cpp)
   void planner();
-  bool arm_contact(const mjData *d) const;
   int delay(int n) const;
 
   const PandaModel &panda_;
   MpcConfig c_;
   std::unique_ptr<Impl> s_;
-  std::atomic<MpcStatus> status_{MpcStatus::kIdle};
-  std::atomic<bool> stop_{false};
-  std::atomic<std::int64_t> tick_dropped_{0}, event_dropped_{0}, decision_dropped_{0};
-  std::thread executor_, planner_;
+  std::atomic<std::int64_t> decision_dropped_{0};
+  std::thread planner_;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -353,6 +348,10 @@ struct MpcControl<CartesianImpedance> {
   static constexpr int kRowWidth = kImpedanceTraceWidth;
 };
 
+namespace detail {
+struct MpcAccess;  // the library's own uses (src/mpc_access.hpp)
+}  // namespace detail
+
 template <class Control>
 class Mpc {
  public:
@@ -414,6 +413,7 @@ class Mpc {
   RolloutResult final_result() const;
 
  private:
+  friend struct detail::MpcAccess;
   struct Core;  // shared by the executor and the planner's calls (src/mpc_loop.cpp)
   std::shared_ptr<Core> core_;
   std::thread executor_;
