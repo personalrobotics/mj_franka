@@ -104,6 +104,8 @@ const char *to_string(MpcStatus s) {
     case MpcStatus::kFault: return "fault";
     case MpcStatus::kError: return "error";
     case MpcStatus::kTimeout: return "timeout";
+    case MpcStatus::kUnobserved: return "unobserved";
+    case MpcStatus::kMismatch: return "mismatch";
   }
   return "?";
 }
@@ -117,6 +119,7 @@ const char *to_string(MpcEventKind k) {
     case MpcEventKind::kNoWinner: return "no_winner";
     case MpcEventKind::kError: return "error";
     case MpcEventKind::kCancelled: return "cancelled";
+    case MpcEventKind::kDeferred: return "deferred";
   }
   return "?";
 }
