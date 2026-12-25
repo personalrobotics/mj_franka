@@ -473,6 +473,9 @@ std::span<Checkpoint> children_of(std::vector<Checkpoint> &children, const Outpu
   return {children.data(), size_t(n)};
 }
 
+// A control's fault_cause() as (RolloutCause, index, value).
+nb::tuple cause_tuple(const StopCause &c) { return nb::make_tuple(c.cause, c.index, c.value); }
+
 std::string message_of(const RolloutOutcome &r) {
   return std::string(r.message, strnlen(r.message, sizeof r.message));
 }
@@ -976,6 +979,8 @@ void bind_motion(nb::module_ &m) {
           "ValueError for another motion's checkpoint (layout, model or configuration).")
       .def_prop_ro("status", [](const PyMotion &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyMotion &p) { return p.motion.reason(); })
+      .def_prop_ro("fault_cause", [](const PyMotion &p) { return cause_tuple(p.motion.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyMotion &p) { return p.motion.last(); });
 
   nb::class_<PyMotionPool>(m, "MotionPool")
@@ -1317,6 +1322,8 @@ void bind_cartesian(nb::module_ &m) {
           "q"_a, "O_T_EE (4 x 4) of joints q: the robot model's kinematics and end effector.")
       .def_prop_ro("status", [](const PyCartesian &p) { return p.motion.status(); })
       .def_prop_ro("reason", [](const PyCartesian &p) { return p.motion.reason(); })
+      .def_prop_ro("fault_cause", [](const PyCartesian &p) { return cause_tuple(p.motion.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("q_d", [](const PyCartesian &p) { return p.motion.q_d(); });
 
   nb::class_<PyCartesianMotionPool>(m, "CartesianMotionPool")
@@ -1709,6 +1716,8 @@ void bind_torque(nb::module_ &m) {
           "Restore a capture() of this control's model: continuing is bitwise the same.")
       .def_prop_ro("status", [](const PyTorque &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyTorque &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyTorque &p) { return cause_tuple(p.control.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyTorque &p) { return p.control.last(); })
       .def_prop_ro("tau_J_d", [](const PyTorque &p) { return p.control.tau_J_d(); });
 
@@ -1825,6 +1834,8 @@ void bind_joint_impedance(nb::module_ &m) {
           "Restore a capture() of this control's model: continuing is bitwise the same.")
       .def_prop_ro("status", [](const PyJointImpedance &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyJointImpedance &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyJointImpedance &p) { return cause_tuple(p.control.fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyJointImpedance &p) { return p.control.last(); });
 
   nb::class_<PyJointImpedancePool>(m, "JointImpedancePool")
@@ -2080,6 +2091,8 @@ void bind_impedance(nb::module_ &m) {
           "data"_a, "checkpoint"_a)
       .def_prop_ro("status", [](const PyImpedance &p) { return p.control.status(); })
       .def_prop_ro("reason", [](const PyImpedance &p) { return p.control.reason(); })
+      .def_prop_ro("fault_cause", [](const PyImpedance &p) { return cause_tuple(p.control.torque_control().fault_cause()); },
+                   "The check a fault ended the control with: (RolloutCause, index, value), as the terminal record's cause fields; (NONE, -1, 0.0) otherwise, and after start() or restore() (a checkpoint does not hold it; docs/api.md).")
       .def_prop_ro("last", [](const PyImpedance &p) { return p.control.last(); });
 
   nb::class_<PyImpedancePool>(m, "ImpedancePool")
