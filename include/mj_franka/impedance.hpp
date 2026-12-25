@@ -152,11 +152,15 @@ class ImpedancePool {
   // F_T_NE * NE_T_EE; a zero-period candidate's is the parent's (parent_outcome()). spec as
   // TorquePool's: tau the applied torque, command the period's target (16, as the call lays it
   // out); no desired.
+  // terminate and ids (docs/outcomes.md, "Application termination"): as Pool's. The callback is
+  // checked after each period's physics step, after the control's own checks; one physics step
+  // per period, so its stop is always judge (stop_step 1), whose child may be branched from.
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *periods, int n, std::span<Checkpoint> children,
                RolloutResult *results = nullptr, const ImpedanceGains *gains = nullptr,
                double *trace = nullptr, size_t trace_stride = 0,
-               RolloutOutcome *outcomes = nullptr, const TraceSpec *spec = nullptr);
+               RolloutOutcome *outcomes = nullptr, const TraceSpec *spec = nullptr,
+               const Terminate *terminate = nullptr, std::span<const std::int64_t> ids = {});
   // 0.4's form, with ImpedanceResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
   // deduced, so a literal nullptr picks the RolloutResult form above.
   template <class R, std::enable_if_t<std::is_same_v<R, ImpedanceResult>, int> = 0>
@@ -193,7 +197,8 @@ class ImpedancePool {
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
            ImpedanceResult *legacy, const ImpedanceGains *gains, double *trace,
            size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec,
-           bool row_major = false);
+           bool row_major = false, const Terminate *terminate = nullptr,
+           std::span<const std::int64_t> ids = {});
 
   const PandaModel &panda_;
   ImpedanceConfig c_;

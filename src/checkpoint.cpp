@@ -48,6 +48,7 @@ const char *to_string(RolloutStatus s) {
     case RolloutStatus::kJudge: return "judge";
     case RolloutStatus::kStopForce: return "stop_force";
     case RolloutStatus::kFault: return "fault";
+    case RolloutStatus::kJudgeStep: return "judge_step";
   }
   return "unknown";
 }

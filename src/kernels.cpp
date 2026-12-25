@@ -315,6 +315,12 @@ constexpr int kMotionDesired = 21, kCartesianDesired = 28;
 // children span captures none (children=False). The trace holds the groups of layout (spec's
 // columns), command(i, k, buf) giving period k's command; spec's bodies are computed on each
 // worker's kinematics scratch, and its terminal body block written like the terminal record.
+//
+// With terminate (docs/outcomes.md, "Application termination"; already checked), each worker's
+// copy is checked after each period's physics step, after the control's own checks: a nonzero
+// code ends a still running candidate with judge (stop_step 1, branchable: one physics step per
+// period, so never judge_step); if the control stopped at that step, its status wins and the code
+// is the terminal record's app_reason.
 template <class Control, class Step, class Command>
 void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const PandaModel &panda,
                const std::vector<char> &arm, const std::array<double, 16> &F_T_EE,
@@ -322,12 +328,14 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const Pan
                std::span<Checkpoint> children, RolloutResult *results, double *trace,
                size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec,
                const TraceLayout &layout, bool pose_row_major, const Step &step,
-               const Command &command) {
+               const Command &command, const Terminate *terminate,
+               std::span<const std::int64_t> ids) {
   const mjModel *m = panda.model();
   const bool keep = !children.empty();
   const pk::Pose F = pk::from_array(F_T_EE);
   const size_t nb = spec.bodies.size();
   if (nb) detail::PoolAccess::prepare_kinematics(pool);
+  const detail::PoolAccess::TerminateCopies copies(pool, terminate);
   const bool pose = layout.has(TraceGroup::kEe) || layout.has(TraceGroup::kEeRotation);
   const auto nan_rows = [&](double *row, int from) {
     if (row && from < spec.rows)
@@ -339,7 +347,7 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const Pan
     double *bodies = spec.terminal_bodies && nb
                          ? spec.terminal_bodies + size_t(i) * nb * kBodyValues
                          : nullptr;
-    mjData *kin = nb ? detail::PoolAccess::kinematics(pool, w) : nullptr;
+    mjData *kin = nb || terminate ? detail::PoolAccess::kinematics(pool, w) : nullptr;
     if (periods[i] == 0) {  // an identity rollout: the parent, bit for bit
       if (keep) children[i] = parent;
       if (outcomes) detail::parent_outcome(panda, d, parent.world(), arm, F_T_EE, outcomes[i]);
@@ -353,6 +361,11 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const Pan
     }
     Control &c = *ctl[w];
     restore_worker(c, d, parent);
+    Terminate *term = detail::PoolAccess::terminate(pool, w);
+    const std::int64_t id = ids.empty() ? std::int64_t(i) : ids[size_t(i)];
+    if (term) term->begin(id);
+    int app = 0;          // the callback's code at the last period's step
+    bool judged = false;  // it stopped the candidate, still running
     int k = 0;
     long long steps = 0;
     bool stepped = false;  // whether the last period ran its physics step
@@ -379,21 +392,32 @@ void run_items(Pool &pool, std::vector<std::unique_ptr<Control>> &ctl, const Pan
         detail::write_row(layout, panda, d, kin, arm, spec.bodies, v, row);
         row += layout.row;
       }
+      if (term && stepped) {  // after the control's own checks for this step
+        app = term->check(StepView(m, d, kin, id, i, k, 1, 1));
+        if (app != 0) {
+          judged = c.status() == MotionStatus::kRunning;
+          ++k;
+          break;
+        }
+      }
     }
     nan_rows(row, k);
     if (keep) c.capture_into(d, children[i]);
-    if (outcomes)
+    if (outcomes) {
       detail::write_outcome(panda, d, arm, F_T_EE, *load,
                             c.status() == MotionStatus::kFault ? c.reason().c_str() : nullptr,
                             outcomes[i]);
+      outcomes[i].app_reason = app;
+    }
     if (bodies) detail::body_block(m, d, kin, spec.bodies, bodies);
     if (results) {
       const MotionStatus st = c.status();
       RolloutResult r;
-      r.status = rollout_status(st);
+      r.status = judged ? RolloutStatus::kJudge : rollout_status(st);
+      r.reason = judged ? app : 0;
       r.periods = k;
       r.steps = steps;
-      r.stop_step = st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
+      r.stop_step = judged ? 1 : st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
       results[i] = r;
     }
   });
@@ -426,9 +450,10 @@ std::span<const char *const> TorquePool::trace_columns() { return kColumns; }
 void TorquePool::rollout(const Checkpoint &parent, const double *torques, size_t torques_stride,
                          const int *periods, int n, std::span<Checkpoint> children,
                          RolloutResult *results, double *trace, size_t trace_stride,
-                         RolloutOutcome *outcomes, const TraceSpec *spec) {
+                         RolloutOutcome *outcomes, const TraceSpec *spec,
+                         const Terminate *terminate, std::span<const std::int64_t> ids) {
   run(parent, torques, torques_stride, periods, n, children, results, trace, trace_stride,
-      outcomes, spec ? *spec : TraceSpec{});
+      outcomes, spec ? *spec : TraceSpec{}, terminate, ids);
 }
 
 TraceLayout TorquePool::trace_layout(TraceColumns columns, int bodies) const {
@@ -449,11 +474,13 @@ RolloutOutcome TorquePool::parent_outcome(const Checkpoint &parent, std::span<co
 void TorquePool::run(const Checkpoint &parent, const double *torques, size_t torques_stride,
                      const int *periods, int n, std::span<Checkpoint> children,
                      RolloutResult *results, double *trace, size_t trace_stride,
-                     RolloutOutcome *outcomes, const TraceSpec &spec) {
+                     RolloutOutcome *outcomes, const TraceSpec &spec,
+                     const Terminate *terminate, std::span<const std::int64_t> ids) {
   // Every check before a worker is touched (docs/rollout.md).
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   const TraceLayout layout = trace_layout(spec.columns, int(spec.bodies.size()));
   detail::check_bodies(panda_.model(), spec.bodies);
+  detail::PoolAccess::check_terminate(pool_, terminate, ids, n);
   const TorqueControl &tc = *ctl_[0];
   parent.check(detail::CheckpointAccess::one(tc), Layout::kTorque,
                detail::CheckpointAccess::config_id(tc));
@@ -472,7 +499,8 @@ void TorquePool::run(const Checkpoint &parent, const double *torques, size_t tor
             [&](TorqueControl &c, mjData *d, int i, int k) -> const TorqueStep & {
               return c.step(d, torques + i * torques_stride + 7 * size_t(k));
             },
-            [&](int i, int k, double *) { return torques + i * torques_stride + 7 * size_t(k); });
+            [&](int i, int k, double *) { return torques + i * torques_stride + 7 * size_t(k); },
+            terminate, ids);
 }
 
 // ---- JointImpedancePool ----
@@ -490,9 +518,11 @@ void JointImpedancePool::rollout(const Checkpoint &parent, const double *q_d, si
                                  const double *dq_d, size_t dq_d_stride, const int *periods, int n,
                                  std::span<Checkpoint> children, RolloutResult *results,
                                  double *trace, size_t trace_stride,
-                                 RolloutOutcome *outcomes, const TraceSpec *spec) {
+                                 RolloutOutcome *outcomes, const TraceSpec *spec,
+                                 const Terminate *terminate,
+                                 std::span<const std::int64_t> ids) {
   run(parent, q_d, q_d_stride, dq_d, dq_d_stride, periods, n, children, results, trace,
-      trace_stride, outcomes, spec ? *spec : TraceSpec{});
+      trace_stride, outcomes, spec ? *spec : TraceSpec{}, terminate, ids);
 }
 
 TraceLayout JointImpedancePool::trace_layout(TraceColumns columns, int bodies) const {
@@ -513,10 +543,12 @@ void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t
                              const double *dq_d, size_t dq_d_stride, const int *periods, int n,
                              std::span<Checkpoint> children, RolloutResult *results,
                              double *trace, size_t trace_stride, RolloutOutcome *outcomes,
-                             const TraceSpec &spec) {
+                             const TraceSpec &spec, const Terminate *terminate,
+                             std::span<const std::int64_t> ids) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   const TraceLayout layout = trace_layout(spec.columns, int(spec.bodies.size()));
   detail::check_bodies(panda_.model(), spec.bodies);
+  detail::PoolAccess::check_terminate(pool_, terminate, ids, n);
   parent.check(detail::CheckpointAccess::one(*ctl_[0]), Layout::kJointImpedance, 0);
   check_branchable(parent);
   if (!children.empty() && static_cast<int>(children.size()) < n)
@@ -543,7 +575,8 @@ void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t
               const double *dq = dq_d + i * dq_d_stride + 7 * size_t(k);
               std::copy(q, q + 7, buf), std::copy(dq, dq + 7, buf + 7);
               return static_cast<const double *>(buf);
-            });
+            },
+            terminate, ids);
 }
 
 // ---- MotionPool ----
@@ -570,9 +603,10 @@ void MotionPool::rollout(const Checkpoint &parent, const double *commands, size_
                          const int *periods, int n, std::span<Checkpoint> children,
                          RolloutResult *results, const double *law_targets, size_t law_stride,
                          const bool *finish, double *trace, size_t trace_stride,
-                         RolloutOutcome *outcomes, const TraceSpec *spec) {
+                         RolloutOutcome *outcomes, const TraceSpec *spec,
+                         const Terminate *terminate, std::span<const std::int64_t> ids) {
   run(parent, commands, commands_stride, periods, n, children, results, law_targets, law_stride,
-      finish, trace, trace_stride, outcomes, spec ? *spec : TraceSpec{});
+      finish, trace, trace_stride, outcomes, spec ? *spec : TraceSpec{}, terminate, ids);
 }
 
 TraceLayout MotionPool::trace_layout(TraceColumns columns, int bodies) const {
@@ -595,10 +629,12 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
                      const int *periods, int n, std::span<Checkpoint> children,
                      RolloutResult *results, const double *law_targets, size_t law_stride,
                      const bool *finish, double *trace, size_t trace_stride,
-                     RolloutOutcome *outcomes, const TraceSpec &spec) {
+                     RolloutOutcome *outcomes, const TraceSpec &spec,
+                     const Terminate *terminate, std::span<const std::int64_t> ids) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   const TraceLayout trace_cols = trace_layout(spec.columns, int(spec.bodies.size()));
   detail::check_bodies(panda_.model(), spec.bodies);
+  detail::PoolAccess::check_terminate(pool_, terminate, ids, n);
   if (laws_.empty() && law_targets)
     throw std::invalid_argument("law targets need a pool with laws (an external torque, #97)");
   const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
@@ -630,7 +666,8 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
                               last ? MotionFinish::kGenerator : MotionFinish::kNone);
               return c.step(d, cmd, last);
             },
-            [&](int i, int k, double *) { return commands + i * commands_stride + 7 * size_t(k); });
+            [&](int i, int k, double *) { return commands + i * commands_stride + 7 * size_t(k); },
+            terminate, ids);
 }
 
 // ---- CartesianMotionPool ----
@@ -661,10 +698,12 @@ void CartesianMotionPool::rollout(const Checkpoint &parent, const double *comman
                                   std::span<Checkpoint> children, RolloutResult *results,
                                   const double *law_targets, size_t law_stride,
                                   const bool *finish, double *trace, size_t trace_stride,
-                                  RolloutOutcome *outcomes, const TraceSpec *spec) {
+                                  RolloutOutcome *outcomes, const TraceSpec *spec,
+                                  const Terminate *terminate,
+                                  std::span<const std::int64_t> ids) {
   run(parent, commands, commands_stride, false, elbows, elbows_stride, periods, n, children,
       results, law_targets, law_stride, finish, trace, trace_stride, outcomes,
-      spec ? *spec : TraceSpec{});
+      spec ? *spec : TraceSpec{}, terminate, ids);
 }
 
 TraceLayout CartesianMotionPool::trace_layout(TraceColumns columns, int bodies) const {
@@ -692,10 +731,12 @@ void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
                               std::span<Checkpoint> children, RolloutResult *results,
                               const double *law_targets, size_t law_stride, const bool *finish,
                               double *trace, size_t trace_stride, RolloutOutcome *outcomes,
-                              const TraceSpec &spec) {
+                              const TraceSpec &spec, const Terminate *terminate,
+                              std::span<const std::int64_t> ids) {
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   const TraceLayout trace_cols = trace_layout(spec.columns, int(spec.bodies.size()));
   detail::check_bodies(panda_.model(), spec.bodies);
+  detail::PoolAccess::check_terminate(pool_, terminate, ids, n);
   if (laws_.empty() && law_targets)
     throw std::invalid_argument("law targets need a pool with laws (an external torque, #97)");
   const Layout layout = !c_.external_torque && c_.controller == InternalController::kJointImpedance
@@ -742,7 +783,8 @@ void CartesianMotionPool::run(const Checkpoint &parent, const double *commands,
             },
             [&](int i, int k, double *) {  // as the caller laid it out
               return commands + i * commands_stride + width * size_t(k);
-            });
+            },
+            terminate, ids);
 }
 
 }  // namespace mj_franka

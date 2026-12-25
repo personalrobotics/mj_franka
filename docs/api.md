@@ -568,8 +568,9 @@ three keyword-only arguments in Python:
   A duplicate, a wrong length or a non-integer is refused before any worker is touched;
 - `terminal=True`: `batch.terminal`, each candidate's record of the state its child is captured
   from: `time` (n), `q` and `dq` (n × 7), `ee` (n × 4 × 4, row-major, O), `load` (n × 13, at the
-  last physics step), `contact` (n, bool, any contact on an arm body) and `message` (a list of n
-  str, a fault's reason). `time`, `q` and `dq` equal the child's world state bitwise. `batch.start`
+  last physics step), `contact` (n, bool, any contact on an arm body), `message` (a list of n
+  str, a fault's reason) and `app_reason` (n int32, a `terminate=` callback's code at the last
+  step, else 0). `time`, `q` and `dq` equal the child's world state bitwise. `batch.start`
   is the parent's record (`time` a float, `q` (7,), `ee` (4, 4)). `terminal=False` gives `None` for
   both;
 - `children=True`: `children=False` gives `batch.children` None, with no copies, and leaves every
@@ -653,6 +654,68 @@ In C++ the `RolloutResult` forms take a trailing `const TraceSpec *spec` (`Pool`
 `terminal_bodies` block (n × k × `kBodyValues`) and `rows` (above 0: rows past a candidate's end
 are NaN). `kernel.trace_layout(columns, k)` gives a row's width and each group's offset, and
 `parent_outcome(parent, bodies, block)` the parent's bodies.
+
+**Application termination** ([outcomes.md](outcomes.md#application-termination-a-compiled-callback),
+#101). Every kernel's `rollout` takes `terminate=None`, keyword-only: a compiled callback that may
+stop one candidate during the rollout with the application's reason code. The robot's own checks
+always run first and cannot be bypassed: if the reflex stops a candidate at a step where the
+callback also fires (or, in `Pool`, the monitored limit over the tick that ends there), the
+robot's status wins and the callback's code is `batch.terminal.app_reason`.
+- **Built in:** `mj_franka.stop_on_contact(model, a, b, *, reason=1, every_step=True)` stops on a
+  contact between a geom of `a` and one of `b` (each a body name, meaning all its geoms, else a geom
+  name, or a body id, or a list of them). It reads `mjData`'s contact list after the step: the
+  contacts detected at the step's start, whose forces that step applied.
+  `mj_franka.stop_in_region(model, body, lower, upper, *, reason=1, every_step=True)` stops when
+  the body's position after the step's integration is inside the box `lower <= p <= upper` (world
+  frame, m; bounds may be infinite). Both return a `mj_franka.Terminate`. `every_step=False` checks
+  only after a period's last physics step;
+- **Your own:** a C++ `mj_franka::Terminate` (`include/mj_franka/terminate.hpp`) from a compiled
+  extension, passed as its `"mj_franka.terminate.v1"` capsule or as any object whose
+  `__mj_franka_terminate__()` returns one. The capsule holds a `TerminateHandle` naming the
+  `MJF_VERSION` it was built against; another version is a `ValueError`, and anything else a
+  `TypeError`. [examples/downstream/terminate.cpp](../examples/downstream/terminate.cpp) is one,
+  built with that directory's CMake against the installed package;
+- **Statuses:** a stop at a period's last physics step is `judge`, with `reason` the code; its child
+  may be branched from and continues exactly. In `Pool`, a stop after an earlier step of the 10 ms
+  tick is `judge_step` (`RolloutStatus.JUDGE_STEP`, 7): the child is the state after that step
+  (and the tick's closing `mj_forward`), `stop_step` names the step, and it is not branchable. The
+  1 ms kernels run one physics step per period, so their stops are always `judge`;
+- **Refused** before any worker is touched: a callback built for another model (`ValueError`), and
+  the capsule errors above. A callback that never stops leaves every output bitwise the same.
+
+```python
+stop = mj_franka.stop_on_contact(model, ["hand", "left_finger", "right_finger"], "table", reason=2)
+batch = pool.rollout(parent, targets, terminate=stop)
+touched = batch.reason == 2          # with status JUDGE (or JUDGE_STEP inside a Pool tick)
+```
+
+In C++ every kernel's `RolloutResult` form takes a trailing `const Terminate *terminate` and
+`std::span<const std::int64_t> ids` (each candidate's `StepView::id`; empty: its index). The
+interface:
+- `clone()`: once per worker per batch, on the calling thread, before any candidate runs; the
+  copies are destroyed before `rollout` returns, which keeps no reference to the caller's object.
+  It may throw. Every copy is made before any worker holds one, so a `clone()` that throws
+  partway is strongly exception-safe:
+  - the exception reaches the caller (in Python, as that exception's Python translation; a null
+    copy is `std::invalid_argument`, a `ValueError`);
+  - no candidate runs, and the parent is unchanged;
+  - no worker keeps a copy, so the next batch, with a callback or without, is bitwise a fresh
+    kernel's;
+  - only each worker's kinematics scratch may already exist, which holds no state;
+- `begin(id)`: on the worker's copy, before each candidate's first period;
+- `check(const StepView &) noexcept`: after each physics step (`every_step()`), or a period's last
+  only, after the robot's checks. 0 continues, a positive code stops. It runs concurrently with the
+  other workers' copies: it reads its view, writes only its own copy, and must not allocate, lock,
+  throw, do I/O or call Python;
+- `StepView`: `model`, `data` (the candidate's own `mjData` after the step), `id`, `candidate`,
+  `period` (0-based), `step` and `steps_per_period` (1-based; 10 in `Pool`, 1 in the 1 ms
+  kernels), `time`, and `body(id)`, the body's post-integration pose (`BodyPose`: `pos`, `quat` w x
+  y z), computed once per step on the worker's own scratch `mjData`, the same body frame as the
+  `bodies` trace group;
+- `model_id()`: the model it was built for (`mj_franka::model_id`), or 0 for any.
+
+`ContactStop` and `RegionStop` are the built-ins in C++. The callback's state is never in a
+checkpoint: a rollout from a child starts it again with `begin`.
 
 In Python, **`mj_franka.make_pool(control, workers, pin=True)`** returns the kernel for a
 configured standalone control: `Pool` for a `Controller`, `MotionPool` for a `Motion`,

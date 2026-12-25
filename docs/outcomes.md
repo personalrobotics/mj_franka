@@ -2,8 +2,9 @@
 
 Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
 to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`), PR 2
-(selection) and PR 3 (selective traces and bodies) are implemented, with the amendments under
-"Amendments from implementation (PR 1)", "(PR 2)" and "(PR 3)"; nothing from PRs 4–6 is. It
+(selection), PR 3 (selective traces and bodies) and PR 4 (application termination) are
+implemented, with the amendments under "Amendments from implementation (PR 1)" to "(PR 4)";
+nothing from PRs 5–6 is. It
 builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
@@ -762,6 +763,73 @@ from the text above in these points:
     bodies.
 12. **`trace=`** stays positional on the kernels that already took it. On `Pool`, where it is new,
     it is keyword-only.
+
+## Amendments from implementation (PR 4)
+
+PR 4 implements "Application termination", `judge_step`, `app_reason` and E6, and differs from
+the text above in these points:
+1. **Precedence in `Pool`.** At each physics step the reflex comes first. After the tick (complete,
+   or ended early by the reflex or the callback) the monitored limit is evaluated over the steps
+   the tick ran, as `Controller::run` evaluates it, and it also wins over the callback. Only then
+   does the callback's code stop the candidate. The templated judge forms keep their own order
+   (reflex, judge, limit), unchanged, and take no `Terminate`.
+2. **When the callback runs in `Pool`.** It runs right after each physics step's robot check, and
+   before the tick's closing `mj_forward`, also at the tick's last step. So it sees the same
+   post-step state at every step. A `judge_step` tick still runs its closing `mj_forward`, as a
+   tick the reflex ends early does. That changes no integration state, so the child is exactly
+   the state after the stopping step. The trace's last row and the terminal record are taken after
+   it, and the monitor's history advances.
+3. **`app_reason`** is the callback's code whenever it fired at the candidate's last physics step:
+   equal to `reason` for `judge` and `judge_step`, and the overridden code under a robot stop. It
+   is in `RolloutOutcome` (C++) and `batch.terminal.app_reason` (n int32), not in
+   `RolloutResult`. `batch.start.app_reason` is 0. `cause`, `cause_index` and `cause_value` are
+   still left out (PR 1's amendment 1); they follow in a separate PR.
+4. **`StepView`** is a class with a constructor, which the kernels call. Its public read-only
+   members are those of the design, plus `time`. `body()` calls the `bodies` trace group's own
+   functions, so it reports the same point (the body frame, `xpos` and `xquat`) as those rows. It
+   returns the pose only and NaN for an id that is no body. It shares each worker's kinematics
+   scratch with the `bodies` trace group, which recomputes from the candidate's state.
+5. **Which steps are checked.** The callback is not called for a period that ran no physics step
+   (a command rejected before it, `fault`). `begin(id)` is called before the first period of each
+   candidate that has one; zero-period candidates run nothing.
+6. **Copies.** The worker copies are destroyed when the batch ends, also on an exception, so the
+   kernel holds nothing of the callback between calls. All copies are made before any worker
+   holds one, so a `clone()` that throws, or returns null (`std::invalid_argument`), leaves every
+   worker without a copy and the exception reaches the caller; the next batch is a fresh kernel's
+   (tests/test_batch_kernels.py, the downstream module's `clones=`). Each worker's kinematics scratch is made on the calling thread by the
+   first batch with a callback. `tests/alloc.cpp` counts no allocation in batches with a callback.
+   It wraps the callback so that its `clone()` is not counted, since clone is the per-batch
+   allocation the design allows.
+7. **C++ signatures.** Every kernel's `RolloutResult` form ends with
+   `const Terminate *terminate = nullptr, std::span<const std::int64_t> ids = {}` after `spec`.
+   On `Pool` that is the form without a judge. `ids` gives each candidate's `StepView::id`: empty
+   means the index, and another size than n is `std::invalid_argument`. C++ does not check that
+   ids are distinct; Python does, as in PR 1.
+8. **The capsule** points to a `TerminateHandle {version, terminate}` (`terminate.hpp`, which also
+   defines `kTerminateCapsule`). `version` must equal this build's `MJF_VERSION` string exactly;
+   another version, a missing one or a null callback is a `ValueError`. A capsule of another name,
+   an object without `__mj_franka_terminate__`, or one that returns no capsule is a `TypeError`.
+   The callback must outlive the call; the binding holds the capsule for the call's duration.
+9. **The built-ins** are `mj_franka::ContactStop` and `RegionStop` in C++. In Python,
+   `stop_on_contact` and `stop_in_region` return a `mj_franka.Terminate`. Its
+   `__mj_franka_terminate__()` capsule keeps the object alive. Both take keyword-only `reason=1`
+   (at least 1) and `every_step=True`. A side of `stop_on_contact` is a name, a body id or a list of
+   them. A name means a body (all its geoms) if the model has a body of that name, else a geom.
+   `stop_in_region`'s box is closed and its bounds may be infinite.
+10. **The downstream example** (`examples/downstream/terminate.cpp`) is a plain CPython extension
+    module, `terminate_example`, with no binding library. The downstream `CMakeLists.txt` builds it
+    when Python's development headers are found; CI's uv-managed Python has them. Its
+    `ForbiddenContact` has three codes:
+    - 1, success: a body's post-integration position is in a goal box;
+    - 2, rejection: a forbidden contact;
+    - 3: the candidate ran past a per-id step budget.
+    Code 3 shows `begin(id)` and per-candidate state, and the tests use it to show that ids reach
+    the callback. `tests/test_batch_kernels.py` now requires `--terminate-module <dir>`.
+11. **Python's 0.4 dict form** of `Pool`'s batch maps `judge_step` to `Stop.TASK`, as `judge`.
+12. **Tests** (section `terminate` of `tests/test_batch_kernels.py`, both arms):
+    - the transient contact is a free ball passing a gate geom with `margin = gap`, a contact that
+      is detected but applies no force, for 4 physics steps inside one tick;
+    - the region test runs on `MotionPool`, where the stale `xpos` crosses one period later.
 
 ## Open questions (resolved: the proposed defaults)
 

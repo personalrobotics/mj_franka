@@ -11,9 +11,13 @@ enum class RolloutStatus : int {
   kFinished = 1,   // its finishing period, at rest (the motion modes, #100)
   kReflex = 2,     // the collision reflex halted the robot
   kLimit = 3,      // a monitored Panda limit was exceeded
-  kJudge = 4,      // the caller's judge returned a nonzero code (RolloutResult::reason)
+  kJudge = 4,      // the caller's judge, or a Terminate at a period's end, returned a nonzero
+                   // code (RolloutResult::reason): an application stop
   kStopForce = 5,  // ImpedancePool's declared stop (ImpedanceConfig::stop_force)
   kFault = 6,      // a command the robot rejects
+  // An application stop (a Terminate) after a physics step inside Pool's tick, before the tick's
+  // end: the child is the state after that step, which is not a parent for exact continuation.
+  kJudgeStep = 7,
 };
 const char *to_string(RolloutStatus s);
 
@@ -27,7 +31,7 @@ constexpr bool branchable(RolloutStatus s) {
 // One candidate's outcome.
 struct RolloutResult {
   RolloutStatus status = RolloutStatus::kComplete;
-  int reason = 0;          // the judge's nonzero code when status == kJudge, else 0
+  int reason = 0;          // the application's code when status is kJudge or kJudgeStep, else 0
   int periods = 0;         // command periods executed, including the one that stopped
   long long steps = 0;     // physics steps executed
   int stop_step = 0;       // the physics step of the last period at which it stopped (1-based);

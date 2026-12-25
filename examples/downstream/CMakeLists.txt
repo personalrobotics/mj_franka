@@ -79,3 +79,20 @@ mjf_link_mujoco(branch_again)
 add_executable(select_cases select_cases.cpp)
 target_link_libraries(select_cases PRIVATE mj_franka::mj_franka)
 mjf_link_mujoco(select_cases)
+
+# A downstream application stop (docs/outcomes.md, "Application termination", #101): a C++
+# Terminate as a plain CPython extension module, terminate_example, that hands Python the
+# "mj_franka.terminate.v1" capsule; tests/test_batch_kernels.py --terminate-module imports it from
+# this build directory. Needs Python's development headers (MJF_PYTHON_EXECUTABLE's Python, else
+# the first found); without them it is skipped with a message.
+if(MJF_PYTHON_EXECUTABLE AND NOT Python_EXECUTABLE)
+  set(Python_EXECUTABLE ${MJF_PYTHON_EXECUTABLE})
+endif()
+find_package(Python 3.10 COMPONENTS Interpreter Development.Module)
+if(Python_Development.Module_FOUND)
+  Python_add_library(terminate_example MODULE WITH_SOABI terminate.cpp)
+  target_link_libraries(terminate_example PRIVATE mj_franka::mj_franka)
+  mjf_link_mujoco(terminate_example)
+else()
+  message(STATUS "terminate_example: no Python development headers; not built")
+endif()

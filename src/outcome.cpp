@@ -48,6 +48,7 @@ void write_outcome(const PandaModel &panda, const mjData *d, const std::vector<c
   out.O_T_EE = pose(panda, d, F_T_EE);
   out.load = load;
   out.arm_contact = arm_contact(panda.model(), d, arm);
+  out.app_reason = 0;  // the kernel sets a callback's code after this
   const size_t n = message ? std::min(std::strlen(message), sizeof out.message - 1) : 0;
   if (n) std::memcpy(out.message, message, n);
   std::memset(out.message + n, 0, sizeof out.message - n);

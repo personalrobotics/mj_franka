@@ -208,8 +208,8 @@ caller saved: `world`, `controller` and `extra`.
 
 | Field | Meaning |
 |---|---|
-| `status` | `complete` (ran its whole horizon), `finished` (the candidate's finishing period, at rest: the motion modes of #100), `reflex`, `limit` (a monitored Panda limit), `judge` (the caller's judge, Pool only), `stop_force` (ImpedancePool's declared stop, or a motion brought to rest by `stop()`), `fault` (a command the robot rejects) |
-| `reason` | the judge's nonzero code when `status == judge`, else 0 |
+| `status` | `complete` (ran its whole horizon), `finished` (the candidate's finishing period, at rest: the motion modes of #100), `reflex`, `limit` (a monitored Panda limit), `judge` (an application stop at a period's end: Pool's judge, or any kernel's `terminate=` callback, [outcomes.md](outcomes.md#application-termination-a-compiled-callback)), `judge_step` (a `terminate=` callback's stop after a physics step inside Pool's tick, #101), `stop_force` (ImpedancePool's declared stop, or a motion brought to rest by `stop()`), `fault` (a command the robot rejects) |
+| `reason` | the application's nonzero code when `status` is `judge` or `judge_step`, else 0 |
 | `periods` | periods executed, including the one that stopped |
 | `steps` | physics steps executed (a period that rejects its command before its physics step executes none) |
 | `stop_step` | the physics step within the last period at which it stopped (1-based); 0 if complete, or if it stopped before that period's first physics step (`status` is then `fault`) |
@@ -221,6 +221,7 @@ the same command. It refuses any other parent before mutating a worker, naming t
 |---|---|---|
 | `complete` | still running | **yes** |
 | `judge` | still running; the caller's rule rejected it | **yes**: the library does not interpret the caller's code, and the application decides |
+| `judge_step` | stopped by the application inside Pool's tick, mid-tick (#101) | **no**: the tick is incomplete, so there is no exact continuation |
 | `finished` | ended at rest | **no** for the same command. It may seed a new one: restore, then `start()` (#100) |
 | `stop_force` | halted (`TorqueControl::halt`) | **no** |
 | `reflex` | halted by the robot | **no**. On a robot this needs error recovery; restore, then `start()`, is that recovery |
@@ -231,7 +232,8 @@ The status is in the checkpoint's control block (the 1-scalar block of `tick`, a
 controls' own status), so the rule holds for children reloaded from saved arrays too.
 - The checkpoint records the control's state, not the caller's verdict. A child the judge
   rejected records `complete`, because its control still runs; `judge` appears only in its
-  result.
+  result. A `judge_step` child records `judge_step`, so that no batch branches from its
+  incomplete tick.
 - Only a kernel knows that it stopped a candidate on a limit. `Checkpoint::capture` records
   `reflex` if the controller's reflex has stopped the robot, and `complete` otherwise.
 - A `tick` checkpoint built by the 0.4-signature `from_state` records `complete`, as 0.4 took it.
@@ -293,7 +295,9 @@ Both kernels return one `RolloutBatch` object with attributes:
 
 #101's first PR adds `terminal`, `start` and `ids`, and the keywords `ids=`, `terminal=` and
 `children=` (`children=False` gives `children` None), on every kernel; its second adds the methods
-`eligible`, `rank`, `select` and `branchable`. [outcomes.md](outcomes.md) owns them;
+`eligible`, `rank`, `select` and `branchable`; its fourth adds `terminate=`, a compiled callback
+that may stop a candidate during the rollout, the status `judge_step` and `terminal.app_reason`
+([outcomes.md](outcomes.md#application-termination-a-compiled-callback)). [outcomes.md](outcomes.md) owns them;
 [api.md](api.md#checkpoints) lists them.
 
 `periods` is int32. Another integer dtype is range-checked, then cast. Whole-number floats are

@@ -22,7 +22,10 @@
 // also ranked and selected (eligible, rank, select) into the caller's buffers. Pool, TorquePool,
 // JointImpedancePool, MotionPool and CartesianMotionPool also run with every trace group they have
 // and two bodies (docs/outcomes.md, "Selective traces"), with the terminal body block and the
-// parent's bodies.
+// parent's bodies. Pool's checkpoint batches, TorquePool and JointImpedancePool also run with a
+// compiled callback (docs/outcomes.md, "Application termination": a RegionStop that never stops,
+// and reads StepView::body every step), whose per-batch clone() on the calling thread is the one
+// allocation it makes and is not counted.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -35,6 +38,7 @@
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/pool.hpp"
 #include "mj_franka/select.hpp"
+#include "mj_franka/terminate.hpp"
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
 #include "mj_franka/trace.hpp"
@@ -64,6 +68,34 @@ void operator delete[](void *p, size_t) noexcept { std::free(p); }
 
 namespace t = mjf_test;
 using namespace mj_franka;
+
+namespace {
+// A callback whose clone() is not counted: the kernel clones once per worker per batch, on the
+// calling thread before the batch's loop (docs/outcomes.md), and only the loop must not allocate.
+class Uncounted final : public Terminate {
+ public:
+  explicit Uncounted(std::shared_ptr<const Terminate> inner) : inner_(std::move(inner)) {}
+  std::unique_ptr<Terminate> clone() const override {
+    const bool was = counting.exchange(false);
+    auto copy = std::make_unique<Uncounted>(std::shared_ptr<const Terminate>(inner_->clone()));
+    counting = was;
+    return copy;
+  }
+  void begin(std::int64_t id) noexcept override { mine().begin(id); }
+  int check(const StepView &v) noexcept override { return mine().check(v); }
+  bool every_step() const noexcept override { return inner_->every_step(); }
+  std::uint64_t model_id() const noexcept override { return inner_->model_id(); }
+
+ private:
+  Terminate &mine() const { return const_cast<Terminate &>(*inner_); }
+  std::shared_ptr<const Terminate> inner_;
+};
+// Never stops: a box no body reaches, checked (with StepView::body) after every physics step.
+Uncounted never(const mjModel *m, int body) {
+  return Uncounted(std::make_shared<RegionStop>(m, body, std::array<double, 3>{100, 100, 100},
+                                                std::array<double, 3>{101, 101, 101}));
+}
+}  // namespace
 
 int main(int argc, char **argv) {
   if (argc != 3) {
@@ -198,6 +230,24 @@ int main(int argc, char **argv) {
                   mallocs.load());
       failures += news != 0 || mallocs != 0;
     }
+    {  // with a callback that never stops, every group and two bodies (#101)
+      const Uncounted region = never(m, followed[1]);
+      auto expansions = [&] {
+        for (int e = 0; e < 2; ++e)
+          pool.rollout(parents_cp[e], q.data() + static_cast<size_t>(e) * A * T * 7, T * 7,
+                       lens.data() + e * A, n, kids, kres.data(), true, outs.data(), rows.data(),
+                       size_t(T) * layout.row, &groups, &region, ids);
+      };
+      expansions();
+      news = mallocs = 0;
+      counting = true;
+      for (int k = 0; k < 3; ++k) expansions();
+      counting = false;
+      std::printf("checkpoint pool, 4 workers, a never-stopping callback, every group and 2 "
+                  "bodies: 2 expansions of %d x 3: %ld C++ and %ld MuJoCo allocations\n",
+                  n, news.load(), mallocs.load());
+      failures += news != 0 || mallocs != 0;
+    }
 
     mjData *d = mj_makeData(m);
     Controller c(panda);
@@ -279,7 +329,8 @@ int main(int argc, char **argv) {
       if (kernel.trace_layout(s.columns, 2).row > kWide) std::abort();
       return s;
     };
-    const char *const kTraced[] = {"without trace", "with trace", "every group and 2 bodies"};
+    const char *const kTraced[] = {"without trace", "with trace", "every group and 2 bodies",
+                                   "every group, 2 bodies and a never-stopping callback"};
     TorqueControl tc(pp);
     tc.start(d);
     const std::array<double, 7> zero{};
@@ -305,17 +356,19 @@ int main(int argc, char **argv) {
       TorquePool torque(pp, TorqueConfig{}, true, workers);
       JointImpedancePool joint(pp, workers);
       const TraceSpec tspec = every(torque, false), jspec = every(joint, false);
-      for (int traced : {0, 1, 2}) {
-        double *t = traced == 2 ? wide.data() : traced ? trace.data() : nullptr;
-        const size_t stride = size_t(P) * (traced == 2 ? kWide : W);
-        const bool all = traced == 2;
+      const Uncounted region = never(pm, followed[0]);
+      for (int traced : {0, 1, 2, 3}) {  // 3: every group and 2 bodies, with the callback
+        double *t = traced >= 2 ? wide.data() : traced ? trace.data() : nullptr;
+        const size_t stride = size_t(P) * (traced >= 2 ? kWide : W);
+        const bool all = traced >= 2;
+        const Terminate *term = traced == 3 ? &region : nullptr;
         std::vector<Checkpoint> jkids(n);
         auto both = [&] {
           torque.rollout(torque_parent, tau.data(), size_t(P) * 7, periods.data(), n, kids,
-                         kres.data(), t, stride, outs.data(), all ? &tspec : nullptr);
+                         kres.data(), t, stride, outs.data(), all ? &tspec : nullptr, term, ids);
           joint.rollout(ji_parent, q_d.data(), size_t(P) * 7, dq_d.data(), size_t(P) * 7,
                         periods.data(), n, jkids, kres.data(), t, stride, outs.data(),
-                        all ? &jspec : nullptr);
+                        all ? &jspec : nullptr, term, ids);
           outs[0] = all ? torque.parent_outcome(torque_parent, followed, parent_bodies.data())
                         : torque.parent_outcome(torque_parent);
           outs[1] = all ? joint.parent_outcome(ji_parent, followed, parent_bodies.data())

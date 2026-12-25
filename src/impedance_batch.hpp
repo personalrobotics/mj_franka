@@ -16,10 +16,12 @@ struct ImpedancePoolAccess {
                                 const double *targets, size_t targets_stride, const int *periods,
                                 int n, std::span<Checkpoint> children, RolloutResult *results,
                                 const ImpedanceGains *gains, double *trace,
-                                RolloutOutcome *outcomes, const TraceSpec &spec) {
+                                RolloutOutcome *outcomes, const TraceSpec &spec,
+                                const Terminate *terminate = nullptr,
+                                std::span<const std::int64_t> ids = {}) {
     const size_t row = size_t(pool.trace_layout(spec.columns, int(spec.bodies.size())).row);
     pool.run(parent, targets, targets_stride, periods, n, children, results, nullptr, gains, trace,
-             size_t(spec.rows) * row, outcomes, spec, true);
+             size_t(spec.rows) * row, outcomes, spec, true, terminate, ids);
   }
 };
 

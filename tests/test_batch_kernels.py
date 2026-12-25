@@ -2,7 +2,10 @@
 command mode", #100), and every kernel's terminal record, ids and children (docs/outcomes.md, #101),
 from an installed wheel, on the Panda and the FR3.
 
-    python tests/test_batch_kernels.py <report.json>
+    python tests/test_batch_kernels.py <report.json> --terminate-module <dir>
+
+<dir> holds examples/downstream's terminate_example module (examples/downstream/terminate.cpp),
+built with CMake against the same installed mj_franka.
 
 Each arm stands at its home keyframe above a table whose top is 1 cm below the hand's end
 effector frame (contact solref 0.05 s, so that the hand can rest on it). For each kernel there are
@@ -170,6 +173,26 @@ Checks, for each arm and kernel:
                reference to the control. Refused: a Panda, a pool and None (TypeError, naming the
                supported controls), and a motion whose law is defined in Python (ValueError); a
                control's panda and law properties are the objects it was built with
+  terminate    (docs/outcomes.md, "Application termination", #101) on every kernel above, Pool
+               and ImpedancePool: a callback that never stops (stop_in_region on a box no body
+               reaches, which reads the post-integration pose every step), per step and per
+               period, with and without the bodies group, leaves everything bitwise unchanged;
+               one built for another model is refused before any worker. On both arms: a ball
+               passing a gate (a contact detected without force, margin = gap) for 4 physics steps
+               inside one Pool tick stops Pool with judge_step at the first of them, its child the
+               state after that step (the standalone Controller through the embedding path), not
+               branchable; checked only at each tick's end it is missed, bitwise; JointImpedancePool
+               stops with judge at that period, and its child continues exactly. stop_in_region on
+               MotionPool stops at the first period whose integrated pose is past a plane, one
+               before mjData's stale xpos would. A reflex and the callback at the same step (the
+               downstream callback's step budget set to the reflex's step): the reflex's status,
+               the callback's code in app_reason (Pool, inside a tick, and JointImpedancePool); one
+               step earlier the callback stops. The downstream ForbiddenContact on Pool: distinct
+               success, rejection and budget codes, unaffected siblings, each candidate as if
+               alone, 1, 4 and 16 workers, permuted with ids (and without them the budget follows
+               the id); on JointImpedancePool, rejection and success. Refused: an object that is
+               no callback, a capsule of another name or version or without a callback, and the
+               built-ins' bad arguments; an object with __mj_franka_terminate__ is accepted
 Mode switch (docs/rollout.md, "Switching modes from a child"), for each arm, over 14 modes: the
 12 above (MotionPool in joint position and velocity, each also under the internal Cartesian
 controller, and in joint position with JointImpedanceLaw; CartesianMotionPool in pose and twist,
@@ -241,9 +264,13 @@ def cp_digest(children):
 
 # ---------------- the scene and its arm ----------------
 
+GATE_X, BALL_SPEED, BALL_ENTRY = 0.2, 4.0, 0.0225  # the ball scene: m, m/s, s after home
+
+
 class Arm:
-    def __init__(self, robot, table_dx=0.0, drop=0.01, pendulum=False):
+    def __init__(self, robot, table_dx=0.0, drop=0.01, pendulum=False, ball=False):
         self.robot = robot
+        self.ball = ball
         path = str(mj_franka.models.path(robot))
         bare = mujoco.MjModel.from_xml_path(path)
         d = mujoco.MjData(bare)
@@ -264,6 +291,15 @@ class Arm:
                            contype=0, conaffinity=0, mass=0.5)
             for key in spec.keys:
                 key.qpos = list(key.qpos) + [0.0]
+        if ball:  # a free ball (gravity compensated) flying past a gate it only touches
+            b = spec.worldbody.add_body(name="ball", pos=[0, 1, 0.5], gravcomp=1)
+            b.add_freejoint(name="ball_free")
+            b.add_geom(name="ball_geom", type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.005, 0, 0],
+                       mass=0.01, contype=8, conaffinity=8)
+            # margin = gap: the contact is detected within 0.5 mm and applies no force
+            spec.worldbody.add_geom(name="gate", type=mujoco.mjtGeom.mjGEOM_BOX,
+                                    size=[0.001, 0.05, 0.05], pos=[GATE_X, 1, 0.5], contype=8,
+                                    conaffinity=8, margin=0.0005, gap=0.0005)
         self.model = spec.compile()
         self.panda = mj_franka.Panda(self.model, mj_franka.models.config(robot))
         self.ee = mj_franka.CartesianImpedance(self.panda)
@@ -280,6 +316,11 @@ class Arm:
     def home(self):
         d = mujoco.MjData(self.model)
         mujoco.mj_resetDataKeyframe(self.model, d, self.model.key("home").id)
+        if self.ball:  # its contact begins BALL_ENTRY after home: 13 mm wide, 3.25 ms at 4 m/s
+            a = self.model.jnt_qposadr[self.model.joint("ball_free").id]
+            v = self.model.jnt_dofadr[self.model.joint("ball_free").id]
+            d.qpos[a:a + 7] = [GATE_X - 0.0065 - BALL_SPEED * BALL_ENTRY, 1, 0.5, 1, 0, 0, 0]
+            d.qvel[v] = BALL_SPEED
         mujoco.mj_forward(self.model, d)
         return d
 
@@ -1386,6 +1427,12 @@ def kernel_checks(arm, other, kernel, raw):
     check("outcomes", f"{sec}: terminal=False: no record, everything else bitwise",
           bt.terminal is None and bt.start is None and same_batch(bt, bc, terminal=False))
     check("outcomes", f"{sec}: the start record is the parent's", start_ok(arm, bc, con_p))
+    check("terminate", f"{sec}: a never-stopping callback, per step and per period, leaves the "
+          "batch bitwise unchanged",
+          never_stops_ok(arm, lambda **kw: kernel.rollout(pool4, con_p, cmd_c, **kw), bc))
+    ok, msg = other_model_refused(other, lambda **kw: kernel.rollout(pool4, con_p, cmd_c, **kw),
+                                  lambda: kernel.rollout(pool4, con_p, cmd_c), bc)
+    check("terminate", f"{sec}: a callback built for another model is refused", ok, msg)
 
     # workers
     ok = True
@@ -1820,6 +1867,14 @@ def tick_and_impedance_outcomes(arm):
         pool.rollout(parent, targets, periods), len(periods))
     check("outcomes", f"{sec} Pool: permuted ids permute the results; ids copied; children=False "
           "and terminal=False change nothing else; duplicate ids refused", ok, msg)
+    roll = lambda **kw: pool.rollout(parent, targets, periods, **kw)  # noqa: E731
+    base = roll(trace=True)
+    check("terminate", f"{sec} Pool: a never-stopping callback, per step and per period, leaves "
+          "the batch bitwise unchanged", never_stops_ok(arm, lambda **kw: roll(**{"trace": True, **kw}),
+                                                       base))
+    ok, msg = other_model_refused(Arm(arm.robot, table_dx=0.01), roll, lambda: roll(trace=True),
+                                  base)
+    check("terminate", f"{sec} Pool: a callback built for another model is refused", ok, msg)
     config = mj_franka.ImpedanceConfig()
     cp, pose, _ = impedance_parent(arm, mj_franka.CartesianImpedance(arm.panda, config))
     stopping = mj_franka.ImpedanceConfig()
@@ -1843,6 +1898,13 @@ def tick_and_impedance_outcomes(arm):
         ipool.rollout(cp, slides(pose, moves), trace=True), len(moves))
     check("outcomes", f"{sec} ImpedancePool: permuted ids permute the results; ids copied; "
           "children=False and terminal=False change nothing else; duplicate ids refused", good, msg)
+    iroll = lambda **kw: ipool.rollout(cp, slides(pose, moves), **{"trace": True, **kw})  # noqa
+    ibase = iroll()
+    check("terminate", f"{sec} ImpedancePool: a never-stopping callback, per step and per period, "
+          "leaves the batch bitwise unchanged", never_stops_ok(arm, iroll, ibase))
+    ok, msg = other_model_refused(Arm(arm.robot, table_dx=0.01), iroll, iroll, ibase)
+    check("terminate", f"{sec} ImpedancePool: a callback built for another model is refused", ok,
+          msg)
     check("outcomes", f"{sec} ImpedancePool: each record is its child's state and its trace's "
           "last row (free, contact, reflex, stop_force)", ok, ", ".join(statuses))
 
@@ -2410,6 +2472,444 @@ def motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd
         check("checkpoint", f"{sec}: refuses {name}", ok, msg)
 
 
+# ---------------- application termination (docs/outcomes.md, PR 4 of #101) ----------------
+
+NEVER = dict(lower=[100.0] * 3, upper=[101.0] * 3)  # a box no body reaches
+
+
+def never_stops_ok(arm, roll, base):
+    """A callback that never stops (stop_in_region on a box no body reaches, which reads the
+    post-integration pose every step), per step and per period, leaves the batch bitwise equal to
+    base (roll() without it): results, children, trace and terminal record, app_reason 0; and the
+    same with the bodies group and terminal bodies, whose scratch the callback shares."""
+    ok = True
+    bodies = dict(trace=["q", "contact", "bodies"], bodies=["hand", "link4"])
+    based = roll(**bodies)
+    for each in (True, False):
+        t = mj_franka.stop_in_region(arm.model, "hand", every_step=each, **NEVER)
+        b = roll(terminate=t)
+        ok = ok and same_batch(b, base) and not b.terminal.app_reason.any()
+        bb = roll(terminate=t, **bodies)
+        ok = ok and same_batch(bb, based) and bitwise(bb.terminal.bodies.pos, based.terminal.bodies.pos)
+        ok = ok and bitwise(bb.terminal.bodies.vel, based.terminal.bodies.vel)
+    return bool(ok)
+
+
+def other_model_refused(other, roll, again, base):
+    """A callback built for another model is refused before any worker, and the next batch equals
+    base."""
+    t = mj_franka.stop_in_region(other.model, "hand", **NEVER)
+    ok, msg = refused(lambda: roll(terminate=t), "another model")
+    return bool(ok and same_batch(again(), base)), msg
+
+
+def ball_contact_steps(arm, step_period, steps_per_period, periods):
+    """The (period, step) pairs (0-based period, 1-based step) at which mjData's contact list after
+    the step holds the ball-gate contact, run by step_period(k) which yields after each step."""
+    m = arm.model
+    pair = {m.geom("ball_geom").id, m.geom("gate").id}
+    seen = []
+    for k in range(periods):
+        for s, d in enumerate(step_period(k), 1):
+            if any({c.geom1, c.geom2} == pair for c in d.contact[:d.ncon]):
+                seen.append((k, s))
+    return seen
+
+
+def world_of(m, d):
+    w = np.zeros(mujoco.mj_stateSize(m, mujoco.mjtState.mjSTATE_INTEGRATION))
+    mujoco.mj_getState(m, d, w, mujoco.mjtState.mjSTATE_INTEGRATION)
+    return w
+
+
+def transient_checks(robot):
+    """The transient contact (docs/outcomes.md, "Robot termination"): a ball flies past a gate it
+    only touches (margin = gap, no force), in contact for a few physics steps inside Pool's third
+    tick. stop_on_contact(ball, gate) stops Pool there with judge_step: the child is the state
+    after the first step whose contact list holds it (the standalone Controller's, stepped through
+    the embedding path), stop_step that step, not branchable and refused as a parent. Checked only
+    after each tick's last step (every_step=False), the same callback misses it, bitwise. The 1 ms
+    JointImpedancePool, one step per period, stops with judge at the period whose step sees it,
+    stop_step 1; its child is branchable and continues exactly as the run without a callback."""
+    sec = f"{robot}"
+    arm = Arm(robot, ball=True)
+    m = arm.model
+    d = arm.home()
+    q = d.qpos[:7].copy()
+    ctl = mj_franka.Controller(arm.panda)
+    ctl.reset(q)
+    parent = mj_franka.Checkpoint.capture(arm.panda, d, ctl)
+    od, oc = mujoco.MjData(m), mj_franka.Controller(arm.panda)
+    parent.restore(arm.panda, od, oc)
+    S = arm.panda.config.substeps
+    stop_state = {}  # (tick, step): the world after that step
+
+    def tick(k):
+        oc.begin_tick(od, q)
+        for s in range(S):
+            mujoco.mj_step1(m, od)
+            oc.after_step1(od)
+            mujoco.mj_step2(m, od)
+            oc.after_step2(od)
+            stop_state[(k, s + 1)] = world_of(m, od)
+            yield od
+        mujoco.mj_forward(m, od)
+        oc.limit_use(od)
+
+    seen = ball_contact_steps(arm, tick, S, 6)
+    inside = bool(seen) and len({k for k, _ in seen}) == 1 and seen[0][1] > 1 and seen[-1][1] < S
+    check("terminate", f"{sec}: the ball's contact begins and ends inside one Pool tick", inside,
+          f"(tick, step) {seen}")
+    k0, s0 = seen[0]
+    pool = mj_franka.Pool(arm.panda, 4)
+    targets = np.repeat(q[None, None], 3, 0).repeat(6, 1)
+    periods = np.array([6, 2, 0], np.int32)  # one meets the ball; one ends before it; identity
+    stop = mj_franka.stop_on_contact(m, "ball", "gate", reason=5)
+    base = pool.rollout(parent, targets, periods, trace=True)
+    b = pool.rollout(parent, targets, periods, trace=True, terminate=stop)
+    child = b.children[0]
+    ok = bool(b.status[0] == RS.JUDGE_STEP and b.reason[0] == 5 and b.periods[0] == k0 + 1
+              and b.stop_step[0] == s0 and b.steps[0] == S * k0 + s0
+              and np.array_equal(child.world, stop_state[(k0, s0)])
+              and b.terminal.time[0] == child.world[0] == b.trace[0, k0, 0]
+              and b.terminal.app_reason[0] == 5 and not b.branchable()[0]
+              and b.valid[0, :k0 + 1].all() and not b.valid[0, k0 + 1:].any()
+              and np.array_equal(b.trace[0, :k0], base.trace[0, :k0])
+              and same_batch(b, base, [1, 2]))
+    check("terminate", f"{sec} Pool: a transient contact inside a tick stops it with judge_step at "
+          "that step; the child is the state after it; the siblings are unchanged", ok,
+          f"status {RS(int(b.status[0])).name}, periods {int(b.periods[0])}, stop_step "
+          f"{int(b.stop_step[0])}, steps {int(b.steps[0])}")
+    ok, msg = refused(lambda: pool.rollout(child, targets), "judge_step", "cannot be branched")
+    check("terminate", f"{sec} Pool: a judge_step child is not a parent", ok, msg)
+    per_tick = mj_franka.stop_on_contact(m, "ball", "gate", reason=5, every_step=False)
+    bt = pool.rollout(parent, targets, periods, trace=True, terminate=per_tick)
+    check("terminate", f"{sec} Pool: checked only at each tick's end, the callback misses the "
+          "transient contact, bitwise the run without it", same_batch(bt, base)
+          and not bt.terminal.app_reason.any(), f"status {RS(int(bt.status[0])).name}")
+    # The 1 ms kernel: judge at a period boundary, continued exactly
+    ji = mj_franka.JointImpedance(arm.panda)
+    d = arm.home()
+    ji.start(d)
+    jparent = ji.capture(d)
+    jd, jc = mujoco.MjData(m), mj_franka.JointImpedance(arm.panda)
+    jc.restore(jd, jparent)
+    zero = np.zeros(7)
+
+    def period(k):
+        jc.step(jd, q, zero)
+        yield jd
+
+    P = 60
+    jseen = ball_contact_steps(arm, period, 1, P)
+    jpool = mj_franka.JointImpedancePool(arm.panda, 4)
+    qd, dqd = np.repeat(q[None, None], 2, 0).repeat(P, 1), np.zeros((2, P, 7))
+    jbase = jpool.rollout(jparent, q_d=qd, dq_d=dqd, trace=True)
+    jb = jpool.rollout(jparent, q_d=qd, dq_d=dqd, trace=True, terminate=stop,
+                       periods=np.array([P, jseen[0][0]], np.int32))
+    kj = jseen[0][0]
+    rest = jpool.rollout(jb.children[0], q_d=np.ascontiguousarray(qd[:1, kj + 1:]),
+                         dq_d=np.ascontiguousarray(dqd[:1, kj + 1:]), trace=True)
+    ok = bool(jseen and jb.status[0] == RS.JUDGE and jb.reason[0] == 5
+              and jb.periods[0] == kj + 1 and jb.stop_step[0] == 1 and jb.steps[0] == kj + 1
+              and jb.branchable()[0] and jb.terminal.app_reason[0] == 5
+              and np.array_equal(jb.trace[0, :kj + 1], jbase.trace[0, :kj + 1])
+              and jb.status[1] == RS.COMPLETE and jb.periods[1] == kj
+              and np.array_equal(rest.trace[0], jbase.trace[0, kj + 1:])
+              and rest.children[0] == jbase.children[0])
+    check("terminate", f"{sec} JointImpedancePool: one step per period, so the same callback stops "
+          "with judge at the period whose step sees the contact; its child continues exactly as "
+          "the run without the callback", ok,
+          f"periods {int(jb.periods[0])} (contact at periods {[k for k, _ in jseen]})")
+
+
+def region_checks(arm):
+    """stop_in_region reads the post-integration pose: on MotionPool (joint position), whose
+    mjData's xpos after a period still describes the step's start, the hand lifting across a plane
+    stops at the first period whose integrated pose is past it, where the stale xpos would cross
+    one period later (both computed on the standalone Motion)."""
+    sec = f"{arm.robot} MotionPool (joint position)"
+    kernel = Mot(arm, "joint position")
+    parent, qt = kernel.parent(False)
+    cmd = kernel.commands(parent, qt, ["lift"])
+    m = arm.model
+    hand = m.body("hand").id
+    d, ctl = mujoco.MjData(m), kernel.control()
+    ctl.restore(d, parent)
+    scratch = mujoco.MjData(m)
+    z_int, z_stale = [], []
+    for k in range(300):
+        kernel.advance(ctl, d, kernel.take(cmd, 0), k, False)
+        scratch.qpos[:] = d.qpos
+        mujoco.mj_kinematics(m, scratch)
+        z_int.append(scratch.xpos[hand, 2])
+        z_stale.append(d.xpos[hand, 2])
+    plane = (z_int[149] + z_int[150]) / 2
+    k_int = next(k for k, z in enumerate(z_int) if z >= plane)
+    k_stale = next(k for k, z in enumerate(z_stale) if z >= plane)
+    pool = kernel.pool(4)
+    stop = mj_franka.stop_in_region(m, "hand", [-np.inf, -np.inf, plane], [np.inf] * 3, reason=2)
+    b = kernel.rollout(pool, parent, cmd, terminate=stop)
+    base = kernel.rollout(pool, parent, cmd)
+    ok = bool(k_stale == k_int + 1 and b.status[0] == RS.JUDGE and b.reason[0] == 2
+              and b.periods[0] == k_int + 1 and b.stop_step[0] == 1
+              and np.array_equal(b.trace[0, :k_int + 1], base.trace[0, :k_int + 1])
+              and b.terminal.app_reason[0] == 2)
+    check("terminate", f"{sec}: a region callback stops at the first period whose "
+          "post-integration pose is past the plane, one before the stale xpos would", ok,
+          f"stops after period {int(b.periods[0])}; integrated crosses at {k_int + 1}, xpos at "
+          f"{k_stale + 1}")
+
+
+def precedence_checks(arm, te):
+    """A robot stop and the callback at the same step: the robot's status wins, and the callback's
+    code is terminal.app_reason. The downstream callback's step budget (code 3) is set to the
+    step at which the reflex stops a deep press: Pool (inside a tick) and JointImpedancePool. With
+    the budget one step shorter the callback stops first, with its own status."""
+    m = arm.model
+    nothing = dict(goal_body=m.body("hand").id, goal_lower=[100.0] * 3, goal_upper=[101.0] * 3,
+                   forbidden_a=[arm.table], forbidden_b=[arm.table])  # never: a geom and itself
+    parent, q = tick_parent(arm)
+    targets = presses(q, [0.02])
+    pool = mj_franka.Pool(arm.panda, 4)
+    base = pool.rollout(parent, targets, trace=True)
+    S = int(base.steps[0])
+    same = pool.rollout(parent, targets, trace=True,
+                        terminate=te.forbidden_contact(m, budgets={0: S}, **nothing))
+    early = pool.rollout(parent, targets, trace=True,
+                         terminate=te.forbidden_contact(m, budgets={0: S - 1}, **nothing))
+    ok = bool(base.status[0] == RS.REFLEX and same.status[0] == RS.REFLEX and same.reason[0] == 0
+              and same.terminal.app_reason[0] == 3 and same_batch(same, base)
+              and early.status[0] in (RS.JUDGE, RS.JUDGE_STEP) and early.reason[0] == 3
+              and early.steps[0] == S - 1)
+    check("terminate", f"{arm.robot} Pool: the reflex and the callback at the same step: reflex, "
+          "with the callback's code as app_reason; one step earlier the callback stops", ok,
+          f"reflex at step {S} (stop_step {int(base.stop_step[0])}); one earlier: "
+          f"{RS(int(early.status[0])).name}")
+    kernel = JointImp(arm)
+    jp, jqt = kernel.parent(True)
+    cmd = kernel.commands(jp, jqt, ["reflex"])
+    jpool = kernel.pool(4)
+    jbase = kernel.rollout(jpool, jp, cmd)
+    S = int(jbase.steps[0])
+    jsame = kernel.rollout(jpool, jp, cmd, terminate=te.forbidden_contact(m, budgets={0: S},
+                                                                          **nothing))
+    jearly = kernel.rollout(jpool, jp, cmd, terminate=te.forbidden_contact(m, budgets={0: S - 1},
+                                                                           **nothing))
+    ok = bool(jbase.status[0] == RS.REFLEX and jsame.status[0] == RS.REFLEX
+              and jsame.terminal.app_reason[0] == 3 and same_batch(jsame, jbase)
+              and jearly.status[0] == RS.JUDGE and jearly.reason[0] == 3
+              and jearly.periods[0] == S - 1)
+    check("terminate", f"{arm.robot} JointImpedancePool: the reflex and the callback at the same "
+          "step: reflex, with the callback's code as app_reason", ok, f"reflex at period {S}")
+
+
+def downstream_checks(arm, te):
+    """The downstream ForbiddenContact (examples/downstream/terminate.cpp), from Python through
+    its capsule, on Pool from home (the hand 1 cm above the table): hold completes; a press that
+    touches the table with the hand or fingers is rejected (2); a lift whose hand reaches 5 mm
+    higher succeeds (1); a hold whose id has a 150-step budget stops at it (3); a zero-period one
+    is the parent. Each stopped candidate's rows before its stop are the run without the
+    callback's, and every other candidate is that run's bitwise (an unaffected sibling); each
+    equals itself run alone. 1, 4 and 16 workers give the same batch; the candidates permuted with
+    their ids permute it, while permuting the candidates without their ids moves the budget to
+    another candidate (ids reach the callback)."""
+    sec = f"{arm.robot} Pool, downstream ForbiddenContact"
+    m = arm.model
+    d = arm.home()
+    q = d.qpos[:7].copy()
+    ctl = mj_franka.Controller(arm.panda)
+    ctl.reset(q)
+    parent = mj_franka.Checkpoint.capture(arm.panda, d, ctl)
+    z0 = d.xpos[m.body("hand").id, 2]
+    hand = [g for g in range(m.ngeom)
+            if m.body(m.geom_bodyid[g]).name in ("hand", "left_finger", "right_finger")]
+
+    def stop():
+        return te.forbidden_contact(m, m.body("hand").id, [-np.inf, -np.inf, z0 + 0.005],
+                                    [np.inf] * 3, hand, [arm.table], budgets={40: 150})
+
+    targets = presses(q, [0.0, 0.02, -0.02, 0.0, 0.0])
+    periods = np.array([60, 60, 60, 60, 0], np.int32)
+    ids = np.array([10, 20, 30, 40, 50], np.int64)
+    pool = mj_franka.Pool(arm.panda, 4)
+    base = pool.rollout(parent, targets, periods, ids=ids, trace=True)
+    b = pool.rollout(parent, targets, periods, ids=ids, trace=True, terminate=stop())
+    codes = b.reason.tolist()
+    ok = codes == [0, 2, 1, 3, 0] and b.status[0] == RS.COMPLETE and b.status[4] == RS.COMPLETE
+    ok = ok and all(b.status[i] in (RS.JUDGE, RS.JUDGE_STEP) for i in (1, 2, 3))
+    ok = ok and int(b.steps[3]) == 150 and b.terminal.app_reason.tolist() == codes
+    ok = ok and same_batch(b, base, [0, 4])
+    for i in (1, 2, 3):
+        n = int(b.periods[i])
+        ok = ok and np.array_equal(b.trace[i, :n - 1], base.trace[i, :n - 1])
+    alone = all(same_batch(pool.rollout(parent, targets[i:i + 1], periods[i:i + 1],
+                                        ids=ids[i:i + 1], trace=True, terminate=stop()),
+                           b, {0: i}) for i in range(5))
+    check("terminate", f"{sec}: distinct success (1), rejection (2) and budget (3) codes; an "
+          "unaffected sibling; each candidate as if alone", bool(ok and alone),
+          ", ".join(f"{RS(int(s)).name.lower()} {r}" for s, r in zip(b.status, b.reason)))
+    ok = all(same_batch(mj_franka.Pool(arm.panda, w).rollout(parent, targets, periods, ids=ids,
+                                                           trace=True, terminate=stop()), b)
+             for w in (1, 16))
+    check("terminate", f"{sec}: 1, 4 and 16 workers", ok)
+    order = [3, 0, 4, 2, 1]
+    bp = pool.rollout(parent, targets[order], periods[order], ids=ids[order], trace=True,
+                      terminate=stop())
+    moved = pool.rollout(parent, targets[order], periods[order], ids=ids, trace=True,
+                         terminate=stop())
+    ok = same_batch(b, bp, {o: j for j, o in enumerate(order)})
+    check("terminate", f"{sec}: permuted with their ids, permuted results; permuted without them, "
+          "the budget follows the id", bool(ok and moved.reason[ids.tolist().index(40)] == 3
+                                            and moved.reason[0] != 3),
+          f"without ids: {moved.reason.tolist()}")
+    # The same callback on a 1 ms kernel: success and rejection there too
+    kernel = JointImp(arm)
+    jparent, jqt = kernel.parent(False)
+    cmd = kernel.commands(jparent, jqt, ["free", "reflex", "lift"])
+    jpool = kernel.pool(4)
+    jb = kernel.rollout(jpool, jparent, cmd, terminate=stop())
+    jbase = kernel.rollout(jpool, jparent, cmd)
+    ok = (jb.reason.tolist()[1:] == [2, 1] and jb.status[0] == jbase.status[0]
+          and same_batch(jb, jbase, [0]) and all(jb.status[1:] == RS.JUDGE)
+          and same_batch(kernel.rollout(kernel.pool(1), jparent, cmd, terminate=stop()), jb))
+    check("terminate", f"{arm.robot} JointImpedancePool, downstream ForbiddenContact: rejection "
+          "and success with judge; the untouched sibling bitwise; 1 and 4 workers", bool(ok),
+          ", ".join(f"{RS(int(s)).name.lower()} {r}" for s, r in zip(jb.status, jb.reason)))
+    # ids reach a 1 ms kernel's callback: id 40 gives the free candidate its 150-period budget
+    jids = kernel.rollout(jpool, jparent, cmd, ids=np.array([40, 41, 42], np.int64),
+                          terminate=stop())
+    ok = (int(jids.reason[0]) == 3 and int(jids.periods[0]) == 150 and jids.status[0] == RS.JUDGE
+          and np.array_equal(jids.trace[0, :149], jbase.trace[0, :149])
+          and same_batch(jids, jb, [1, 2]))
+    check("terminate", f"{arm.robot} JointImpedancePool, downstream ForbiddenContact: ids reach "
+          "the callback (the budget follows id 40)", bool(ok),
+          f"{RS(int(jids.status[0])).name.lower()} {int(jids.reason[0])} after "
+          f"{int(jids.periods[0])} periods")
+
+
+def capsule(name, version, pointer=None):
+    """A capsule built in Python (ctypes) holding a TerminateHandle {version, terminate}."""
+    import ctypes
+
+    class Handle(ctypes.Structure):
+        _fields_ = [("version", ctypes.c_char_p), ("terminate", ctypes.c_void_p)]
+
+    h = Handle(version, pointer)
+    new = ctypes.pythonapi.PyCapsule_New
+    new.restype, new.argtypes = ctypes.py_object, [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+    cap = new(ctypes.addressof(h), name, None)
+    return cap, h
+
+
+def terminate_refusals(arm, te):
+    """terminate= refusals, before any worker is touched: TypeError for an object that is no
+    callback, a capsule of another name, or __mj_franka_terminate__ returning no capsule; ValueError
+    for a capsule of another mj_franka version or holding no callback, and for a built-in's
+    unknown body or geom, reason below 1, a NaN bound or lower above upper. The next batch equals
+    a fresh pool's."""
+    m = arm.model
+    parent, q = tick_parent(arm)
+    targets = presses(q, [0.0, 0.006])
+    pool = mj_franka.Pool(arm.panda, 4)
+    roll = lambda t: pool.rollout(parent, targets, terminate=t)  # noqa: E731
+    real = te.forbidden_contact(m, 0, [100.0] * 3, [101.0] * 3, [0], [0])  # never stops
+    good = types.SimpleNamespace(__mj_franka_terminate__=lambda: real)
+    bad = types.SimpleNamespace(__mj_franka_terminate__=lambda: 7)
+    wrong, _h1 = capsule(b"something.else", b"0")
+    old, _h2 = capsule(b"mj_franka.terminate.v1", b"0.0.1")
+    empty, _h3 = capsule(b"mj_franka.terminate.v1", None)
+    from importlib import metadata
+    current = metadata.version("mj-franka").encode()
+    null, _h4 = capsule(b"mj_franka.terminate.v1", current)
+    cases = [("an int", lambda: roll(3), TypeError, "terminate must be"),
+             ("a capsule of another name", lambda: roll(wrong), TypeError, "something.else"),
+             ("__mj_franka_terminate__ returning no capsule", lambda: roll(bad), TypeError,
+              "must return"),
+             ("a capsule of another version", lambda: roll(old), ValueError, "0.0.1"),
+             ("a capsule with no version", lambda: roll(empty), ValueError, "(none)"),
+             ("a capsule with no callback", lambda: roll(null), ValueError, "no callback"),
+             ("an unknown body or geom", lambda: mj_franka.stop_on_contact(m, "nothing", "hand"),
+              ValueError, "nothing"),
+             ("a reason below 1", lambda: mj_franka.stop_on_contact(m, "hand", "link1", reason=0),
+              ValueError, "at least 1"),
+             ("a NaN bound", lambda: mj_franka.stop_in_region(m, "hand", [np.nan, 0, 0],
+                                                              [1, 1, 1]), ValueError, "NaN"),
+             ("lower above upper", lambda: mj_franka.stop_in_region(m, "hand", [1, 0, 0],
+                                                                    [0, 1, 1]), ValueError,
+              "lower bound")]
+    ok_all, msgs = True, []
+    for name, call, kind, needle in cases:
+        ok, msg = refused(call, needle, kind=kind)
+        ok_all = ok_all and ok
+        msgs.append(f"{name}: {msg}")
+    fresh = mj_franka.Pool(arm.panda, 4).rollout(parent, targets)
+    via = pool.rollout(parent, targets, terminate=good)
+    ok_all = ok_all and same_batch(pool.rollout(parent, targets), fresh) and same_batch(via, fresh)
+    check("terminate", f"{arm.robot}: terminate= refusals before any worker; an object with "
+          "__mj_franka_terminate__ is accepted; the next batch equals a fresh pool's", ok_all,
+          "; ".join(msgs))
+
+
+def cp_bytes(cp):
+    """The checkpoint's blocks as bytes (its controller block holds NaN while the robot runs)."""
+    return [np.asarray(x).tobytes() for x in (cp.world, cp.controller, cp.control, cp.extra)]
+
+
+def clone_failure_checks(arm, te):
+    """A callback whose clone() throws partway through a batch's per-worker copies (the downstream
+    module's clones=2, on 4 workers: two copies made, the third throws). The batch raises; the
+    parent's bytes are unchanged; the kernel keeps no copy: the next batch, without a callback and
+    with a working one, equals a fresh kernel's bitwise. Every candidate presses the hand into
+    the table, which the callback rejects (code 2), so a copy left on any worker would stop the
+    candidates it runs. On Pool and JointImpedancePool."""
+    m = arm.model
+    hand = [g for g in range(m.ngeom)
+            if m.body(m.geom_bodyid[g]).name in ("hand", "left_finger", "right_finger")]
+
+    def stop(**kw):
+        return te.forbidden_contact(m, m.body("hand").id, [100.0] * 3, [101.0] * 3, hand,
+                                    [arm.table], **kw)
+
+    d = arm.home()
+    ctl = mj_franka.Controller(arm.panda)
+    ctl.reset(d.qpos[:7].copy())
+    parent = mj_franka.Checkpoint.capture(arm.panda, d, ctl)
+    targets = presses(d.qpos[:7].copy(), [0.02] * 8)
+    periods = np.full(8, 60, np.int32)
+    kernel = JointImp(arm)
+    jparent, jqt = kernel.parent(False)
+    jcmd = kernel.commands(jparent, jqt, ["reflex"] * 8)
+    cases = [
+        ("Pool", parent, lambda w: mj_franka.Pool(arm.panda, w),
+         lambda pool, **kw: pool.rollout(parent, targets, periods, trace=True, **kw)),
+        ("JointImpedancePool", jparent, kernel.pool,
+         lambda pool, **kw: kernel.rollout(pool, jparent, jcmd, **kw)),
+    ]
+    for name, cp, make, roll in cases:
+        before = cp_bytes(cp)
+        pool = make(4)
+        ok, msg = refused(lambda: roll(pool, terminate=stop(clones=2)), "clone() failed",
+                          kind=RuntimeError)
+        ok = ok and before == cp_bytes(cp)
+        without, fresh = roll(pool), roll(make(4))
+        stopped = roll(make(4), terminate=stop())
+        ok = ok and same_batch(without, fresh) and bool((stopped.status != fresh.status).any())
+        ok = ok and same_batch(roll(pool, terminate=stop()), stopped)
+        check("terminate", f"{arm.robot} {name}: a clone() that throws after two of four copies "
+              "raises, leaves the parent's bytes and every worker as they were: the next batch "
+              "without a callback and with one equal a fresh kernel's", ok, msg)
+
+
+def terminate_checks(arm, te):
+    transient_checks(arm.robot)
+    region_checks(arm)
+    precedence_checks(arm, te)
+    downstream_checks(arm, te)
+    clone_failure_checks(arm, te)
+    terminate_refusals(arm, te)
+
+
 # ---------------- mode switch (docs/rollout.md, "Switching modes from a child") ----------------
 
 SW_N, SW_L = 300, 100  # periods of a source batch, of a continuation (Pool: a tenth, in ticks)
@@ -2772,6 +3272,16 @@ def switch_checks(robot):
 
 
 def main():
+    import argparse
+    import importlib
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("report")
+    ap.add_argument("--terminate-module", required=True,
+                    help="the directory of examples/downstream's built terminate_example module")
+    args = ap.parse_args()
+    sys.path.insert(0, args.terminate_module)
+    te = importlib.import_module("terminate_example")
     for robot in ("panda", "fr3"):
         arm, other = Arm(robot), Arm(robot, table_dx=0.01)
         raw = Torque(arm, mj_franka.TorqueConfig(limit_rate=False, cutoff_frequency=1000.0))
@@ -2830,11 +3340,12 @@ def main():
         trace_refusals(arm)
         body_reference_point(robot)
         law_gains_make_pool(low)
+        terminate_checks(arm, te)
         switch_checks(robot)
 
     REPORT["failures"] = FAILURES
     REPORT["mujoco"] = mujoco.__version__
-    with open(sys.argv[1], "w") as f:
+    with open(args.report, "w") as f:
         json.dump(REPORT, f, indent=1, sort_keys=True)
         f.write("\n")
     print("FAIL" if FAILURES else "all checks passed")
