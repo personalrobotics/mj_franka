@@ -281,7 +281,10 @@ byte-identical across two runs.
 
 ## Where you customize the task, and when you need C++
 
-Everything above is Python over the installed package:
+Everything above is Python over the installed package. The task's functions live in
+`mj_franka.examples.plate` ([plate.py](../python/mj_franka/examples/plate.py), shipped in the wheel
+as illustrative code outside the public API), which both Python programs import; copy it to change
+them:
 
 | You change | Where | Compiled? |
 |---|---|---|

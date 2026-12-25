@@ -59,7 +59,8 @@ SDIST_REQUIRED = ["LICENSE", "README.md", "pyproject.toml", "CMakeLists.txt", "P
                   "examples/downstream/CMakeLists.txt", "examples/downstream/timed_targets.cpp",
                   "examples/downstream/joint_motion.cpp"]
 # mj_franka.examples (docs/semver_policy.md: illustrative, not public), which the README imports.
-EXAMPLES = ["mj_franka/examples/__init__.py", "mj_franka/examples/sphere_reaches.py"]
+EXAMPLES = ["mj_franka/examples/__init__.py", "mj_franka/examples/sphere_reaches.py",
+            "mj_franka/examples/plate.py"]
 CPP = "mj_franka/cpp/"
 CPP_REQUIRED = ([f"{CPP}include/mj_franka/{h.name}" for h in sorted((ROOT / "include/mj_franka").glob("*.hpp"))]
                 + [f"{CPP}include/mj_franka/build_config.hpp", f"{CPP}lib/libmj_franka.a"]
