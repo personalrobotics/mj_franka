@@ -68,6 +68,15 @@ struct KernelAccess {
   // carry none).
   static const std::array<double, 13> &load(const Motion &m);
   static const std::array<double, 13> &load(const CartesianMotion &m);
+  // The law block of a motion's checkpoints (docs/outcomes.md, "Stateful native laws"): its
+  // size and law_id, both 0 without an external torque's law that declares state.
+  static int law_size(const Motion &m);
+  static int law_size(const CartesianMotion &m);
+  static std::uint64_t law_id(const Motion &m);
+  static std::uint64_t law_id(const CartesianMotion &m);
+  // A motion's external torque law, or null (none, or the internal Cartesian controller's).
+  static TorqueLaw *law(Motion &m);
+  static TorqueLaw *law(CartesianMotion &m);
 };
 
 }  // namespace mj_franka::detail

@@ -45,10 +45,15 @@ class ExternalTorque {
       : law_(law), torque_(torque), add_coriolis_(add_coriolis), F_T_NE_(F_T_NE),
         NE_T_EE_(NE_T_EE),
         plant_(panda, TorqueConfig{false, franka_rate::kMaxCutoffFrequency}, false),
-        limits_(franka_rate::limits(panda.config())), width_(law.target_width()) {
+        limits_(franka_rate::limits(panda.config())), width_(law.target_width()),
+        law_size_(std::max(law.state_size(), 0)), law_id_(law_size_ ? law.state_id() : 0) {
     if (width_ < 1 || width_ > kMaxTargetWidth)
       throw std::invalid_argument("a law's target width must be 1 to " +
                                   std::to_string(kMaxTargetWidth));
+    if (law_size_ && !law_id_)
+      throw std::invalid_argument("a law that declares state (state_size " +
+                                  std::to_string(law_size_) +
+                                  ") needs a state_id other than 0 (docs/outcomes.md)");
     if (!franka_rate::is_homogeneous(F_T_NE) || !franka_rate::is_homogeneous(NE_T_EE))
       throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
     F_T_EE_ = panda_kinematics::to_array(panda_kinematics::from_array(F_T_NE) *
@@ -57,6 +62,10 @@ class ExternalTorque {
 
   TorqueLaw &law() { return law_; }
   int width() const { return width_; }
+  // The law block of this stream's checkpoints: the law's declared state size (an undeclared law
+  // has none) and its state_id, as the law gave them at construction.
+  int law_size() const { return law_size_; }
+  std::uint64_t law_id() const { return law_id_; }
   bool control_first() const { return limits_.control_first; }
   const std::array<double, 7> &tau_J_d() const { return tau_J_d_; }
 
@@ -163,7 +172,8 @@ class ExternalTorque {
 
   // The checkpoint, of the motion's layout and configuration: the plant's world and reflex, then
   // its control block: the plant's (status, period, tau_J_d), this stream's state, then the
-  // motion's (more). one must be the motion's one-period model: the plant's identity.
+  // motion's (more); then the law's block (TorqueLaw::save_state), if it declares state. one must
+  // be the motion's one-period model: the plant's identity.
   Checkpoint capture(const PandaModel &one, Layout layout, std::uint64_t config_id,
                      const mjData *d, const double *more, int n_more) const {
     Checkpoint out;
@@ -189,15 +199,16 @@ class ExternalTorque {
     o = std::copy(more, more + n_more, o);
     detail::CheckpointAccess::compose_into(out, one, layout, config_id, plant_cp_.world(),
                                            plant_cp_.controller(),
-                                           {x.data(), size_t(o - x.data())});
+                                           {x.data(), size_t(o - x.data())}, law_size_, law_id_);
+    if (law_size_) law_.save_state(detail::CheckpointAccess::law(out).data());
   }
 
-  // Restores the plant and this stream from a checkpoint capture() made, after checking its
-  // identity; returns the motion's part of the control block. Reuses the plant's scratch
-  // checkpoint: no allocation once it has its shape.
+  // Restores the plant, this stream and the law's state from a checkpoint capture() made, after
+  // checking its identity (with the law block's); returns the motion's part of the control block.
+  // Reuses the plant's scratch checkpoint: no allocation once it has its shape.
   const double *restore(const PandaModel &one, Layout layout, std::uint64_t config_id, mjData *d,
                         const Checkpoint &c, int n_more) {
-    c.check(one, layout, config_id);
+    c.check(one, layout, config_id, law_size_, law_id_);
     if (c.control_size() != kPlantExtra + kExtra + n_more)
       throw std::invalid_argument(std::string("the ") + to_string(layout) +
                                   " checkpoint's control block has the wrong size");
@@ -214,6 +225,7 @@ class ExternalTorque {
     std::copy(x, x + kMaxTargetWidth, rest_.begin()), x += kMaxTargetWidth;
     sent_ = *x++ != 0.0;
     resting_ = *x++ != 0.0;
+    if (law_size_) law_.restore_state(c.law().data());
     return x;
   }
 
@@ -228,6 +240,8 @@ class ExternalTorque {
   TorqueControl plant_;
   const franka_rate::Limits &limits_;
   int width_;
+  int law_size_;
+  std::uint64_t law_id_;
 
   std::array<double, 7> tau_J_d_{}, applied_{};
   std::array<double, 13> load_{};

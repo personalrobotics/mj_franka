@@ -159,7 +159,9 @@ class Motion {
   Motion(const PandaModel &panda, MotionConfig config = {});
   // With an external torque: config.external_torque must be set. The law must outlive the
   // Motion. Throws std::invalid_argument as above, for a law's target width outside
-  // 1..kMaxTargetWidth, or for an F_T_NE or NE_T_EE that is not a homogeneous transform.
+  // 1..kMaxTargetWidth, for a law that declares state (TorqueLaw::state_size() > 0) with
+  // state_id() 0, or for an F_T_NE or NE_T_EE that is not a homogeneous transform. The law's
+  // state_size() and state_id() are read here, once: they shape the motion's checkpoints.
   Motion(const PandaModel &panda, MotionConfig config, TorqueLaw &law);
   ~Motion();
   Motion(const Motion &) = delete;
@@ -203,9 +205,11 @@ class Motion {
   // published streams' state, and the desired state), and its restoration, which leaves d
   // current: continuing from a restored checkpoint is bitwise the same as continuing from the
   // captured state. Under the internal joint impedance controller its layout is
-  // motion_joint_impedance, else motion. The law's own state, if it has any, is the caller's.
-  // restore throws std::invalid_argument for another motion's checkpoint (another layout, model
-  // or configuration).
+  // motion_joint_impedance, else motion. With a law that declares state, the checkpoint's law
+  // block holds it (TorqueLaw::save_state at capture, restore_state at restore); an undeclared
+  // law's state, if it has any, is the caller's. restore throws std::invalid_argument for another
+  // motion's checkpoint (another layout, model or configuration, or another law's state: its
+  // law_id or size), before anything is changed.
   Checkpoint capture(const mjData *d) const;
   // The same into out, reusing its buffer when it has the shape already (no allocation).
   void capture_into(const mjData *d, Checkpoint &out) const;
@@ -269,7 +273,9 @@ class MotionPool {
   // Motion constructed with its own law, which the caller owns and which must outlive the pool.
   // Before any worker is built it throws std::invalid_argument unless config.external_torque is
   // set, there is at least one law, no law is null or given twice, every law has law 0's target
-  // width, and every law declares no state (TorqueLaw::state_size() == 0; D4, until #101).
+  // width, and every law declares its state (TorqueLaw::state_size() >= 0; D4), with law 0's
+  // state_size() and state_id(), a law with state a state_id() other than 0 (docs/outcomes.md,
+  // "Stateful native laws"). Each worker's law state then comes only from the parent's law block.
   MotionPool(const PandaModel &panda, MotionConfig config, std::span<TorqueLaw *const> laws,
              bool pin = true);
 

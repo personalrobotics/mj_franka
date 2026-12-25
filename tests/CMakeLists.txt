@@ -147,6 +147,17 @@ target_compile_definitions(batch_kernels PRIVATE
 mjf_link_mujoco(batch_kernels)
 add_test(NAME batch_kernels COMMAND batch_kernels ${CMAKE_CURRENT_BINARY_DIR}/batch_kernels.json)
 
+# Stateful native laws in MotionPool and CartesianMotionPool on both arms, and their planted defects
+# (docs/outcomes.md, "Stateful native laws", #101).
+add_executable(law_state law_state.cpp)
+target_link_libraries(law_state PRIVATE mj_franka_planted)
+target_compile_options(law_state PRIVATE -ffp-contract=off)
+target_compile_definitions(law_state PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml"
+  MJF_FR3_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/fr3/fr3.xml")
+mjf_link_mujoco(law_state)
+add_test(NAME law_state COMMAND law_state ${CMAKE_CURRENT_BINARY_DIR}/law_state.json)
+
 # The task-independent Mpc's executor rules on a scripted planner (docs/mpc.md, #102); CI runs the
 # same program built against the installed package.
 add_executable(mpc_checks ${PROJECT_SOURCE_DIR}/examples/downstream/mpc_checks.cpp)

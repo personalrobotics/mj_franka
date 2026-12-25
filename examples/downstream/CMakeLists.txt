@@ -81,6 +81,14 @@ target_compile_definitions(combined_motion PRIVATE MJF_PANDA_XML="${mj_franka_PA
   MJF_FR3_XML="${mj_franka_FR3_XML}")
 mjf_link_mujoco(combined_motion)
 
+# A torque law with state of its own (an integral term) in a batch, and the restored vs
+# uninterrupted, batch vs standalone and A, B, A checks its author runs (docs/outcomes.md,
+# "Stateful native laws", #101); offline.
+add_executable(stateful_law stateful_law.cpp)
+target_link_libraries(stateful_law PRIVATE mj_franka::mj_franka)
+target_compile_definitions(stateful_law PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(stateful_law)
+
 # examples/branch_again.py in C++ (docs/rollout.md): branch, choose and branch again with Pool and
 # ImpedancePool behind one contract; offline.
 add_executable(branch_again branch_again.cpp)
