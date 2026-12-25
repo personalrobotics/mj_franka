@@ -18,6 +18,15 @@
 //   impedance-{free,contact}-trace the same with the 25-wide trace
 //   capture-joint, restore-joint   Checkpoint::capture_into / restore of a Controller, 1000 times
 //   capture-torque, restore-torque the same for a CartesianImpedance (TorqueControl) checkpoint
+//   <mode>-{free,contact}[-trace]  one of #100's ten new modes (bench/q100_modes.hpp: torque,
+//                                  joint_impedance, joint_position, joint_velocity,
+//                                  joint_cartesian, pose, twist, pose_cartesian, joint_law,
+//                                  pose_law) by its kernel, from its control started at home,
+//                                  along the impedance paths (#100's qualification, Q3)
+//   <mode>-{free,contact}-loop     the same mode's standalone control run per candidate in a loop
+//                                  on this thread (restore the parent, step, capture the child):
+//                                  Q3c's arm, whose digest is the kernel's without trace
+// The cases above the new modes are #105's, unchanged.
 // The parents and paths are set up untimed. One repetition is one batch (or 1000 captures or
 // restores). Output: one JSON line with the case, the seconds of every timed repetition, the
 // physics steps and periods the batch executed, the candidates that ended early, the process's
@@ -41,6 +50,7 @@
 
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/pool.hpp"
+#include "q100_modes.hpp"
 
 using namespace mj_franka;
 
@@ -90,7 +100,17 @@ int main(int argc, char **argv) {
   const char *known[] = {"pool-free", "pool-contact", "impedance-free", "impedance-contact",
                          "impedance-free-trace", "impedance-contact-trace", "capture-joint",
                          "restore-joint", "capture-torque", "restore-torque"};
-  if (std::none_of(std::begin(known), std::end(known), [&](const char *k) { return kase == k; }))
+  // #100's modes: <mode>-<free|contact>[-trace|-loop]
+  const size_t dash = kase.find('-');
+  const std::string mode = kase.substr(0, dash);
+  const std::string rest = dash == std::string::npos ? "" : kase.substr(dash);
+  const bool mode_case =
+      q100::is_mode(mode) && (rest == "-free" || rest == "-contact" || rest == "-free-trace" ||
+                              rest == "-contact-trace" || rest == "-free-loop" ||
+                              rest == "-contact-loop");
+  const bool looped = mode_case && rest.ends_with("-loop");
+  if (!mode_case &&
+      std::none_of(std::begin(known), std::end(known), [&](const char *k) { return kase == k; }))
     fail("unknown case " + kase);
   const PandaConfig cfg = robot == "panda" ? PandaConfig::panda() : PandaConfig::fr3();
 
@@ -184,6 +204,13 @@ int main(int argc, char **argv) {
 
   ImpedancePool *ipool = imp_case ? new ImpedancePool(panda, config, workers) : nullptr;
   Pool *jpool = pool_case ? new Pool(panda, workers) : nullptr;
+  std::unique_ptr<q100::Mode> mb;
+  std::vector<RolloutResult> mresults(kItems);
+  if (mode_case) {
+    mb = std::make_unique<q100::Mode>(panda, mode, kItems, kPeriods, targets.data(), ci_parent,
+                                      workers);
+    if (!looped) mb->make_kernel();
+  }
   const double setup_s = std::chrono::duration<double>(clock::now() - c0).count();
 
   std::vector<double> seconds;
@@ -193,7 +220,11 @@ int main(int argc, char **argv) {
   for (int r = 0; r < warmup + reps; ++r) {
     if (traced) std::fill(trace.begin(), trace.end(), NAN);
     const auto t = clock::now();
-    if (pool_case) {
+    if (mode_case && looped) {
+      mb->loop(children, mresults.data());
+    } else if (mode_case) {
+      mb->run(children, mresults.data(), traced ? trace.data() : nullptr, traced ? tw : 0);
+    } else if (pool_case) {
       jpool->rollout(joint_parent, joints.data(), size_t(kTicks) * 7, ticks.data(), kItems,
                      children, jresults.data());
     } else if (imp_case) {
@@ -215,11 +246,16 @@ int main(int argc, char **argv) {
 
   // The last repetition's outputs (every repetition must give the same; the driver compares
   // processes, and branching tests compare repetitions).
-  if (pool_case || imp_case) {
+  if (pool_case || imp_case || mode_case) {
     for (int i = 0; i < kItems; ++i) {
       const auto w = children[i].world();
       digest.add(w.data(), w.size() * sizeof(double));
-      if (pool_case) {
+      if (mode_case) {
+        const RolloutResult &x = mresults[i];
+        digest.add(static_cast<int>(x.status)), digest.add(x.periods);
+        steps += x.steps, total_periods += x.periods;
+        early += x.periods < kPeriods;
+      } else if (pool_case) {
         const RunResult &x = jresults[i];
         digest.add(static_cast<int>(x.stop)), digest.add(x.ticks), digest.add(x.steps),
             digest.add(x.stop_substep);
@@ -251,6 +287,7 @@ int main(int argc, char **argv) {
   std::printf("]}\n");
   delete ipool;
   delete jpool;
+  mb.reset();
   mj_deleteData(d);
   mj_deleteModel(m);
   mj_deleteSpec(spec);
