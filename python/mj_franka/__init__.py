@@ -248,6 +248,14 @@ def _ids_of(batch):
                                 np.int64)
 
 
+def _maximize_of(maximize):
+    import numpy as np
+
+    if not isinstance(maximize, (bool, np.bool_)):  # as the bindings' bool arguments
+        raise TypeError(f"maximize must be a bool, not {type(maximize).__name__}")
+    return bool(maximize)
+
+
 def _batch_eligible(self, accept=None):
     """n bools: which candidates selection may return. By default complete or finished. accept
     replaces the default: a set of RolloutStatus values (for example {COMPLETE, JUDGE}), or n
@@ -263,7 +271,7 @@ def _batch_rank(self, scores, *, maximize=False, accept=None):
     from . import _core
 
     return _core._rank(_scores_of(self, scores), _ids_of(self), _eligible_mask(self, accept),
-                       bool(maximize))
+                       _maximize_of(maximize))
 
 
 def _batch_select(self, scores, *, maximize=False, accept=None):
@@ -272,7 +280,7 @@ def _batch_select(self, scores, *, maximize=False, accept=None):
     from . import _core
 
     i = _core._select(_scores_of(self, scores), _ids_of(self), _eligible_mask(self, accept),
-                      bool(maximize))
+                      _maximize_of(maximize))
     return None if i < 0 else int(i)
 
 

@@ -698,7 +698,7 @@ PR 2 implements "Selection", and differs from the text above in these points:
    another length a `ValueError`. `eligible(mask)` returns a copy of the mask.
 5. **`scores`** are real numbers (boolean, integer or floating dtype), converted to float64;
    another dtype is a `TypeError`, as other inputs' wrong kinds are. Another shape than (n,) is a
-   `ValueError`.
+   `ValueError`. `maximize` is a bool, else a `TypeError`, as the bindings' bool arguments.
 6. **Agreement of C++ and Python** is checked by running the same cases through both:
    `examples/downstream/select_cases` reads cases on stdin and prints the native results, which
    `tests/test_selection.py` compares with Python's.

@@ -16,7 +16,8 @@ Checks:
                to 0.0 in either order, and maximize keeping the lowest id first; nothing eligible
                (all nan, accept=set()) and n = 0: select None, rank an empty int64 array
   refusals     scores of another length or shape (ValueError), not numbers (TypeError); a mask
-               of another length and a value that is no status (ValueError)
+               of another length and a value that is no status (ValueError); maximize not a bool
+               (TypeError)
   branchable   batch.branchable() is mj_franka.branchable(batch.status): complete and judge
   ids          selection reads the batch's own ids: changing the caller's array after the call
                changes no rank
@@ -181,7 +182,9 @@ def refusals(b):
              ["real numbers"]),
             ("a mask of another length", lambda: b.rank(s, accept=np.ones(5, bool)), ValueError,
              ["one boolean per candidate (6)"]),
-            ("a value that is no status", lambda: b.eligible({99}), ValueError, ["99"])):
+            ("a value that is no status", lambda: b.eligible({99}), ValueError, ["99"]),
+            ("maximize not a bool", lambda: b.select(s, maximize=1), TypeError,
+             ["maximize must be a bool"])):
         ok, msg = refused(call, kind, *needles)
         check("refusals", name, ok, msg)
 
