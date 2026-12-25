@@ -3,9 +3,10 @@
 Status: **design, approved on #180 (2026-12-25)** with its 17 recommended defaults, the five
 proposed extensions to #102 (the resolved open questions below, recorded in
 [async_mpc.md](async_mpc.md#extensions-approved-for-103)), and two amendments: the timing of
-evidence at the handoff, and two PRs ("Amendments from review"). Nothing here is implemented yet.
-Names marked *proposed* do not exist yet. `Mpc`, `PlanRequest`, `HandoffCheck`, `MpcPrediction`
-and their fields are #102's, on `main`.
+evidence at the handoff, and two PRs ("Amendments from review"). **PR A, the observation path,
+is implemented**; where it differs from the text, "Amendments from implementation (PR A)" governs.
+Names marked *proposed* that PR A did not add do not exist. `Mpc`, `PlanRequest`, `HandoffCheck`,
+`MpcPrediction` and their fields are #102's, on `main`.
 
 **Lean by intent.** The application estimates state; mj_franka predicts forward from that estimate,
 reusing the `Mpc` executor, its checkpoints and the rollout machinery. Nothing is added beyond what
@@ -644,6 +645,64 @@ native executor (A's mechanism, B's case); the integration hand-off with no hard
    own record. Without one, the plan is refused as `stale`, and the event records the evidence kind.
 3. **Two PRs,** A (the working path) and B (qualification and documentation), above, with every
    acceptance criterion of #103 kept.
+
+## Amendments from implementation (PR A)
+
+PR A implements observation mode in `Mpc` (`include/mj_franka/mpc.hpp`, `src/mpc_loop.cpp`) and
+Python (`mf.Mpc(prediction="observed", ...)`, `mf.ObservationModel`, `mf.ObservationPolicy`,
+`mf.estimate`). It differs from the design above as follows; the text above is otherwise the
+contract.
+
+1. **The record's fields.** `ObservationRecord` holds `q`, `dq`, the hand's two joints
+   (`finger_q`, `finger_dq`), the reflex's 13-value `load` over the period before m in the reflex's
+   own convention ([fci.md](fci.md#the-state) negates it for `tau_ext_hat_filtered` and
+   `O_F_ext_hat_K`), its 13 thresholded `contact` flags, `stopped` (a reflex or fault before m),
+   the `command` (decision, index) applied during tick m − 1 (the last command the robot had
+   received), its source `tick` and `time`, and `arrival`. There is no `tau_J`, `robot_mode`,
+   `success_rate`, gripper width or host receipt time: in simulation the arrival tick is the
+   host's clock. The integration table below still lists what a robot must provide.
+2. **The host blocks** are the controller, control, law and extra blocks of the host's own
+   control at m (`record.host`, its world block zero). In simulation they include the reflex's
+   state as the host-side controller computed it; on a robot that part is the robot's, reported by
+   its collision flags (#7).
+3. **Camera frames** are separate entries of `observations()` (`arm` False, one frame in
+   `bodies`), each with its own tick and arrival. A request's `record.bodies` is the newest valid
+   frame per camera body at k. Combining it with the arm record at m is the application's estimate.
+4. **The clock rule** compares each record with a declared latency:
+   |arrival − tick − `latency`| ≤ `clock_tolerance`, with the source tick no later than the
+   arrival. `latency` defaults to the sensor's delay when that is one value, and is declared for a
+   recorded stream.
+5. **Contact thresholds** are `ObservationPolicy.contact` (13 values; default the profile's reflex
+   thresholds), used for the record's flags and for the prediction's, so both sides apply one rule.
+6. **`estimate`** takes scene joints by name (`joints={name: (qpos, qvel)}`) and `extra`; mocap
+   bodies keep the model's defaults, and `ctrl` is zero (the control writes it before each step).
+7. **One request type.** `next_observation` fills a `PlanRequest` without its estimate and
+   prediction, and `predict` completes it; there is no `ObservationRequest`.
+8. **No `truth=`.** Unmodeled contact and model mismatch are an unmodeled force on the executor's
+   world alone (`MpcFaults`' force; Python's `_faults`), for example a persistent push standing in
+   for a payload the planner does not know. The executor and the planner keep one model.
+9. **A missing estimate is a decline.** An estimator that returns `None` declines the decision
+   (`no_winner`); there is no `estimate` reason. An estimator that raises fails the decision, as a
+   planner's error does.
+10. **Deferral is an event.** A request due with no valid record within `max_age` is logged once,
+    as `MpcEventKind::kDeferred` with reason `stale`, and issued at the first tick with one.
+11. **What is withheld.** Before the run has ended, `oracle()` and the tick log's rows raise
+    (`std::logic_error`, Python `RuntimeError`); Python's `ticks()` always carries rows, so it raises
+    too. The oracle holds x(k) at each request and x(T) at each handoff, up to twice
+    `decision_log` entries.
+12. **Noise** is on `q`, `dq` and the camera's values, not on the load.
+13. **The trace converter** (`observations_from_trace`) is not a library function: it belongs with
+    the open-loop replay of PR B.
+
+The checks are `tests/test_observations.py` (CI, twice, byte-identical): `estimate`'s purity,
+refusals and equality with the oracle; ideal and delayed runs (fresh evidence, the applied
+history, numerical replay within 1e-9 rad and 1e-6 rad/s); non-interference against a recorded
+stream over a different truth, and the canary; what is withheld; a stale handoff and deferral, then
+recovery; repeated evidence; camera frames outside and inside the predicted trajectory; a clock
+glitch and a persistent step ending `unobserved`; three drift refusals ending `mismatch`; the ids
+of every refusal; and a `requests()` loop. Planted defects in the library (repeated evidence
+accepted, `observed` leaked, the history ignored, a stale record used for a request) each fail at
+least one check.
 
 ## Decisions
 
