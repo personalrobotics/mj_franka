@@ -101,7 +101,13 @@ Checks, for each arm and kernel:
                group without bodies, an unknown body name, an id out of range; TypeError for a
                str trace or bodies, a non-str group, a bool or float body; series without a trace,
                of a group not traced (ValueError) or of a non-name (TypeError); the next batch
-               equals a fresh pool's
+               equals a fresh pool's. The reference point, from rigid-body kinematics, not
+               MuJoCo's velocity functions: a rotor on a vertical hinge (its body origin 0.11 m off
+               the axis, its center of mass 0.25 m off the origin; a body added to the test scene)
+               spun at 3 rad/s through a TorquePool batch with bodies=["rotor"]: every row's and
+               the terminal record's and batch.start's position, quaternion and velocity are the
+               body frame's, the linear velocity w axis x (origin - p_axis) and the angular w
+               axis, to 1e-12
   workers      1, 4 and 16 workers: bitwise the same
   generation   a batch from press's child equals the standalone control continued from that child
   prefix       press's and reflex's first k periods (k = 1, 200, and reflex's last), run
@@ -208,7 +214,7 @@ def cp_digest(children):
 # ---------------- the scene and its arm ----------------
 
 class Arm:
-    def __init__(self, robot, table_dx=0.0, drop=0.01):
+    def __init__(self, robot, table_dx=0.0, drop=0.01, pendulum=False):
         self.robot = robot
         path = str(mj_franka.models.path(robot))
         bare = mujoco.MjModel.from_xml_path(path)
@@ -222,6 +228,14 @@ class Arm:
         spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX,
                                 size=[0.2, 0.2, top / 2], pos=[x + table_dx, y, top / 2],
                                 solref=SOLREF)
+        if pendulum:  # body_reference_point's rotor, behind the base, touching nothing
+            rotor = spec.worldbody.add_body(name="rotor", pos=ROTOR_POS)
+            rotor.add_joint(name="rotor", type=mujoco.mjtJoint.mjJNT_HINGE, pos=ROTOR_JOINT,
+                            axis=ROTOR_AXIS)
+            rotor.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[0.02], pos=ROTOR_COM,
+                           contype=0, conaffinity=0, mass=0.5)
+            for key in spec.keys:
+                key.qpos = list(key.qpos) + [0.0]
         self.model = spec.compile()
         self.panda = mj_franka.Panda(self.model, mj_franka.models.config(robot))
         self.ee = mj_franka.CartesianImpedance(self.panda)
@@ -252,6 +266,11 @@ class Arm:
     def row(self, d, s):
         return [s.time, *s.q, *self.ee.forward(np.array(s.q))[:3, 3],
                 1.0 if self.contact(d) else 0.0, *s.load]
+
+
+# A body on a hinge whose axis misses the body's origin, and whose center of mass is off both.
+ROTOR_POS, ROTOR_JOINT, ROTOR_AXIS = [-0.6, 0.0, 0.5], [0.1, 0.05, 0.0], [0.0, 0.0, 1.0]
+ROTOR_COM = [-0.2, 0.15, 0.03]
 
 
 # ---------------- the kernels, uniformly ----------------
@@ -1055,7 +1074,7 @@ def body_values(m, d, ids):
     out = np.zeros((len(ids), 13))
     for j, b in enumerate(ids):
         v = np.zeros(6)
-        mujoco.mj_objectVelocity(m, k, mujoco.mjtObj.mjOBJ_BODY, b, v, 0)
+        mujoco.mj_objectVelocity(m, k, mujoco.mjtObj.mjOBJ_XBODY, b, v, 0)
         out[j] = [*k.xpos[b], *k.xquat[b], *v[3:], *v[:3]]
     return out
 
@@ -1924,6 +1943,69 @@ def tick_and_impedance_groups(arm):
           f"{', '.join(RS(int(s)).name.lower() for s in b.status)}")
 
 
+def body_reference_point(robot):
+    """The bodies' reference point (docs/outcomes.md, PR 3's amendment 6), from rigid-body
+    kinematics rather than MuJoCo's velocity functions: a rotor on a vertical hinge through
+    p_axis (the body's origin is 0.11 m off the axis, its center of mass 0.25 m off the origin)
+    spins at 3 rad/s through a TorquePool batch with bodies=["rotor"]. After each period, from
+    the standalone control's hinge angle theta and rate w: the position is p_axis + R(theta)
+    (origin - p_axis), the quaternion (cos theta/2, 0, 0, sin theta/2), the angular velocity w
+    times the axis, and the linear velocity at the body's origin w axis x (p - p_axis), all to
+    1e-12; the terminal record's bodies are the child's the same way."""
+    arm = Arm(robot, pendulum=True)
+    m = arm.model
+    j = m.joint("rotor")
+    qa, va = m.jnt_qposadr[j.id], m.jnt_dofadr[j.id]
+    axis = np.array(ROTOR_AXIS)
+    origin0 = np.array(ROTOR_POS)
+    p_axis = origin0 + np.array(ROTOR_JOINT)
+    kernel = Torque(arm)
+    d = arm.home()
+    ctl = kernel.control()
+    ctl.start(d)
+    d.qvel[va] = 3.0
+    zero = np.zeros(7)
+    for _ in range(20):
+        ctl.step(d, zero)
+    parent = ctl.capture(d)
+    cmd = np.zeros((2, 200, 7))
+    b = kernel.pool(2).rollout(parent, cmd, np.array([200, 0], np.int32),
+                               trace=["t", "bodies"], bodies=["rotor"])
+
+    def expected(theta, w):
+        c, s_ = np.cos(theta), np.sin(theta)
+        R = np.array([[c, -s_, 0], [s_, c, 0], [0, 0, 1]])
+        p = p_axis + R @ (origin0 - p_axis)
+        return np.r_[p, np.cos(theta / 2), 0, 0, np.sin(theta / 2), w * np.cross(axis, p - p_axis),
+                     w * axis]
+
+    dd, cc = mujoco.MjData(m), kernel.control()
+    cc.restore(dd, parent)
+    rows = []
+    for k in range(200):
+        cc.step(dd, zero)
+        rows.append(expected(dd.qpos[qa], dd.qvel[va]))
+    rows = np.array(rows)
+    got = b.series("bodies")[0]
+    tol = 1e-12
+    ok = bool(np.abs(got - rows).max() < tol and np.abs(rows[:, 7:10]).max() > 0.3)
+    for i, cp in ((0, b.children[0]), (1, parent)):
+        dc, c2 = mujoco.MjData(m), kernel.control()
+        c2.restore(dc, cp)
+        want = expected(dc.qpos[qa], dc.qvel[va])
+        rec = np.r_[b.terminal.bodies.pos[i, 0], b.terminal.bodies.quat[i, 0],
+                    b.terminal.bodies.vel[i, 0]]
+        ok = ok and bool(np.abs(rec - want).max() < tol)
+    start = np.r_[b.start.bodies.pos[0], b.start.bodies.quat[0], b.start.bodies.vel[0]]
+    dc, c2 = mujoco.MjData(m), kernel.control()
+    c2.restore(dc, parent)
+    ok = ok and bool(np.abs(start - expected(dc.qpos[qa], dc.qvel[va])).max() < tol)
+    check("trace groups", f"{robot}: a body's position, orientation and velocity are its frame's: "
+          "the linear velocity at its origin and the angular velocity of its hinge, from "
+          "rigid-body kinematics (bodies group, terminal record and start)", ok,
+          "within 1e-12")
+
+
 def trace_refusals(arm):
     """trace= and bodies= refused before any worker is touched, naming the cause (ValueError, or
     TypeError for a wrong kind of argument), on TorquePool and Pool; then batch.series refused on
@@ -2357,6 +2439,7 @@ def main():
         tick_and_impedance_outcomes(arm)
         tick_and_impedance_groups(arm)
         trace_refusals(arm)
+        body_reference_point(robot)
         law_gains_make_pool(low)
 
     REPORT["failures"] = FAILURES
