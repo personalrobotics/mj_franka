@@ -52,6 +52,7 @@ from ._core import (
     RunResult,
     Stop,
     TargetMapping,
+    Terminate,
     TickResult,
     TorqueConfig,
     TorqueControl,
@@ -75,6 +76,8 @@ from ._core import (
     SphereTask,
     compliance_gains,
     model_id,
+    stop_in_region,
+    stop_on_contact,
 )
 from . import models
 from .cpp import get_cmake_dir, get_include, get_library
@@ -118,6 +121,7 @@ __all__ = [
     "RunResult",
     "Stop",
     "TargetMapping",
+    "Terminate",
     "TickResult",
     "TorqueConfig",
     "TorqueControl",
@@ -148,12 +152,14 @@ __all__ = [
     "make_pool",
     "models",
     "sphere_scene",
+    "stop_in_region",
+    "stop_on_contact",
 ]
 
 
 def branchable(status):
-    """Whether a child of this status may be branched from (docs/rollout.md): COMPLETE or JUDGE.
-    Elementwise on an array of statuses; a bool for one."""
+    """Whether a child of this status may be branched from (docs/rollout.md): COMPLETE or JUDGE
+    (never JUDGE_STEP, a stop inside Pool's tick). Elementwise on an array of statuses; a bool for one."""
     import numpy as np
 
     out = np.isin(np.asarray(status), (int(RolloutStatus.COMPLETE), int(RolloutStatus.JUDGE)))
