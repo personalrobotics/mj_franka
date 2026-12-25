@@ -242,6 +242,7 @@ PASS
 |---|---|---|---|---|---|---|---|
 | C++ | Panda | H | — | — | supported | `examples/downstream/mpc_handoff.cpp` (`examples`) | — |
 | Python | Panda, FR3 | H | — | — | supported; real-time thresholds diagnostic on hosted runners | `tests/test_mpc.py::parity` (`examples`); `examples/mpc_sphere.py` (`examples`) | — |
+| Python `Mpc` (the six controls) | Panda, FR3 | H | — | — | supported | `tests/test_async_mpc.py::sphere` (`examples`); `tests/test_async_mpc.py::controls` (`examples`); `tests/test_async_mpc.py::precedence` (`examples`); `tests/test_async_mpc.py::bodies` (`examples`) | — |
 | `fci.Arm`, served clients, `FrankaRobot`, `FrankyRun` | — | — | — | — | not offered | — | — |
 
 ## Refusals

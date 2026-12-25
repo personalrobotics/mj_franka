@@ -851,6 +851,18 @@ for e in mpc.events():                                  # the handoffs the check
   prediction does not see: on a robot, any disturbance (#103); here, PR 4's injected force on the
   executor's world alone. Its tolerances are loose for the arm, as decision 6 allows for
   perturbation studies, so that the plate's own test decides.
+- **The task as run** is [plate.md](plate.md) (#104), with the reflex enabled on both arms. It
+  fixes what this sketch leaves illustrative: the plate's height and tilt, the gains, the
+  candidate family, the contact (frictionless, as #29's) and the approach: #29's approach and
+  press, since #29 found that a tool meeting a plate at 6 cm/s or more trips the reflex on impact,
+  and this sketch's 1.5 s descent of about 20 cm would meet it faster.
+  Its success, refusal and force measures are declared there before its results.
+
+#### Illustrative handoff measurements, reflex off
+
+These were measured on this sketch's scene, not on plate.md's task, and are kept as
+illustrations of the handoff check's body tolerances (PR 4's qualification uses its three cases).
+
 - **Pose agrees, velocity differs.** The cases, measured in this scene with MuJoCo 3.14.0 on macOS
   arm64 (with the reflex off, so that the force alone acts), at the first handoff, T = 2.0 s (k = 1.95 s),
   each against the undisturbed run:
@@ -870,8 +882,6 @@ for e in mpc.events():                                  # the handoffs the check
   the hand is on the plate, so the strike reaches the arm through the contact (dq error 0.035
   rad/s). The plate's test matters once the arm's tolerances are loosened, as here, and for an
   object that the arm is not touching at T.
-- The plate's height, the gains and the depths are illustrative. PR 6 fixes them from measured
-  forces before any result is recorded, as #104 requires.
 
 ### 3. A learned policy: propose, simulate, score, execute a prefix
 
@@ -1050,6 +1060,93 @@ same build. The run also moves from `ImpedancePool`'s deprecated 0.4 result form
 which `src/mpc.cpp` already marks as #102's ("the MPC loop moves to RolloutResult with #102"). That
 changes no physics.
 
+**Amended from PR 2's implementation.** The wrapper needs two behaviors that the public API gains
+only in PR 5. Until then, each is a library-internal hook (`src/mpc_access.hpp`, not installed):
+- **The goal check.** It runs at the start of each tick, after the poll and the handoff, as
+  `SphereMpc`'s always has. It ends the run `reached`. PR 5's `Terminate` replaces it.
+- **Every observed decision recorded.** A request already issued is predicted and returned even if
+  the run ends meanwhile, so `SphereMpc` records it, as it always has. Its answer is then `ended`.
+  Public `Mpc` keeps returning `ended` at once.
+
+`mpc_handoff`'s report and printout are byte-identical to the previous build's.
+
+**Amended from PR 5's implementation.**
+- **The goal check is a `Terminate`.** `SphereMpc`'s goal is an executor `Terminate`, an internal
+  `GoalReached` over `NearStop` whose "once a decision has been executed" is `StepView::id > 0`.
+  The PR 2 hook is gone. The check now runs after tick t − 1's physics step, not at the start of
+  tick t after the poll and the handoff. It reads the same state, and the run executes as many
+  ticks. The two placements differ only when a poll or a handoff falls on the goal tick, which the
+  old one processed before ending. None of `mpc_handoff`'s four runs has one, and its report and
+  printout are byte-identical to the previous build's.
+- **`NearStop`** is `stop_near`'s C++ form, named as `ContactStop` and `RegionStop` are:
+  `NearStop(panda, F_T_NE, NE_T_EE, point, radius, reason = 1, every_step = true)`, with the end
+  effector of a configuration's `F_T_NE` and `NE_T_EE`. Python's `stop_near(controller, point,
+  radius)` reads them from the controller (the Franka Hand's for `Controller`, `TorqueControl` and
+  `JointImpedance`, as their pools' ee traces). The point is in the robot's base frame, the frame
+  of `O_T_EE` and of the ee trace.
+- **The executor's copy** of the `Terminate` gets `begin(0)` once, at `start()`, and its state
+  carries across plan switches. A `Terminate`'s end flags no tick. When the robot stops at the
+  same step, `reason()` is 0, as a rollout's `reason` is.
+- **`judge_step`** needs `Controller`'s 10 ms tick, which PR 4 adds. Its row of "The final
+  checkpoint" is checked there, and PR 5 checks `judge`.
+- **Python's `Mpc(..., terminate=)`** needs PR 3's `mf.Mpc`, so it comes with PR 4. PR 5 adds
+  `mf.stop_near`, which rollouts take now.
+
+**Amended from PR 4's implementation.**
+- **The constructor.** `Mpc(panda, options, Config config = {})`, with `MpcControl<Control>::Config`
+  the kernel's configuration: `ImpedanceConfig`, `MotionConfig`, `CartesianConfig`,
+  `TorqueConfig`, and the empty `MpcNoConfig` for `Controller` and `JointImpedance`, which take
+  none. `Mpc<TorqueControl>` has one more form, `(panda, options, config, check_rate)`, as
+  `TorquePool`'s. These are the kernels' arguments, as proposed, without a variadic template.
+- **A motion with an external torque** (`MotionConfig::external_torque`, a law beside the
+  generator) is refused at construction: a plan carries the generator's commands only, so the
+  law's targets have nowhere to come from.
+- **The tick log's default** is the control's kernel's default trace, not none. That keeps
+  `SphereMpc`'s row for `CartesianImpedance`, and `mpc_handoff`'s logs are byte-identical.
+- **The stop fallback per control.** `JointImpedance` gains `halt(reason)`, as `TorqueControl`
+  has, so both torque controls halt (`stop_force`, not branchable). `Controller` has no stop of
+  its own: the run ends `exhausted` at the tick boundary, `complete` and branchable. `Motion`'s
+  `stop()` holds the desired position, which decelerates through its rate limiter; with
+  `limit_rate` off the robot rejects the hold as a velocity discontinuity, and the run ends
+  `fault`. When every decision has been made and the last plan runs out, the run ends
+  `exhausted` without the fallback, under either one, as in PR 1.
+- **A body's errors** are reported in the event only for the bodies checked, and its velocity
+  errors only when `velocity` is compared. The test scene's free box touches nothing, yet a push
+  on it can still change the arm at rounding: the constraint solver's iterations run over every
+  dof, the box's included. On the FR3 the arm's q differs by about 1e-15 at T; on the Panda it
+  happened not to. `mpc_controls` therefore compares the arm with 1e-9 tolerances, and the box
+  with the declared ones.
+- **The discontinuity check** uses `CartesianMotion` with its rate limiter off. Under a rate
+  limiter, as `Motion`'s default, a jump in a proposal is limited, not rejected.
+- **Python's `Mpc`** with `terminate=`, `bodies`, `trace` and the other controls needs PR 3's
+  `mf.Mpc`; it follows it. PR 4 is C++: `examples/downstream/mpc_controls.cpp`.
+- **Example 2's three cases** are its own (PR 6); `mpc_controls` checks the push and the strike
+  on a free box.
+
+**Amended from PR 4b's implementation** (Python parity for PRs 4 and 5).
+- **Commands in Python** are converted to the C++ layout in `mj_franka/mpc.py`: poses
+  transposed, and `JointImpedance`'s `{"q_d", "dq_d"}` concatenated. `request.committed` comes
+  back in the same form as the control's commands, a dict for `JointImpedance`.
+- **`trace=True` is the default,** the kernel's default row, as C++'s amended default; `False`
+  gives no row. `bodies=` names the tick log's `bodies` group, and without that group in
+  `trace=` it is a `ValueError`, since the tick log has no terminal record to give them to.
+- **The tick log's poses are row-major in Python,** as a rollout's trace has them: the command
+  group with pose commands, and `CartesianMotion`'s desired pose. Each row then equals the
+  rollout's row for the same commands, bitwise.
+- **`HandoffCheck(bodies=...)`** keeps the names or ids as given, and `Mpc` resolves them
+  against the controller's model at construction, as a rollout's `bodies=`.
+- **"The executor's control is never restored"** is instrumented in every build, not only a test
+  build: the executor's control counts its restores (one integer increment per restore, never on
+  the tick path), and the binding exposes the count once the run has ended, as the private
+  `_executor_restores`. A separate test build would have doubled CI's builds. A restore from a
+  checkpoint of the same state changes no value, so the count is what makes it visible.
+- **The tests' injected force** reaches Python as the private `Mpc(..., _faults=(body, force,
+  from, to))`, so that `tests/test_async_mpc.py` checks the scene-body cases through
+  `HandoffCheck`.
+- **Robot-stop precedence on the other controls** is checked from Python on the five controls
+  besides `CartesianImpedance` (whose check is `mpc_checks`'), on both arms: a `stop_in_region`
+  on the hand first entered at the reflex's step stands in for C++'s `Terminate` at a tick.
+
 ## Qualification
 
 `SphereMpc`'s recorded behavior is the reference. Checks keep #76's three kinds.
@@ -1203,6 +1300,13 @@ Decisions 19–24, raised by the amendments, were then approved on #175 with the
 24. **`max_ticks`,** a tick budget after which the run ends `exhausted`. PR 1's parity check needs
     it before `Terminate` exists (PR 5), and it bounds any run. `next_request` returns a
     `RequestStatus`, so a timeout and the end of the run are told apart. *Default: both.*
+
+## Amendments from #104
+
+- **Example 2 runs as [plate.md](plate.md),** with the reflex enabled on both arms, and its
+  measurements above are labelled illustrative, in their own subsection ("Illustrative handoff
+  measurements, reflex off"). They were taken with the reflex off on the sketch's scene; the task
+  that #104 records differs in its scene, gains, contact and approach, as listed there.
 
 ## Not in #102
 

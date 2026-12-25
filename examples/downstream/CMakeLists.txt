@@ -50,6 +50,27 @@ target_link_libraries(mpc_handoff PRIVATE mj_franka::mj_franka)
 target_compile_definitions(mpc_handoff PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(mpc_handoff)
 
+# The task-independent Mpc (docs/async_mpc.md, #102): #38's sphere as an application on its own
+# planning thread, against SphereMpc tick for tick; and the executor's rules on a cheap planner
+# (schedule, fallbacks, shutdown, the final checkpoint); offline.
+# No fused multiply-add, so that its targets round as SphereMpc's do.
+add_executable(mpc_sphere mpc_sphere.cpp)
+target_link_libraries(mpc_sphere PRIVATE mj_franka::mj_franka)
+target_compile_options(mpc_sphere PRIVATE -ffp-contract=off)
+target_compile_definitions(mpc_sphere PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(mpc_sphere)
+add_executable(mpc_checks mpc_checks.cpp)
+target_link_libraries(mpc_checks PRIVATE mj_franka::mj_franka)
+target_compile_definitions(mpc_checks PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
+mjf_link_mujoco(mpc_checks)
+# The same executor on every control and both arms, against the controls' rollout kernels, with a
+# scene body in the handoff check (docs/async_mpc.md, PR 4); offline.
+add_executable(mpc_controls mpc_controls.cpp)
+target_link_libraries(mpc_controls PRIVATE mj_franka::mj_franka)
+target_compile_definitions(mpc_controls PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}"
+  MJF_FR3_XML="${mj_franka_FR3_XML}")
+mjf_link_mujoco(mpc_controls)
+
 # A packaged model edited with MuJoCo's mjSpec API before compiling (docs/api.md, issue #119);
 # offline. tests/test_model_editing.py checks it against mj_franka.models.spec().
 add_executable(spec_edit spec_edit.cpp)
@@ -104,3 +125,13 @@ if(Python_Development.Module_FOUND)
 else()
   message(STATUS "terminate_example: no Python development headers; not built")
 endif()
+
+# The sprung-plate task (docs/plate.md, issue #104) through Mpc<CartesianImpedance>: the scene,
+# candidates, objective and rollout termination are the application's; both arms; offline.
+# No fused multiply-add, so that its candidates round as examples/plate_slide.py's do.
+add_executable(plate_mpc plate_mpc.cpp)
+target_link_libraries(plate_mpc PRIVATE mj_franka::mj_franka)
+target_compile_options(plate_mpc PRIVATE -ffp-contract=off)
+target_compile_definitions(plate_mpc PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}"
+  MJF_FR3_XML="${mj_franka_FR3_XML}")
+mjf_link_mujoco(plate_mpc)

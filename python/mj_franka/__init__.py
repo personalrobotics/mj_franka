@@ -34,6 +34,7 @@ from ._core import (
     Checkpoint,
     Config,
     Controller,
+    HandoffCheck,
     IMPEDANCE_TRACE_WIDTH,
     ImpedanceConfig,
     ImpedancePool,
@@ -46,12 +47,16 @@ from ._core import (
     MotionStatus,
     MotionType,
     Panda,
+    PlanRequest,
     Pool,
+    RequestStatus,
     RolloutBatch,
     RolloutCause,
+    RolloutResult,
     RolloutStatus,
     RunResult,
     Stop,
+    SubmitStatus,
     TargetMapping,
     Terminate,
     TickResult,
@@ -68,6 +73,7 @@ from ._core import (
     MPC_REFLEX,
     MPC_SNAPSHOT,
     MPC_SWITCH,
+    MpcAnswer,
     MpcClock,
     MpcConfig,
     MpcEventKind,
@@ -78,11 +84,12 @@ from ._core import (
     compliance_gains,
     model_id,
     stop_in_region,
+    stop_near,
     stop_on_contact,
 )
 from . import models
 from .cpp import get_cmake_dir, get_include, get_library
-from .mpc import sphere_scene
+from .mpc import Mpc, sphere_scene
 
 __all__ = [
     "MOTION_FILTERED",
@@ -104,6 +111,7 @@ __all__ = [
     "Checkpoint",
     "Config",
     "Controller",
+    "HandoffCheck",
     "IMPEDANCE_TRACE_WIDTH",
     "ImpedanceConfig",
     "ImpedancePool",
@@ -116,12 +124,16 @@ __all__ = [
     "MotionStatus",
     "MotionType",
     "Panda",
+    "PlanRequest",
     "Pool",
+    "RequestStatus",
     "RolloutBatch",
     "RolloutCause",
+    "RolloutResult",
     "RolloutStatus",
     "RunResult",
     "Stop",
+    "SubmitStatus",
     "TargetMapping",
     "Terminate",
     "TickResult",
@@ -138,6 +150,8 @@ __all__ = [
     "MPC_REFLEX",
     "MPC_SNAPSHOT",
     "MPC_SWITCH",
+    "Mpc",
+    "MpcAnswer",
     "MpcClock",
     "MpcConfig",
     "MpcEventKind",
@@ -155,6 +169,7 @@ __all__ = [
     "models",
     "sphere_scene",
     "stop_in_region",
+    "stop_near",
     "stop_on_contact",
 ]
 
