@@ -15,8 +15,8 @@
 #      are unaffected; overflows of global arrays go unchecked under GCC only;
 #   2. examples/downstream against that install, with the same flags: mpc_checks (the executor's
 #      schedule, fallbacks, shutdown, final checkpoint, termination), mpc_handoff (SphereMpc's
-#      deterministic schedule), mpc_sphere (the C++ sphere planner on Mpc against SphereMpc) and
-#      mpc_controls (every control and both arms);
+#      deterministic schedule), mpc_sphere (the C++ sphere planner on Mpc against SphereMpc),
+#      mpc_controls (every control and both arms) and mpc_observe (observation mode, #103);
 #   3. each program run once, with halt_on_error=1 (ASan with leak detection where the platform
 #      has it; TSan with bench/tsan.supp, and on Linux with address randomization off), its output in <out dir>/<s>/<program>.log and its report in <program>.json.
 # <out dir>/<s>/summary.json lists each program's exit status and the sanitizer reports found in
@@ -30,7 +30,7 @@ PY=${PY:-python3} CMAKE=${CMAKE:-cmake}
 JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 case $WHICH in asan) SANS=address ;; tsan) SANS=thread ;; all) SANS="address thread" ;;
   *) echo "usage: bash bench/sanitize.sh <source tree> <out dir> [asan|tsan|all]"; exit 2 ;; esac
-PROGRAMS="mpc_checks mpc_handoff mpc_sphere mpc_controls"
+PROGRAMS="mpc_checks mpc_handoff mpc_sphere mpc_controls mpc_observe"
 GEN=""; command -v ninja > /dev/null && GEN="-G Ninja"
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 say() { echo "== $(date -u +%T) $*"; }
