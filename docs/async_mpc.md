@@ -849,6 +849,18 @@ for e in mpc.events():                                  # the handoffs the check
   prediction does not see: on a robot, any disturbance (#103); here, PR 4's injected force on the
   executor's world alone. Its tolerances are loose for the arm, as decision 6 allows for
   perturbation studies, so that the plate's own test decides.
+- **The task as run** is [plate.md](plate.md) (#104), with the reflex enabled on both arms. It
+  fixes what this sketch leaves illustrative: the plate's height and tilt, the gains, the
+  candidate family, the contact (frictionless, as #29's) and the approach: #29's approach and
+  press, since #29 found that a tool meeting a plate at 6 cm/s or more trips the reflex on impact,
+  and this sketch's 1.5 s descent of about 20 cm would meet it faster.
+  Its success, refusal and force measures are declared there before its results.
+
+#### Illustrative handoff measurements, reflex off
+
+These were measured on this sketch's scene, not on plate.md's task, and are kept as
+illustrations of the handoff check's body tolerances (PR 4's qualification uses its three cases).
+
 - **Pose agrees, velocity differs.** The cases, measured in this scene with MuJoCo 3.14.0 on macOS
   arm64 (with the reflex off, so that the force alone acts), at the first handoff, T = 2.0 s (k = 1.95 s),
   each against the undisturbed run:
@@ -868,8 +880,6 @@ for e in mpc.events():                                  # the handoffs the check
   the hand is on the plate, so the strike reaches the arm through the contact (dq error 0.035
   rad/s). The plate's test matters once the arm's tolerances are loosened, as here, and for an
   object that the arm is not touching at T.
-- The plate's height, the gains and the depths are illustrative. PR 6 fixes them from measured
-  forces before any result is recorded, as #104 requires.
 
 ### 3. A learned policy: propose, simulate, score, execute a prefix
 
@@ -1201,6 +1211,13 @@ Decisions 19–24, raised by the amendments, were then approved on #175 with the
 24. **`max_ticks`,** a tick budget after which the run ends `exhausted`. PR 1's parity check needs
     it before `Terminate` exists (PR 5), and it bounds any run. `next_request` returns a
     `RequestStatus`, so a timeout and the end of the run are told apart. *Default: both.*
+
+## Amendments from #104
+
+- **Example 2 runs as [plate.md](plate.md),** with the reflex enabled on both arms, and its
+  measurements above are labelled illustrative, in their own subsection ("Illustrative handoff
+  measurements, reflex off"). They were taken with the reflex off on the sketch's scene; the task
+  that #104 records differs in its scene, gains, contact and approach, as listed there.
 
 ## Not in #102
 
