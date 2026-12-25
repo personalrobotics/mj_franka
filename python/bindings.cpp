@@ -7,6 +7,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/tuple.h>
 
 #include <algorithm>
 #include <chrono>
@@ -46,6 +47,7 @@
 #include "../src/generator_checks.hpp"   // the FCI shim's motion generator checks; internal
 #include "../src/impedance_batch.hpp"    // ImpedancePool in NumPy's layout; internal
 #include "../src/kernel_batch.hpp"       // TorquePool and JointImpedancePool, likewise; internal
+#include "../src/mpc_access.hpp"         // Mpc's tick layout and the tests' restore count; internal
 #include "../src/internal_impedance.hpp"  // the FCI shim's internal Cartesian impedance; internal
 #include "../src/outcome.hpp"        // the terminal record's and the controls' pose(); internal
 #include "../src/trace_rows.hpp"     // the trace groups' names; internal
@@ -2390,6 +2392,17 @@ void bind_mpc(nb::module_ &m) {
 
 // ---- the task-independent executor (docs/async_mpc.md, #102) ----
 
+// How a control's commands look in Python (docs/async_mpc.md, "Proposed API": the shape its
+// pool takes for one candidate). Python's Mpc converts them to the C++ layout (n x
+// command_width, mj_franka/mpc.py) before submit and start; requests' committed commands come
+// back in this form.
+enum class MpcCommands : int {
+  kPoses = 0,     // n x 4 x 4 row-major poses (16 column-major values in C++)
+  kJoints = 1,    // n x 7
+  kTwists = 2,    // n x 6
+  kDesired = 3,   // {"q_d": n x 7, "dq_d": n x 7} (q_d then dq_d in C++)
+};
+
 // One Mpc<Control>, held by shared ownership (docs/async_mpc.md, "Ownership and lifetime"). The
 // Python Mpc holds the owner; its planner thread holds a handle (handle()). Destroying the owner
 // stops and joins the executor, without waiting for any handle; the Mpc itself is freed by the
@@ -2398,8 +2411,17 @@ void bind_mpc(nb::module_ &m) {
 template <class Control>
 struct PyMpc {
   using M = Mpc<Control>;
-  PyMpc(nb::object panda, std::shared_ptr<M> m, std::shared_ptr<std::timed_mutex> w, bool own)
-      : panda_obj(std::move(panda)), mpc(std::move(m)), waiting(std::move(w)), owner(own) {}
+  struct Shared {  // what every holder of the Mpc reads
+    MpcCommands commands = MpcCommands::kPoses;
+    nb::object columns;  // the tick log's row names
+    // The row's poses, row-major in Python as a rollout's trace has them (their first columns,
+    // else -1): the command group with pose commands, and CartesianMotion's desired pose.
+    int pose_command = -1, pose_desired = -1;
+  };
+  PyMpc(nb::object panda, std::shared_ptr<M> m, std::shared_ptr<std::timed_mutex> w, bool own,
+        std::shared_ptr<Shared> s)
+      : panda_obj(std::move(panda)), mpc(std::move(m)), waiting(std::move(w)), owner(own),
+        shared(std::move(s)) {}
   ~PyMpc() {
     nb::gil_scoped_release release;
     if (owner && mpc && mpc->status() != MpcStatus::kIdle) {  // started: stop and join
@@ -2424,6 +2446,10 @@ struct PyMpc {
   std::shared_ptr<M> mpc;
   std::shared_ptr<std::timed_mutex> waiting;
   bool owner;
+  std::shared_ptr<Shared> shared;
+  // The owner's terminate= (the capsule or its object): kept until the end, though start() has
+  // cloned it.
+  nb::object terminate_owner;
   PlanRequest buffer;  // next_request's, filled in place
 };
 
@@ -2436,20 +2462,45 @@ struct PyPlanRequest {
   bool running = true;
 };
 
-// CartesianImpedance's commands: n x 4 x 4 row-major poses in Python, column-major in C++.
-std::vector<double> poses_in(const In &a, const char *name) {
-  check_shape(a, {-1, 4, 4}, name);
-  const size_t n = a.shape(0);
-  std::vector<double> out(16 * n);
-  for (size_t k = 0; k < n; ++k) to_column_major(a.data() + 16 * k, out.data() + 16 * k);
-  return out;
+// HandoffCheck in Python: bodies as rollout's bodies= takes them (names or ids), resolved against
+// the controller's model when an Mpc is built.
+struct PyHandoffCheck {
+  HandoffCheck check;
+  nb::object bodies = nb::none();
+};
+
+// n commands in the C++ layout (n x W) as Python takes them.
+nb::object commands_out(MpcCommands kind, const std::vector<double> &c, int W) {
+  const size_t n = c.size() / size_t(W);
+  switch (kind) {
+    case MpcCommands::kPoses: {
+      auto out = owned<double>({n, 4, 4});
+      for (size_t k = 0; k < n; ++k) to_row_major(c.data() + 16 * k, out.data() + 16 * k);
+      return nb::cast(out);
+    }
+    case MpcCommands::kDesired: {
+      auto q_d = owned<double>({n, 7}), dq_d = owned<double>({n, 7});
+      for (size_t k = 0; k < n; ++k) {
+        std::copy(c.data() + 14 * k, c.data() + 14 * k + 7, q_d.data() + 7 * k);
+        std::copy(c.data() + 14 * k + 7, c.data() + 14 * k + 14, dq_d.data() + 7 * k);
+      }
+      nb::dict d;
+      d["q_d"] = q_d, d["dq_d"] = dq_d;
+      return d;
+    }
+    default: {
+      auto out = owned<double>({n, size_t(W)});
+      std::copy(c.begin(), c.end(), out.data());
+      return nb::cast(out);
+    }
+  }
 }
 
-nb::object poses_out(const std::vector<double> &cols) {
-  const size_t n = cols.size() / 16;
-  auto out = owned<double>({n, 4, 4});
-  for (size_t k = 0; k < n; ++k) to_row_major(cols.data() + 16 * k, out.data() + 16 * k);
-  return nb::cast(out);
+// commands (n x W, the C++ layout: mj_franka.Mpc converts them), checked.
+int commands_in(const In &a, int W, const char *name) {
+  if (a.ndim() != 2 || a.shape(1) != size_t(W))
+    throw nb::value_error((std::string("bad shape for ") + name).c_str());
+  return static_cast<int>(a.shape(0));
 }
 
 nb::object outcome_of(const RolloutOutcome &r) {
@@ -2465,22 +2516,117 @@ nb::object outcome_of(const RolloutOutcome &r) {
                             nb::cast(r.cause_index), nb::cast(r.cause_value)});
 }
 
-void bind_mpc_impedance(nb::module_ &m) {
-  using P = PyMpc<CartesianImpedance>;
-  using M = P::M;
-  nb::class_<P>(m, "_MpcCartesianImpedance",
-                "Mpc<CartesianImpedance>: mj_franka.Mpc's native core (docs/async_mpc.md).")
+// Each control's Python object: its Panda, its configuration as Mpc<Control> takes it, and how
+// its commands look.
+template <class Control>
+struct MpcBinding;
+template <>
+struct MpcBinding<CartesianImpedance> {
+  using Py = PyImpedance;
+  static constexpr const char *name = "_MpcCartesianImpedance";
+  static ImpedanceConfig config(const Py &c) { return c.control.config(); }
+  static MpcCommands commands(const Py &) { return MpcCommands::kPoses; }
+  static std::shared_ptr<Mpc<CartesianImpedance>> make(const Py &c, MpcOptions o) {
+    return std::make_shared<Mpc<CartesianImpedance>>(c.panda->panda, std::move(o), config(c));
+  }
+};
+template <>
+struct MpcBinding<Controller> {
+  using Py = PyController;
+  static constexpr const char *name = "_MpcController";
+  static MpcCommands commands(const Py &) { return MpcCommands::kJoints; }
+  static std::shared_ptr<Mpc<Controller>> make(const Py &c, MpcOptions o) {
+    return std::make_shared<Mpc<Controller>>(c.panda->panda, std::move(o));
+  }
+};
+template <>
+struct MpcBinding<Motion> {
+  using Py = PyMotion;
+  static constexpr const char *name = "_MpcMotion";
+  static MpcCommands commands(const Py &) { return MpcCommands::kJoints; }
+  static std::shared_ptr<Mpc<Motion>> make(const Py &c, MpcOptions o) {
+    return std::make_shared<Mpc<Motion>>(c.panda->panda, std::move(o), c.motion.config());
+  }
+};
+template <>
+struct MpcBinding<CartesianMotion> {
+  using Py = PyCartesian;
+  static constexpr const char *name = "_MpcCartesianMotion";
+  static MpcCommands commands(const Py &c) {
+    return c.motion.config().type == CartesianType::kPose ? MpcCommands::kPoses
+                                                          : MpcCommands::kTwists;
+  }
+  static std::shared_ptr<Mpc<CartesianMotion>> make(const Py &c, MpcOptions o) {
+    return std::make_shared<Mpc<CartesianMotion>>(c.panda->panda, std::move(o), c.motion.config());
+  }
+};
+template <>
+struct MpcBinding<TorqueControl> {
+  using Py = PyTorque;
+  static constexpr const char *name = "_MpcTorqueControl";
+  static MpcCommands commands(const Py &) { return MpcCommands::kJoints; }
+  static std::shared_ptr<Mpc<TorqueControl>> make(const Py &c, MpcOptions o) {
+    return std::make_shared<Mpc<TorqueControl>>(c.panda->panda, std::move(o), c.control.config(),
+                                                c.control.check_rate());
+  }
+};
+template <>
+struct MpcBinding<JointImpedance> {
+  using Py = PyJointImpedance;
+  static constexpr const char *name = "_MpcJointImpedance";
+  static MpcCommands commands(const Py &) { return MpcCommands::kDesired; }
+  static std::shared_ptr<Mpc<JointImpedance>> make(const Py &c, MpcOptions o) {
+    return std::make_shared<Mpc<JointImpedance>>(c.panda->panda, std::move(o));
+  }
+};
+
+// The tick log's column names, as a rollout's trace_columns for the same groups and bodies.
+nb::object tick_columns(const TraceLayout &layout, const std::vector<std::string> &names) {
+  Traced t;
+  t.layout = layout;
+  t.names = names;
+  RolloutBatch b;
+  columns_into(b, t);
+  return b.trace_columns;
+}
+
+template <class Control>
+void bind_mpc_control(nb::module_ &m) {
+  using B = MpcBinding<Control>;
+  using P = PyMpc<Control>;
+  using M = typename P::M;
+  nb::class_<P>(m, B::name, "Mpc<Control>: mj_franka.Mpc's native core (docs/async_mpc.md).")
       .def(
           "__init__",
-          [](P *self, PyImpedance &controller, int lead, int period, int horizon, int execute,
-             MpcFallback fallback, MpcPrediction prediction, HandoffCheck check,
+          [](P *self, typename B::Py &controller, int lead, int period, int horizon, int execute,
+             MpcFallback fallback, MpcPrediction prediction, const PyHandoffCheck &check,
              int max_decisions, std::int64_t max_ticks, MpcClock clock, std::vector<int> delay,
-             int default_delay, std::optional<int> executor_cpu) {
+             int default_delay, std::optional<int> executor_cpu, nb::object terminate,
+             nb::object trace, nb::object bodies, nb::object faults) {
+            const mjModel *model = controller.panda->panda.model();
             MpcOptions o;
             o.lead = lead, o.period = period, o.horizon = horizon, o.execute = execute;
-            o.fallback = fallback, o.prediction = prediction, o.check = check;
+            o.fallback = fallback, o.prediction = prediction, o.check = check.check;
+            std::vector<std::string> unused;
+            o.check.bodies = bodies_of(check.bodies, model, unused);
             o.max_decisions = max_decisions, o.max_ticks = max_ticks, o.clock = clock;
             o.delay = std::move(delay), o.default_delay = default_delay;
+            nb::object terminate_owner;
+            o.terminate = terminate_of(terminate, terminate_owner);
+            bool on = false;
+            const TraceColumns columns = columns_of(trace, on);
+            std::vector<std::string> names;
+            const std::vector<int> traced = bodies_of(bodies, model, names);
+            if (!traced.empty() && !(on && (columns & (1u << unsigned(TraceGroup::kBodies)))))
+              throw nb::value_error("bodies= are the tick log's bodies group: name it in trace=");
+            o.trace.columns = on ? columns : 0;
+            o.trace.bodies = traced;
+            if (!faults.is_none()) {  // the tests' force on one body of the executor's world
+              const auto f = nb::cast<std::tuple<int, std::array<double, 3>, std::int64_t,
+                                                 std::int64_t>>(faults);
+              o.faults.body = std::get<0>(f), o.faults.force = std::get<1>(f);
+              o.faults.from = std::get<2>(f), o.faults.to = std::get<3>(f);
+            }
             if (executor_cpu) {
               if (*executor_cpu < 0) throw nb::value_error("executor_cpu must be a CPU number");
 #ifdef __linux__
@@ -2492,33 +2638,44 @@ void bind_mpc_impedance(nb::module_ &m) {
               };
 #endif
             }
-            const ImpedanceConfig config = controller.control.config();
+            auto shared = std::make_shared<typename P::Shared>();
+            shared->commands = B::commands(controller);
             std::shared_ptr<M> mpc;
             {
               nb::gil_scoped_release release;
-              mpc = std::make_shared<M>(controller.panda->panda, std::move(o), config);
+              mpc = B::make(controller, std::move(o));  // copies the bodies
             }
+            const TraceLayout &layout = detail::MpcAccess::layout(*mpc);
+            shared->columns = tick_columns(layout, names);
+            if (shared->commands == MpcCommands::kPoses && layout.has(TraceGroup::kCommand))
+              shared->pose_command = layout.at(TraceGroup::kCommand);
+            if (std::is_same_v<Control, CartesianMotion> && layout.has(TraceGroup::kDesired))
+              shared->pose_desired = layout.at(TraceGroup::kDesired);
             new (self) P(nb::cast(controller.panda, nb::rv_policy::reference), std::move(mpc),
-                         std::make_shared<std::timed_mutex>(), true);
+                         std::make_shared<std::timed_mutex>(), true, std::move(shared));
+            self->terminate_owner = std::move(terminate_owner);
           },
           "controller"_a, "lead"_a, "period"_a, "horizon"_a, "execute"_a, "fallback"_a,
           "prediction"_a, "check"_a, "max_decisions"_a, "max_ticks"_a, "clock"_a, "delay"_a,
-          "default_delay"_a, "executor_cpu"_a = nb::none(),
-          "Periods, as the C++ MpcOptions. Use mj_franka.Mpc, which takes seconds.")
+          "default_delay"_a, "executor_cpu"_a = nb::none(), "terminate"_a = nb::none(),
+          "trace"_a = true, "bodies"_a = nb::none(), "faults"_a = nb::none(),
+          "Periods, as the C++ MpcOptions. Use mj_franka.Mpc, which takes seconds. faults, for "
+          "the tests: (body, force, from, to), MpcFaults' force on the executor's world alone.")
       .def("handle",
-           [](const P &p) { return new P(p.panda_obj, p.mpc, p.waiting, false); },
+           [](const P &p) { return new P(p.panda_obj, p.mpc, p.waiting, false, p.shared); },
            "A planner's handle: shares the Mpc, never stops it.")
       .def_prop_ro("command_width", [](const P &p) { return p.mpc->command_width(); })
+      .def_prop_ro("commands", [](const P &p) { return static_cast<int>(p.shared->commands); },
+                   "How commands look in Python (MpcCommands, mj_franka/mpc.py).")
       .def_prop_ro("period_s", [](const P &p) { return p.mpc->period_s(); })
-      .def_prop_ro("trace_columns",
-                   [](const P &) { return names(ImpedancePool::trace_columns()); })
+      .def_prop_ro("trace_columns", [](const P &p) { return p.shared->columns; })
       .def(
           "start",
           [](P &p, const Checkpoint &parent, In initial) {
-            const std::vector<double> c = poses_in(initial, "initial");
-            if (c.empty()) throw nb::value_error("start needs at least one command");
+            const int n = commands_in(initial, p.mpc->command_width(), "initial");
+            if (n < 1) throw nb::value_error("start needs at least one command");
             nb::gil_scoped_release release;
-            p.mpc->start(parent, c.data(), static_cast<int>(c.size() / 16));
+            p.mpc->start(parent, initial.data(), n);
           },
           "parent"_a, "initial"_a)
       .def(
@@ -2535,7 +2692,7 @@ void bind_mpc_impedance(nb::module_ &m) {
             out.decision = r.decision, out.tick = r.tick, out.handoff = r.handoff;
             out.observed_time = r.observed_time, out.handoff_time = r.handoff_time;
             out.observed = r.observed, out.predicted = r.predicted;
-            out.committed = poses_out(r.committed);
+            out.committed = commands_out(p.shared->commands, r.committed, p.mpc->command_width());
             out.start = outcome_of(r.start);
             out.running = r.running;
             return nb::make_tuple(got, nb::cast(std::move(out)));
@@ -2544,9 +2701,9 @@ void bind_mpc_impedance(nb::module_ &m) {
       .def(
           "submit",
           [](P &p, std::int64_t decision, In commands) {
-            const std::vector<double> c = poses_in(commands, "commands");
+            const int n = commands_in(commands, p.mpc->command_width(), "commands");
             nb::gil_scoped_release release;
-            return p.mpc->submit(decision, c.data(), static_cast<int>(c.size() / 16));
+            return p.mpc->submit(decision, commands.data(), n);
           },
           "decision"_a, "commands"_a)
       .def("decline", [](P &p, std::int64_t decision) { return p.mpc->decline(decision); },
@@ -2566,9 +2723,18 @@ void bind_mpc_impedance(nb::module_ &m) {
           },
           "timeout"_a = nb::none())
       .def_prop_ro("status", [](const P &p) { return p.mpc->status(); })
+      .def_prop_ro("reason", [](const P &p) { return p.mpc->reason(); })
       .def_prop_ro("robot_status", [](const P &p) { return p.mpc->robot_status(); })
       .def_prop_ro("error", [](const P &p) { return std::string(p.mpc->error()); })
       .def_prop_ro("dropped", [](const P &p) { return p.mpc->dropped(); })
+      .def_prop_ro(
+          "_executor_restores",
+          [](const P &p) {
+            if (p.mpc->status() == MpcStatus::kIdle || p.mpc->status() == MpcStatus::kRunning)
+              throw nb::value_error("the run has not ended");
+            return detail::MpcAccess::executor_restores(*p.mpc);
+          },
+          "For the tests: how often the executor's control was restored (once, at start).")
       .def("ticks",
            [](P &p) {
              std::vector<double> rows;
@@ -2584,6 +2750,10 @@ void bind_mpc_impedance(nb::module_ &m) {
                flags.data()[i] = t[i].flags;
              }
              std::copy(rows.begin(), rows.end(), row.data());
+             for (const int c : {p.shared->pose_command, p.shared->pose_desired})
+               if (c >= 0)
+                 for (size_t i = 0; i < n; ++i)
+                   to_row_major(rows.data() + i * W + c, row.data() + i * W + c);
              nb::dict o;
              o["tick"] = tick, o["wall_ns"] = wall, o["decision"] = decision, o["index"] = index;
              o["flags"] = flags, o["row"] = row;
@@ -2597,15 +2767,20 @@ void bind_mpc_impedance(nb::module_ &m) {
              auto decision = owned<std::int64_t>({n}), tick = owned<std::int64_t>({n});
              auto handoff = owned<std::int64_t>({n}), delivered = owned<std::int64_t>({n});
              auto qe = owned<double>({n}), dqe = owned<double>({n});
+             auto pe = owned<double>({n}), oe = owned<double>({n}), ve = owned<double>({n, 2});
              for (size_t i = 0; i < n; ++i) {
                kind.data()[i] = static_cast<int>(e[i].kind);
                decision.data()[i] = e[i].generation, tick.data()[i] = e[i].tick;
                handoff.data()[i] = e[i].handoff, delivered.data()[i] = e[i].delivered;
                qe.data()[i] = e[i].q_error, dqe.data()[i] = e[i].dq_error;
+               pe.data()[i] = e[i].position_error, oe.data()[i] = e[i].orientation_error;
+               ve.data()[2 * i] = e[i].velocity_error[0];
+               ve.data()[2 * i + 1] = e[i].velocity_error[1];
              }
              nb::dict o;
              o["kind"] = kind, o["decision"] = decision, o["tick"] = tick, o["handoff"] = handoff;
              o["delivered"] = delivered, o["q_error"] = qe, o["dq_error"] = dqe;
+             o["position_error"] = pe, o["orientation_error"] = oe, o["velocity_error"] = ve;
              return o;
            })
       .def("decisions",
@@ -2661,20 +2836,48 @@ void bind_async_mpc(nb::module_ &m) {
       .value("SUBMITTED", MpcAnswer::kSubmitted)
       .value("DECLINED", MpcAnswer::kDeclined)
       .value("FAILED", MpcAnswer::kFailed);
-  nb::class_<HandoffCheck>(m, "HandoffCheck",
-                           "What the executor compares at a plan's handoff T with the state the "
-                           "plan was scored from: the largest absolute difference per joint (q, "
-                           "rad; dq, rad/s; 0 is bitwise) and the arm-contact flag "
-                           "(docs/async_mpc.md, \"The handoff check\").")
+  nb::class_<PyHandoffCheck>(
+      m, "HandoffCheck",
+      "What the executor compares at a plan's handoff T with the state the plan was scored from "
+      "(docs/async_mpc.md, \"The handoff check\"): the arm's joints and velocities (q, rad; dq, "
+      "rad/s: the largest absolute difference per joint), the arm-contact flag, and for each of "
+      "bodies (names or ids, as a rollout's bodies=) its position (m: the distance between "
+      "origins), orientation (rad: the rotation angle between the two) and, with velocity a "
+      "pair (m/s, rad/s), its linear and angular velocity (the norms of the differences). A "
+      "tolerance of 0 is bitwise equality, and a NaN never passes. The default compares q, dq "
+      "and the contact flag exactly.")
       .def(
           "__init__",
-          [](HandoffCheck *c, double q, double dq, bool contact) {
-            new (c) HandoffCheck{q, dq, contact};
+          [](PyHandoffCheck *c, double q, double dq, bool contact, nb::object bodies,
+             double position, double orientation, std::optional<std::array<double, 2>> velocity) {
+            new (c) PyHandoffCheck{};
+            c->check.q = q, c->check.dq = dq, c->check.contact = contact;
+            c->check.position = position, c->check.orientation = orientation;
+            c->check.velocity = velocity;
+            c->bodies = std::move(bodies);
           },
-          nb::kw_only(), "q"_a = 0.0, "dq"_a = 0.0, "contact"_a = true)
-      .def_rw("q", &HandoffCheck::q)
-      .def_rw("dq", &HandoffCheck::dq)
-      .def_rw("contact", &HandoffCheck::contact);
+          nb::kw_only(), "q"_a = 0.0, "dq"_a = 0.0, "contact"_a = true, "bodies"_a = nb::none(),
+          "position"_a = 0.0, "orientation"_a = 0.0, "velocity"_a = nb::none())
+      .def_prop_rw(
+          "q", [](const PyHandoffCheck &c) { return c.check.q; },
+          [](PyHandoffCheck &c, double v) { c.check.q = v; })
+      .def_prop_rw(
+          "dq", [](const PyHandoffCheck &c) { return c.check.dq; },
+          [](PyHandoffCheck &c, double v) { c.check.dq = v; })
+      .def_prop_rw(
+          "contact", [](const PyHandoffCheck &c) { return c.check.contact; },
+          [](PyHandoffCheck &c, bool v) { c.check.contact = v; })
+      .def_rw("bodies", &PyHandoffCheck::bodies)
+      .def_prop_rw(
+          "position", [](const PyHandoffCheck &c) { return c.check.position; },
+          [](PyHandoffCheck &c, double v) { c.check.position = v; })
+      .def_prop_rw(
+          "orientation", [](const PyHandoffCheck &c) { return c.check.orientation; },
+          [](PyHandoffCheck &c, double v) { c.check.orientation = v; })
+      .def_prop_rw(
+          "velocity", [](const PyHandoffCheck &c) { return c.check.velocity; },
+          [](PyHandoffCheck &c, std::optional<std::array<double, 2>> v) { c.check.velocity = v; },
+          nb::arg("value").none());
   nb::class_<RolloutResult>(m, "RolloutResult",
                             "One rollout's result (docs/rollout.md): status, reason, periods "
                             "attempted, physics steps, and the stopping step within the last "
@@ -2700,12 +2903,19 @@ void bind_async_mpc(nb::module_ &m) {
           "prediction=\"none\")")
       .def_ro("observed", &PyPlanRequest::observed, "x(k), the checkpoint the executor captured")
       .def_ro("committed", &PyPlanRequest::committed,
-              "c[k, T): the commands that execute whatever the planner decides (lead x 4 x 4)")
+              "c[k, T): the commands that execute whatever the planner decides, lead of them in "
+              "the control's layout (poses lead x 4 x 4; joint values lead x 7; twists lead x 6; "
+              "JointImpedance's {'q_d', 'dq_d'}, each lead x 7)")
       .def_ro("start", &PyPlanRequest::start,
               "the arm at x̂(T), a RolloutOutcome of one, as batch.start")
       .def_ro("running", &PyPlanRequest::running,
               "False if the committed commands end in a robot stop before T");
-  bind_mpc_impedance(m);
+  bind_mpc_control<CartesianImpedance>(m);
+  bind_mpc_control<Controller>(m);
+  bind_mpc_control<Motion>(m);
+  bind_mpc_control<CartesianMotion>(m);
+  bind_mpc_control<TorqueControl>(m);
+  bind_mpc_control<JointImpedance>(m);
 }
 
 // ---- the hardware session (docs/hardware.md) ----

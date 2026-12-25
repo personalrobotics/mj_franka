@@ -59,8 +59,13 @@ struct PlantMs {
   PlantMs(const PandaModel &p, const std::array<double, 16> &ee, A &&...a)
       : panda(p), control(p, std::forward<A>(a)...), F_T_EE(ee), F(pk::from_array(ee)) {}
 
+  int restores = 0;  // how often restore() ran (MpcAccess::executor_restores)
+
   int substeps() const { return 1; }
-  void restore(mjData *d, const Checkpoint &c) { control.restore(d, c); }
+  void restore(mjData *d, const Checkpoint &c) {
+    ++restores;
+    control.restore(d, c);
+  }
   void capture_into(const mjData *d, Checkpoint &c) const { control.capture_into(d, c); }
   Checkpoint capture(const mjData *d) const { return control.capture(d); }
   bool running() const { return control.status() == MotionStatus::kRunning; }
@@ -278,6 +283,7 @@ struct MpcPlant<Controller> {
   std::array<double, 16> F_T_EE;
   RolloutStatus state = RolloutStatus::kComplete;  // kReflex or kLimit once the robot stopped
   bool running_ = false;
+  int restores = 0;  // how often restore() ran (MpcAccess::executor_restores)
 
   MpcPlant(const PandaModel &p, const Config &, bool)
       : panda(p), control(p), F_T_EE(plant_end_effector(kFrankaHandF_T_NE, kIdentityTransform)) {}
@@ -287,6 +293,7 @@ struct MpcPlant<Controller> {
     return trace_layout("Mpc<Controller>", columns, 7, 0, false, nbodies);
   }
   void restore(mjData *d, const Checkpoint &c) {
+    ++restores;
     c.restore(panda, d, control);
     state = c.status();
     running_ = state == RolloutStatus::kComplete;

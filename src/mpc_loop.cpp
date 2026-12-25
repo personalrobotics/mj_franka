@@ -858,5 +858,23 @@ std::int64_t detail::MpcAccess::dropped_ticks(const Mpc<CartesianImpedance> &mpc
 std::int64_t detail::MpcAccess::dropped_events(const Mpc<CartesianImpedance> &mpc) {
   return mpc.core_->dropped_events.load();
 }
+template <class Control>
+const TraceLayout &detail::MpcAccess::layout(const Mpc<Control> &mpc) {
+  return mpc.core_->layout;
+}
+template <class Control>
+int detail::MpcAccess::executor_restores(const Mpc<Control> &mpc) {
+  return mpc.core_->control.restores;
+}
+#define MJF_MPC_ACCESS(Control)                                                              \
+  template const TraceLayout &detail::MpcAccess::layout(const Mpc<Control> &);              \
+  template int detail::MpcAccess::executor_restores(const Mpc<Control> &);
+MJF_MPC_ACCESS(CartesianImpedance)
+MJF_MPC_ACCESS(Controller)
+MJF_MPC_ACCESS(Motion)
+MJF_MPC_ACCESS(CartesianMotion)
+MJF_MPC_ACCESS(TorqueControl)
+MJF_MPC_ACCESS(JointImpedance)
+#undef MJF_MPC_ACCESS
 
 }  // namespace mj_franka
