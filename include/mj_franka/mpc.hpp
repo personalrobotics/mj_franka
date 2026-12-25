@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -127,7 +128,9 @@ enum class MpcEventKind : int {
   kLate = 1,        // it arrived after its handoff tick: discarded
   kStale = 2,       // its generation was not newer than one already seen: discarded
   kInvalid = 3,     // the state at T did not equal its prediction: discarded
-  kNoWinner = 4,    // every candidate was rejected
+  kNoWinner = 4,    // every candidate was rejected (Mpc: the planner declined)
+  kError = 5,       // Mpc: the planner failed this decision (fail())
+  kCancelled = 6,   // Mpc: the run ended with this plan pending: discarded
 };
 
 struct MpcEvent {
@@ -164,6 +167,10 @@ enum class MpcStatus : int {
   kExhausted = 3,  // max_decisions handoffs passed
   kReflex = 4,
   kStopped = 5,  // stop()
+  kTerminated = 6,  // Mpc: the application's Terminate on the executor (docs/async_mpc.md, PR 5)
+  kFault = 7,       // Mpc: the control refused a command, or a monitored limit
+  kError = 8,       // Mpc: the planner failed a decision with stop (fail())
+  kTimeout = 9,     // Mpc: the deterministic clock's wait for the planner ran out
 };
 const char *to_string(MpcStatus s);
 const char *to_string(MpcEventKind k);
@@ -214,5 +221,176 @@ class SphereMpc {
   std::atomic<std::int64_t> tick_dropped_{0}, event_dropped_{0}, decision_dropped_{0};
   std::thread executor_, planner_;
 };
+
+// ---------------------------------------------------------------------------------------------
+// Task-independent asynchronous MPC (docs/async_mpc.md, #102): the executor, the snapshot, the
+// prediction, the plan slots and the handoff rules of SphereMpc, without its task. The application
+// plans on its own thread through next_request, submit, decline and fail.
+
+// What the executor does once the active plan's executable commands run out (required).
+enum class MpcFallback : int {
+  kHold = 0,  // repeat the last command, flagging each such tick kMpcExhausted
+  kStop = 1,  // end the run exhausted through the control's stop (a halt for CartesianImpedance)
+};
+enum class MpcPrediction : int {
+  kExact = 0,  // the request's predicted state: the observation advanced through c[k, T)
+  kNone = 1,   // the stale baseline: the observation itself; no handoff check applies
+};
+
+// The handoff check at T: the measured state against the plan's prediction. A tolerance is the
+// largest absolute difference per joint; 0 is bitwise equality, and a NaN never passes.
+struct HandoffCheck {
+  double q = 0.0, dq = 0.0;  // rad, rad/s
+  bool contact = true;       // the arm-contact flags must agree
+};
+
+// Injected faults, for tests: decisions whose submission is preceded by a republished copy of
+// the previous submitted plan (an older id: stale); and a force (N, world frame) on one body of
+// the executor's world alone over ticks [from, to).
+struct MpcFaults {
+  std::vector<std::int64_t> republish_after;
+  int body = -1;
+  std::array<double, 3> force{0, 0, 0};
+  std::int64_t from = -1, to = -1;
+};
+
+struct MpcOptions {
+  int lead = 0;     // periods from a request's observation k to its handoff T; >= 1
+  int period = 0;   // the least periods between observations; 0: as soon as resolved
+  int horizon = 0;  // periods: the most commands a plan holds; >= 1
+  int execute = 0;  // periods of a plan that may execute; 0: all of them
+  std::optional<MpcFallback> fallback;  // required: the constructor throws without one
+  MpcPrediction prediction = MpcPrediction::kExact;
+  HandoffCheck check{};
+  int max_decisions = 0;       // 0: no limit
+  std::int64_t max_ticks = 0;  // 0: no limit; else the run ends exhausted after this many ticks
+  MpcClock clock = MpcClock::kRealTime;
+  // Deterministic clock: decision n's plan is delivered at tick k_n + delay[n - 1] (missing
+  // entries: default_delay), and the executor waits for it there, at most
+  // deterministic_timeout_s of wall time (then the run ends kTimeout).
+  std::vector<int> delay;
+  int default_delay = 1;
+  double deterministic_timeout_s = 60.0;
+  int tick_log = 1 << 17, event_log = 1024, decision_log = 1024;  // bounded: a full log drops
+  MpcFaults faults{};
+  std::function<void()> on_executor_start;  // on the executor thread, before its first tick
+};
+
+// One decision's request: the observation x(k) at the start of tick k, the commands committed
+// over [k, T), and the state predicted at T, from which candidates branch. The caller's: valid
+// after the decision resolves and after the Mpc is gone. Filled in place.
+struct PlanRequest {
+  std::int64_t decision = 0, tick = 0, handoff = 0;
+  double time = 0.0;                // x(k)'s simulated time
+  Checkpoint observed, predicted;   // x(k), and the state predicted at T
+  std::vector<double> committed;    // lead x command_width()
+  RolloutOutcome start;             // the arm at the predicted T: time, q, dq, O_T_EE, load, arm_contact
+  bool running = true;              // false: the committed commands end in a robot stop
+};
+
+enum class SubmitStatus : int {
+  kQueued = 0,    // copied into a slot; the executor decides at its next poll
+  kObsolete = 1,  // not the outstanding decision (already answered, or never requested)
+  kEnded = 2,     // the run has ended: discarded
+  kBusy = 3,      // no free slot (a correct planner never sees it)
+};
+enum class RequestStatus : int {
+  kReady = 0,    // out holds the next request
+  kTimeout = 1,  // none within the timeout; the run goes on
+  kEnded = 2,    // the run has ended; no request will come
+};
+const char *to_string(SubmitStatus s);
+const char *to_string(RequestStatus s);
+
+// One executor tick; its row (the control's trace row after the period) via ticks(&rows).
+struct MpcTickRecord {
+  std::int64_t tick = 0;
+  std::int64_t wall_ns = 0;   // since start(), when the tick began
+  std::int64_t decision = 0;  // the active plan's (0: the initial commands)
+  std::int64_t index = 0;     // into its commands
+  std::uint32_t flags = 0;    // MpcTickFlag
+};
+
+enum class MpcAnswer : int { kSubmitted = 0, kDeclined = 1, kFailed = 2 };
+
+// One decision as the planner answered it.
+struct MpcRecord {
+  std::int64_t decision = 0, tick = 0, handoff = 0;
+  std::int64_t delivered = 0;  // deterministic: the declared delivery tick; real time: 0
+  std::int64_t wall_snapshot_ns = 0, wall_request_ns = 0, wall_answer_ns = 0;
+  MpcAnswer answer = MpcAnswer::kSubmitted;
+  int length = 0;  // the plan's executable commands
+  std::array<double, 7> q{}, dq{};  // predicted at T
+  bool contact = false, running = true;
+};
+
+// Per control: its configuration and command width. CartesianImpedance in this release.
+template <class Control>
+struct MpcControl;
+template <>
+struct MpcControl<CartesianImpedance> {
+  using Config = ImpedanceConfig;
+  static constexpr int kCommandWidth = 16;  // a column-major pose
+  static constexpr int kRowWidth = kImpedanceTraceWidth;
+};
+
+template <class Control>
+class Mpc {
+ public:
+  using Config = typename MpcControl<Control>::Config;
+  // The PandaModel's mjModel must outlive the object. Throws std::invalid_argument for invalid
+  // options, including a missing fallback.
+  Mpc(const PandaModel &panda, MpcOptions options, Config config = {});
+  // Stops the executor and joins it, without the planner (docs/async_mpc.md, "Shutdown"). A
+  // planner call in progress returns kEnded first; join the planner thread before calling into
+  // a destroyed Mpc.
+  ~Mpc();
+  Mpc(const Mpc &) = delete;
+  Mpc &operator=(const Mpc &) = delete;
+
+  const MpcOptions &options() const;
+  int command_width() const { return MpcControl<Control>::kCommandWidth; }
+  int row_width() const { return MpcControl<Control>::kRowWidth; }
+  double period_s() const;
+
+  // Start the executor from parent (a running checkpoint of this control) with the initial
+  // commands (n x command_width()), decision 0. Once. Throws std::invalid_argument for n < 1, a
+  // non-finite command or an incompatible parent.
+  void start(const Checkpoint &parent, const double *initial, int n);
+
+  // The planner's side, from one thread at a time.
+  RequestStatus next_request(PlanRequest &out, double timeout_s);
+  // Copies commands (n x command_width(), 1 <= n <= horizon, finite: else std::invalid_argument
+  // before any slot changes); never waits.
+  SubmitStatus submit(std::int64_t decision, const double *commands, int n);
+  SubmitStatus decline(std::int64_t decision);
+  // A planner error: the decision resolves as kError; with stop, the run then ends kError.
+  SubmitStatus fail(std::int64_t decision, const char *message, bool stop = true);
+
+  void stop();
+  // Wait for the executor to end, and join it (timeout_s < 0: no bound). True once it has.
+  bool wait(double timeout_s = -1.0);
+  MpcStatus status() const;
+  RolloutStatus robot_status() const;  // the control's status at the end, as a rollout's
+
+  // Copy out what has been logged since the last call, oldest first; rows: row_width() each.
+  std::vector<MpcTickRecord> ticks(std::vector<double> *rows = nullptr);
+  std::vector<MpcEvent> events();
+  std::vector<MpcRecord> decisions();
+  std::int64_t dropped() const;  // entries dropped from full logs
+
+  const char *error() const;  // the last fail()'s message, or empty
+  // Once the run has ended: the executor's state where it stopped, and its result as a
+  // rollout's (status and branchability as #101's, periods attempted, physics steps).
+  Checkpoint final_checkpoint() const;
+  RolloutResult final_result() const;
+
+ private:
+  struct Core;  // shared by the executor and the planner's calls (src/mpc_loop.cpp)
+  std::shared_ptr<Core> core_;
+  std::thread executor_;
+};
+
+extern template class Mpc<CartesianImpedance>;
 
 }  // namespace mj_franka

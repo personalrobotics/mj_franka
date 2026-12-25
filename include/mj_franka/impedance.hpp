@@ -98,6 +98,10 @@ class CartesianImpedance {
   void capture_into(const mjData *d, Checkpoint &out) const { torque_.capture_into(d, out); }
   void restore(mjData *d, const Checkpoint &checkpoint) { torque_.restore(d, checkpoint); }
 
+  // End the running control with status stopped and this reason, as TorqueControl::halt: the
+  // robot is left as the last period left it (Mpc's stop fallback). Throws std::logic_error
+  // unless running.
+  void halt(const char *reason) { torque_.halt(reason); }
   MotionStatus status() const { return torque_.status(); }
   const std::string &reason() const { return torque_.reason(); }
   const ImpedanceStep &last() const { return p_; }
