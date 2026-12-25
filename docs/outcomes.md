@@ -960,9 +960,12 @@ PR 6 writes "Documentation and examples", and differs from the text above in the
    as sizes. The vectorized-scoring and n = 4096 rows of "Performance" were not measured.
 7. **The README shows only the rollout API.** Its program builds the kernel, rolls out from a
    parent, reads the outcomes, selects and branches again; the scene and the 25 arcs come from
-   [examples/sphere_reaches.py](../examples/sphere_reaches.py), which `examples/scoring.py` uses
-   too. The program imports it from the checkout's `examples/`, so `tests/doc_check.py` runs it in
-   the repository's root (`<!-- check: python NAME repo -->`) against the installed package.
+   `mj_franka.examples.sphere_reaches`
+   ([python/mj_franka/examples/sphere_reaches.py](../python/mj_franka/examples/sphere_reaches.py)),
+   which `examples/scoring.py` imports too. It ships in the wheel and the sdist
+   (`tests/inspect_dist.py` requires it) as illustrative code outside the compatibility
+   guarantees ([semver_policy.md](semver_policy.md)), so the README's program runs as written from
+   an installed package in any directory, as `tests/doc_check.py` runs it.
 8. **No selection is indexed before it is checked.** `select` returns None and `rank` an empty
    array when no candidate qualifies; every example and documented program handles that case
    before it indexes a result. The draft above printed `offsets[best]` before its check; it now

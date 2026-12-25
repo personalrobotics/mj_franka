@@ -628,12 +628,14 @@ worker per batch, on the calling thread).
 ## Examples
 
 Each program runs from the installed wheel, writes a report, and CI runs it twice and compares the
-reports byte for byte. `sphere_reaches.py` is a module the README and `scoring.py` import.
+reports byte for byte. `mj_franka.examples.sphere_reaches` is a module the README and `scoring.py`
+import; it ships with the package as illustrative code, outside the API's compatibility guarantees
+([semver_policy.md](semver_policy.md)).
 
 | File | Shows |
 |---|---|
 | [examples/scoring.py](../examples/scoring.py) | the scoring terms as short functions to copy, and one written from scratch in its docstring, on the README's scene |
-| [examples/sphere_reaches.py](../examples/sphere_reaches.py) | the README's scene and its 25 arcs, as a module to import: candidate generation only |
+| [mj_franka.examples.sphere_reaches](../python/mj_franka/examples/sphere_reaches.py) | the README's scene and its 25 arcs, as a module to import: candidate generation only |
 | [examples/plan_expand.py](../examples/plan_expand.py) | motion planning: branch from a node, reject by status (the robot's reflex and the planner's own contact stop) and by the box's terminal pose, rank, expand the best three children |
 | [examples/mpc_weights.py](../examples/mpc_weights.py) | MPC on the sphere: the first decision of [mpc.md](mpc.md)'s demo from the batch API, every term scored once, then re-weighted without rerunning physics; it agrees with `SphereMpc`'s own record, and [tests/check_mpc_weights.py](../tests/check_mpc_weights.py) with #38's reference |
 | [examples/policy_batch.py](../examples/policy_batch.py) | a learned policy's 4096 proposals with `children=False`, an illustrative NumPy value function, and only the chosen one rerun for its child |

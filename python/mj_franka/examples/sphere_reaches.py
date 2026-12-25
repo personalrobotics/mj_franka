@@ -1,9 +1,9 @@
 """The scene and candidates of README.md's "Evaluate multiple futures": a fixed sphere between the
-hand and a goal, and 25 arcs past it. Import it from a source checkout, with mj-franka installed:
+hand and a goal, and 25 arcs past it. Illustrative code, outside the public API and its
+compatibility guarantees (docs/semver_policy.md); it ships in the wheel so the README's program
+runs from an installed package:
 
-    import sys
-    sys.path.insert(0, "examples")              # the checkout's examples/
-    from sphere_reaches import OFFSETS, reaches, scene
+    from mj_franka.examples.sphere_reaches import OFFSETS, reaches, scene
 
     panda, data, goal = scene()                 # the Panda at home, the sphere in the way
     ...                                         # a controller, its pool and its checkpoint

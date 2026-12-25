@@ -154,8 +154,8 @@ jobs:
         # must be byte-identical. terminate_example is built here against the wheel's CMake package
         # alone, as docs/futures.md shows. tests/check_mpc_weights.py applies #38's pinned
         # reference (tests/mpc_reference.py) to mpc_weights.py's candidates: the same behaviors,
-        # rejections and winners. scoring.py imports examples/sphere_reaches.py, the README's scene
-        # and arcs, as the README's program does (doc_check runs that one in the checkout's root).
+        # rejections and winners. scoring.py imports mj_franka.examples.sphere_reaches from the
+        # wheel, as the README's program does (run above by doc_check, outside the checkout).
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           cmake -S examples/downstream -B "$RUNNER_TEMP/terminate-wheel" \

@@ -167,23 +167,22 @@ the parent of the next rollouts.
 In the example below, a fixed sphere stands between the hand and a goal. From one checkpoint, 25
 reaches run in parallel, each an arc that bulges down or up by its own offset and moves the tool
 at 10 cm/s, so a wide arc is still on its way when the 3.5 s horizon ends.
-[examples/sphere_reaches.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/sphere_reaches.py)
-builds the scene and the arcs, so the program shows only the calls you make. The reflex stops the
-arcs that dive into the sphere. The application's cost is the distance left to the goal plus a
-weight times the peak contact force, from a `load` trace and nothing else. With 0.002 m/N, a slide
-along the sphere wins; with 0.2 m/N, an arc that clears it. The second batch starts from the
-selected future's final checkpoint. Run it from the root of a
-[source checkout](https://github.com/personalrobotics/mj_franka) with the package installed.
+[`mj_franka.examples.sphere_reaches`](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/examples/sphere_reaches.py)
+builds the scene and the arcs, so the program shows only the calls you make. It ships with the
+package as illustrative code, outside the API's
+[compatibility guarantees](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md).
+The reflex stops the arcs that dive into the sphere. The application's cost is the distance left
+to the goal plus a weight times the peak contact force, from a `load` trace and nothing else. With
+0.002 m/N, a slide along the sphere wins; with 0.2 m/N, an arc that clears it. The second batch starts from the
+selected future's final checkpoint.
 
-<!-- check: python futures repo -->
+<!-- check: python futures -->
 ```python
 import sys
 
 import numpy as np
 import mj_franka as mjf
-
-sys.path.insert(0, "examples")                      # the checkout's examples/
-from sphere_reaches import OFFSETS, reaches, scene  # the sphere scene and its 25 arcs
+from mj_franka.examples.sphere_reaches import OFFSETS, reaches, scene  # the scene, 25 arcs
 
 panda, data, goal = scene()
 controller = mjf.CartesianImpedance(panda)          # 1. choose a controller

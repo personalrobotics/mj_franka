@@ -46,21 +46,19 @@ best = batch.select(score, accept=batch.branchable()). It is None when no candid
 handle that (keep the parent, replan) before continuing from batch.children[best].
 
 Run as a program, it rolls out 25 reaches past a sphere (the README's scene), applies every
-function, checks the properties the functions promise, and writes the report. Needs the installed
-package and examples/sphere_reaches.py, which builds the scene and arcs; exits 1 if a check fails.
+function, checks the properties the functions promise, and writes the report. Needs only the
+installed package, whose illustrative mj_franka.examples.sphere_reaches builds the scene and
+arcs; exits 1 if a check fails.
 """
 
 import json
 import sys
-from pathlib import Path
 
 import mujoco
 import numpy as np
 
 import mj_franka as mjf
-
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from sphere_reaches import OFFSETS, reaches, scene  # noqa: E402  the README's scene and arcs
+from mj_franka.examples.sphere_reaches import OFFSETS, reaches, scene  # the README's scene
 
 
 def ee_goal_distance(batch, goal):
