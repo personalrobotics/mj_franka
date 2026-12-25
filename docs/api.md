@@ -64,9 +64,9 @@ out-of-tree program.
   controller, `motion` under the internal Cartesian one, or with an external torque), with an
   optional finishing period per candidate. **`MotionPool(panda, config, laws)`** (Python
   `MotionPool(panda, config, workers, laws=law)`) runs them with an external torque (#97): one law
-  per worker, which the caller owns (Python copies one native law per worker), each declaring no
-  state (`TorqueLaw::state_size()`, D4), with a law target per period ([rollout.md](rollout.md),
-  #100).
+  per worker, which the caller owns (Python copies one native law per worker), each declaring its
+  state (`TorqueLaw::state_size()`, D4; a law with state saves it into each checkpoint's law block,
+  below), with a law target per period ([rollout.md](rollout.md), #100).
 - **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
   `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
@@ -532,10 +532,12 @@ out = pool.rollout(parent_world, parent_controller, targets, ticks)
 ## Checkpoints
 
 A `Checkpoint` is the state at a tick boundary, in one owned buffer:
-`[world: mjSTATE_INTEGRATION, with the solver warmstart | controller: 36 | control | extra]`.
+`[world: mjSTATE_INTEGRATION, with the solver warmstart | controller: 36 | control | law | extra]`.
 - `control` is the state of the control that wrote it: a tick checkpoint's 1-scalar status, or
   a 1 ms control's own state. Its `layout` says which control wrote it
   ([rollout.md](rollout.md#the-checkpoint-05-layout)).
+- `law` is a stateful torque law's state, in a motion with an external torque (below); it is
+  empty in every other checkpoint, which is then exactly the buffer it was without it.
 - `extra` is the caller's own state, such as a command generator's, and the library carries it
   untouched.
 
@@ -773,6 +775,32 @@ interface:
 
 `ContactStop` and `RegionStop` are the built-ins in C++. The callback's state is never in a
 checkpoint: a rollout from a child starts it again with `begin`.
+
+**Stateful laws** ([outcomes.md](outcomes.md#stateful-native-laws), #101). A C++ `TorqueLaw` that
+keeps state from one period to the next, such as an integral term or a filter, declares it and
+can then run in `MotionPool` and `CartesianMotionPool`:
+- `state_size()`: the doubles of state, 0 for none (−1, the default, is undeclared, which a kernel
+  refuses);
+- `save_state(double *out) const noexcept` and `restore_state(const double *in) noexcept`: write
+  and read those doubles, on the motion's thread, without allocating;
+- `state_id()`: what the state means, a hash of the law's type and of every setting that changes
+  how it continues. It is required (not 0) for a law with state.
+
+A motion reads `state_size()` and `state_id()` once, when it is constructed. Its checkpoints then
+carry the law block (`Checkpoint::law()`, `law_size()`, `law_id()`): `capture` writes it with
+`save_state`, `restore` reads it with `restore_state`, after checking that the checkpoint's
+`law_id` and size are the law's. A checkpoint of another law, or of the same motion without that
+law's state, is refused with `std::invalid_argument` naming both, before anything is changed. A
+kernel takes laws with the same `state_size()` and `state_id()` as law 0, and each worker's law
+state comes only from the parent, so a batch is bitwise the standalone motion's.
+
+A law that keeps state but declares 0 is not caught by any declaration check: the A, B, A check
+catches it (the second A starts from B's state). In
+[examples/downstream/stateful_law.cpp](../examples/downstream/stateful_law.cpp) an integral law
+passes restored vs uninterrupted, batch vs standalone and A, B, A, and the same law declaring 0
+fails A, B, A: run those checks on your own law. Python cannot define a batchable law (a law
+defined in Python is refused), and the native laws declare no state; it reads `Checkpoint.law`
+(a copy) and `Checkpoint.law_id`, and `TorqueLaw.state_id`.
 
 In Python, **`mj_franka.make_pool(control, workers, pin=True)`** returns the kernel for a
 configured standalone control: `Pool` for a `Controller`, `MotionPool` for a `Motion`,

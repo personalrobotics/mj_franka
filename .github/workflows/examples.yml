@@ -62,6 +62,9 @@ jobs:
           "$RUNNER_TEMP/build-downstream/joint_motion" > "$RUNNER_TEMP/joint-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/cartesian_motion" > "$RUNNER_TEMP/cartesian-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/torque_law" > "$RUNNER_TEMP/torque-law-cpp.txt"
+          # docs/outcomes.md, "Stateful native laws" (#101): a law with state in a batch, and the
+          # restored vs uninterrupted, batch vs standalone and A, B, A checks; a hidden state fails.
+          "$RUNNER_TEMP/build-downstream/stateful_law" | tee "$RUNNER_TEMP/stateful-law-cpp.txt"
           # docs/rollout.md (#99): branch, choose and branch again with both kernels.
           "$RUNNER_TEMP/build-downstream/branch_again" | tee "$RUNNER_TEMP/branch-again-cpp.txt"
           # docs/motion.md, "With an external torque" (#97): libfranka's joint impedance example;
