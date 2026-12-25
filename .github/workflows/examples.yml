@@ -131,10 +131,14 @@ jobs:
             # #100: TorquePool and JointImpedancePool on both arms.
             python -I "$GITHUB_WORKSPACE/tests/test_batch_kernels.py" "batch-kernels-$k.json" \
               | tee "batch-kernels-$k.txt"
+            # #101: selection, against the native code through select_cases.
+            python -I "$GITHUB_WORKSPACE/tests/test_selection.py" "selection-$k.json" \
+              --cpp "$RUNNER_TEMP/build-downstream/select_cases" | tee "selection-$k.txt"
           done
           cmp contract-1.json contract-2.json && cmp branch-again-1.json branch-again-2.json
           cmp make-pool-1.json make-pool-2.json
           cmp batch-kernels-1.json batch-kernels-2.json
+          cmp selection-1.json selection-2.json
           python -I -W always::DeprecationWarning "$GITHUB_WORKSPACE/examples/press.py" \
             > press.txt 2> press-warnings.txt
           grep -q "RolloutBatch\['stop'\] is 0.4's dict form" press-warnings.txt

@@ -579,6 +579,28 @@ In C++ the `RolloutResult` forms take a trailing `RolloutOutcome *outcomes` (n r
 `include/mj_franka/outcome.hpp`), an empty `children` span asks for no children, and
 `parent_outcome(parent)` returns the parent's record.
 
+**Selection** ([outcomes.md](outcomes.md#selection), #101). After scoring a batch with NumPy:
+- `batch.eligible(accept=None)`: n bools. By default complete or finished; `accept` replaces the
+  default with a set of statuses, such as `{RolloutStatus.COMPLETE, RolloutStatus.JUDGE}`, or with
+  n booleans;
+- `batch.rank(scores, *, maximize=False, accept=None)`: the eligible candidates with finite
+  scores, best first, as int64 indices. The lowest score is best, or the highest with `maximize`;
+  equal scores (−0.0 equal to 0.0) go to the lower id in `batch.ids`. Empty if none;
+- `batch.select(scores, *, maximize=False, accept=None)`: `rank(...)`'s first index, or None;
+- `batch.branchable()`: n bools, `mj_franka.branchable(batch.status)` (complete or judge). Pass it
+  as `accept` to choose only among the children a batch may continue from.
+
+`scores` of another length is a `ValueError`. In C++, `include/mj_franka/select.hpp` has the same
+`eligible`, `rank` and `select` over spans, writing into the caller's buffers without allocating;
+Python calls them.
+
+```python
+best = batch.select(np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1),
+                    accept=batch.branchable())
+if best is not None:
+    batch2 = pool.rollout(batch.children[best], targets2)
+```
+
 Every control has **`pose(data)`** in Python: its end effector's pose in O at `data`'s joints,
 4 × 4 row-major, as the terminal record computes it.
 

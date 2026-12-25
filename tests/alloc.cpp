@@ -18,17 +18,20 @@
 // C++ allocations are counted by replacing the global operator new; MuJoCo's by its
 // mju_user_malloc hook. Exits 1 with the counts if any allocation happens. Every checkpoint batch
 // also writes each candidate's terminal record (docs/outcomes.md, #101), and Pool, TorquePool and
-// JointImpedancePool also compute the parent's (parent_outcome).
+// JointImpedancePool also compute the parent's (parent_outcome). Pool's checkpoint batches are
+// also ranked and selected (eligible, rank, select) into the caller's buffers.
 #include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <new>
 
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/pool.hpp"
+#include "mj_franka/select.hpp"
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
 #include "support.hpp"
@@ -148,20 +151,32 @@ int main(int argc, char **argv) {
     std::vector<Checkpoint> kids(n);
     std::vector<RolloutResult> kres(n);
     std::vector<RolloutOutcome> outs(n);  // every candidate's terminal record (#101)
+    std::vector<double> scores(n);
+    std::vector<std::int64_t> ids(n);
+    for (int i = 0; i < n; ++i) ids[i] = n - i;
+    std::unique_ptr<bool[]> ok(new bool[n]);
+    std::vector<int> order(n);
+    int ranked = 0, best = -1;
     Pool pool(panda, 4);
     auto expansions = [&] {
       for (int e = 0; e < 2; ++e)
         pool.rollout(parents_cp[e], q.data() + static_cast<size_t>(e) * A * T * 7, T * 7,
                      lens.data() + e * A, n, kids, kres.data(), judge, true, outs.data());
       outs[0] = pool.parent_outcome(parents_cp[0]);  // batch.start's, on a scratch made once
+      // Selection over the last expansion (docs/outcomes.md, "Selection"): into caller buffers.
+      for (int i = 0; i < n; ++i) scores[i] = outs[i].O_T_EE[14];
+      eligible(kres, {ok.get(), size_t(n)});
+      ranked = rank(scores, ids, {ok.get(), size_t(n)}, order);
+      best = select(scores, ids, {ok.get(), size_t(n)}, true);
     };
     expansions();  // warmup: shapes the children
     news = mallocs = 0;
     counting = true;
     for (int k = 0; k < 3; ++k) expansions();
     counting = false;
-    std::printf("checkpoint pool, 4 workers: 2 expansions of %d x 3: %ld C++ and %ld MuJoCo "
-                "allocations\n", n, news.load(), mallocs.load());
+    std::printf("checkpoint pool, 4 workers: 2 expansions of %d x 3, each ranked (%d eligible, "
+                "best %d): %ld C++ and %ld MuJoCo allocations\n",
+                n, ranked, best, news.load(), mallocs.load());
     failures += news != 0 || mallocs != 0;
 
     mjData *d = mj_makeData(m);
@@ -224,6 +239,12 @@ int main(int argc, char **argv) {
     std::vector<Checkpoint> kids(n);
     std::vector<RolloutResult> kres(n);
     std::vector<RolloutOutcome> outs(n);  // every candidate's terminal record (#101)
+    std::vector<double> scores(n);
+    std::vector<std::int64_t> ids(n);
+    for (int i = 0; i < n; ++i) ids[i] = n - i;
+    std::unique_ptr<bool[]> ok(new bool[n]);
+    std::vector<int> order(n);
+    int ranked = 0, best = -1;
     TorqueControl tc(pp);
     tc.start(d);
     const std::array<double, 7> zero{};

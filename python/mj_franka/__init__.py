@@ -205,5 +205,98 @@ _POOLS = {
 }
 
 
+# Selection (docs/outcomes.md, "Selection", #101): RolloutBatch's methods, over the native core.
+def _eligible_mask(batch, accept):
+    import numpy as np
+
+    from . import _core
+
+    n = len(batch)
+    if accept is None:
+        return _core._eligible(np.ascontiguousarray(batch.status, np.int32),
+                               _core._ELIGIBLE_BY_DEFAULT)
+    if not isinstance(accept, (set, frozenset)):
+        mask = np.asarray(accept)
+        if mask.dtype == np.bool_:
+            if mask.shape != (n,):
+                raise ValueError(f"accept as a mask must have one boolean per candidate ({n})")
+            return np.array(mask, dtype=np.bool_)
+    bits = 0
+    for s in accept:
+        if isinstance(s, (bool, np.bool_)):
+            raise TypeError("accept must be a set of RolloutStatus values, or n booleans")
+        bits |= 1 << int(RolloutStatus(int(s)))  # ValueError for a value that is no status
+    return _core._eligible(np.ascontiguousarray(batch.status, np.int32), bits)
+
+
+def _scores_of(batch, scores):
+    import numpy as np
+
+    a = np.asarray(scores)
+    if a.dtype.kind not in "biuf":
+        raise TypeError("scores must be real numbers")
+    if a.shape != (len(batch),):
+        raise ValueError(f"scores must have one value per candidate ({len(batch)}), "
+                         f"not shape {a.shape}")
+    return np.ascontiguousarray(a, np.float64)
+
+
+def _ids_of(batch):
+    import numpy as np
+
+    return np.ascontiguousarray(batch.ids if batch.ids is not None else np.arange(len(batch)),
+                                np.int64)
+
+
+def _maximize_of(maximize):
+    import numpy as np
+
+    if not isinstance(maximize, (bool, np.bool_)):  # as the bindings' bool arguments
+        raise TypeError(f"maximize must be a bool, not {type(maximize).__name__}")
+    return bool(maximize)
+
+
+def _batch_eligible(self, accept=None):
+    """n bools: which candidates selection may return. By default complete or finished. accept
+    replaces the default: a set of RolloutStatus values (for example {COMPLETE, JUDGE}), or n
+    booleans (for example batch.branchable()). ValueError for a mask of another length or a value
+    that is no status (docs/outcomes.md, "Selection")."""
+    return _eligible_mask(self, accept)
+
+
+def _batch_rank(self, scores, *, maximize=False, accept=None):
+    """The eligible candidates with finite scores, best first, as int64 indices: lowest score
+    first, or highest with maximize; equal scores (-0.0 equals 0.0) go to the lower id
+    (batch.ids). Empty if none. scores: n real values, else ValueError (docs/outcomes.md)."""
+    from . import _core
+
+    return _core._rank(_scores_of(self, scores), _ids_of(self), _eligible_mask(self, accept),
+                       _maximize_of(maximize))
+
+
+def _batch_select(self, scores, *, maximize=False, accept=None):
+    """rank(scores, maximize=maximize, accept=accept)[0] as an int, or None if no candidate is
+    eligible with a finite score (docs/outcomes.md)."""
+    from . import _core
+
+    i = _core._select(_scores_of(self, scores), _ids_of(self), _eligible_mask(self, accept),
+                      _maximize_of(maximize))
+    return None if i < 0 else int(i)
+
+
+def _batch_branchable(self):
+    """n bools: whether each child may be branched from, continuing the same command (complete or
+    judge): branchable(batch.status). Pass it as accept to select only among them."""
+    import numpy as np
+
+    return np.atleast_1d(branchable(self.status))
+
+
+RolloutBatch.eligible = _batch_eligible
+RolloutBatch.rank = _batch_rank
+RolloutBatch.select = _batch_select
+RolloutBatch.branchable = _batch_branchable
+
+
 # pyproject.toml is the one place the version is written (docs/releasing.md).
 __version__ = _metadata.version("mj-franka")

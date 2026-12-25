@@ -30,6 +30,7 @@
 #include "mj_franka/motion_session.hpp"
 #include "mj_franka/mpc.hpp"
 #include "mj_franka/pool.hpp"
+#include "mj_franka/select.hpp"
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
 #include "mj_franka/torque_session.hpp"
@@ -2790,6 +2791,35 @@ NB_MODULE(_core, m) {
       "model"_a,
       "The compiled model's identity, as a checkpoint records it (Checkpoint.model_id): FNV-1a 64 "
       "over its mj_saveModel bytes. Computed on each call (tens of ms with meshes).");
+  // Selection's native core (docs/outcomes.md, "Selection"); RolloutBatch.eligible, rank and
+  // select in mj_franka/__init__.py check their arguments and call these. Private.
+  using F64 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using I64 = nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using I32 = nb::ndarray<const std::int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  using B1 = nb::ndarray<const bool, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+  m.attr("_ELIGIBLE_BY_DEFAULT") = kEligibleByDefault;
+  m.def("_eligible", [](I32 status, unsigned accept) {
+    const size_t n = status.shape(0);
+    std::vector<RolloutResult> r(n);
+    for (size_t i = 0; i < n; ++i) r[i].status = RolloutStatus(status.data()[i]);
+    auto out = owned<bool>({n});
+    mj_franka::eligible(r, {out.data(), n}, accept);
+    return out;
+  });
+  m.def("_rank", [](F64 scores, I64 ids, B1 ok, bool maximize) {
+    const size_t n = scores.shape(0);
+    std::vector<int> order(n);
+    const int k = mj_franka::rank({scores.data(), n}, {ids.data(), ids.shape(0)},
+                                  {ok.data(), ok.shape(0)}, order, maximize);
+    auto out = owned<std::int64_t>({size_t(k)});
+    std::copy(order.begin(), order.begin() + k, out.data());
+    return out;
+  });
+  m.def("_select", [](F64 scores, I64 ids, B1 ok, bool maximize) {
+    const size_t n = scores.shape(0);
+    return mj_franka::select({scores.data(), n}, {ids.data(), ids.shape(0)},
+                             {ok.data(), ok.shape(0)}, maximize);
+  });
   nb::module_ hw = m.def_submodule("hardware");
   bind_hardware(hw);
   bind_motion(m);
