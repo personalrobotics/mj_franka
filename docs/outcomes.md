@@ -1,6 +1,7 @@
 # Evaluate multiple futures: termination, outcomes and selection (0.5, #101)
 
-Status: **design, for review on #101**. Nothing here is implemented. It builds on the rollout and
+Status: **approved design** (2026-12-25), with the amendments listed under "Decisions". It is
+implemented in the six PRs below. Nothing here is implemented yet. It builds on the rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
 - the checkpoint and its identity;
@@ -131,6 +132,9 @@ struct StepView {                   // valid only during the call; everything re
   int period;                       // 0-based period in progress
   int step, steps_per_period;       // 1-based physics step within the period, and their number
   double time;                      // s, data->time
+  // Post-integration poses (see below): computed on the worker's scratch data on first use in a
+  // step, then cached for that step. The world frame; position in m, quaternion w, x, y, z.
+  BodyPose body(int body_id) const noexcept;
 };
 
 class Terminate {
@@ -151,6 +155,29 @@ class Terminate {
 
 In C++, every kernel's output overload takes an optional `const Terminate *`. In `Pool` it is
 adapted into the same branch path as a judge, so the two share one implementation.
+
+### What a step's view contains
+
+After `mj_step`, the state in `mjData` is mixed. `qpos`, `qvel` and `time` are already integrated.
+Derived quantities such as `xpos`, `xquat`, `site_xpos` and the contact list still describe the
+start of the step: the positions MuJoCo integrated from.
+
+A callback that read `xpos` directly would see each body one step late.
+- **Poses:** `StepView::body()` returns the pose after integration. On first use in a step, it
+  runs `mj_kinematics` on a scratch `mjData` that the worker owns, with the integrated `qpos`
+  and mocap, and caches the result for that step.
+- **The simulation is unchanged.** The candidate's own `mjData` is never recomputed or written by
+  the view.
+- **The cost is opt-in.** A callback that calls `body()` pays one `mj_kinematics` per step it
+  calls it in. A callback that does not pays nothing.
+- **Contacts:** `data->contact` and `data->ncon` are the contacts detected at the step's start,
+  the ones whose forces this step applied. A contact callback reads those, and the
+  documentation says so.
+- **The same rule everywhere:** the terminal record's body poses and the `bodies` and `ee` trace
+  groups also use post-integration kinematics.
+- **Acceptance test:** a region callback on a body crossing a plane stops at the first step whose
+  post-integration pose is past the plane, on a planted case where the stale `xpos` would stop one
+  step later.
 
 ### Ownership, lifetime and concurrency
 
@@ -174,7 +201,8 @@ adapted into the same branch path as a judge, so the two share one implementatio
 
 Python cannot run a callback inside a worker. It selects and configures a compiled one:
 - **Built in** (proposed, E6): `mjf.stop_on_contact(model, a, b)` and
-  `mjf.stop_in_region(model, body, lower, upper)`. These return `Terminate` objects implemented
+  `mjf.stop_in_region(model, body, lower, upper)`. The region callback reads
+  `StepView::body()`, so it sees the post-integration pose. These return `Terminate` objects implemented
   with the public interface above. They are the reference examples for writing your own.
 - **Your own:** a downstream C++ extension returns its `Terminate` through a versioned capsule,
   `"mj_franka.terminate.v1"`. `pool.rollout(..., terminate=obj)` accepts the capsule or any
@@ -259,10 +287,18 @@ default columns, bitwise. A list gives only those groups, in a fixed order.
 - a fault before the period's first physics step has a valid row with the state at rejection;
 - a `judge_step` stop's last row is the state after the stopping step, not at the tick's end.
 
-**Timestamps:**
+**Timestamps and elapsed time:**
 - row k describes period k, sampled after its last physics step, at `t`;
 - row 0 is after the first period, so the parent's state is `batch.start`, not a row;
-- samples are per period: elapsed time is `t` (or `periods × period_s`), not the row count.
+- **elapsed simulated time** is `steps × timestep`, which equals `terminal.time − start.time`.
+  It is not `periods × period_s`:
+  - `periods` counts the periods attempted, including a last one that ran only part of its steps
+    (a reflex, `limit` or `judge_step` inside `Pool`'s tick) or none (a fault before the period's
+    first physics step);
+  - a partial tick adds only the steps it ran: `stop_step` of them;
+  - a zero-step fault adds no time. Its row has the `t` of the rejection, equal to the previous
+    row's `t` (or the parent's time for period 0);
+- the number of valid rows is `periods`, and is not a measure of time.
 
 **Signs:** `tau_ext` and the wrench are what the environment applies to the arm, as
 `Controller::external` defines them.
@@ -278,8 +314,10 @@ storage exists.
 ### Candidate identifiers
 
 `ids` (proposed) are n distinct int64 values, default `arange(n)`:
-- carried to `batch.ids`;
-- read by selection to break ties, and by the callback through `StepView::id`;
+- **copied** at the call, after validation, into `batch.ids`, a read-only int64 array the batch
+  owns. Later changes to the caller's array change nothing in the batch or in its selection;
+- carried to the callback's copy of each candidate, in `StepView::id`;
+- read by selection to break ties, from the batch's copy;
 - they change no child or result, and a permuted batch with permuted ids gives permuted results.
 
 ### Children
@@ -323,7 +361,8 @@ def weighted(*terms, weights):              # sum of weight times term, per cand
 batch.eligible(accept=None)                          # n bool
 batch.rank(scores, *, maximize=False, accept=None)   # eligible indices, best first
 batch.select(scores, *, maximize=False, accept=None) # rank(...)[0], or None
-mjf.branchable(batch.status)                         # as today: n bool, legal continuation
+batch.branchable()                                   # n bool: may continue exactly from the child
+mjf.branchable(batch.status)                         # as today; batch.branchable() calls it
 ```
 
 | Case | Rule |
@@ -337,8 +376,9 @@ mjf.branchable(batch.status)                         # as today: n bool, legal c
 | `scores` | n real values; another length is a `ValueError` |
 
 - **Eligibility is not continuation.** `select` may return a `finished` or `judge_step`
-  candidate if you accept it. Branching from it is a separate question, which `branchable`
-  answers.
+  candidate if you accept it. Branching from it is a separate question, which
+  `batch.branchable()` answers: true for `complete` and `judge`, false otherwise. To select only
+  among continuable candidates, pass `accept=batch.branchable()`.
 - **One implementation.** `select` and `rank` are native (`std::span` in, a caller's buffer out,
   no allocation), and Python calls them.
 
@@ -412,23 +452,28 @@ link.
   | Scoring | your application | after simulation |
 
 - **The figure** below.
-- **One executable example,** self-contained and about 25 lines, with no helper functions:
+- **One executable example,** self-contained and about 30 lines. It uses the sphere scene, so
+  contact cost decides the choice: a fixed sphere stands between the hand and a goal.
   1. choose a controller;
   2. capture a checkpoint;
-  3. roll out 100 reaches in parallel;
-  4. score them in NumPy, by terminal distance to a goal plus a weighted peak contact force from
-     a selective `load` trace;
+  3. roll out 25 reaches in parallel, each an arc that bulges up or down by its own offset;
+  4. score them in NumPy, by the distance left to the goal plus a weight times the peak contact
+     force, from a selective `load` trace;
   5. select one;
-  6. continue from its child.
+  6. continue from its child, with new reaches that start where the chosen future ended.
 
-  It is checked in CI with the README's other examples (`tests/doc_check.py`). Its draft:
+  With a contact weight of 0.002 m/N a slide along the sphere wins. With 0.2 m/N a clear path
+  around it wins. The weights are fixed in PR 6 from the scene's measured forces, and the
+  example prints the winner so CI checks it. The example is one block, with nothing hidden, and
+  it is checked in CI with the README's other examples (`tests/doc_check.py`). Its draft:
 
   ```python
   import mujoco
   import numpy as np
   import mj_franka as mjf
 
-  model = mjf.models.load("panda")
+  task = mjf.SphereTask()                    # a fixed sphere between the hand and a goal
+  model = mjf.sphere_scene(task)
   panda = mjf.Panda(model, mjf.models.config("panda"))
   data = mujoco.MjData(model)
   mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
@@ -439,50 +484,56 @@ link.
   pool = mjf.make_pool(controller, workers=8)
   parent = controller.capture(data)                    # 2. capture a checkpoint
 
-  # 3. 100 straight reaches of 0.5 s, toward goals on a 10 x 10 grid
-  start = controller.pose(data)
-  goals = start[:3, 3] + np.stack(np.meshgrid(np.linspace(-0.1, 0.1, 10),
-                                              np.linspace(-0.1, 0.1, 10), [0.0]), -1).reshape(-1, 3)
-  s = np.linspace(0, 1, 500)[None, :, None]
-  targets = np.tile(start, (100, 500, 1, 1))
-  targets[..., :3, 3] = start[:3, 3] + s * (goals[:, None] - start[:3, 3])
-  batch = pool.rollout(parent, targets, trace=["load"])
+  goal = np.array(task.goal())
+  offsets = np.linspace(-0.3, 0.3, 25)                 # each arc's bulge up or down, m
 
-  # 4. score: distance to a goal 5 cm ahead, plus 0.01 per newton of peak contact force
-  goal = start[:3, 3] + [0.05, 0.0, 0.0]
-  distance = np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1)
+  def reaches(pose):                                   # 25 arcs from pose to the goal, 1.5 s
+      s = np.linspace(0, 1, 1500)[None, :, None]
+      bulge = np.sin(np.pi * s) * offsets[:, None, None] * [0.0, 0.0, 1.0]
+      targets = np.tile(pose, (len(offsets), 1500, 1, 1))
+      targets[..., :3, 3] = pose[:3, 3] + s * (goal - pose[:3, 3]) + bulge
+      return targets
+
+  batch = pool.rollout(parent, reaches(controller.pose(data)), trace=["load"])   # 3. roll out
+
+  # 4. cost: distance left to the goal (m) plus 0.002 m per newton of peak contact force
   force = np.linalg.norm(batch.series("load")[..., 7:10], axis=-1)
   peak = np.where(batch.valid, force, 0).max(axis=1)
-  scores = distance + 0.01 * peak
+  cost = np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1) + 0.002 * peak
 
-  best = batch.select(scores)                          # 5. select
-  if best is not None:                                 # 6. continue from its child
-      batch = pool.rollout(batch.children[best], targets)
+  best = batch.select(cost, accept=batch.branchable())   # 5. select a continuable future
+  print("offset", offsets[best], "peak force", peak[best])
+  if best is not None:                                 # 6. branch again from where it ended
+      child = batch.children[best]
+      batch = pool.rollout(child, reaches(batch.terminal.ee[best]))
   ```
 
-  `controller.pose` (E14) and `batch.series` (E9) are proposed; their final names are settled in PR 1. The example stays one
-  block, with nothing hidden.
+  The second generation's targets start at the selected child's end-effector pose, so each new
+  reach begins where its parent ended.
+  - `controller.pose` (E14) and `batch.series` (E9) are proposed, and their final names are
+    settled in PR 1.
 - **Hardware.** One sentence: all of this is simulation. The hardware adapters have been tested
   offline only.
 - **A link** to the guide.
 
 ### The figure: `docs/figures/evaluate-futures.svg`
 
-A draft is in this PR, for review before it is final. It is centered and 1200 × 440, in the
+It was reviewed as a draft, and the amendments' labels and colors are applied. It is centered and 1200 × 440, in the
 existing figures' style: Palatino, a `#fafaf7` ground, rounded boxes, small-caps headings.
 
 <p align="center">
-  <img width="100%" src="figures/evaluate-futures.svg" alt="One checkpoint branches into five futures. The robot's reflex stops one, and the application's own condition stops another. The three that complete receive the application's scores, 0.42, 0.17 and 0.55. The future scored 0.17 is selected, and its final checkpoint becomes the parent of the next rollouts.">
+  <img width="100%" src="figures/evaluate-futures.svg" alt="One checkpoint branches into five futures. The robot's reflex stops one, and the application's own condition stops another. The three that complete receive the application's costs, 0.42, 0.17 and 0.55. The future with cost 0.17 is selected, and its final checkpoint becomes the parent of the next rollouts.">
 </p>
 
-- **Headings:** CHECKPOINT, FUTURES, SCORES, NEXT ROLLOUTS.
+- **Headings:** CHECKPOINT, FUTURES, COSTS, NEXT ROLLOUTS.
 - **One parent branches into five futures:**
   - one ends at a red **Reflex** mark, a robot termination;
-  - one ends at an amber **Your stop** mark, an application termination;
-  - three complete and get purple scores.
-- **The 0.17 future is selected,** in teal. Its child becomes the parent of three new futures.
+  - one ends at an amber **Task stop** mark, an application termination;
+  - three complete and get purple costs.
+- **The future with cost 0.17 is selected.** Its whole branch is teal, from the parent through
+  its child, which becomes the parent of three new futures.
 - **A three-item legend** names the responsibilities by color: robot termination by mj_franka,
-  application termination by you, and scoring by you, afterwards.
+  application termination by you, and costs by you, afterwards.
 
 ### The guide: `docs/futures.md`
 
@@ -544,7 +595,23 @@ work.
 PRs 2 and 5 are independent. PR 4 needs 1. PR 6 completes the documentation that PRs 1–4 start.
 Each feature PR adds its section of the guide and its example.
 
-## Decisions for review
+## Decisions
+
+E1–E14 and the proposed defaults for the four open questions are accepted. The review amended the
+design as follows:
+- **`batch.branchable()`,** alongside `batch.eligible()` ("Selection").
+- **Elapsed time** is `steps × timestep`, for partial ticks and zero-step faults ("Selective
+  traces").
+- **Ids are copied** at the call, so later changes to the caller's array change nothing
+  ("Candidate identifiers").
+- **Callbacks see post-integration poses,** with the simulation unchanged ("What a step's view
+  contains").
+- **The README example** uses the sphere scene, so contact cost decides the choice, and its
+  second generation starts from the selected child.
+- **The figure:** "Task stop" and "Costs" as labels, and the selected branch teal from the
+  parent onward.
+
+The accepted decisions:
 
 - **E1, one set of keywords on all six kernels,** all optional, with today's batch as the
   default.
@@ -568,7 +635,7 @@ Each feature PR adds its section of the guide and its example.
 - **E14, `pose(data)` on every control** (proposed): the end effector's pose in O, 4 × 4.
   Today examples compute it from `link7`. The README's example needs it to stay self-contained.
 
-## Open questions
+## Open questions (resolved: the proposed defaults)
 
 1. **`select`'s default eligibility.** `complete` and `finished` (proposed, as #101 states), or
    branchable statuses only?
