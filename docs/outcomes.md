@@ -4,9 +4,9 @@ Status: **approved design** (2026-12-25), with the amendments listed under "Deci
 to be implemented in the six PRs below. PR 1 (outcomes, ids and `children=False`), PR 2
 (selection), PR 3 (selective traces and bodies) and PR 4 (application termination) are
 implemented, with the amendments under "Amendments from implementation (PR 1)" to "(PR 4)",
-and the terminal record's cause fields with those under "(cause fields)"; nothing from PRs 5–6
-is. It
-builds on the rollout and
+and the terminal record's cause fields with those under "(cause fields)". PR 6 (documentation and
+examples) is implemented with those under "(PR 6)"; nothing from PR 5 is. It builds on the
+rollout and
 checkpoint contract of #99 and the command modes of #100 ([rollout.md](rollout.md)). These apply
 unchanged:
 - the checkpoint and its identity;
@@ -885,6 +885,33 @@ points:
      the reflex on `Pool` and `JointImpedancePool` and `Pool`'s planted jerk limit.
 
    Every record checked against its standalone control also has its cause agree with its status.
+
+## Amendments from implementation (PR 6)
+
+PR 6 writes "Documentation and examples", and differs from the text above in these points:
+1. **The README's scene.** The draft's reach from the home pose ran over the default sphere, which
+   lies under the hand there. The example moves the sphere between the hand and the goal
+   (`task.center, task.half = [0.55, 0.2, 0.45], 0.15`), and each arc moves the tool at 10 cm/s
+   for 3.5 s instead of reaching the goal in 1.5 s: with equal durations every clear arc arrived,
+   so distance never traded against contact. Now a wide arc is still on its way at the horizon's
+   end. With the draft's weights, measured from the scene: 0.002 m/N selects a slide (+2.5 cm,
+   13 N peak), 0.2 m/N a clear arc (+10 cm). The example also prints the second selection.
+2. **The guide's Python blocks** are complete programs, each checked by `tests/doc_check.py` in CI
+   with the README's. The shell commands that build the C++ callback are the ones CI's
+   "Evaluate multiple futures" step runs.
+3. **`examples/downstream/terminate.py`** is the Python use of `terminate.cpp`, built against the
+   wheel's CMake package alone. It also shows precedence: a step budget that ends at the reflex's
+   own step keeps the reflex's status and cause, with the code in `app_reason`.
+4. **The sphere's pinned reference.** `examples/mpc_weights.py` rebuilds the first decision of
+   [mpc.md](mpc.md)'s demo from the batch API: its checkpoint, targets and traces equal
+   `SphereMpc`'s recorded ones bitwise. `tests/check_mpc_weights.py` applies #38's
+   `tests/mpc_reference.py` to those candidates: the same behaviors, rejections (6 stops) and
+   winners (+9 cm with `w_contact` 0.05, −20 cm with 5) as the example.
+5. **`examples/scoring.py`** adds `contact_fraction`, the function its docstring writes from
+   scratch.
+6. **The measurements** are those of PR 4's integrated head on siddh (`bench/trace_cost.py`),
+   reported in [futures.md](futures.md#9-how-do-i-do-this-efficiently-for-thousands-of-candidates)
+   as sizes. The vectorized-scoring and n = 4096 rows of "Performance" were not measured.
 
 ## Open questions (resolved: the proposed defaults)
 
