@@ -225,6 +225,7 @@ Writes the report (digests and pass flags, no timings) and exits 1 if any check 
 twice gives the same report.
 """
 
+import copy
 import gc
 import hashlib
 import json
@@ -242,6 +243,7 @@ REPORT = {}
 T = 600
 SOLREF = [0.05, 1.0]  # the table's contact: soft enough that the hand rests on it
 RS = mj_franka.RolloutStatus
+RC = mj_franka.RolloutCause
 
 
 def check(section, name, ok, detail=""):
@@ -993,7 +995,7 @@ ROLLOUT_OF = {mj_franka.MotionStatus.RUNNING: RS.COMPLETE, mj_franka.MotionStatu
               mj_franka.MotionStatus.FAULT: RS.FAULT, mj_franka.MotionStatus.FINISHED: RS.FINISHED}
 
 
-TERMINAL = ["time", "q", "dq", "ee", "load", "contact"]
+TERMINAL = ["time", "q", "dq", "ee", "load", "contact", "cause", "cause_index", "cause_value"]
 
 
 def world_state(arm, world):
@@ -1013,7 +1015,34 @@ def start_ok(arm, batch, parent):
     mujoco.mj_forward(arm.model, d)
     return bool(s.time == t and np.array_equal(s.q, q) and np.array_equal(s.dq, dq)
                 and np.array_equal(s.ee, arm.ee.forward(q)) and not s.load.any()
-                and s.message == "" and s.contact == arm.contact(d))
+                and s.message == "" and s.contact == arm.contact(d)
+                and s.cause == RC.NONE and s.cause_index == -1 and s.cause_value == 0.0)
+
+
+LIMIT_CAUSES = {RC.LIMIT_REFERENCE_VELOCITY, RC.LIMIT_REFERENCE_ACCELERATION,
+                RC.LIMIT_REFERENCE_JERK, RC.LIMIT_TORQUE, RC.LIMIT_TORQUE_RATE,
+                RC.LIMIT_MEASURED_VELOCITY}
+
+
+def cause_ok(batch, i):
+    """Candidate i's cause fields agree with its status (docs/api.md, "The terminal record"):
+    none for complete and finished (index -1, value 0); application for judge and judge_step
+    (index -1, value 0); for a reflex a load channel 0-12 past its threshold (|value| > 1); for a
+    limit a LimitUse group, a joint and a use above 1; stop_force; and for a fault one of the
+    fault causes. The planted scenarios (cause_checks, the raw faults) name which one."""
+    st, r = RS(int(batch.status[i])), batch.terminal
+    c, k, v = RC(int(r.cause[i])), int(r.cause_index[i]), float(r.cause_value[i])
+    if st in (RS.COMPLETE, RS.FINISHED):
+        return c == RC.NONE and k == -1 and v == 0.0
+    if st in (RS.JUDGE, RS.JUDGE_STEP):
+        return c == RC.APPLICATION and k == -1 and v == 0.0
+    if st == RS.REFLEX:
+        return c == RC.REFLEX and 0 <= k < 13 and abs(v) > 1.0
+    if st == RS.LIMIT:
+        return c in LIMIT_CAUSES and 0 <= k < 7 and v > 1.0
+    if st == RS.STOP_FORCE:
+        return c == RC.STOP_FORCE
+    return c.name.startswith("FAULT_")
 
 
 def terminal_ok(kernel, batch, i, parent):
@@ -1033,7 +1062,7 @@ def terminal_ok(kernel, batch, i, parent):
                 and np.array_equal(r.ee[i], arm.ee.forward(q)) and np.array_equal(r.ee[i], ctl.pose(d))
                 and np.array_equal(r.load[i], batch.trace[i, n - 1, 12:])
                 and r.contact[i] == (batch.trace[i, n - 1, 11] == 1.0)
-                and bool(r.message[i]) == (batch.status[i] == RS.FAULT))
+                and bool(r.message[i]) == (batch.status[i] == RS.FAULT) and cause_ok(batch, i))
 
 
 def equals_standalone(kernel, batch, i, parent, cmd, periods):
@@ -1297,6 +1326,27 @@ def trace_group_checks(kernel, pool, parent, cmd, base, label):
     return b
 
 
+def planted_fault(kernel):
+    """The check the raw candidates' planted jump fails (the commands() above), on joint 2 (index
+    1) or the translation (axis 0), and the checked value it gives: a torque's 2 N m in 1 ms (fault
+    only: early's first torque also holds its 1.5 rad step's PD torque), a
+    position's 0.01 rad in 1 ms, a velocity's 1 rad/s in 1 ms; a pose's 5 mm in 1 ms, a twist's
+    0.2 m/s in 1 ms."""
+    if isinstance(kernel, Torque):
+        return RC.FAULT_TORQUE_RATE, 1, 2.0 / 0.001
+    if isinstance(kernel, Cart):
+        return ((RC.FAULT_CARTESIAN_ACCELERATION, 0, 0.2 / 0.001) if kernel.velocity
+                else (RC.FAULT_CARTESIAN_VELOCITY, 0, 0.005 / 0.001))
+    return ((RC.FAULT_JOINT_ACCELERATION, 1, 1.0 / 0.001) if kernel.velocity
+            else (RC.FAULT_JOINT_VELOCITY, 1, 0.01 / 0.001))
+
+
+def finished_while_moving_ok(b, i):
+    r = b.terminal
+    return bool(r.cause[i] == RC.FAULT_FINISHED_WHILE_MOVING and r.cause_index[i] == -1
+                and r.cause_value[i] == 0.0)
+
+
 def kernel_checks(arm, other, kernel, raw):
     sec = f"{arm.robot} {kernel.name}"
     outcomes = REPORT.setdefault("outcomes", {}).setdefault(sec, {})
@@ -1369,6 +1419,19 @@ def kernel_checks(arm, other, kernel, raw):
         check("stops", f"{sec}: fault rejects its {what} at period 51, after 50 physics steps",
               ok, f"periods {int(br.periods[fault])}, steps {int(br.steps[fault])}, "
               f"stop_step {int(br.stop_step[fault])}")
+        # cause: the planted jump's check, joint (or axis) and size (docs/api.md), at either period
+        want, index, size = planted_fault(kernel)
+        r = br.terminal
+        # TorquePool's early also carries the PD torque of its 1.5 rad step: only past the limit
+        sized = (fault,) if isinstance(kernel, Torque) else (fault, early)
+        ok = all(RC(int(r.cause[i])) == want and r.cause_index[i] == index
+                 and (abs(r.cause_value[i] - size) < 0.1 * size if i in sized
+                      else r.cause_value[i] > arm.panda.config.max_torque_rate)
+                 for i in (fault, early))
+        check("cause", f"{sec}: fault and early name the planted check, {want.name} on "
+              f"{'axis' if isinstance(kernel, Cart) else 'joint'} {index}, about {size:g}", ok,
+              ", ".join(f"{RC(int(r.cause[i])).name} {int(r.cause_index[i])} "
+                        f"{float(r.cause_value[i]):.6g}" for i in (fault, early)))
 
     # restored: press interrupted at k, continued from its child
     ok = True
@@ -2285,6 +2348,9 @@ def law_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, cmd_c):
     ok, msg = refused(lambda: kernel.rollout(pool4, b.children[0], cmd_c),
                       "finished", "cannot be branched from")
     check("refusals", f"{sec}: finished parent", ok, msg)
+    check("cause", f"{sec}: changing with finish, while moving: FAULT_FINISHED_WHILE_MOVING, "
+          "index -1, value 0", finished_while_moving_ok(b, names.index("changing")),
+          f"{RC(int(b.terminal.cause[1])).name} {int(b.terminal.cause_index[1])}")
     check("laws", f"{sec}: the law declares no state (state_size 0)", kernel.law.state_size == 0,
           str(kernel.law.state_size))
 
@@ -2371,6 +2437,9 @@ def cart_checks(arm, kernel, sec, outcomes, pool4, free_p, free_held, con_p, cmd
     ok, msg = refused(lambda: kernel.rollout(pool4, b.children[0], cmd_c),
                       "finished", "cannot be branched from")
     check("refusals", f"{sec}: finished parent", ok, msg)
+    check("cause", f"{sec}: changing with finish, while moving: FAULT_FINISHED_WHILE_MOVING, "
+          "index -1, value 0", finished_while_moving_ok(b, names.index("changing")),
+          f"{RC(int(b.terminal.cause[1])).name} {int(b.terminal.cause_index[1])}")
 
     # checkpoint: CartesianMotion alone, captured at 150 of a 300-period press and continued
     c, e = cmd_c[0][0, :300], None if cmd_c[1] is None else cmd_c[1][0, :300]
@@ -2432,6 +2501,9 @@ def motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd
     ok, msg = refused(lambda: kernel.rollout(pool4, b.children[0], cmd_c),
                       "finished", "cannot be branched from")
     check("refusals", f"{sec}: finished parent", ok, msg)
+    check("cause", f"{sec}: changing with finish, while moving: FAULT_FINISHED_WHILE_MOVING, "
+          "index -1, value 0", finished_while_moving_ok(b, names.index("changing")),
+          f"{RC(int(b.terminal.cause[1])).name} {int(b.terminal.cause_index[1])}")
 
     # checkpoint: Motion alone, captured at 150 of a 300-period press and continued
     press = cmd_c[0][0, :300]
@@ -2470,6 +2542,101 @@ def motion_checks(arm, kernel, sec, outcomes, pool4, free_p, free_qt, con_p, cmd
     for name, (cp, target, needles) in cases.items():
         ok, msg = refused(lambda: target.restore(mujoco.MjData(arm.model), cp), *needles)
         check("checkpoint", f"{sec}: refuses {name}", ok, msg)
+
+
+# ---------------- the terminal record's cause (docs/api.md, "The terminal record", #101) -------
+
+
+def planted(arm, **config):
+    """arm with its Panda built from a configuration with config's fields replaced."""
+    c = mj_franka.models.config(arm.robot)
+    for k, v in config.items():
+        setattr(c, k, v)
+    a = copy.copy(arm)
+    a.panda = mj_franka.Panda(arm.model, c)
+    return a
+
+
+def reflex_planted(arm, channel):
+    """Thresholds out of reach (1e9) on every load channel but channel, which keeps the default
+    20: only that channel can stop the robot."""
+    th = np.full(13, 1e9)
+    th[channel] = 20.0
+    return planted(arm, reflex_thresholds=th, limits=False)
+
+
+def cause_reflex_ok(b, i, channel):
+    r = b.terminal
+    return bool(b.status[i] == RS.REFLEX and r.cause[i] == RC.REFLEX
+                and r.cause_index[i] == channel and abs(r.cause_value[i]) > 1.0
+                and r.cause_value[i] == r.load[i, channel] / 20.0)
+
+
+def cause_checks(arm):
+    """The cause fields against planted scenarios whose answer is known in advance:
+    - a reflex on one channel: Pool pressing 12 cm into the table and JointImpedancePool's reflex
+      press, with every other channel's threshold out of reach, report that channel and its
+      load / threshold;
+    - a limit on one joint: Pool with joint 5's jerk limit 100 rad/s^3 and a 1 mrad step of joint
+      5's target, reference jerk 1000 rad/s^3, reports LIMIT_REFERENCE_JERK on joint 5 (index 4)
+      with use 10;
+    - stop_force: ImpedancePool's 3 cm press with stop_force 5 N reports the force's norm, above
+      5 N;
+    - Pool's default scenarios (free, contact, reflex, limit, zero periods) agree with their
+      statuses (cause_ok)."""
+    sec = arm.robot
+    for channel in (9, 1, 3):
+        a = reflex_planted(arm, channel)
+        parent, q = tick_parent(a)
+        b = mj_franka.Pool(a.panda, 4).rollout(parent, presses(q, [0.12]),
+                                               np.array([60], np.int32))
+        check("cause", f"{sec} Pool: a reflex only channel {channel} can trip reports channel "
+              f"{channel} and its load / threshold", cause_reflex_ok(b, 0, channel),
+              f"{RS(int(b.status[0])).name.lower()}, {RC(int(b.terminal.cause[0])).name} "
+              f"{int(b.terminal.cause_index[0])} {float(b.terminal.cause_value[0]):.6g}")
+    a = reflex_planted(arm, 1)
+    kernel = JointImp(a)
+    jparent, jqt = kernel.parent(True)
+    b = kernel.rollout(kernel.pool(4), jparent, kernel.commands(jparent, jqt, ["reflex"]))
+    check("cause", f"{sec} JointImpedancePool: a reflex only channel 1 can trip reports channel 1",
+          cause_reflex_ok(b, 0, 1),
+          f"{RS(int(b.status[0])).name.lower()}, {RC(int(b.terminal.cause[0])).name} "
+          f"{int(b.terminal.cause_index[0])} {float(b.terminal.cause_value[0]):.6g}")
+    jerk = np.array(mj_franka.models.config(arm.robot).max_jerk)
+    jerk[4] = 100.0
+    a = planted(arm, max_jerk=jerk)
+    parent, q = tick_parent(a)
+    targets = np.repeat(q[None, None], 1, 0).repeat(10, 1)
+    targets[0, :, 4] += 0.001
+    b = mj_franka.Pool(a.panda, 4).rollout(parent, targets, np.array([10], np.int32))
+    r = b.terminal
+    ok = bool(b.status[0] == RS.LIMIT and b.periods[0] == 1
+              and r.cause[0] == RC.LIMIT_REFERENCE_JERK and r.cause_index[0] == 4
+              and abs(r.cause_value[0] - 10.0) < 1e-6)
+    check("cause", f"{sec} Pool: joint 5's planted jerk limit reports LIMIT_REFERENCE_JERK on "
+          "joint index 4 with use 10", ok,
+          f"{RS(int(b.status[0])).name.lower()} at {int(b.periods[0])}, "
+          f"{RC(int(r.cause[0])).name} {int(r.cause_index[0])} {float(r.cause_value[0]):.9g}")
+    parent, q = tick_parent(arm)
+    b = mj_franka.Pool(arm.panda, 4).rollout(parent, presses(q, [0.0, 0.006, 0.02, 0.12, 0.0]),
+                                             np.array([60, 60, 60, 60, 0], np.int32))
+    check("cause", f"{sec} Pool: the default scenarios' causes agree with their statuses",
+          all(cause_ok(b, i) for i in range(5)),
+          ", ".join(f"{RC(int(c)).name} {int(k)}" for c, k in
+                    zip(b.terminal.cause, b.terminal.cause_index)))
+    stopping = mj_franka.ImpedanceConfig()
+    stopping.stop_force = 5.0
+    cp, pose, _ = impedance_parent(arm, mj_franka.CartesianImpedance(arm.panda,
+                                                                     mj_franka.ImpedanceConfig()))
+    b = mj_franka.ImpedancePool(arm.panda, stopping, 4).rollout(cp, slides(pose, [(0, 0, -0.03)]))
+    r = b.terminal
+    f = r.load[0, 7:10]
+    ok = bool(b.status[0] == RS.STOP_FORCE and r.cause[0] == RC.STOP_FORCE
+              and r.cause_index[0] == -1 and r.cause_value[0] > 5.0
+              and r.cause_value[0] == np.sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]))
+    check("cause", f"{sec} ImpedancePool: stop_force 5 N reports the force's norm (N)", ok,
+          f"{RS(int(b.status[0])).name.lower()}, {RC(int(r.cause[0])).name} "
+          f"{float(r.cause_value[0]):.6g}")
 
 
 # ---------------- application termination (docs/outcomes.md, PR 4 of #101) ----------------
@@ -2739,6 +2906,9 @@ def downstream_checks(arm, te):
     ok = codes == [0, 2, 1, 3, 0] and b.status[0] == RS.COMPLETE and b.status[4] == RS.COMPLETE
     ok = ok and all(b.status[i] in (RS.JUDGE, RS.JUDGE_STEP) for i in (1, 2, 3))
     ok = ok and int(b.steps[3]) == 150 and b.terminal.app_reason.tolist() == codes
+    ok = ok and b.terminal.cause.tolist() == [RC.NONE, RC.APPLICATION, RC.APPLICATION,
+                                              RC.APPLICATION, RC.NONE]
+    ok = ok and b.terminal.cause_index.tolist() == [-1] * 5 and not b.terminal.cause_value.any()
     ok = ok and same_batch(b, base, [0, 4])
     for i in (1, 2, 3):
         n = int(b.periods[i])
@@ -3290,6 +3460,7 @@ def main():
         body_reference_point(robot)
         law_gains_make_pool(low)
         terminate_checks(arm, te)
+        cause_checks(arm)
         switch_checks(robot)
 
     REPORT["failures"] = FAILURES
