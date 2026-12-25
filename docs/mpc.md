@@ -493,16 +493,18 @@ example. Its tolerances were declared before its first run. Its checks are of th
 
 ## Timing on one host
 
-These are one host's numbers, on the real-time clock. They are not a contract.
-[bench/mpc_timing.cpp](../bench/mpc_timing.cpp) runs the nominal reach (lead 100 ms) on the wall
-clock and reads three things from the native logs:
+These are one host's numbers, on the real-time clock. They are not a contract. They were measured
+with `bench/mpc_timing.cpp` as it was at the commits below, when it timed `SphereMpc`. It now
+times the task-independent `Mpc` with the same planner, and Python cases beside it
+([benchmark.md](benchmark.md#05s-final-measurements-101-102)). The earlier version ran the nominal
+reach (lead 100 ms) on the wall clock and read three things from the native logs:
 - **Latency:** from the start of a decision's snapshot tick to its plan being ready.
 - **Slack:** the time left before the handoff tick T is due.
 - **Tick lateness:** how late each 1 ms tick started after its schedule. An **overrun** is a tick
   that starts 1 ms or more late, after the next one was already due.
 
 ```sh
-mpc_timing --out mpc-timing.json        # built with the tests (MJF_TESTS); about 12 min
+mpc_timing --out mpc-timing.json        # built with the tests (MJF_TESTS)
 ```
 
 **The host and the protocol.**
