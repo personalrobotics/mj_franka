@@ -205,6 +205,31 @@ jobs:
             cmp "plate-$robot-1.json" "plate-$robot-2.json"
           done
 
+      - name: "The sphere and plate MPC consumers through Mpc, built from the wheel's CMake package, twice (#104)"
+        # docs/plate.md and docs/async_mpc.md: examples/downstream/plate_mpc.cpp and mpc_sphere.cpp
+        # use the public headers only, and are built here against the installed wheel alone
+        # (mj_franka.get_cmake_dir()), in a build directory outside the checkout. plate_mpc exits 1
+        # unless every declared check passes on its arm; mpc_sphere unless its four runs reproduce
+        # SphereMpc's. Each report is written twice and must be byte-identical.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cmake -S examples/downstream -B "$RUNNER_TEMP/mpc-wheel" \
+            -DCMAKE_PREFIX_PATH="$(python -I -c 'import mj_franka; print(mj_franka.get_cmake_dir())')" \
+            -DMJF_PYTHON_EXECUTABLE="$(which python)"
+          cmake --build "$RUNNER_TEMP/mpc-wheel" --target plate_mpc mpc_sphere -j
+          cd "$RUNNER_TEMP/plate"
+          for k in 1 2; do
+            for robot in panda fr3; do
+              "$RUNNER_TEMP/mpc-wheel/plate_mpc" --robot "$robot" --out "plate-mpc-$robot-$k.json" \
+                | tee "plate-mpc-$robot-$k.txt"
+            done
+            "$RUNNER_TEMP/mpc-wheel/mpc_sphere" --out "mpc-sphere-wheel-$k.json" \
+              | tee "mpc-sphere-wheel-$k.txt"
+          done
+          cmp plate-mpc-panda-1.json plate-mpc-panda-2.json
+          cmp plate-mpc-fr3-1.json plate-mpc-fr3-2.json
+          cmp mpc-sphere-wheel-1.json mpc-sphere-wheel-2.json
+
       - name: Check the command and feedback matrix's tests and jobs (#98)
         # docs/matrix.md: every test it names exists and is run by the job it names; doc_check
         # runs tests/check_matrix.py through the page's own block.

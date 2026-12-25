@@ -8,8 +8,8 @@ enabled on both arms. No hardware and no assembly code are involved.
 This page has two parts. The first, below, runs the task on the batch API that `main` already
 offers (#99–#101): `make_pool`, `pool.rollout` with `trace=`, `terminate=` and `children=`,
 `RolloutBatch.select`. Its planner is synchronous: it plans from the state the arm is in, then
-executes. The second part drives the same task through #102's executor (`Mpc`), which plans from
-the state predicted at the handoff while the arm keeps moving; it is added as the executor lands.
+executes. The second part ("Through the executor, from C++") drives the same task through #102's
+executor (`Mpc`), which plans from the state predicted at the handoff while the arm keeps moving.
 
 ```sh
 python examples/plate_slide.py                 # the Panda
@@ -185,6 +185,60 @@ report is identical too.
 Reproduce: `python examples/plate_slide.py --robot panda --out a.json` twice, then `cmp`. The JSON
 holds every decision: its candidates' statuses, the winner, its height change and score, the
 shallowest reflex stop, the plate's spring, and whether the executed periods replayed the plan.
+
+## Through the executor, from C++
+
+[examples/downstream/plate_mpc.cpp](../examples/downstream/plate_mpc.cpp) runs the same task
+through #102's `Mpc<CartesianImpedance>` ([async_mpc.md](async_mpc.md)), on a planning thread of
+its own. It uses the installed package's public headers only, and is built with its CMake package
+(`find_package(mj_franka)`), from the wheel or from an install:
+
+```sh
+cmake -S examples/downstream -B build \
+  -DCMAKE_PREFIX_PATH="$(python -c 'import mj_franka; print(mj_franka.get_cmake_dir())')"
+cmake --build build --target plate_mpc
+build/plate_mpc --robot panda --out panda.json
+build/plate_mpc --robot fr3 --out fr3.json
+```
+
+**What differs from the batch-API program.** The scene, the press, the candidate family, the
+objective and the rollout termination are the same, written in C++ (`scene()`, `candidates()`,
+the planner thread), with fused multiply-add off so that the targets round as NumPy's do. The
+planner no longer plans from the state the arm is in:
+
+| | Batch API ([plate_slide.py](../examples/plate_slide.py)) | Executor (plate_mpc.cpp) |
+|---|---|---|
+| Where candidates branch | the state now, while the arm waits | `request.predicted`: the state the library predicts at T = k + 50, while the arm keeps executing its committed commands |
+| Their first target | continues the last executed target | continues the last committed target, `request.committed`'s row 49 |
+| Execution | the program runs 50 periods of the winner | the executor switches to the winner at T, if it arrived by T and the arm's q, dq and contact at T equal the prediction bitwise (the default `HandoffCheck`) |
+| Cadence | every 50 periods | `period` 50, `lead` 50: each plan runs 50 periods before the next one switches |
+| No eligible candidate | the plan executing continues | `decline`: the committed commands continue, and the event is `no_winner` |
+| A late answer | not possible | decision 10 is delivered at T + 1 on the deterministic clock: `late`, and the committed commands continue |
+| The first commands | none: the program plans at once | the slide's first 100 periods at the pressed depth |
+| The end | the tool past 15 cm | `max_ticks` 4000, until #102's executor `Terminate` (PR 5) can end it at the slide's end; the measures stop at the first tick past 15 cm |
+
+The run uses the deterministic clock (`MpcClock::kDeterministic`), with a declared planning delay
+of one tick per decision (decision 10: 51 ticks), so that it is the same on any host.
+
+### Its measures, declared before its results
+
+The checks were written into the program before its first run, with the batch API's thresholds,
+unchanged. Over the executed ticks from the executor's start to the first tick at which the tool is past
+15 cm, from the tick log's rows (`Mpc::ticks(&rows)`: the control's trace row after each tick),
+with F_z its `load` column along +z:
+
+| Check | Passes when |
+|---|---|
+| `press` | the press ends running, with peak reflex use below 1 |
+| `ends` | the run ends `exhausted` at its 4000 ticks, its final result `complete` (no reflex, no fault), and the tool passed 15 cm before then |
+| `contact` | F_z ≥ 5 N at every measured tick |
+| `force` | RMS error ≤ 0.5 N over the measured ticks, and maximum error ≤ 1.0 N after the first 500 |
+| `reflex_prunes` | at every default decision, at least one candidate ends in the reflex |
+| `replayed` | every tick that executed a submitted plan has the tick log row of that plan's rollout at the same index, bitwise: the prediction is exact and the executed prefix is the one scored |
+| `handoffs` | no `invalid` or `stale` event; decision 10 is `late`; every other submitted plan `switched` at its T, except, at most, the last, which may be `cancelled` when the run ends with it pending |
+| `refusal` | decision 20's 11 candidates all end in the reflex, the planner declines, and the event is `no_winner` |
+
+The report holds no wall time. CI writes it twice per arm and compares the copies byte for byte.
 
 ## Where you customize the task, and when you need C++
 
