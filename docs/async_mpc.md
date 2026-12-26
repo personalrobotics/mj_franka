@@ -511,7 +511,7 @@ class Mpc:                                     # mj_franka.Mpc
                  check=None,                   # a HandoffCheck; None: q, dq, contact, exact
                  prediction="exact",           # or "none": the stale baseline
                  terminate=None,               # a Terminate (#101), run on the executor
-                 trace=False, bodies=None,     # the tick log's rows, as rollout's trace groups
+                 trace=True, bodies=None,      # the tick log's rows, as rollout's trace groups
                  max_decisions=None, max_ticks=None,
                  clock=MpcClock.REAL_TIME,
                  delay=None,                   # DETERMINISTIC: s after k, one value or per decision
@@ -562,9 +562,10 @@ class Mpc:                                     # mj_franka.Mpc
   - `events()`: kind, decision, tick, handoff, delivered, q_error and dq_error, as `MpcEvent`,
     and the body errors: `position_error`, `orientation_error` and `velocity_error` (a linear and
     an angular pair, 0 when velocity is not compared).
-  - `decisions()`: per decision, the ticks k, T, d and the resolution tick, the outcome, and the
-    wall times of the snapshot, the request returned, the submission, the executor seeing it, and
-    the resolution.
+  - `decisions()`: per decision, `decision`, the ticks k (`tick`), T (`handoff`) and d
+    (`delivered`), the wall times of the snapshot, the request returned and the answer
+    (`wall_snapshot_ns`, `wall_request_ns`, `wall_answer_ns`), the `answer`, the plan's executable
+    `length`, the predicted `q`, `dq` and `contact` at T, and `running`.
   - `ticks()`: tick, wall time, decision id, index, flags, and the traced rows with
     `trace_columns`.
 
@@ -596,7 +597,7 @@ struct MpcOptions {
   MpcPrediction prediction = MpcPrediction::kExact;
   HandoffCheck check{};
   const Terminate *terminate = nullptr;   // PR 5: include/mj_franka/terminate.hpp (#173)
-  TraceSpec trace{};          // the tick log's rows; none by default
+  TraceSpec trace{};          // the tick log's rows; default: the kernel's trace=True row
   int max_decisions = 0;      // 0: no limit
   std::int64_t max_ticks = 0; // 0: no limit; else the run ends after this many ticks
   MpcClock clock = MpcClock::kRealTime;
@@ -791,7 +792,7 @@ mpc = mf.Mpc(controller, planner=plan, lead=0.1, horizon=3.5, fallback="hold",
              max_ticks=20000)                           # at most 20 s: wait() is bounded
 mpc.start(controller.capture(data), approach)
 mpc.wait()
-print(mpc.status, mpc.reason, len(mpc.decisions()))
+print(mpc.status, mpc.reason, len(mpc.decisions()["decision"]))
 ```
 
 - **The sphere-specific parts:** `arcs`, `cost` and the approach. The behaviors (stop, slide,
@@ -857,9 +858,10 @@ initial = np.tile(T0, (2000, 1, 1))
 initial[:, :3, 3] = T0[:3, 3] + s * (np.array([0.40, 0.0, top - 0.05]) - T0[:3, 3])
 mpc.start(controller.capture(data), initial)
 mpc.wait()
-for e in mpc.events():                                  # the handoffs the check refused, and why
-    if e.kind == mf.MpcEventKind.INVALID:
-        print(e.decision, e.q_error, e.dq_error, e.position_error, e.velocity_error)
+ev = mpc.events()                                       # the handoffs the check refused, and why
+for i in np.flatnonzero(ev["kind"] == mf.MpcEventKind.INVALID):
+    print(ev["decision"][i], ev["q_error"][i], ev["dq_error"][i], ev["position_error"][i],
+          ev["velocity_error"][i])
 ```
 
 - **A new scene, objective and termination.** Contact is the point of the task, so the reflex and

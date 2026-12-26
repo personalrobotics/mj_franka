@@ -318,7 +318,7 @@ that may stop a candidate during the rollout, the status `judge_step` and `termi
 
 `periods` is int32. Another integer dtype is range-checked, then cast. Whole-number floats are
 0.4's form and warn `DeprecationWarning`. `RolloutStatus` holds the status constants
-(`COMPLETE`, ..., `FAULT`). `period_s`, `steps_per_period` and `trace_columns` are properties of
+(`COMPLETE`, ..., `FAULT`, `JUDGE_STEP`). `period_s`, `steps_per_period` and `trace_columns` are properties of
 both kernels.
 
 `Checkpoint` gains:

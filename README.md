@@ -24,18 +24,21 @@ or C++, you can compare the resulting motions and replay the one you choose.
 
 <p align="center">
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.jpg">
-  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.webp" width="100%" alt="A simulated Panda chooses among paths that stop at a sphere, slide over it or go around it.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/4871bc93ce7a30276540e813dfea7072540c8d87/docs/assets/mpc_sphere_weights.jpg">
+  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/4871bc93ce7a30276540e813dfea7072540c8d87/docs/assets/mpc_sphere_weights.webp" width="100%" alt="A simulated Panda ranks 15 reaches. A higher contact penalty changes the first choice from a slide to a clear arc. Both runs reach the goal.">
 </picture>
 </p>
 
-**One goal, 15 possible reaches.** The animation shows the original sphere demo.
-The solid arm keeps moving as the controller evaluates the translucent paths. At the first
-Panda decision in 0.4, six reaches trigger the collision reflex, five slide and four clear
-the sphere. The controller picks a slide.
-Put more weight on contact force and it picks a clear path instead.
+**One goal, 15 possible reaches.** Should the Panda slide along the sphere or go around it?
+Six reaches trigger the collision reflex, five slide and four clear the sphere.
+The controller picks a slide. Give contact force 100 times the weight and
+[score the same futures again](https://github.com/personalrobotics/mj_franka/blob/main/examples/mpc_weights.py).
+This time a clear arc wins.
 
-[Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Evaluate multiple futures](https://github.com/personalrobotics/mj_franka#evaluate-multiple-futures) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes)
+Both runs replan every 100 ms. With the higher penalty, the Panda spends less time
+in contact (0.208 s versus 1.526 s) and takes longer to reach the goal (6.05 s versus 5.22 s).
+
+[Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Watch the plate demo](https://github.com/personalrobotics/mj_franka#hold-10-n-while-sliding-along-a-plate) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Evaluate multiple futures](https://github.com/personalrobotics/mj_franka#evaluate-multiple-futures) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes)
 
 ## Where to start
 
@@ -370,7 +373,7 @@ every handoff switched: True
 The deterministic clock charges each decision its declared delay, so the run is the same on any
 host; the default clock measures the planner's real time.
 
-[Plan while the arm moves](https://github.com/personalrobotics/mj_franka/blob/main/docs/async_mpc.md) · [The sphere demo in Python](https://github.com/personalrobotics/mj_franka/blob/main/examples/async_mpc_sphere.py) · [Hold a force on a sprung plate](https://github.com/personalrobotics/mj_franka/blob/main/examples/plate_mpc.py) · [A learned policy's proposals](https://github.com/personalrobotics/mj_franka/blob/main/examples/async_mpc_policy.py)
+[Plan while the arm moves](https://github.com/personalrobotics/mj_franka/blob/main/docs/async_mpc.md) · [The sphere demo in Python](https://github.com/personalrobotics/mj_franka/blob/main/examples/async_mpc_sphere.py) · [A learned policy's proposals](https://github.com/personalrobotics/mj_franka/blob/main/examples/async_mpc_policy.py)
 
 **Hardware status.** The [hardware adapters](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)
 use [libfranka](https://github.com/frankarobotics/libfranka) (0.9.2 for the Panda, 0.21.3 for the FR3)
@@ -378,6 +381,27 @@ or, on the Panda, [franky](https://github.com/TimSchneider42/franky), for timed 
 They have been tested offline only. On a physical arm, the
 application must estimate the scene state from observations. Exact replay applies to
 simulation.
+
+#### Hold 10 N while sliding along a plate
+
+How should the arm move to keep pressing with 10 N as the surface rises? The simulated
+Panda slides 15 cm along a plate that rises 13 mm. With a fixed target height, the arm
+presses harder as it moves uphill. Every 50 ms, MPC tries 31 target heights in simulation
+and compares the predicted forces over the next half second.
+
+<p align="center">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/09af4dfd26a7e57d4ebe6a88e471d4fbcf4b6708/docs/assets/mpc_plate.jpg">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/09af4dfd26a7e57d4ebe6a88e471d4fbcf4b6708/docs/assets/mpc_plate.webp" alt="A simulated Panda slides uphill. Open-loop force rises to 13.3 N while MPC stays near 10 N. At one decision, six of 31 futures trigger the reflex and MPC selects the remaining trajectory with the smallest RMS force error.">
+</picture>
+</p>
+
+At the decision shown, six futures trigger the collision reflex. Of the remaining 25,
+MPC picks the one with the smallest RMS force error, executes its first 50 ms and replans.
+Over the same 3.275 s slide, the RMS error is 1.669 N with a fixed target height and
+0.196 N with MPC.
+
+[Run the plate example](https://github.com/personalrobotics/mj_franka/blob/main/examples/plate_mpc.py) · [See the setup and results for both arms](https://github.com/personalrobotics/mj_franka/blob/main/docs/plate.md)
 
 ## Command modes
 
@@ -488,6 +512,27 @@ shows how to audit the changes and export the compiled model to C++.
 | Replay | On both arms in the [0.4 sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#run-it), every executed step matched the selected trace bit for bit, including during contact. Exact continuation requires the same model, configuration, build and platform. |
 | Planning time | In an [earlier Panda benchmark](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#timing-on-one-host) on a Linux Threadripper PRO 7975WX, 15 CPU workers evaluated 15 reaches with a 3.5 s horizon in a median 36.4 ms per decision. [0.4 benchmark results](https://github.com/personalrobotics/mj_franka/blob/main/docs/benchmark.md#04-against-03-98) cover native rollouts and controller timing. |
 | Franka behavior | We compare commands against pinned libfranka versions. The internal controllers, contact response and reflexes are simulation models. See [known gaps](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md#known-gaps) for Panda dynamics differences and FR3 false self-contacts. |
+
+## Upgrading from 0.4
+
+0.5 adds a common rollout and checkpoint contract, outcomes, selection and application
+termination, and planning while the arm moves. C++ consumers should use
+`find_package(mj_franka 0.5 CONFIG REQUIRED)`.
+
+- Checkpoints have a new layout (`world | controller | control | law | extra`), and a 0.4
+  checkpoint is refused. A tick checkpoint migrates with `Checkpoint::from_state(...)`, as in
+  0.4; a 1 ms control's must be re-captured, and its state is now `control()`, not `extra()`.
+- `TorqueLaw` gained `state_size()`, `save_state`, `restore_state` and `state_id()`: recompile
+  C++ laws. A batch kernel refuses a law that leaves `state_size()` undeclared; a law without
+  state returns 0.
+- The 0.4 batch calls still work, with deprecation warnings, until 0.6. The
+  [compatibility table](https://github.com/personalrobotics/mj_franka/blob/main/docs/rollout.md#compatibility-with-04) maps each to its 0.5 form.
+- Python periods are int32 on every kernel. `ImpedancePool` counts only executed physics
+  steps when the torque rate check rejects a command, so `steps` can be one less than in 0.4.
+- C++ code using `SphereMpc` must be recompiled. `MpcStatus` and `MpcEventKind` keep their
+  values and gain new ones.
+
+See [the API](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#checkpoints) for detail.
 
 ## Upgrading from 0.3
 

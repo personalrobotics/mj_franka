@@ -1,6 +1,6 @@
-# Command and feedback matrix (mj-franka 0.4.0)
+# Command and feedback matrix (mj-franka 0.5.0)
 
-What runs where, for mj-franka 0.4.0: every command mode on every surface, what it is checked
+What runs where, for mj-franka 0.5.0: every command mode on every surface, what it is checked
 against, and what is still missing. This page owns that answer. The topic pages explain each
 mode and keep their measurements; they link here for the overall picture.
 
@@ -218,7 +218,7 @@ PASS
 
 ## The terminal record's cause (#101)
 
-[api.md](api.md#batches): what ended each candidate beyond its status (`cause`, `cause_index`, `cause_value`): the reflex's load channel, the limit's group and joint, `stop_force`'s force, a fault's check and joint, an application stop.
+[api.md](api.md#checkpoints): what ended each candidate beyond its status (`cause`, `cause_index`, `cause_value`): the reflex's load channel, the limit's group and joint, `stop_force`'s force, a fault's check and joint, an application stop.
 
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|

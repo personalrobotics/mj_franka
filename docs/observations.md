@@ -123,7 +123,7 @@ is supplied by the application or set to a declared value. Nothing is copied fro
 | world: arm `qpos`, `qvel` | the record's `q`, `dq` |
 | world: finger joints | the record's gripper width, split evenly; the application may override |
 | world: object joints and mocap bodies | **the application**, by joint or body name: from the record's body estimates, its own filter, or its prior |
-| world: actuator activations | none: the packaged Panda and FR3 actuators have `dyntype="none"`. A model with activations is refused in observation mode unless the application supplies them |
+| world: actuator activations | none: the packaged Panda and FR3 actuators have `dyntype="none"`. `estimate` takes no activations: a model with them starts from zero, the model's default |
 | world: constraint solver warm start | **zero**: no robot measures it (cold start) |
 | world: `qfrc_applied`, `xfrc_applied` | zero: an unmodeled force is exactly what the estimate cannot know |
 | world: `ctrl` | the actuator input the control issued at m, recomputed from the controller and control blocks |
@@ -144,10 +144,9 @@ estimate = mf.estimate(controller, record,              # proposed
   Its result is a checkpoint with the control's layout and identity, which every kernel of that
   control accepts as a parent. It is refused, before anything is built, if a group it needs is
   invalid, a name does not resolve, or a value is not finite.
-- **Unsupplied object state** is the model's default (`qpos0`, zero velocity), and the result
-  marks it: `estimate.defaults` lists the joints and bodies the application did not supply. An
-  application with movable objects that it does not estimate is planning against the model's
-  initial pose, and the record of that is in every request.
+- **Unsupplied object state** is the model's default (`qpos0`, zero velocity); the result does
+  not mark it. An application with movable objects that it does not estimate is planning against
+  the model's initial pose, and the record of that is in every request.
 - **Where application code runs.** In Python, the application's estimator is ordinary Python on the
   planner's thread: `estimator(record) -> Checkpoint` (usually through `mf.estimate`), or `None` to
   decline the decision. In C++, it is the application's code between two calls (below). The
@@ -255,7 +254,7 @@ Changing one after outcomes are seen makes a new study.
 | Policy field | Meaning | Default |
 |---|---|---|
 | `max_age` | the oldest arm record a request or handoff may use | 10 ms |
-| `body_max_age` | the oldest body estimate an estimate may use | 100 ms |
+| `body_max_age` | the oldest camera frame a handoff compares | 100 ms |
 | `clock_tolerance` | allowed disagreement between the source tick and the receipt-implied tick | 1 period |
 | `max_invalid` | consecutive drift refusals after which the run ends `mismatch` | 3 |
 
@@ -306,20 +305,21 @@ build the estimate, so agreeing with the prediction tells something. The record 
 | **stale at request**: no valid record within `max_age` when a request is due | request | the active plan; the request is deferred to the first tick with a valid record | nothing yet |
 | **unobserved exhaustion**: the active plan's executable prefix runs out while no valid record exists | executor | nothing | the run ends `unobserved` through the control's own stop, whatever `fallback` says: holding a command blind is not a declared fallback |
 | **clock**: an inconsistent timestamp | record | everything; the record is discarded | that record |
-| **missing body estimate**: invalid or older than `body_max_age` | estimate | `estimate` refuses; the Python estimator returns `None` and the decision is declined (`no_winner`) | that decision |
+| **missing body estimate**: an invalid camera frame | estimator | the Python estimator returns `None` and the decision is declined (`no_winner`) | that decision |
 | **model mismatch**: `max_invalid` consecutive drift refusals | handoff | nothing | the run ends `mismatch` through the control's stop |
 | **robot stop** in a record | executor | nothing | the run ends with the robot's status (#102's precedence 1) |
 
 **Logged with ids.** Every rejection is an event with:
-- its `reason`: `drift`, `stale`, `clock`, `estimate` or `mismatch` (*proposed*, beside #102's
-  `kind`);
-- the record `id` and measured tick it used, and its age;
+- its `reason`: `drift`, `stale` or `mismatch` (beside #102's `kind`; a clock fault is a record's
+  `CLOCK` verdict in `observations()`);
+- the record `id` and measured tick it used;
 - the decision id of the refused or deferred plan;
 - the command id executing at that tick, and the range of committed command ids;
 - the errors, as #102's events, against the record.
 
-`observations()` (*proposed*) logs every record: its id, measured and arrival ticks, both clocks,
-its verdict (used, superseded, `clock`, never arrived) and the decision that used it.
+`observations()` logs every record and camera entry as it arrived, since the last call: its id,
+measured tick, arrival tick and time, and its verdict (`ACCEPTED`, `SUPERSEDED`, `CLOCK`). A
+dropped record never arrives and is not logged.
 
 ## The sensor: simulated observations
 
@@ -439,19 +439,22 @@ N = 10000                                               # ticks: max_ticks
 rng = np.random.default_rng(103)
 drop = np.zeros(N, bool)
 drop[2000:2030] = True                                  # the stale-state case: 30 ms without frames
+F = N // 33 + 2                                         # camera frames, one per 33 ms
+body_noise = np.zeros((F, 1, 13))
+body_noise[:, 0, :3] = 5e-4 * rng.standard_normal((F, 3))   # position noise only
 sensor = mf.ObservationModel(                           # proposed
     delay=0.005,
     noise={"q": 2e-4 * rng.standard_normal((N, 7)), "dq": 5e-3 * rng.standard_normal((N, 7))},
     drop=drop,
     bodies=["plate"], body_period=0.033, body_delay=0.05,
-    body_noise={"position": 5e-4 * rng.standard_normal((N, 3))})
+    body_noise=body_noise)                              # F frames x 1 body x 13 values
 policy = mf.ObservationPolicy(max_age=0.01, body_max_age=0.1)   # proposed
 check = mf.HandoffCheck(q=0.002, dq=0.05, bodies=["plate"], position=0.003, orientation=0.02)
 
 previous = {}
 
 def estimate_plate(record):                             # the unobserved state, from records only
-    plate = record.bodies["plate"]
+    plate = record.bodies[0]                            # the newest frame of bodies[0], "plate"
     if not plate.valid:
         return None                                     # declined: no estimate
     x = plate.position[0] - 0.55                        # the slide's displacement, m
@@ -465,9 +468,9 @@ mpc = mf.Mpc(controller, planner=plan, lead=0.05, period=0.05, horizon=1.0, fall
              check=check, clock=mf.MpcClock.DETERMINISTIC, delay=0.04, max_ticks=N)
 mpc.start(controller.capture(data), initial)
 mpc.wait()
-for e in mpc.events():
-    if e.reason:                                        # every rejection, with its ids
-        print(e.decision, e.reason, e.record, e.age, e.command)
+ev = mpc.events()
+for i in np.flatnonzero(ev["reason"]):                  # every rejection, with its ids
+    print(ev["decision"][i], ev["reason"][i], ev["record"][i], ev["measured"][i], ev["command"][i])
 oracle = mpc.oracle()                                   # only now: the truth, for the report
 ```
 
@@ -550,13 +553,14 @@ def estimate(controller, record, *, joints=None, mocap=None, extra=None): ...   
 ```
 
 - **`ObservationRecord`** (*proposed*): the fields above, NumPy arrays for vectors, and `bodies` as
-  a mapping from name to a record with `position`, `quaternion`, `velocity`, `frame`, `tick`,
-  `source_time` and `valid`.
+  a list of `BodyEstimate`, in `ObservationModel.bodies`' order, each with `body` (its id),
+  `position`, `quaternion`, `velocity`, `values`, `tick`, `arrival` and `valid`.
 - **`PlanRequest` gains** `record` (the record used), `history` (c[m, k)) and `estimate` (x̃(m)),
   `None` outside observation mode. `observed` is `None` in observation mode. Its other fields keep
   #102's meanings. (Open question 3.)
-- **Events gain** `reason`, `record`, `age` and `command`. **`MpcStatus` gains** `unobserved` and
-  `mismatch`. Existing values keep their numbers. (Open question 4.)
+- **Events gain** `reason`, `evidence`, `record`, `measured`, `command` and `bodies_unchecked`.
+  **`MpcStatus` gains** `unobserved` and `mismatch`. Existing values keep their numbers. (Open
+  question 4.)
 
 ### C++
 
@@ -608,7 +612,7 @@ Deterministic, on every CI runner, from the installed wheel, on both profiles:
 | Check | What must hold |
 |---|---|
 | Exact mode unchanged | with no observation options, every #102 check passes unchanged, byte for byte |
-| `estimate` | a pure function: the same record and inputs give the same checkpoint bitwise; refusals for an invalid group, an unknown name, a non-finite value and a model with activations, before anything is built; every kernel of the control accepts the result |
+| `estimate` | a pure function: the same record and inputs give the same checkpoint bitwise; refusals for an invalid group, an unknown name and a non-finite value, before anything is built; every kernel of the control accepts the result |
 | Non-interference | runs A and B above: every request, plan, event and decision equal bitwise; in exact mode the pair differs |
 | Canary | the sentinel never appears in what the planner can reach; it appears in exact mode |
 | Withheld during the run | `oracle()` and traced tick rows raise before the end, and return after |
@@ -717,10 +721,10 @@ row (`tests/test_observations.py`), the C++ schedule program
 changes no library code. CI runs each of them twice on both profiles and compares the reports byte
 for byte. Where the text above differs, these govern:
 
-1. **No trace converter in 0.5.** A record's fields cannot be written from Python, and a record
-   has no constructor from values, so turning a session or hardware trace into records needs a
-   library change. Open-loop replay therefore uses the records `Mpc.observations()` recorded, with
-   the tick log's commands. Writable records are follow-up work for #7 and #18.
+1. **No trace converter in 0.5.** A record's measured values cannot be written from Python (only
+   `id`, `tick`, `arrival` and `time` are), and a record has no constructor from values, so
+   turning a session or hardware trace into records needs a library change. Open-loop replay
+   therefore uses the records `Mpc.observations()` recorded, with the tick log's commands. Writable records are follow-up work for #7 and #18.
 2. **The declared configuration** was fixed before the measures were read:
    - noise per joint and tick: σ 1e-4 rad on q and 1e-3 rad/s on dq;
    - the camera: σ 0.5 mm and 5 mm/s, every 33 ms, 0 ms late for C and 50 ms late for D; for B,
@@ -842,7 +846,8 @@ Approved on #180 with their recommended defaults.
 15. **`truth=`,** a parameter-only different model for the executor, in observation mode only.
     *Default: add it in PR 4.*
 16. **Recorded observations open loop,** through `estimate`, `pool.rollout` and the trace converter,
-    with no native replay path. *Default: yes.*
+    with no native replay path. *Default: yes.* (PR B left the trace converter out of 0.5: its
+    amendment 1.)
 17. **Gates.** The numerical checks and the deterministic rules gate; the study's measures are
     reported; no new performance gate. *Default: yes.*
 
