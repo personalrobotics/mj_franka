@@ -3208,8 +3208,13 @@ def terminate_refusals(arm, te):
     wrong, _h1 = capsule(b"something.else", b"0")
     old, _h2 = capsule(b"mj_franka.terminate.v1", b"0.0.1")
     empty, _h3 = capsule(b"mj_franka.terminate.v1", None)
-    from importlib import metadata
-    current = metadata.version("mj-franka").encode()
+    # The version the library writes into its own capsules (MJF_VERSION, CMake's 0.5.0 for a
+    # 0.5.0rc1 package), read from a built-in's capsule rather than the package metadata.
+    import ctypes
+    get = ctypes.pythonapi.PyCapsule_GetPointer
+    get.restype, get.argtypes = ctypes.c_void_p, [ctypes.py_object, ctypes.c_char_p]
+    own = mj_franka.stop_on_contact(m, "hand", "link1").__mj_franka_terminate__()
+    current = ctypes.c_char_p.from_address(get(own, b"mj_franka.terminate.v1")).value
     null, _h4 = capsule(b"mj_franka.terminate.v1", current)
     cases = [("an int", lambda: roll(3), TypeError, "terminate must be"),
              ("a capsule of another name", lambda: roll(wrong), TypeError, "something.else"),
