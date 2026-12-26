@@ -597,7 +597,7 @@ struct MpcOptions {
   MpcPrediction prediction = MpcPrediction::kExact;
   HandoffCheck check{};
   const Terminate *terminate = nullptr;   // PR 5: include/mj_franka/terminate.hpp (#173)
-  TraceSpec trace{};          // the tick log's rows; none by default
+  TraceSpec trace{};          // the tick log's rows; default: the kernel's trace=True row
   int max_decisions = 0;      // 0: no limit
   std::int64_t max_ticks = 0; // 0: no limit; else the run ends after this many ticks
   MpcClock clock = MpcClock::kRealTime;
