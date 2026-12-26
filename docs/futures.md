@@ -16,7 +16,7 @@ The contract behind it is in [rollout.md](rollout.md) (checkpoints, kernels, bra
 | | Who decides | When | What you see |
 |---|---|---|---|
 | **Robot termination** | mj_franka | during simulation, always | the reflexes, monitored limits and command faults of the control mode, in C++. They stop a candidate with status `reflex`, `limit`, `stop_force` or `fault`, and `batch.terminal.cause` says which channel, limit, joint or check. Their thresholds are the control's configuration; no callback can cancel or postpone them. |
-| **Application termination** | your application | during simulation, optional | a compiled callback, `terminate=`: the built-ins `mjf.stop_on_contact` and `mjf.stop_in_region`, or your own C++. It stops a candidate with your reason code: status `judge` (at a period's end) or `judge_step` (inside `Pool`'s 10 ms tick), the code in `batch.reason` and `batch.terminal.app_reason`. |
+| **Application termination** | your application | during simulation, optional | a compiled callback, `terminate=`: the built-ins `mjf.stop_on_contact`, `mjf.stop_in_region` and `mjf.stop_near`, or your own C++. It stops a candidate with your reason code: status `judge` (at a period's end) or `judge_step` (inside `Pool`'s 10 ms tick), the code in `batch.reason` and `batch.terminal.app_reason`. |
 | **Scoring** | your application | after simulation | ordinary vectorized NumPy, or C++, over the arrays the batch returns. No framework, no registry: a function of the batch. |
 
 **When to use which.** The robot's checks run whatever you pass; read their outcome from `status`
@@ -213,6 +213,8 @@ Python cannot run inside a worker, so Python chooses and configures a compiled o
   (body names, geom names or ids), read from the contacts the step applied;
 - `mjf.stop_in_region(model, body, lower, upper, reason=...)`: the body's position after the
   step's integration inside a box;
+- `mjf.stop_near(controller, point, radius, reason=...)`: the controller's end effector within
+  `radius` of `point`, in the robot's base frame;
 - your own C++ `mj_franka::Terminate`, below.
 
 <!-- check: python futures-q4 -->
@@ -611,12 +613,12 @@ configuration.
 
 - **The terminal record and `children=False` cost nothing measurable:** every ratio is within
   ±1%, and every interval contains 1 or lies within 0.6% of it.
-- **A trace costs 0.3–0.8% on `Pool`,** which records it once per 10 ms tick, **and 3–5% on the
+- **A trace costs 0.3–0.8% on `Pool`,** which records it once per 10 ms tick, **and 1–5% on the
   1 ms kernels,** which record it every period. The number of groups barely matters: `["ee"]`
   costs about what all 25 columns do.
 - **Two traced bodies cost 1–2% on `Pool` and 11–14% on the 1 ms kernels.** Each traced period
   computes the bodies' world velocities.
-- **A callback checked every step costs 11–12% on every kernel.** `stop_in_region` reads the
+- **A callback checked every step costs 11–13% on every kernel.** `stop_in_region` reads the
   post-integration pose after each physics step. A callback that reads only contacts, or one with
   `every_step=False`, avoids most of this; neither was measured.
 
@@ -634,7 +636,7 @@ and with the targets the arm will have executed by then as `request.committed`. 
 branches there, scores and selects exactly as in questions 1 to 8, and returns the winner's
 commands, or None to keep executing the committed ones. The executor switches to the returned
 plan at the handoff only if it arrived in time and the arm is where the prediction said. If not,
-it records why and continues with `fallback`.
+it records why and the arm continues the committed commands, then `fallback` once they run out.
 
 The responsibilities stay where they were. The robot's checks run on the executing arm as they
 do in a rollout, and a reflex ends the run. `terminate=` takes the same callbacks to end the run
