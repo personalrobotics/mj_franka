@@ -20,7 +20,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=<prefix>
 cmake --build build -j && cmake --install build
 ```
 
-A downstream project uses `find_package(mj_franka 0.4 REQUIRED)`, then
+A downstream project uses `find_package(mj_franka 0.5 REQUIRED)`, then
 `target_link_libraries(<t> PRIVATE mj_franka::mj_franka)` and `mjf_link_mujoco(<t>)`, which
 sets the rpath to MuJoCo. [examples/downstream/](../examples/downstream/) is a complete
 out-of-tree program.
@@ -753,8 +753,8 @@ robot's status wins and the callback's code is `batch.terminal.app_reason`.
 - **Your own:** a C++ `mj_franka::Terminate` (`include/mj_franka/terminate.hpp`) from a compiled
   extension, passed as its `"mj_franka.terminate.v1"` capsule or as any object whose
   `__mj_franka_terminate__()` returns one. The capsule holds a `TerminateHandle` naming the
-  `MJF_VERSION` it was built against; another version is a `ValueError`, and anything else a
-  `TypeError`. [examples/downstream/terminate.cpp](../examples/downstream/terminate.cpp) is one,
+  `MJF_VERSION` it was built against; another or a missing version, or a capsule holding no
+  callback, is a `ValueError`, and anything else a `TypeError`. [examples/downstream/terminate.cpp](../examples/downstream/terminate.cpp) is one,
   built with that directory's CMake against the installed package;
 - **Statuses:** a stop at a period's last physics step is `judge`, with `reason` the code; its child
   may be branched from and continues exactly. In `Pool`, a stop after an earlier step of the 10 ms
@@ -770,7 +770,8 @@ batch = pool.rollout(parent, targets, terminate=stop)
 touched = batch.reason == 2          # with status JUDGE (or JUDGE_STEP inside a Pool tick)
 ```
 
-In C++ every kernel's `RolloutResult` form takes a trailing `const Terminate *terminate` and
+In C++ every kernel's `RolloutResult` form (on `Pool`, the form without a judge) takes a trailing
+`const Terminate *terminate` and
 `std::span<const std::int64_t> ids` (each candidate's `StepView::id`; empty: its index). The
 interface:
 - `clone()`: once per worker per batch, on the calling thread, before any candidate runs; the

@@ -225,7 +225,7 @@ planner no longer plans from the state the arm is in:
 | No eligible candidate | the plan executing continues | `decline`: the committed commands continue, and the event is `no_winner` |
 | A late answer | not possible | decision 10 is delivered at T + 1 on the deterministic clock: `late`, and the committed commands continue |
 | The first commands | none: the program plans at once | the slide's first 100 periods at the pressed depth |
-| The end | the tool past 15 cm | `max_ticks` 4000, until #102's executor `Terminate` (PR 5) can end it at the slide's end; the measures stop at the first tick past 15 cm |
+| The end | the tool past 15 cm | `max_ticks` 4000; the measures stop at the first tick past 15 cm |
 
 The run uses the deterministic clock (`MpcClock::kDeterministic`), with a declared planning delay
 of one tick per decision (decision 10: 51 ticks), so that it is the same on any host.

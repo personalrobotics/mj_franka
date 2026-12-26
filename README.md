@@ -513,6 +513,27 @@ shows how to audit the changes and export the compiled model to C++.
 | Planning time | In an [earlier Panda benchmark](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#timing-on-one-host) on a Linux Threadripper PRO 7975WX, 15 CPU workers evaluated 15 reaches with a 3.5 s horizon in a median 36.4 ms per decision. [0.4 benchmark results](https://github.com/personalrobotics/mj_franka/blob/main/docs/benchmark.md#04-against-03-98) cover native rollouts and controller timing. |
 | Franka behavior | We compare commands against pinned libfranka versions. The internal controllers, contact response and reflexes are simulation models. See [known gaps](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md#known-gaps) for Panda dynamics differences and FR3 false self-contacts. |
 
+## Upgrading from 0.4
+
+0.5 adds a common rollout and checkpoint contract, outcomes, selection and application
+termination, and planning while the arm moves. C++ consumers should use
+`find_package(mj_franka 0.5 CONFIG REQUIRED)`.
+
+- Checkpoints have a new layout (`world | controller | control | law | extra`), and a 0.4
+  checkpoint is refused. A tick checkpoint migrates with `Checkpoint::from_state(...)`, as in
+  0.4; a 1 ms control's must be re-captured, and its state is now `control()`, not `extra()`.
+- `TorqueLaw` gained `state_size()`, `save_state`, `restore_state` and `state_id()`: recompile
+  C++ laws. A batch kernel refuses a law that leaves `state_size()` undeclared; a law without
+  state returns 0.
+- The 0.4 batch calls still work, with deprecation warnings, until 0.6. The
+  [compatibility table](https://github.com/personalrobotics/mj_franka/blob/main/docs/rollout.md#compatibility-with-04) maps each to its 0.5 form.
+- Python periods are int32 on every kernel. `ImpedancePool` counts only executed physics
+  steps when the torque rate check rejects a command, so `steps` can be one less than in 0.4.
+- C++ code using `SphereMpc` must be recompiled. `MpcStatus` and `MpcEventKind` keep their
+  values and gain new ones.
+
+See [the API](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#checkpoints) for detail.
+
 ## Upgrading from 0.3
 
 0.4 adds Panda server support, internal Cartesian impedance, combined motions and

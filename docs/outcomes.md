@@ -16,7 +16,8 @@ unchanged:
 - ordering and determinism;
 - the calling-thread rule.
 
-Names marked *proposed* do not exist yet. Every other name is in the code today.
+Names marked *proposed* were this design's proposals; the six PRs implemented them, as their
+amendments state.
 
 This revision replaces the earlier proposal of native scoring terms, objectives and their gates.
 
