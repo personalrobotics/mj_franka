@@ -24,16 +24,19 @@ or C++, you can compare the resulting motions and replay the one you choose.
 
 <p align="center">
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.jpg">
-  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.webp" width="100%" alt="A simulated Panda chooses among paths that stop at a sphere, slide over it or go around it.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/4871bc93ce7a30276540e813dfea7072540c8d87/docs/assets/mpc_sphere_weights.jpg">
+  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/4871bc93ce7a30276540e813dfea7072540c8d87/docs/assets/mpc_sphere_weights.webp" width="100%" alt="A simulated Panda ranks 15 reaches. A higher contact penalty changes the first choice from a slide to a clear arc. Both runs reach the goal.">
 </picture>
 </p>
 
-**One goal, 15 possible reaches.** The animation shows the original sphere demo.
-The solid arm keeps moving as the controller evaluates the translucent paths. At the first
-Panda decision in 0.4, six reaches trigger the collision reflex, five slide and four clear
-the sphere. The controller picks a slide.
-Put more weight on contact force and it picks a clear path instead.
+**One goal, 15 possible reaches.** Should the Panda slide along the sphere or go around it?
+Six reaches trigger the collision reflex, five slide and four clear the sphere.
+The controller picks a slide. Give contact force 100 times the weight and
+[score the same futures again](https://github.com/personalrobotics/mj_franka/blob/main/examples/mpc_weights.py).
+This time a clear arc wins.
+
+Both runs replan every 100 ms. With the higher penalty, the Panda spends less time
+in contact (0.208 s versus 1.526 s) and takes longer to reach the goal (6.05 s versus 5.22 s).
 
 [Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Watch the plate demo](https://github.com/personalrobotics/mj_franka#hold-10-n-while-sliding-along-a-plate) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Evaluate multiple futures](https://github.com/personalrobotics/mj_franka#evaluate-multiple-futures) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes)
 
