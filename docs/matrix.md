@@ -218,7 +218,7 @@ PASS
 
 ## The terminal record's cause (#101)
 
-[api.md](api.md#batches): what ended each candidate beyond its status (`cause`, `cause_index`, `cause_value`): the reflex's load channel, the limit's group and joint, `stop_force`'s force, a fault's check and joint, an application stop.
+[api.md](api.md#checkpoints): what ended each candidate beyond its status (`cause`, `cause_index`, `cause_value`): the reflex's load channel, the limit's group and joint, `stop_force`'s force, a fault's check and joint, an application stop.
 
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|

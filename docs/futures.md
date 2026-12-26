@@ -9,7 +9,7 @@ built-in callbacks cannot express.
 
 The contract behind it is in [rollout.md](rollout.md) (checkpoints, kernels, branching) and
 [outcomes.md](outcomes.md) (termination, the terminal record, traces, selection); the reference is
-[api.md](api.md#batches). This guide does not repeat them.
+[api.md](api.md#checkpoints). This guide does not repeat them.
 
 ## Three responsibilities
 
@@ -200,7 +200,7 @@ LIMIT LIMIT_REFERENCE_ACCELERATION index 0 after 1 ticks
 The press meets the table and the reflex stops it in its 52nd tick: `cause_index` 1 is joint 2's
 external torque, and `cause_value` its ratio to the threshold (beyond ±1). A joint target that
 starts at full speed exceeds the monitored reference acceleration in its first tick. The table of
-every cause, its index and its value is in [api.md](api.md#batches).
+every cause, its index and its value is in [api.md](api.md#checkpoints).
 
 A robot stop's child is not branchable: you can read it, not continue it.
 
@@ -301,7 +301,7 @@ code on `Pool` and `ImpedancePool`, `judge_step` against `judge`, and a step bud
 the reflex's own step, where the robot's status and cause win and the code is `app_reason`. CI
 builds and runs both. The interface (`clone`, `begin`, `check`, `every_step`, `StepView`) and its
 rules (no allocation, no locks, no Python in `check`) are in
-[api.md](api.md#batches) and [outcomes.md](outcomes.md#application-termination-a-compiled-callback).
+[api.md](api.md#checkpoints) and [outcomes.md](outcomes.md#application-termination-a-compiled-callback).
 
 ## 5. How do I inspect the final state of an object?
 
@@ -359,7 +359,7 @@ measurable (below); `bodies=` adds the bodies' kinematics.
 ## 6. How do I request only the trajectory quantities I need?
 
 `trace=` takes a list of groups: `t`, `q`, `dq`, `ee`, `ee_rotation`, `contact`, `load`, `tau`,
-`command`, `desired` and `bodies` ([api.md](api.md#batches) lists their columns and which kernel
+`command`, `desired` and `bodies` ([api.md](api.md#checkpoints) lists their columns and which kernel
 has which). `trace=True` is the 25 default columns. `batch.series(group)` is the n × T × width view
 of one group:
 
