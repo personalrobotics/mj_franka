@@ -1,6 +1,6 @@
-# Command and feedback matrix (mj-franka 0.4.0)
+# Command and feedback matrix (mj-franka 0.5.0)
 
-What runs where, for mj-franka 0.4.0: every command mode on every surface, what it is checked
+What runs where, for mj-franka 0.5.0: every command mode on every surface, what it is checked
 against, and what is still missing. This page owns that answer. The topic pages explain each
 mode and keep their measurements; they link here for the overall picture.
 
