@@ -275,7 +275,8 @@ planner.join();
 - **The run ends** `stopped` (`stop()`), `terminated` (the application's `Terminate`, below),
   `exhausted` (`max_ticks`, `max_decisions`, or the stop fallback), `reflex` or `fault` (the
   robot), `error` (`fail`), or `timeout` (the deterministic clock's wait for the planner, after
-  `deterministic_timeout_s`).
+  `deterministic_timeout_s`); in observation mode, also `unobserved` or `mismatch`
+  ([observations.md](observations.md#what-continues-and-what-stops)).
 - **Run termination.** `options.terminate` takes the same compiled `Terminate` a rollout's
   `terminate` does ([outcomes.md](outcomes.md#application-termination-a-compiled-callback)).
   `start()` refuses one built for another model, then clones it on the calling thread, which then
