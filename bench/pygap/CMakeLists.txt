@@ -9,7 +9,7 @@ cmake_minimum_required(VERSION 3.24)
 project(mj_franka_pygap LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(mj_franka 0.4 CONFIG REQUIRED)
+find_package(mj_franka 0.5 CONFIG REQUIRED)
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/eigen.cmake)
 
 add_executable(gap_bench gap_bench.cpp)
