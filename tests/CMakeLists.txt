@@ -158,6 +158,15 @@ target_compile_definitions(law_state PRIVATE
 mjf_link_mujoco(law_state)
 add_test(NAME law_state COMMAND law_state ${CMAKE_CURRENT_BINARY_DIR}/law_state.json)
 
+# The shipped controls', sessions' and laws' gains and limits refused where they are given
+# (docs/api.md, "What each configuration accepts", #177).
+add_executable(gain_refusals gain_refusals.cpp)
+target_link_libraries(gain_refusals PRIVATE mj_franka)
+target_compile_definitions(gain_refusals PRIVATE
+  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
+mjf_link_mujoco(gain_refusals)
+add_test(NAME gain_refusals COMMAND gain_refusals ${CMAKE_CURRENT_BINARY_DIR}/gain_refusals.json)
+
 # The task-independent Mpc's executor rules on a scripted planner (docs/mpc.md, #102); CI runs the
 # same program built against the installed package.
 add_executable(mpc_checks ${PROJECT_SOURCE_DIR}/examples/downstream/mpc_checks.cpp)
