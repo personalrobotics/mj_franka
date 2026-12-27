@@ -2672,7 +2672,7 @@ def fault_cause_checks(arm, low):
       (FAULT_INVALID_COMMAND); the elbow's sign flipped (FAULT_ELBOW_SIGN on q4, index 3, the
       solution's q4).
     A batch's FAULT_NON_FINITE, a law's torque that is not finite, needs a deliberately faulty
-    law, which Python cannot pass to a batch: tests/batch_kernels.cpp has it (#177).
+    law, which Python cannot pass to a batch: examples/downstream/faulty_law.cpp has it (#177).
     And where only a standalone control reaches it (fault_cause):
     - a non-finite torque (TorqueControl: FAULT_NON_FINITE, -1), joint 3's desired position NaN
       (JointImpedance: index 2, the NaN) and joint 4's command inf (Motion: index 3, inf): every

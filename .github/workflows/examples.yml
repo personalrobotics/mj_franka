@@ -87,7 +87,12 @@ jobs:
             # Every control and both arms against their rollout kernels; a scene body at handoff.
             "$RUNNER_TEMP/build-downstream/mpc_controls" --out "$RUNNER_TEMP/mpc-controls-$k.json" \
               | tee "$RUNNER_TEMP/mpc-controls-$k.txt"
+            # docs/outcomes.md, "Tests" (#174, #177): a batch's FAULT_NON_FINITE, from a
+            # deliberately faulty law of the consumer's own, both arms.
+            "$RUNNER_TEMP/build-downstream/faulty_law" --out "$RUNNER_TEMP/faulty-law-$k.json" \
+              | tee "$RUNNER_TEMP/faulty-law-$k.txt"
           done
+          cmp "$RUNNER_TEMP/faulty-law-1.json" "$RUNNER_TEMP/faulty-law-2.json"
           cmp "$RUNNER_TEMP/mpc-sphere-cpp-1.json" "$RUNNER_TEMP/mpc-sphere-cpp-2.json"
           cmp "$RUNNER_TEMP/mpc-checks-1.json" "$RUNNER_TEMP/mpc-checks-2.json"
           cmp "$RUNNER_TEMP/mpc-controls-1.json" "$RUNNER_TEMP/mpc-controls-2.json"
@@ -538,6 +543,7 @@ jobs:
             ${{ runner.temp }}/mpc-handoff.txt
             ${{ runner.temp }}/mpc-sphere-cpp-*
             ${{ runner.temp }}/mpc-checks-*
+            ${{ runner.temp }}/faulty-law-*
             ${{ runner.temp }}/joint-motion-cpp.txt
             ${{ runner.temp }}/franky-report.json
             ${{ runner.temp }}/franky.txt
