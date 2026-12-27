@@ -53,6 +53,9 @@ the sensor are native.
               the command due there).
   requests    the same task planned from a requests() loop with the estimator: the same events as
               planner= gives.
+  tick        observation mode on Controller's 10 ms tick with the default ObservationModel and
+              ObservationPolicy, no camera bodies: the run is accepted and its handoffs switch
+              (the camera's default 33 ms period, unused without a camera body, is not converted).
   gil         the real-time clock: a Python thread holds the GIL for 1 s while decision 3 is
               planned. The executor ticks through the stall and every arm record arrives at its
               tick (one per tick, none missing, none clock); decision 3 is refused as late at its
@@ -472,8 +475,33 @@ def robot_checks(robot):
     # requests() with the estimator
     loop = run(env, loop=True)
     checks["requests"] = event_rows(loop) == event_rows(ideal)
+    checks["tick"], out["tick"] = check_tick(robot)
     checks["gil"] = check_gil(env)
     return checks, out
+
+
+def check_tick(robot):
+    """Observation mode on Controller's 10 ms tick, every sensor and policy default, no camera."""
+    model = mujoco.MjModel.from_xml_path(str(mf.models.path(robot)))
+    panda = mf.Panda(model, mf.models.config(robot))
+    data = mujoco.MjData(model)
+    mujoco.mj_resetDataKeyframe(model, data, model.key("home").id)
+    mujoco.mj_forward(model, data)
+    control, q, H = mf.Controller(panda), data.qpos[:7].copy(), 100
+    control.reset(q)
+    for _ in range(3):
+        control.tick(data, q)
+    mpc = mf.Mpc(control, planner=lambda r: np.repeat(np.asarray(r.committed)[-1:], H, axis=0),
+                 lead=0.05, period=0.05, horizon=H * 0.01, fallback="hold",
+                 prediction="observed", observe=mf.ObservationModel(),
+                 policy=mf.ObservationPolicy(), estimator=lambda r: mf.estimate(control, r),
+                 check=mf.HandoffCheck(**CHECK), clock=mf.MpcClock.DETERMINISTIC, delay=0.01,
+                 max_ticks=300)
+    mpc.start(mf.Checkpoint.capture(panda, data, control), np.repeat(q[None], H, 0))
+    mpc.wait()
+    k = [mf.MpcEventKind(int(x)).name.lower() for x in mpc.events()["kind"]]
+    out = {"status": mpc.status.name.lower(), "switched": k.count("switched"), "events": len(k)}
+    return out["switched"] >= 5 and out["switched"] == out["events"], out
 
 
 def check_gil(env):
