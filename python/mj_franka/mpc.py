@@ -133,7 +133,7 @@ class ObservationModel:
         clock        N ints: periods added to that record's source tick (a glitch, or a step)
         bodies       the bodies a camera sees (names or ids): their 13 body values, world frame
         body_period  the camera's period; frame f is measured at tick f x body_period
-        body_delay   its latency
+        body_delay   its latency (both unused, and not converted, without bodies)
         body_noise   F x len(bodies) x 13 values added to frame f
         body_drop    F bools: that frame never arrives
 
@@ -183,8 +183,9 @@ class ObservationModel:
             n.drop = np.asarray(self.drop, dtype=bool).astype(np.uint8).tolist()
         if self.clock is not None:
             n.clock = np.asarray(self.clock, dtype=np.int64).tolist()
-        n.body_period = _periods("body_period", self.body_period, dt)
-        n.body_delay = _periods("body_delay", self.body_delay, dt)
+        if n.bodies:  # without a camera body its period and delay are unused (#103)
+            n.body_period = _periods("body_period", self.body_period, dt)
+            n.body_delay = _periods("body_delay", self.body_delay, dt)
         if self.body_noise is not None:
             a = np.asarray(self.body_noise, dtype=np.float64)
             if a.ndim != 3 or a.shape[1:] != (len(n.bodies), 13):
