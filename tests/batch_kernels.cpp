@@ -55,6 +55,9 @@
 //                 declaring 0 are accepted, and both native laws declare 0; a law given twice, a
 //                 null law, no laws, laws without external_torque and external_torque without
 //                 laws are refused
+//   non-finite law per arm: MotionPool with a deliberately faulty law whose torque is NaN (#174's
+//                 scenario; the shipped laws refuse non-finite gains, #177) ends its candidate
+//                 FAULT at period 1 with cause FAULT_NON_FINITE, index -1, value 0
 //
 // Writes <artifact.json>: per arm, kernel and defect, which checks hold, and digests of the clean
 // children; no timings, so two runs produce the same bytes (compare with cmp). Exits 1 if any
@@ -193,6 +196,15 @@ struct TestLaw : TorqueLaw {
     std::fill(tau, tau + 7, 0.0);
   }
   int state_size() const override { return state; }
+};
+// A deliberately faulty law whose torque is NaN: the FAULT_NON_FINITE batch scenario's (#174),
+// which the shipped laws, refusing non-finite gains (#177), can no longer produce.
+struct NonFiniteLaw final : TorqueLaw {
+  int target_width() const override { return 7; }
+  void torque(const TorqueObservation &, const double *, double *tau) noexcept override {
+    std::fill(tau, tau + 7, std::numeric_limits<double>::quiet_NaN());
+  }
+  int state_size() const override { return 0; }
 };
 // A law that leaves its state undeclared: TorqueLaw's default state_size, -1.
 struct UndeclaredLaw final : TorqueLaw {
@@ -1604,7 +1616,41 @@ int main(int argc, char **argv) {
         json << (first ? "" : ", ") << "\"" << c.name << "\": " << (c.ok ? "true" : "false");
         first = false;
       }
-      json << "}\n";
+      json << "},\n";
+    }
+    {
+      // #174's FAULT_NON_FINITE batch scenario (docs/outcomes.md, "Tests"): MotionPool with a law
+      // whose torque is NaN, from a joint position motion started at home and holding it, ends
+      // the candidate FAULT at its first period with cause FAULT_NON_FINITE, index -1, value 0.
+      MotionConfig ext;
+      ext.external_torque = true;
+      NonFiniteLaw standalone, l0, l1;
+      mjData *d = mj_makeData(m);
+      mj_resetDataKeyframe(m, d, mj_name2id(m, mjOBJ_KEY, "home"));
+      mj_forward(m, d);
+      Motion mo(panda, ext, standalone);
+      mo.start(d);
+      const Checkpoint parent = mo.capture(d);
+      constexpr int T = 5;
+      std::vector<double> commands, targets(7 * T, 0.0);
+      for (int t = 0; t < T; ++t)
+        for (int j = 0; j < 7; ++j) commands.push_back(d->qpos[panda.qadr[j]]);
+      mj_deleteData(d);
+      std::vector<TorqueLaw *> on{&l0, &l1};
+      MotionPool p(panda, ext, std::span<TorqueLaw *const>(on));
+      std::vector<Checkpoint> children(1);
+      RolloutResult r;
+      RolloutOutcome o;
+      p.rollout(parent, commands.data(), 7 * T, &T, 1, children, &r, targets.data(), 7 * T,
+                nullptr, nullptr, 0, &o);
+      const bool ok = r.status == RolloutStatus::kFault && r.periods == 1 &&
+                      o.cause == RolloutCause::kFaultNonFinite && o.cause_index == -1 &&
+                      o.cause_value == 0.0;
+      failures += !ok;
+      std::printf("%-6s MotionPool with a law whose torque is NaN: FAULT_NON_FINITE, -1, 0 at "
+                  "period 1: %s\n", robot.name, ok ? "ok" : "FAIL");
+      json << "    \"non-finite law\": {\"fault_non_finite_at_period_1\": "
+           << (ok ? "true" : "false") << "}\n";
     }
     json << "  }" << (std::strcmp(robot.name, "fr3") ? ",\n" : ",\n");
   }
