@@ -20,7 +20,8 @@ std::uint64_t model_id(const mjModel *model);
 class PandaModel {
  public:
   // The model must outlive this object. Throws std::invalid_argument if a named element is
-  // missing, an actuator does not drive its joint, or tick != substeps * timestep.
+  // missing, an actuator does not drive its joint, tick != substeps * timestep, or a reflex
+  // threshold or monitored limit is not finite and > 0.
   PandaModel(const mjModel *model, PandaConfig config);
 
   const mjModel *model() const { return m_; }

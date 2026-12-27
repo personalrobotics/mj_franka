@@ -153,8 +153,9 @@ struct MotionPeriod {
 class Motion {
  public:
   // Throws std::invalid_argument for a model timestep other than 1 ms, a non-direct target
-  // mapping, or, under the internal Cartesian impedance controller, a K_x that is not finite and
-  // positive, an F_T_NE, NE_T_EE or EE_T_K that is not a homogeneous transform, or an external
+  // mapping, a gain or limit outside its range (K_x included, under either controller)
+  // (docs/api.md, "What each configuration accepts"), or, under the internal Cartesian impedance
+  // controller, an F_T_NE, NE_T_EE or EE_T_K that is not a homogeneous transform, or an external
   // torque. The PandaModel's mjModel must outlive the Motion.
   Motion(const PandaModel &panda, MotionConfig config = {});
   // With an external torque: config.external_torque must be set. The law must outlive the

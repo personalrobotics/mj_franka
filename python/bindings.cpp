@@ -3567,10 +3567,12 @@ void bind_torque_session(nb::module_ &h) {
       .def(
           "__init__",
           [](CartesianImpedanceLaw *l, std::optional<In> K, std::optional<In> D) {
-            new (l) CartesianImpedanceLaw();
             if (K.has_value() != D.has_value())
               throw nb::value_error("give both stiffness and damping, or neither");
-            if (K) l->set_gains({cols6(*K, "stiffness"), cols6(*D, "damping")});
+            if (K)
+              new (l) CartesianImpedanceLaw({cols6(*K, "stiffness"), cols6(*D, "damping")});
+            else
+              new (l) CartesianImpedanceLaw();
           },
           "stiffness"_a = nb::none(), "damping"_a = nb::none(),
           "libfranka's Cartesian impedance example as a torque law: the same function as "

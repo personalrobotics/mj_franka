@@ -8,6 +8,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "config_checks.hpp"
 #include "ramp.hpp"
 
 namespace mj_franka {
@@ -25,7 +26,7 @@ const char *to_string(SessionStatus s) {
   return "unknown";
 }
 
-Session::Session(const HardwareConfig &config) : c_(config) {
+Session::Session(const HardwareConfig &config) : c_(detail::checked(config)) {
   if (c_.steps_per_tick < 1) throw std::invalid_argument("steps_per_tick must be positive");
   if (c_.max_targets < 1 || c_.trace_steps < 1)
     throw std::invalid_argument("max_targets and trace_steps must be positive");

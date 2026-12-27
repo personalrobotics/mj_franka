@@ -5,6 +5,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "config_checks.hpp"
 #include "franka_rate.hpp"
 #include "mj_franka/cartesian_session.hpp"
 #include "panda_kinematics.hpp"
@@ -25,14 +26,14 @@ bool finite(const double *v, int n) {
 }  // namespace
 
 TorqueSession::TorqueSession(TorqueLaw &law, const TorqueSessionConfig &config)
-    : law_(law), c_(config), width_(law.target_width()) {
+    : law_(law), c_(detail::checked(config)), width_(law.target_width()) {
   if (width_ < 1 || width_ > kMaxTargetWidth)
     throw std::invalid_argument("a law's target width must be 1 to " +
                                 std::to_string(kMaxTargetWidth));
   if (c_.max_commands < 1 || c_.trace_steps < 1)
     throw std::invalid_argument("max_commands and trace_steps must be positive");
-  if (!(c_.rest_velocity >= 0.0) || c_.max_stop_periods < 0)
-    throw std::invalid_argument("rest_velocity and max_stop_periods must not be negative");
+  if (c_.max_stop_periods < 0)
+    throw std::invalid_argument("max_stop_periods must not be negative");
   if (!fr::is_homogeneous(c_.F_T_NE) || !fr::is_homogeneous(c_.NE_T_EE))
     throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
   targets_.assign(static_cast<size_t>(c_.max_commands) * width_, 0.0);

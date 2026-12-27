@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "cartesian_stop.hpp"
+#include "config_checks.hpp"
 #include "franka_rate.hpp"
 #include "panda_kinematics.hpp"
 
@@ -25,7 +26,8 @@ bool finite(const double *v, int n) {
 
 }  // namespace
 
-CartesianSession::CartesianSession(const CartesianSessionConfig &config) : c_(config) {
+CartesianSession::CartesianSession(const CartesianSessionConfig &config)
+    : c_(detail::checked(config)) {
   if (c_.max_commands < 1 || c_.trace_steps < 1)
     throw std::invalid_argument("max_commands and trace_steps must be positive");
   if (c_.motion.controller != InternalController::kJointImpedance)
