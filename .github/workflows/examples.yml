@@ -285,16 +285,12 @@ jobs:
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir -p "$RUNNER_TEMP/motion" && cd "$RUNNER_TEMP/motion"
-          # Temporary (#158): write the Linux x86-64 references under MuJoCo 4.2.0 and keep them.
-          w=$([ "$RUNNER_OS" = Linux ] && echo --write-reference || true)
-          python -I "$GITHUB_WORKSPACE/tests/test_motion.py" "$RUNNER_TEMP/motion-report.json" $w \
+          python -I "$GITHUB_WORKSPACE/tests/test_motion.py" "$RUNNER_TEMP/motion-report.json" \
             | tee "$RUNNER_TEMP/motion.txt"
           python -I "$GITHUB_WORKSPACE/tests/test_motion_session.py" \
             "$RUNNER_TEMP/motion-session-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
-          python -I "$GITHUB_WORKSPACE/tests/test_cartesian.py" "$RUNNER_TEMP/cartesian-report.json" $w \
+          python -I "$GITHUB_WORKSPACE/tests/test_cartesian.py" "$RUNNER_TEMP/cartesian-report.json" \
             | tee -a "$RUNNER_TEMP/motion.txt"
-          mkdir -p "$RUNNER_TEMP/new-reference"
-          cp "$GITHUB_WORKSPACE"/tests/data/*_reference.json "$RUNNER_TEMP/new-reference/"
           python -I "$GITHUB_WORKSPACE/tests/test_cartesian_session.py" \
             "$RUNNER_TEMP/cartesian-session-report.json" | tee -a "$RUNNER_TEMP/motion.txt"
           # #58: the internal joint impedance controller alone, against Motion's arm, bitwise.
@@ -510,7 +506,6 @@ jobs:
         with:
           name: examples-${{ matrix.os }}
           path: |
-            ${{ runner.temp }}/new-reference/
             ${{ runner.temp }}/wheel/*.whl
             ${{ runner.temp }}/requirements.txt
             ${{ runner.temp }}/doc_check.txt
@@ -914,10 +909,6 @@ jobs:
             | tee "$RUNNER_TEMP/fr3/franka-adapters-fr3.txt"
           "$RUNNER_TEMP/build-fa/franka_adapters_fr3" "$RUNNER_TEMP/fr3/franka-adapters-fr3-2.json" > /dev/null
           cmp "$RUNNER_TEMP/fr3/franka-adapters-fr3.json" "$RUNNER_TEMP/fr3/franka-adapters-fr3-2.json"
-          # Temporary (#158): regenerate the fixtures under MuJoCo 4.2.0 and keep them.
-          "$RUNNER_TEMP/venv/bin/python" -I tools/make_fr3_hw_fixtures.py \
-            --binary "$RUNNER_TEMP/build-fa/franka_adapters_fr3" | tee "$RUNNER_TEMP/fr3/fixtures-write.txt"
-          cp -R tests/data/fr3_hw "$RUNNER_TEMP/fr3/new-fr3_hw"
           "$RUNNER_TEMP/venv/bin/python" -I tools/make_fr3_hw_fixtures.py \
             --binary "$RUNNER_TEMP/build-fa/franka_adapters_fr3" --check | tee "$RUNNER_TEMP/fr3/fixtures-check.txt"
           urdf="$RUNNER_TEMP/build-fr3/_deps/libfranka_src-src/test/fr3.urdf"
