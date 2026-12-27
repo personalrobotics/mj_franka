@@ -136,41 +136,43 @@ BOUNDS = {"free": (1e-2, 1e-2, 1e-2), "contact": (5e-2, 3e-2, 5e-2),
 # Each case's tracking, (max |q - target|, position, orientation), as run 1 measured it: the
 # regression references. The Panda's were re-recorded under #134's amendment 8, once its client's
 # press went through libfranka's rate limiter (R-flange recovered moved 1.3e-8, the rest < 1e-13).
-# The FR3's were re-recorded under MuJoCo 4.2.0 (#158), on CI's Linux runner: the hand's cases
-# moved by at most 3.8e-15, the flange's and the tool's contact and recovered phases by up to
-# 3.2e-7 rad, because their contacts with the table changed (the link7 mesh's and the tool
-# cylinder's against the box: MuJoCo 3.15, 4.0 and 4.1 generate other contact points there).
+# Both arms' were re-recorded under MuJoCo 4.2.0 (#158), on CI's Linux runner. The hand's cases
+# moved by at most 3.8e-15. The flange's and the tool's contact and recovered phases moved, up to
+# 3.7e-7 rad for the tool and the FR3's flange, and 6.6e-5 rad for the Panda's flange, whose
+# R-flange reflex comes 5 periods earlier (7658, was 7663): their contacts with the table changed
+# (the link7 mesh's and the tool cylinder's against the box: MuJoCo 3.15, 4.0 and 4.1 generate
+# other contact points there).
 TRACKING = {
     ("panda", "C-hand", "free"):
-        (0.004134889364631383, 0.003958054422182955, 0.005915208742932082),
+        (0.004134889364631383, 0.003958054422182948, 0.005915208742932151),
     ("panda", "C-hand", "contact"):
-        (0.02431655253720153, 0.01807350933822218, 0.023769274741164585),
+        (0.024316552537201698, 0.018073509338222302, 0.023769274741163648),
     ("panda", "R-hand", "free"):
-        (0.004134889364631383, 0.003958054422182955, 0.005915208742932082),
+        (0.004134889364631383, 0.003958054422182948, 0.005915208742932151),
     ("panda", "R-hand", "contact"):
-        (0.023808571605097112, 0.017692434551595016, 0.023265531355147463),
+        (0.023808571605097258, 0.017692434551595148, 0.02326553135514746),
     ("panda", "R-hand", "recovered"):
-        (0.006913277827948566, 0.005054339109480903, 0.010307264732610264),
+        (0.006913277827948566, 0.0050543391094812476, 0.010307264732610243),
     ("panda", "C-flange", "free"):
-        (0.003659859221054218, 0.0034007309680080533, 0.0048670242363721946),
+        (0.003659859221054218, 0.0034007309680080533, 0.0048670242363723195),
     ("panda", "C-flange", "contact"):
-        (0.02394278813168231, 0.019763326963355234, 0.0379039189089403),
+        (0.023950865765070446, 0.019766897127542874, 0.03789744849399813),
     ("panda", "R-flange", "free"):
-        (0.003659859221054218, 0.0034007309680080533, 0.0048670242363721946),
+        (0.003659859221054218, 0.0034007309680080533, 0.0048670242363723195),
     ("panda", "R-flange", "contact"):
-        (0.025050670515110028, 0.020685028461138715, 0.039672664638393716),
+        (0.025021919350264495, 0.020657407664938995, 0.039606485726696054),
     ("panda", "R-flange", "recovered"):
-        (0.006362329895162604, 0.004883042427092965, 0.009264724971223114),
+        (0.006362275674794677, 0.004882932389989049, 0.009264623966731533),
     ("panda", "C-tool", "free"):
-        (0.0038821555462650384, 0.0036812006916026267, 0.005354838304665582),
+        (0.0038821555462650384, 0.0036812006916026267, 0.0053548383046657655),
     ("panda", "C-tool", "contact"):
-        (0.02476886137578784, 0.019243781430220208, 0.024208948348147064),
+        (0.02476887608372958, 0.01924377265641386, 0.02420860472700665),
     ("panda", "R-tool", "free"):
-        (0.0038821555462650384, 0.0036812006916026267, 0.005354838304665582),
+        (0.0038821555462650384, 0.0036812006916026267, 0.0053548383046657655),
     ("panda", "R-tool", "contact"):
-        (0.025769454104561697, 0.020024892424141853, 0.025165392808492372),
+        (0.025769471218654555, 0.02002488373034886, 0.0251650224160622),
     ("panda", "R-tool", "recovered"):
-        (0.006611204131342667, 0.005091381825372891, 0.00973152341717103),
+        (0.006611203975608196, 0.005091381051836759, 0.009731522915262513),
     ("fr3", "C-hand", "free"):
         (0.004527585437346918, 0.00313463966515915, 0.005912366221221031),
     ("fr3", "C-hand", "contact"):
