@@ -5,11 +5,11 @@
 <dist_dir> holds the wheels and the sdist that the release workflow built. Exits 1 with every
 violation listed, else writes a JSON report (each artifact's name, size and sha256, and what was
 checked) and prints PASS. Without --partial the directory must hold exactly one sdist and one wheel
-for each supported CPython (3.10-3.14) on Linux x86-64 (manylinux_2_28 or older) and macOS arm64
+for each supported CPython (3.11-3.14) on Linux x86-64 (manylinux_2_28 or older) and macOS arm64
 (11.0 or older); --partial checks whatever is there (a local build of one wheel).
 
 Every artifact: core metadata names mj-franka at pyproject's version, requires exactly
-mujoco==3.14.0 and numpy>=1.24 and the two extras (no robot or server package: nothing whose name
+mujoco==4.2.0 and numpy>=1.24 and the two extras (no robot or server package: nothing whose name
 contains franky or libfranka, such as franky-control, franky-sim or pylibfranka), carries the
 license expression and files, and no shipped text contains a host path (a macOS or Linux home
 directory).
@@ -36,12 +36,12 @@ from email.parser import HeaderParser
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
-PYTHONS = ["cp310", "cp311", "cp312", "cp313", "cp314"]
+PYTHONS = ["cp311", "cp312", "cp313", "cp314"]
 PLATFORMS = {
     "linux": re.compile(r"manylinux_2_(\d+)_x86_64"),
     "macos": re.compile(r"macosx_(\d+)_(\d+)_arm64"),
 }
-REQUIRES = {"mujoco==3.14.0", "numpy>=1.24",
+REQUIRES = {"mujoco==4.2.0", "numpy>=1.24",
             'pyyaml<7,>=6; extra == "calibration"',
             'ssmjviser<2,>=1.3.0; python_version >= "3.11" and extra == "viewer"'}
 LICENSE = "MIT AND Apache-2.0"

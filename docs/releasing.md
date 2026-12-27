@@ -10,10 +10,10 @@ inspects and qualifies every artifact.
 
 | | |
 |---|---|
-| Python | CPython 3.10, 3.11, 3.12, 3.13, 3.14 (no free-threaded builds) |
+| Python | CPython 3.11, 3.12, 3.13, 3.14 (no free-threaded builds) |
 | Linux | x86-64, glibc 2.28 or later (`manylinux_2_28`) |
 | macOS | arm64, macOS 11.0 or later |
-| MuJoCo | exactly 3.14.0 (`mujoco==3.14.0`), which the extension links at run time |
+| MuJoCo | exactly 4.2.0 (`mujoco==4.2.0`), which the extension links at run time |
 | Source | the sdist builds anywhere CMake 3.24+ and a C++20 compiler run; it fetches Eigen 3.4.0 (pinned by SHA-256) unless `EIGEN3_INCLUDE_DIR` is set |
 
 Other platforms are not built. Windows, Linux arm64 and Intel macOS install from the sdist at best,
@@ -39,7 +39,7 @@ and are not tested.
 3. **inspect:** `tests/inspect_dist.py` checks every artifact, `twine check --strict` checks the
    description, and on a tag the tag must equal `v` plus pyproject's version. The inspection
    requires:
-   - exactly the ten wheels and one sdist;
+   - exactly the eight wheels and one sdist;
    - the Panda model with every mesh, and its license files;
    - the metadata: name, version, the exact dependencies (no franky) and the license;
    - no vendored shared library;
@@ -52,7 +52,7 @@ and are not tested.
    The sdist is built from source in a fresh venv on each OS, and the README's commands run
    against it.
 5. **publish:** by trusted publishing, with no stored token. Before uploading, each publish job
-   checks that all eleven artifacts carry exactly the tag's version (ssik#364).
+   checks that all nine artifacts carry exactly the tag's version (ssik#364).
    - **publish-testpypi:** on an rc tag, or on a dispatch with `publish_testpypi`. It runs in the
      `testpypi-release` environment.
    - **publish:** on a release tag. It runs in the `release` environment, after its required
