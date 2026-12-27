@@ -70,7 +70,7 @@
  "files": {
   "timed_free_finished.f64": {
    "bytes": 422928,
-   "sha256": "c23ab46a19e54aeeda5c5346d8a36b8f1a288b9b3089c431cea0adbead666422"
+   "sha256": "720f028ca5e70ce2f6eda9028afcabb353e5d8f01851297b02ff5f0c2c383edb"
   },
   "timed_free_finished.json": {
    "bytes": 777,
@@ -78,20 +78,20 @@
   },
   "torque_impedance_filter_off_finished.f64": {
    "bytes": 448272,
-   "sha256": "c8f73d0ee734fa777fb838acaf51ec75b4809efd9a404c4a41c9d2bbb5ec24c0"
+   "sha256": "9cb0223f4b225473671848305b9363c1b6a98649c76f812ad8e22682332d8ca2"
   },
   "torque_impedance_filter_off_finished.json": {
    "bytes": 1132,
    "sha256": "6202a2315efbbcfca376f0beb0eb31119b0ea2a53aec0bf3b7ad8d558225e387"
   }
  },
- "generated_at_commit": "2a621af1e09a044f0ebcfa63c1738262ff671fd0",
+ "generated_at_commit": "92947b5ba14e1bcef7a4a4bb7420b4ef75847489",
  "generator": "python tools/make_fr3_hw_fixtures.py --binary <build>/franka_adapters_fr3",
  "model": {
   "baseline_id": "fr3-e6276ad9f8eeccb0221ceed8ebe320e14339889b4bc4efb8170b0ce975aec969",
   "robot": "fr3"
  },
- "mujoco": "3.14.0",
+ "mujoco": "4.2.0",
  "platform": "Linux x86_64",
  "schema_version": 1
 }
