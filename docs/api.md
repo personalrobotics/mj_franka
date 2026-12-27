@@ -20,7 +20,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=<prefix>
 cmake --build build -j && cmake --install build
 ```
 
-A downstream project uses `find_package(mj_franka 0.4 REQUIRED)`, then
+A downstream project uses `find_package(mj_franka 0.5 REQUIRED)`, then
 `target_link_libraries(<t> PRIVATE mj_franka::mj_franka)` and `mjf_link_mujoco(<t>)`, which
 sets the rpath to MuJoCo. [examples/downstream/](../examples/downstream/) is a complete
 out-of-tree program.
@@ -59,9 +59,22 @@ out-of-tree program.
   [motion.md](motion.md). With `MotionConfig.external_torque`, a `TorqueLaw` (constructed with
   it) applies the torque instead of the internal controller, as libfranka's
   `control(torque_callback, motion_callback)` does ([motion.md](motion.md#with-an-external-torque)).
+  **`MotionPool(panda, config, workers)`** runs batches of joint position or velocity command
+  sequences from one motion checkpoint (`motion_joint_impedance` under the joint impedance
+  controller, `motion` under the internal Cartesian one, or with an external torque), with an
+  optional finishing period per candidate. **`MotionPool(panda, config, laws)`** (Python
+  `MotionPool(panda, config, workers, laws=law)`) runs them with an external torque (#97): one law
+  per worker, which the caller owns (Python copies one native law per worker), each declaring its
+  state (`TorqueLaw::state_size()`, D4; a law with state saves it into each checkpoint's law block,
+  below), with a law target per period ([rollout.md](rollout.md), #100).
 - **`CartesianMotion(const PandaModel&, CartesianConfig)`** (Python
   `CartesianMotion(panda, CartesianConfig(type))`) runs libfranka-style Cartesian-pose and
   Cartesian-velocity motions, with the optional elbow, the same way: [cartesian.md](cartesian.md).
+  **`CartesianMotionPool(panda, config, workers)`** runs batches of pose or twist command
+  sequences, each with optional elbows, from one Cartesian motion checkpoint (`cartesian_motion`
+  under the joint impedance controller, `cartesian_motion_external` under the internal Cartesian
+  one, or with an external torque), with an optional finishing period per candidate; with laws as
+  `MotionPool`'s ([rollout.md](rollout.md), #100).
   On a robot, `MotionSession` and `CartesianSession` hand the same commands to libfranka
   ([hardware.md](hardware.md)).
 - **`TorqueControl(const PandaModel&, TorqueConfig, bool check_rate = true)`** (Python
@@ -69,12 +82,18 @@ out-of-tree program.
   control: seven joint torques per 1 ms period through libfranka's filter and torque rate
   limiter, the robot's torque rate check, then one physics step and the reflex:
   [torque.md](torque.md).
+  **`TorquePool(panda, config, check_rate, workers)`** (Python `TorquePool(panda, config,
+  workers, check_rate=True)`) runs batches of torque sequences from one torque checkpoint, each
+  candidate through its own filter, limiter, rate check and reflex
+  ([rollout.md](rollout.md), #100).
 - **`JointImpedance(const PandaModel&)`** (Python `JointImpedance(panda)`) is the robot's internal
   joint impedance controller alone. Per 1 ms period it tracks a desired state (q_d, dq_d) that the
   caller supplies, for one physics step, then runs the reflex. It applies no filter, rate limiter
   or command checks: whoever makes the desired state owns them, such as an FCI server (#58). The
   same desired states give the same arm as `Motion`, bitwise ([motion.md](motion.md#one-period),
   step 4).
+  **`JointImpedancePool(panda, workers)`** runs batches of desired-state sequences from one
+  joint_impedance checkpoint, `q_d` and `dq_d` as two arrays ([rollout.md](rollout.md), #100).
 - **`CartesianImpedance(const PandaModel&, ImpedanceConfig)`** (Python
   `CartesianImpedance(panda, ImpedanceConfig())`) is an external Cartesian impedance controller on
   `TorqueControl`: libfranka's example law, computed natively each period from the arm's own
@@ -87,6 +106,23 @@ out-of-tree program.
   from the predicted state at the next handoff and delivers the winner to start there. Neither
   thread takes the GIL; `wait()` releases it, and `ticks()`, `events()` and `decisions()` copy
   the bounded logs out as arrays: [mpc.md](mpc.md#planning-while-the-arm-moves).
+- **`Mpc<Control>(const PandaModel&, MpcOptions, ...)`**, on any of the six controls with its
+  kernel's arguments (`Mpc<CartesianImpedance>(panda, options, impedance_config)`,
+  `Mpc<Controller>(panda, options)`), is `SphereMpc`'s executor and handoff rules without its
+  task: the application plans on its own thread with `next_request`, `submit`, `decline` and
+  `fail`, the handoff check can include scene bodies, an application `Terminate` can end the run,
+  and the run's end is a checkpoint with a rollout's status:
+  [mpc.md](mpc.md#the-executor-without-the-sphere). Python's `Mpc(controller, lead=, horizon=,
+  fallback=, planner=)` takes seconds and plans with a `planner=` callable or with `requests()`,
+  `submit` and `decline`, on the same six controls, with `check=HandoffCheck(bodies=...)`,
+  `terminate=` and the tick log's `trace=` and `bodies=`: [from Python](mpc.md#from-python).
+- **Observation mode** (`MpcPrediction::kObserved`, Python `prediction="observed"`) builds every
+  request from timestamped `ObservationRecord`s alone, never the executor's state: a simulated
+  sensor (`ObservationModel`: delay, noise, missing records, timestamp faults, a camera on scene
+  bodies, or recorded records), declared rules (`ObservationPolicy`), the application's estimate
+  of the unobserved state (`estimate()`, `estimator=`), the commands applied since the record
+  advanced by the predictor, and a handoff on fresh evidence at the record's own tick:
+  [observations.md](observations.md).
 - **`TorqueSession(TorqueLaw&, TorqueSessionConfig)`** (Python `hardware.TorqueSession(law,
   TorqueSessionConfig())`) runs a native torque law, one target per 1 ms period, in simulation
   with `run_simulated` or on a robot with `FrankaRobot::run`. A `TorqueLaw` is your own law in
@@ -480,7 +516,8 @@ b.parent_world = world;      b.parent_world_stride = 0;       // stride 0: one s
 b.parent_controller = block; b.parent_controller_stride = 0;
 b.targets = targets;         b.targets_stride = T * 7;        // up to T rows per item
 b.ticks = ticks;                                              // rows each item runs
-b.child_world = out_world; b.child_controller = out_block; b.results = results;
+b.child_world = out_world; b.child_controller = out_block;
+b.rollout_results = results;                                  // RolloutResult, docs/rollout.md
 pool.rollout(b, judge);      // judge must be safe to call from several threads at once
 ```
 
@@ -512,22 +549,296 @@ out = pool.rollout(parent_world, parent_controller, targets, ticks)
 ## Checkpoints
 
 A `Checkpoint` is the state at a tick boundary, in one owned buffer:
-`[world: mjSTATE_INTEGRATION, with the solver warmstart | controller: 36 | extra]`. `extra` is
-the caller's own state, such as a command generator's, and the library carries it untouched.
+`[world: mjSTATE_INTEGRATION, with the solver warmstart | controller: 36 | control | law | extra]`.
+- `control` is the state of the control that wrote it: a tick checkpoint's 1-scalar status, or
+  a 1 ms control's own state. Its `layout` says which control wrote it
+  ([rollout.md](rollout.md#the-checkpoint-05-layout)).
+- `law` is a stateful torque law's state, in a motion with an external torque (below); it is
+  empty in every other checkpoint, which is then exactly the buffer it was without it.
+- `extra` is the caller's own state, such as a command generator's, and the library carries it
+  untouched.
 
 ```cpp
 auto cp = mj_franka::Checkpoint::capture(panda, d, controller, extra);  // or from_state(...)
 cp.restore(panda, d2, controller2);   // mj_resetData, mj_setState, mj_forward, controller block
 cp.capture_into(panda, d, controller, extra);  // reuse the buffer: no allocation
 std::vector<mj_franka::Checkpoint> children(18);
-pool.rollout(cp, targets, T * 7, ticks, 18, children, results, judge);  // branch from cp
+pool.rollout(cp, targets, T * 7, ticks, 18, children, results, judge);  // RolloutResult results
 ```
 
 ```python
 cp = mj_franka.Checkpoint.capture(panda, data, controller, extra)
 cp.restore(panda, data2, controller2)
-out = pool.rollout(cp, targets, ticks)   # out["children"]: Checkpoints; stop, ticks, steps
+batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, periods, steps
 ```
+
+[rollout.md](rollout.md) is the contract every kernel follows (`Pool`, `ImpedancePool`, and
+#100's `TorquePool`, `JointImpedancePool`, `MotionPool` and `CartesianMotionPool`):
+- what a checkpoint holds, block by block, and its `layout`;
+- which children may be branched from (`mj_franka.branchable`);
+- the checks made before any worker is touched;
+- zero-period candidates;
+- `RolloutResult` and `RolloutBatch`;
+- 0.4's forms, which work in 0.5 with a deprecation warning. Their removal is targeted for 0.6.
+
+**Outcomes, ids and children** ([outcomes.md](outcomes.md), #101). Every kernel's `rollout` takes
+three keyword-only arguments in Python:
+- `ids=None`: n distinct integers, default `arange(n)`, copied into `batch.ids` (read-only int64).
+  A duplicate, a wrong length or a non-integer is refused before any worker is touched;
+- `terminal=True`: `batch.terminal`, each candidate's record of the state its child is captured
+  from: `time` (n), `q` and `dq` (n × 7), `ee` (n × 4 × 4, row-major, O), `load` (n × 13, at the
+  last physics step), `contact` (n, bool, any contact on an arm body), `message` (a list of n
+  str, a fault's reason) and `app_reason` (n int32, a `terminate=` callback's code at the last
+  step, else 0). `time`, `q` and `dq` equal the child's world state bitwise. `batch.start`
+  is the parent's record (`time` a float, `q` (7,), `ee` (4, 4)). `terminal=False` gives `None` for
+  both. The record also says what ended the candidate (the cause fields, below);
+- `children=True`: `children=False` gives `batch.children` None, with no copies, and leaves every
+  other output bitwise the same.
+
+**The cause fields** of the terminal record, beyond its status: `cause` (n int32, a
+`mj_franka.RolloutCause`), `cause_index` (n int32, -1 when there is none) and `cause_value` (n
+float64). They are what the stop code that set the status already knew; nothing is detected anew.
+`batch.start`'s are `NONE`, -1 and 0.
+
+| Status | `cause` | `cause_index` | `cause_value` |
+|---|---|---|---|
+| `complete`, `finished`, zero periods | `NONE` | -1 | 0 |
+| `judge`, `judge_step` | `APPLICATION` (the code is `reason`) | -1 | 0 |
+| `reflex` | `REFLEX` | the first load channel past its threshold, in `load`'s order: 0-6 the joints' external torque, 7-9 the reflex site's force, 10-12 its moment | `load[index] / reflex_thresholds[index]`, signed, so \|value\| > 1 |
+| `limit` (`Pool`) | `LIMIT_REFERENCE_VELOCITY`, `_ACCELERATION`, `_JERK`, `LIMIT_TORQUE`, `_TORQUE_RATE`, `LIMIT_MEASURED_VELOCITY`: the tick's largest term (the first in that order, then by joint, on a tie) | the joint, 0-6 | its use, the fraction of the Panda limit (> 1) |
+| `stop_force` | `STOP_FORCE` | -1 | `ImpedancePool`: the force's norm at the stop (N); a motion's `stop()`: 0 |
+| `fault` | the check that rejected the command (below); `message` names it as before | its joint 0-6, or axis, else -1 | the checked value, else 0 |
+
+When the robot's stop and a `terminate=` callback's fire on the same step, the status and the
+cause fields are the robot's, exactly as without the callback, and `app_reason` is the callback's
+code. A fault rejects its period's command before that period steps, so the callback is not
+consulted on a faulting period.
+
+The fault causes, with each one's index and value, and where a batch cannot reach one:
+- `FAULT_NON_FINITE`: a command, desired state or torque infinite or NaN. Index -1, value 0, except a
+  joint command or a joint impedance's desired state: the joint, and the value. Every batch refuses
+  a non-finite target, command or law target before any worker is touched, so in a batch it is only
+  a torque law's torque (`MotionPool` or `CartesianMotionPool` with `laws`, such as a
+  `JointImpedanceLaw` with an infinite gain), index -1. The joint forms are standalone only: a
+  `Motion`'s command or a `JointImpedance`'s desired state given to `step`.
+- `FAULT_INVALID_COMMAND`: a pose that is no transformation, or an elbow sign other than ±1. Index
+  -1, value 0.
+- `FAULT_TORQUE_RATE`: `controller_torque_discontinuity`. The first joint past it; |published −
+  last| / 1 ms (N m/s).
+- `FAULT_JOINT_POSITION`, `FAULT_JOINT_VELOCITY`, `FAULT_JOINT_ACCELERATION` and `FAULT_JOINT_JERK`:
+  a joint generator's position limit (`*_position_limits_violation`), velocity limit, velocity
+  discontinuity and acceleration discontinuity, and a Cartesian motion's inverse kinematics' joint
+  checks. The first joint past it, in the robot's order (each joint's checks before the next
+  joint's); the desired position (rad) or the absolute velocity, acceleration or jerk (rad/s,
+  rad/s², rad/s³).
+- `FAULT_CARTESIAN_VELOCITY`, `FAULT_CARTESIAN_ACCELERATION` and `FAULT_CARTESIAN_JERK`: index 0
+  translation, then 1 rotation, the first past its limit; the norm (m/s, m/s², m/s³, or rad/s,
+  rad/s², rad/s³).
+- `FAULT_ELBOW`: `cartesian_motion_generator_elbow_limit_violation`. Index 0 velocity, 1
+  acceleration, 2 jerk, the first past it; its absolute value.
+- `FAULT_ELBOW_SIGN`: index 3; the solution's q4 (rad).
+- `FAULT_INVERSE_KINEMATICS`: index -1; the solver's residual. A Cartesian candidate can reach it,
+  but none of the tests does: a target leaving the workspace trips a joint check first.
+- `FAULT_STOP_NOT_AT_REST`: index -1, value 0. Standalone only: a motion's `stop()` that has not
+  come to rest within `max_stop_periods`; no kernel calls `stop()`.
+- `FAULT_FINISHED_WHILE_MOVING`: index -1, value 0.
+
+In C++ they are `RolloutOutcome::cause` (`mj_franka::RolloutCause`), `cause_index` and
+`cause_value`. The standalone controls give a fault's as `fault_cause()` (a `StopCause`; in Python
+the property `fault_cause`, a tuple `(RolloutCause, index, value)`), `NONE`, -1 and 0 otherwise.
+`start()` and `restore()` clear it. After restoring a faulted checkpoint, the control's status is
+still `fault`, but its `reason` is the bare `"fault"` and `fault_cause()` is `NONE`, -1, 0: neither
+the message nor the cause is part of the checkpoint's layout, and adding the cause would change
+persistent data. To keep it, save it beside the checkpoint, or read it from the batch's terminal
+record.
+
+In C++ the `RolloutResult` forms take a trailing `RolloutOutcome *outcomes` (n records, or null;
+`include/mj_franka/outcome.hpp`), an empty `children` span asks for no children, and
+`parent_outcome(parent)` returns the parent's record.
+
+**Selection** ([outcomes.md](outcomes.md#selection), #101). After scoring a batch with NumPy:
+- `batch.eligible(accept=None)`: n bools. By default complete or finished; `accept` replaces the
+  default with a set of statuses, such as `{RolloutStatus.COMPLETE, RolloutStatus.JUDGE}`, or with
+  n booleans;
+- `batch.rank(scores, *, maximize=False, accept=None)`: the eligible candidates with finite
+  scores, best first, as int64 indices. The lowest score is best, or the highest with `maximize`;
+  equal scores (−0.0 equal to 0.0) go to the lower id in `batch.ids`. Empty if none;
+- `batch.select(scores, *, maximize=False, accept=None)`: `rank(...)`'s first index, or None;
+- `batch.branchable()`: n bools, `mj_franka.branchable(batch.status)` (complete or judge). Pass it
+  as `accept` to choose only among the children a batch may continue from.
+
+`scores` of another length is a `ValueError`. In C++, `include/mj_franka/select.hpp` has the same
+`eligible`, `rank` and `select` over spans, writing into the caller's buffers without allocating;
+Python calls them.
+
+```python
+best = batch.select(np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1),
+                    accept=batch.branchable())
+if best is not None:
+    batch2 = pool.rollout(batch.children[best], targets2)
+```
+
+Every control has **`pose(data)`** in Python: its end effector's pose in O at `data`'s joints,
+4 × 4 row-major, as the terminal record computes it.
+
+```python
+batch = pool.rollout(parent, targets, children=False)  # no child checkpoints
+best = batch.select(np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1))
+if best is None:
+    raise SystemExit("every candidate stopped: replan")
+print(batch.ids[best], batch.terminal.time[best] - batch.start.time)
+```
+
+**Selective traces and bodies** ([outcomes.md](outcomes.md#selective-traces), #101). Every
+kernel's `rollout` takes `trace=` and, keyword-only, `bodies=`:
+- `trace=False` (no trace), `True` (the 25 default columns, `kernel.trace_columns`, unchanged), or
+  a list of groups. A trace holds the groups asked for in this fixed order, whatever the list's
+  order: `t`, `q`, `dq`, `ee`, `ee_rotation`, `contact`, `load`, `tau`, `command`, `desired`,
+  `bodies`. The default is `["t", "q", "ee", "contact", "load"]`. `Pool` (whose trace is new, one
+  row per tick) has no `tau` or `desired`; `TorquePool`, `JointImpedancePool` and `ImpedancePool`
+  have no `desired`. `command` is the period's input as the caller laid it out (`JointImpedancePool`:
+  `q_d` then `dq_d`; poses 16 row-major); `desired` is `MotionPool`'s `q_d`, `dq_d`, `ddq_d` (21) or
+  `CartesianMotionPool`'s `O_T_EE_c` (16, row-major), `O_dP_EE_c` and `O_ddP_EE_c` (28);
+- `bodies=None`, or a list of body names or ids of the kernel's model. Each requested body gets 13
+  values of its body frame (`xpos`, `xquat`, not the center of mass), in world axes: the origin's
+  position (3, m), the quaternion (4, w x y z), the origin's linear velocity, then the angular
+  velocity (6, m/s, rad/s). They are post-integration: each worker computes them with `mj_kinematics`,
+  `mj_comPos` and `mj_comVel` on a scratch `mjData` of its own, never on the candidate's. With
+  `terminal=True`, `batch.terminal.bodies` and `batch.start.bodies` hold them at each child and
+  at the parent (`ids` (k), `pos` (n × k × 3), `quat` (n × k × 4), `vel` (n × k × 6); `start`'s
+  without n); without `bodies=` they are None. The `bodies` group is the same 13 per body and row;
+- `batch.series(group)` is the n × T × width view of one group in `batch.trace` (`bodies`: 13 per
+  body, in the requested order); `batch.groups` maps each traced group to its (offset, width) and
+  `batch.trace_columns` names the columns (`<body>.x`, ..., `<body>.wz` for bodies);
+- an unknown group, an empty list, a group the kernel has not, the `bodies` group without
+  `bodies=`, an unknown body name or an id out of range is a `ValueError` naming it, before any
+  worker is touched; a string, or a group or body of the wrong type, is a `TypeError`. MuJoCo's
+  body names are unique, so a name cannot be ambiguous.
+
+A trace row k is sampled after period k's last physics step. The elapsed simulated time is
+`steps × timestep`, which `terminal.time − start.time` is, not `periods × period_s`: a stop inside
+`Pool`'s tick adds only the steps it ran, and a fault before a period's physics step adds none
+(its row's `t` is the previous row's, or the parent's time for period 0).
+
+```python
+batch = pool.rollout(parent, commands, trace=["ee", "load"], bodies=["hand", "tee0"])
+force = np.linalg.norm(batch.series("load")[..., 7:10], axis=-1)   # n x T
+tee = batch.terminal.bodies.pos[:, 1]                               # n x 3, at each child
+```
+
+In C++ the `RolloutResult` forms take a trailing `const TraceSpec *spec` (`Pool`: after
+`trace, trace_stride`), from `include/mj_franka/trace.hpp`: `columns`, a `TraceColumns` bit set
+(`trace_bit(TraceGroup::kEe) | ...`, default `kDefaultTrace`), the `bodies` ids, a
+`terminal_bodies` block (n × k × `kBodyValues`) and `rows` (above 0: rows past a candidate's end
+are NaN). `kernel.trace_layout(columns, k)` gives a row's width and each group's offset, and
+`parent_outcome(parent, bodies, block)` the parent's bodies.
+
+**Application termination** ([outcomes.md](outcomes.md#application-termination-a-compiled-callback),
+#101). Every kernel's `rollout` takes `terminate=None`, keyword-only: a compiled callback that may
+stop one candidate during the rollout with the application's reason code. The robot's own checks
+always run first and cannot be bypassed: if the reflex stops a candidate at a step where the
+callback also fires (or, in `Pool`, the monitored limit over the tick that ends there), the
+robot's status wins and the callback's code is `batch.terminal.app_reason`.
+- **Built in:** `mj_franka.stop_on_contact(model, a, b, *, reason=1, every_step=True)` stops on a
+  contact between a geom of `a` and one of `b` (each a body name, meaning all its geoms, else a geom
+  name, or a body id, or a list of them). It reads `mjData`'s contact list after the step: the
+  contacts detected at the step's start, whose forces that step applied.
+  `mj_franka.stop_in_region(model, body, lower, upper, *, reason=1, every_step=True)` stops when
+  the body's position after the step's integration is inside the box `lower <= p <= upper` (world
+  frame, m; bounds may be infinite). `mj_franka.stop_near(controller, point, radius, *, reason=1,
+  every_step=True)` stops when the controller's end effector (the origin of its ee trace's pose,
+  in the robot's base frame, from the joints after the step) is within `radius` of `point`; it is
+  built for the controller's Panda and end effector. Each returns a `mj_franka.Terminate`.
+  `every_step=False` checks only after a period's last physics step;
+- **Your own:** a C++ `mj_franka::Terminate` (`include/mj_franka/terminate.hpp`) from a compiled
+  extension, passed as its `"mj_franka.terminate.v1"` capsule or as any object whose
+  `__mj_franka_terminate__()` returns one. The capsule holds a `TerminateHandle` naming the
+  `MJF_VERSION` it was built against; another or a missing version, or a capsule holding no
+  callback, is a `ValueError`, and anything else a `TypeError`. [examples/downstream/terminate.cpp](../examples/downstream/terminate.cpp) is one,
+  built with that directory's CMake against the installed package;
+- **Statuses:** a stop at a period's last physics step is `judge`, with `reason` the code; its child
+  may be branched from and continues exactly. In `Pool`, a stop after an earlier step of the 10 ms
+  tick is `judge_step` (`RolloutStatus.JUDGE_STEP`, 7): the child is the state after that step
+  (and the tick's closing `mj_forward`), `stop_step` names the step, and it is not branchable. The
+  1 ms kernels run one physics step per period, so their stops are always `judge`;
+- **Refused** before any worker is touched: a callback built for another model (`ValueError`), and
+  the capsule errors above. A callback that never stops leaves every output bitwise the same.
+
+```python
+stop = mj_franka.stop_on_contact(model, ["hand", "left_finger", "right_finger"], "table", reason=2)
+batch = pool.rollout(parent, targets, terminate=stop)
+touched = batch.reason == 2          # with status JUDGE (or JUDGE_STEP inside a Pool tick)
+```
+
+In C++ every kernel's `RolloutResult` form (on `Pool`, the form without a judge) takes a trailing
+`const Terminate *terminate` and
+`std::span<const std::int64_t> ids` (each candidate's `StepView::id`; empty: its index). The
+interface:
+- `clone()`: once per worker per batch, on the calling thread, before any candidate runs; the
+  copies are destroyed before `rollout` returns, which keeps no reference to the caller's object.
+  It may throw. Every copy is made before any worker holds one, so a `clone()` that throws
+  partway is strongly exception-safe:
+  - the exception reaches the caller (in Python, as that exception's Python translation; a null
+    copy is `std::invalid_argument`, a `ValueError`);
+  - no candidate runs, and the parent is unchanged;
+  - no worker keeps a copy, so the next batch, with a callback or without, is bitwise a fresh
+    kernel's;
+  - only each worker's kinematics scratch may already exist, which holds no state;
+- `begin(id)`: on the worker's copy, before each candidate's first period;
+- `check(const StepView &) noexcept`: after each physics step (`every_step()`), or a period's last
+  only, after the robot's checks. 0 continues, a positive code stops. It runs concurrently with the
+  other workers' copies: it reads its view, writes only its own copy, and must not allocate, lock,
+  throw, do I/O or call Python;
+- `StepView`: `model`, `data` (the candidate's own `mjData` after the step), `id`, `candidate`,
+  `period` (0-based), `step` and `steps_per_period` (1-based; 10 in `Pool`, 1 in the 1 ms
+  kernels), `time`, and `body(id)`, the body's post-integration pose (`BodyPose`: `pos`, `quat` w x
+  y z), computed once per step on the worker's own scratch `mjData`, the same body frame as the
+  `bodies` trace group;
+- `model_id()`: the model it was built for (`mj_franka::model_id`), or 0 for any.
+
+`ContactStop`, `RegionStop` and `NearStop` (`NearStop(panda, F_T_NE, NE_T_EE, point, radius,
+reason, every_step)`, the end effector of a configuration's `F_T_NE` and `NE_T_EE`) are the
+built-ins in C++. `MpcOptions::terminate` runs the same objects on `Mpc`'s executor
+([mpc.md](mpc.md#the-executor-without-the-sphere)). The callback's state is never in a
+checkpoint: a rollout from a child starts it again with `begin`.
+
+**Stateful laws** ([outcomes.md](outcomes.md#stateful-native-laws), #101). A C++ `TorqueLaw` that
+keeps state from one period to the next, such as an integral term or a filter, declares it and
+can then run in `MotionPool` and `CartesianMotionPool`:
+- `state_size()`: the doubles of state, 0 for none (−1, the default, is undeclared, which a kernel
+  refuses);
+- `save_state(double *out) const noexcept` and `restore_state(const double *in) noexcept`: write
+  and read those doubles, on the motion's thread, without allocating;
+- `state_id()`: what the state means, a hash of the law's type and of every setting that changes
+  how it continues. It is required (not 0) for a law with state.
+
+A motion reads `state_size()` and `state_id()` once, when it is constructed. Its checkpoints then
+carry the law block (`Checkpoint::law()`, `law_size()`, `law_id()`): `capture` writes it with
+`save_state`, `restore` reads it with `restore_state`, after checking that the checkpoint's
+`law_id` and size are the law's. A checkpoint of another law, or of the same motion without that
+law's state, is refused with `std::invalid_argument` naming both, before anything is changed. A
+kernel takes laws with the same `state_size()` and `state_id()` as law 0, and each worker's law
+state comes only from the parent, so a batch is bitwise the standalone motion's.
+
+A law that keeps state but declares 0 is not caught by any declaration check: the A, B, A check
+catches it (the second A starts from B's state). In
+[examples/downstream/stateful_law.cpp](../examples/downstream/stateful_law.cpp) an integral law
+passes restored vs uninterrupted, batch vs standalone and A, B, A, and the same law declaring 0
+fails A, B, A: run those checks on your own law. Python cannot define a batchable law (a law
+defined in Python is refused), and the native laws declare no state; it reads `Checkpoint.law`
+(a copy) and `Checkpoint.law_id`, and `TorqueLaw.state_id`.
+
+In Python, **`mj_franka.make_pool(control, workers, pin=True)`** returns the kernel for a
+configured standalone control: `Pool` for a `Controller`, `MotionPool` for a `Motion`,
+`CartesianMotionPool` for a `CartesianMotion`, `TorquePool` for a `TorqueControl`,
+`JointImpedancePool` for a `JointImpedance` and `ImpedancePool` for a `CartesianImpedance`. It
+builds the kernel from the control's read-only `panda`, `config` and (with an external torque)
+`law`. It reads configuration, not state: the batch's state is its parent checkpoint. Any other
+type is a `TypeError`. The kernel's own `ValueError` refuses a law it cannot batch
+([rollout.md](rollout.md), D10). C++ has no factory: construct the kernel. The configuration is
+read once, at the call, so a later `set_gains` changes no batch of an existing pool; the pool keeps
+the Panda alive, not the control. [examples/make_pool_branching.py](../examples/make_pool_branching.py)
+branches across two command modes with it.
 
 - **Exact resume.** Restoring a checkpoint and continuing is bitwise the uninterrupted run, on
   any worker, in any order, as often as wanted. `tests/branching` checks this and writes a

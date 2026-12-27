@@ -682,3 +682,66 @@ physics step, 10 rounds). The variants:
   match the release wheel, so it was stopped at that wait. G3 then ran from a continuation, with
   `bench/siddh-wheel-job.sh` unchanged. The committed driver has the pattern corrected. #98 has
   the details.
+
+## The command modes' batch kernels (#100)
+
+#100's qualification, on siddh, against the frozen 0.4.0 baseline. Q2 failed twice at 5 pairs
+before it passed at 20; both failures are in the record. The protocol, its amendments
+1–6 and the full record, every missed prediction included, are in
+[bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md), "#100's combined qualification". Each
+amendment was declared before the run it governs.
+- Raw data: `results/release_0_5_q100.json` (the full run, 666d66b),
+  `results/release_0_5_q100_rerun.json` (amendment 5) and `results/release_0_5_q100_a6.json`
+  (amendment 6's Q2, `20261224T233206Z`).
+
+| Gate | Work | Result | Verdict |
+|---|---|---|---|
+| G1 | Pool and ImpedancePool, native, against 0.4.0, 28 units, 40 pairs | median 1.004; outputs equal | pass |
+| G2 | Python's overhead against 0.4.0's, 12 units, 40 pairs | 0.879–1.010 (16-worker ImpedancePool faster: #153) | pass |
+| G3 | ctest `alloc`, every kernel, with and without trace; memory per worker | ratios 0.99999993–1.0000092 | pass |
+| Q2 | the calling thread's cost per candidate-period, c ≤ 1 ns, every new kernel and ImpedancePool, Python and native, with and without trace, 20 pairs | largest c 0.543 ns (Python), 0.312 ns (native); no 95% interval above 1 ns; the float32 controls fail it at 12.0–27.6 ns | pass |
+
+**Identical work with and without trace** (the acceptance criterion's report):
+- **Time.** Q3b gives a median of 1.028 at 1 worker and 1.028 at 16 workers, across 40 units, with outputs equal.
+- **Allocation.** Neither path allocates after first use (ctest `alloc`).
+- **The calling thread.**
+  - Python with trace has a per-call cost of about 0.1 ms once a trace exceeds glibc's 32 MiB mmap threshold, at 51 MB (T = 4000, n = 64). It is recorded in #169.
+  - Natively, the traced calling thread grows by about 0.17 ns per candidate-period.
+
+**Other figures:**
+- **The batch against a standalone loop** (Q3c): median 1.001, with outputs equal.
+- **Python against native** (Q3d): the new bindings' overhead is 1.03–1.11, at or below ImpedancePool's 1.10–1.11.
+- **Memory per worker** (Q4): 0.9999–1.0005 of ImpedancePool's 14.9 MB.
+
+## 0.5's final measurements (#101, #102)
+
+One job, `bench/siddh-final-0-5.sh`, runs 0.5's feature-completion measurements on siddh, on the
+release candidate's CI wheel. Its header lists the stages, the quiet-host rule, the smoke mode,
+the outputs and the exit codes. Only the existing gates have verdicts: #105's G1–G3 (with Q0 and
+Q1), run by `bench/siddh-qualify-100.sh` unchanged against the frozen baseline, and #76's
+real-time thresholds. Everything else is reported. Results belong to the host that measured them.
+
+```sh
+cp bench/siddh-final-0-5.sh runs/<TS>-final-0-5.sh
+SMOKE=1 bash runs/<TS>-final-0-5.sh <commit> <wheel> <TS>   # every stage at tiny sizes first
+bash runs/<TS>-final-0-5.sh <commit> <wheel> <TS2>
+```
+
+The instruments it adds, each also runnable on its own:
+- **`bench/mpc_timing.cpp`** (built with the tests, and in `bench/wheel` against a wheel) and
+  **`bench/mpc_timing.py`**: the task-independent `Mpc` on the wall clock with #38's sphere
+  planner, the reported measures of [async_mpc.md](async_mpc.md#qualification). These are
+  prediction, planning and submission latency, deadline slack, tick lateness with overruns, and
+  missed decisions by kind, all from the native records. The C++ planner runs at 15, 8 and 1
+  workers; the Python planner at 15 workers, alone and with a second Python thread holding the
+  GIL. Every case runs pinned and unpinned, with 10 repetitions round-robin in one process per
+  language. Each case is reported on its own, never pooled with another. Each file's docstring
+  defines its measures.
+- **`bench/outcome_cost.py`**, beside `bench/trace_cost.py`: #101's remaining figures
+  ([outcomes.md](outcomes.md#performance)). These are bytes per batch by part, never-stop
+  callbacks per step and per period, a contact stop's physics steps against the horizon,
+  `examples/scoring.py` at 32 × 3500 and 4096 × 20 against the rollout's time, and
+  `children=False` at 4096.
+- **`bench/sanitize.sh`**: the library, `mpc_checks`, `mpc_handoff`, `mpc_sphere` and
+  `mpc_controls` built and run under AddressSanitizer, then ThreadSanitizer, as a job separate
+  from timing. It runs on any host with a C++ compiler and the pinned `mujoco` wheel.

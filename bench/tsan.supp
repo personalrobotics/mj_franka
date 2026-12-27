@@ -1,0 +1,5 @@
+# ThreadSanitizer suppressions for bench/sanitize.sh. libmujoco.so is not built with TSan, so
+# its own thread pool's mutex calls look unsynchronized (the pthread_mutex_lock interceptor,
+# called from libmujoco, on a lock libmujoco allocated). Only interceptor calls made from
+# libmujoco are suppressed; races in mj_franka's instrumented code are still reported.
+called_from_lib:libmujoco.so

@@ -31,6 +31,9 @@ never does. Release candidates are `X.Y.ZrcN` and go to TestPyPI only
 ## What is not public
 
 - modules and names with a leading underscore, including the extension `mj_franka._core`;
+- `mj_franka.examples`: illustrative code the documentation imports (such as
+  `mj_franka.examples.sphere_reaches`), shipped in the wheel so documented programs run from an
+  installed package. It may change or move in any release; copy what you need;
 - anything under `src/`;
 - `examples/`, `tests/`, `tools/` and `bench/`;
 - the layout of checkpoint and trace buffers beyond their documented fields;

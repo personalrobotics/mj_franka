@@ -5,6 +5,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "checkpoint_access.hpp"
 #include "joint_impedance.hpp"
 
 namespace mj_franka {
@@ -20,6 +21,9 @@ JointImpedance::JointImpedance(const PandaModel &panda)
     : panda_(panda),
       one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  // The reflex's reason is a literal shorter than this: a batch kernel's worker then never
+  // allocates on the reflex.
+  reason_.reserve(128);
   servo_gains(panda, stiffness_, damping_);
 }
 
@@ -31,14 +35,21 @@ void JointImpedance::start(mjData *d) {
   controller_.reset(q.data());
   status_ = MotionStatus::kRunning;
   reason_.clear();
+  cause_ = StopCause{};
   p_ = JointImpedanceStep{};
   p_.period = -1;
 }
 
-void JointImpedance::end(MotionStatus status, const char *reason) {
+void JointImpedance::end(MotionStatus status, const char *reason, StopCause cause) {
   status_ = status;
   reason_ = reason;
+  cause_ = cause;
   p_.status = status;
+}
+
+void JointImpedance::halt(const char *reason) {
+  if (status_ != MotionStatus::kRunning) throw std::logic_error("no control is running");
+  end(MotionStatus::kStopped, reason);
 }
 
 const JointImpedanceStep &JointImpedance::step(mjData *d, const double *q_d, const double *dq_d) {
@@ -57,7 +68,9 @@ const JointImpedanceStep &JointImpedance::step(mjData *d, const double *q_d, con
         p_.dq[i] = d->qvel[panda_.dadr[i]];
       }
       p_.tau.fill(0.0);
-      end(MotionStatus::kFault, "the desired state is infinite or NaN");
+      end(MotionStatus::kFault, "the desired state is infinite or NaN",
+          StopCause{RolloutCause::kFaultNonFinite, j,
+                    std::isfinite(p_.q_d[j]) ? p_.dq_d[j] : p_.q_d[j]});
       return p_;
     }
   }
@@ -96,16 +109,16 @@ Checkpoint JointImpedance::capture(const mjData *d) const {
 void JointImpedance::capture_into(const mjData *d, Checkpoint &out) const {
   const std::array<double, kExtra> x{static_cast<double>(status_),
                                      static_cast<double>(p_.period)};
-  out.capture_into(one_, d, controller_, x);
+  detail::CheckpointAccess::capture(out, one_, Layout::kJointImpedance, 0, d, controller_, x);
 }
 
 void JointImpedance::restore(mjData *d, const Checkpoint &checkpoint) {
-  if (checkpoint.extra_size() != kExtra)
-    throw std::invalid_argument("not a joint impedance control's checkpoint");
-  checkpoint.restore(one_, d, controller_);
-  const double *x = checkpoint.extra().data();
+  const double *x = detail::CheckpointAccess::restore(checkpoint, one_, Layout::kJointImpedance, 0,
+                                                      kExtra, d, controller_)
+                        .data();
   status_ = static_cast<MotionStatus>(static_cast<int>(x[0]));
   reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  cause_ = StopCause{};
   p_ = JointImpedanceStep{};
   p_.period = static_cast<std::int64_t>(x[1]);
   p_.status = status_;

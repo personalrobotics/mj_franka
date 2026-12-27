@@ -9,6 +9,7 @@
 
 #include "elbow.hpp"
 #include "mj_franka/model.hpp"
+#include "mj_franka/outcome.hpp"
 
 namespace mj_franka {
 namespace generator_checks {
@@ -31,6 +32,13 @@ inline double norm3(const double *v) {
   return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
+// Records the failing check in cause, if given, and returns its error's name.
+inline const char *fail(StopCause *cause, RolloutCause what, int index, double value,
+                        const char *error) {
+  if (cause) *cause = StopCause{what, index, value};
+  return error;
+}
+
 inline const CartesianLimits &cartesian_limits(const PandaConfig &c) {
   return c.robot == "fr3" ? kFr3Limits : kPandaLimits;
 }
@@ -40,17 +48,23 @@ inline const CartesianLimits &cartesian_limits(const PandaConfig &c) {
 inline const char *joint_error(const PandaModel &panda, const PandaConfig &pc,
                                const std::array<double, 7> &q_d, const std::array<double, 7> &dq_d,
                                const std::array<double, 7> &ddq_d,
-                               const std::array<double, 7> &ddq_d_last) {
+                               const std::array<double, 7> &ddq_d_last,
+                               StopCause *cause = nullptr) {
+  using C = RolloutCause;
   for (int j = 0; j < 7; ++j) {
     const double jerk = (ddq_d[j] - ddq_d_last[j]) / kDeltaT;
     if (!(q_d[j] >= panda.joint_lo[j] && q_d[j] <= panda.joint_hi[j]))
-      return "joint_motion_generator_position_limits_violation";
+      return fail(cause, C::kFaultJointPosition, j, q_d[j],
+                  "joint_motion_generator_position_limits_violation");
     if (!(std::abs(dq_d[j]) <= pc.max_velocity[j]))
-      return "joint_motion_generator_velocity_limits_violation";
+      return fail(cause, C::kFaultJointVelocity, j, std::abs(dq_d[j]),
+                  "joint_motion_generator_velocity_limits_violation");
     if (!(std::abs(ddq_d[j]) <= pc.max_acceleration[j]))
-      return "joint_motion_generator_velocity_discontinuity";
+      return fail(cause, C::kFaultJointAcceleration, j, std::abs(ddq_d[j]),
+                  "joint_motion_generator_velocity_discontinuity");
     if (!(std::abs(jerk) <= pc.max_jerk[j]))
-      return "joint_motion_generator_acceleration_discontinuity";
+      return fail(cause, C::kFaultJointJerk, j, std::abs(jerk),
+                  "joint_motion_generator_acceleration_discontinuity");
   }
   return nullptr;
 }
@@ -61,20 +75,36 @@ inline const char *joint_error(const PandaModel &panda, const PandaConfig &pc,
 inline const char *cartesian_error(const PandaConfig &pc, const std::array<double, 6> &dP,
                                    const std::array<double, 6> &ddP,
                                    const std::array<double, 6> &ddP_last, double del, double ddel,
-                                   double ddel_last) {
+                                   double ddel_last, StopCause *cause = nullptr) {
+  using C = RolloutCause;
   const CartesianLimits &cl = cartesian_limits(pc);
   std::array<double, 6> jerk;
   for (int i = 0; i < 6; ++i) jerk[i] = (ddP[i] - ddP_last[i]) / kDeltaT;
   const double eljerk = (ddel - ddel_last) / kDeltaT;
-  if (!(norm3(dP.data()) <= cl.trans_vel && norm3(dP.data() + 3) <= cl.rot_vel))
-    return "cartesian_motion_generator_velocity_limits_violation";
-  if (!(norm3(ddP.data()) <= cl.trans_acc && norm3(ddP.data() + 3) <= cl.rot_acc))
-    return "cartesian_motion_generator_velocity_discontinuity";
-  if (!(norm3(jerk.data()) <= cl.trans_jerk && norm3(jerk.data() + 3) <= cl.rot_jerk))
-    return "cartesian_motion_generator_acceleration_discontinuity";
+  // Each pair as the robot checks it, the translation's part first: the part that fails.
+  const auto pair = [&](C what, const double *v, double trans, double rot,
+                        const char *error) -> const char * {
+    const double t = norm3(v), r = norm3(v + 3);
+    if (t <= trans && r <= rot) return nullptr;
+    return !(t <= trans) ? fail(cause, what, 0, t, error) : fail(cause, what, 1, r, error);
+  };
+  if (const char *e = pair(C::kFaultCartesianVelocity, dP.data(), cl.trans_vel, cl.rot_vel,
+                           "cartesian_motion_generator_velocity_limits_violation"))
+    return e;
+  if (const char *e = pair(C::kFaultCartesianAcceleration, ddP.data(), cl.trans_acc, cl.rot_acc,
+                           "cartesian_motion_generator_velocity_discontinuity"))
+    return e;
+  if (const char *e = pair(C::kFaultCartesianJerk, jerk.data(), cl.trans_jerk, cl.rot_jerk,
+                           "cartesian_motion_generator_acceleration_discontinuity"))
+    return e;
   if (!(std::abs(del) <= cl.elbow_vel && std::abs(ddel) <= cl.elbow_acc &&
-        std::abs(eljerk) <= cl.elbow_jerk))
-    return "cartesian_motion_generator_elbow_limit_violation";
+        std::abs(eljerk) <= cl.elbow_jerk)) {
+    const char *error = "cartesian_motion_generator_elbow_limit_violation";
+    if (!(std::abs(del) <= cl.elbow_vel)) return fail(cause, C::kFaultElbow, 0, std::abs(del), error);
+    if (!(std::abs(ddel) <= cl.elbow_acc))
+      return fail(cause, C::kFaultElbow, 1, std::abs(ddel), error);
+    return fail(cause, C::kFaultElbow, 2, std::abs(eljerk), error);
+  }
   return nullptr;
 }
 
@@ -83,16 +113,22 @@ inline const char *cartesian_error(const PandaConfig &pc, const std::array<doubl
 inline const char *cartesian_joint_error(const PandaModel &panda, const PandaConfig &pc,
                                          double elbow_sign, const std::array<double, 7> &q_d,
                                          const std::array<double, 7> &dq_d,
-                                         const std::array<double, 7> &ddq_d) {
+                                         const std::array<double, 7> &ddq_d,
+                                         StopCause *cause = nullptr) {
+  using C = RolloutCause;
   if (panda_kinematics::elbow_sign(q_d[3]) != elbow_sign)
-    return "cartesian_motion_generator_elbow_sign_inconsistent";
+    return fail(cause, C::kFaultElbowSign, 3, q_d[3],
+                "cartesian_motion_generator_elbow_sign_inconsistent");
   for (int j = 0; j < 7; ++j) {
     if (!(q_d[j] >= panda.joint_lo[j] && q_d[j] <= panda.joint_hi[j]))
-      return "cartesian_motion_generator_joint_position_limits_violation";
+      return fail(cause, C::kFaultJointPosition, j, q_d[j],
+                  "cartesian_motion_generator_joint_position_limits_violation");
     if (!(std::abs(dq_d[j]) <= pc.max_velocity[j]))
-      return "cartesian_motion_generator_joint_velocity_limits_violation";
+      return fail(cause, C::kFaultJointVelocity, j, std::abs(dq_d[j]),
+                  "cartesian_motion_generator_joint_velocity_limits_violation");
     if (!(std::abs(ddq_d[j]) <= pc.max_acceleration[j]))
-      return "cartesian_motion_generator_joint_velocity_discontinuity";
+      return fail(cause, C::kFaultJointAcceleration, j, std::abs(ddq_d[j]),
+                  "cartesian_motion_generator_joint_velocity_discontinuity");
   }
   return nullptr;
 }

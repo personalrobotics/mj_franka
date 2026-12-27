@@ -24,18 +24,21 @@ or C++, you can compare the resulting motions and replay the one you choose.
 
 <p align="center">
 <picture>
-  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.jpg">
-  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/06c98ba/docs/assets/mpc_sphere.webp" width="100%" alt="A simulated Panda chooses among paths that stop at a sphere, slide over it or go around it.">
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/4871bc93ce7a30276540e813dfea7072540c8d87/docs/assets/mpc_sphere_weights.jpg">
+  <img src="https://raw.githubusercontent.com/personalrobotics/mj_franka/4871bc93ce7a30276540e813dfea7072540c8d87/docs/assets/mpc_sphere_weights.webp" width="100%" alt="A simulated Panda ranks 15 reaches. A higher contact penalty changes the first choice from a slide to a clear arc. Both runs reach the goal.">
 </picture>
 </p>
 
-**One goal, 15 possible reaches.** The animation shows the original sphere demo.
-The solid arm keeps moving as the controller evaluates the translucent paths. At the first
-Panda decision in 0.4, six reaches trigger the collision reflex, five slide and four clear
-the sphere. The controller picks a slide.
-Put more weight on contact force and it picks a clear path instead.
+**One goal, 15 possible reaches.** Should the Panda slide along the sphere or go around it?
+Six reaches trigger the collision reflex, five slide and four clear the sphere.
+The controller picks a slide. Give contact force 100 times the weight and
+[score the same futures again](https://github.com/personalrobotics/mj_franka/blob/main/examples/mpc_weights.py).
+This time a clear arc wins.
 
-[Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes)
+Both runs replan every 100 ms. With the higher penalty, the Panda spends less time
+in contact (0.208 s versus 1.526 s) and takes longer to reach the goal (6.05 s versus 5.22 s).
+
+[Run the demo](https://github.com/personalrobotics/mj_franka#run-the-sphere-demo) · [Watch the FR3](https://raw.githubusercontent.com/personalrobotics/mj_franka/c5c55c1/docs/assets/mpc_sphere_fr3.webp) · [Watch the plate demo](https://github.com/personalrobotics/mj_franka#hold-10-n-while-sliding-along-a-plate) · [Compare three motions](https://github.com/personalrobotics/mj_franka#compare-three-motions) · [Evaluate multiple futures](https://github.com/personalrobotics/mj_franka#evaluate-multiple-futures) · [Command modes](https://github.com/personalrobotics/mj_franka#command-modes)
 
 ## Where to start
 
@@ -66,17 +69,22 @@ How fast can you move joint 4 by 0.3 radians without the controller stopping the
 Try three durations from the same checkpoint. The pool runs all three without advancing
 your scene.
 
-With a pool and candidate targets ready, the decision takes four steps.
+With a pool and candidate targets ready, the decision takes four steps: capture, roll out,
+choose, run.
 
 ```python
 start = mjf.Checkpoint.capture(arm, data, control)
 batch = pool.rollout(start, targets, ticks)
-best = next(i for i, stop in enumerate(batch["stop"]) if stop == mjf.Stop.NONE)
+done = np.flatnonzero(mjf.branchable(batch.status))
+if len(done) == 0:
+    raise SystemExit("every motion stopped: replan")
+best = int(done[0])
 control.run(data, targets[best, :ticks[best]])
 ```
 
 The candidates are ordered by duration. The 100 ms motion exceeds a monitored limit,
-so the first one to finish successfully is the 500 ms motion. In your own planner, handle the case where every motion stops.
+so the first one to finish successfully is the 500 ms motion. If every motion stops, there is
+nothing to choose: check before indexing.
 
 <details>
 <summary>Run the complete example and verify the replay bit for bit</summary>
@@ -106,12 +114,15 @@ for i, n in enumerate(ticks):
 
 pool = mjf.Pool(arm, workers=3)
 batch = pool.rollout(start, targets, ticks)
-# Candidates are ordered by duration. Pick the shortest one that finished.
-best = next(i for i, stop in enumerate(batch["stop"]) if stop == mjf.Stop.NONE)
+# Candidates are ordered by duration. Pick the shortest one that ran to its end.
+done = np.flatnonzero(mjf.branchable(batch.status))
+if len(done) == 0:
+    raise SystemExit("every motion stopped: replan")
+best = int(done[0])
 
 control.run(data, targets[best, :ticks[best]])
 end = mjf.Checkpoint.capture(arm, data, control)
-predicted = batch["children"][best]
+predicted = batch.children[best]
 assert end.world.tobytes() == predicted.world.tobytes()
 assert end.controller.tobytes() == predicted.controller.tobytes()
 print(f"Replayed {ticks[best]} ticks. Scene and controller match bit for bit.")
@@ -130,6 +141,102 @@ Both profiles use the `Panda` class.
 
 [Move one joint](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#move-one-joint) · [Branch during contact](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#a-contact-checkpoint-and-its-siblings) · [Use your own scene](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md) · [C++ example](https://github.com/personalrobotics/mj_franka/blob/main/docs/guide.md#the-same-in-c)
 
+## Evaluate multiple futures
+
+A motion planner expanding a search node, an MPC controller comparing candidate trajectories and a
+learned policy proposing several actions all do the same thing: simulate several futures from one
+state, then keep one. Three responsibilities decide what happens to each future, and they never mix.
+
+| | Who decides | When | What you see |
+|---|---|---|---|
+| **Robot termination** | mj_franka | during simulation, always | its reflexes, limits and faults stop a candidate: `batch.status` and `batch.terminal.cause` |
+| **Application termination** | your application | during simulation, optional | a compiled callback, `terminate=`, stops a candidate with your code: status `judge` or `judge_step`, the code in `reason` and `terminal.app_reason` |
+| **Scoring** | your application | after simulation | your own NumPy (or C++) over the arrays the batch returns |
+
+Stop a candidate during simulation only when continuing is wasteful or meaningless, for example
+once it touches something it must never touch. Otherwise let it run and score it afterwards.
+When the robot and your callback stop the same step, the robot's status and cause are kept and
+your code goes in `app_reason`.
+
+<p align="center">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/aa1bb763c65cb153002d6b8b1f83a215ce9cd448/docs/figures/evaluate-futures.svg" alt="One checkpoint branches into five futures. The robot's reflex stops one, and the application's own condition stops another. The three that complete receive the application's costs, 0.42, 0.17 and 0.55. The future with cost 0.17 is selected, and its final checkpoint becomes the parent of the next rollouts.">
+</p>
+
+**One checkpoint, five futures.** The robot's reflex ends one (red, robot termination). The
+application's own condition ends another (amber, application termination). Your code scores the
+three that complete (purple, scoring afterwards), and the child of the selected one, 0.17, becomes
+the parent of the next rollouts.
+
+In the example below, a fixed sphere stands between the hand and a goal. From one checkpoint, 25
+reaches run in parallel, each an arc that bulges down or up by its own offset and moves the tool
+at a nominal average speed of 10 cm/s, so a wide arc is still on its way when the 3.5 s horizon
+ends.
+[`mj_franka.examples.sphere_reaches`](https://github.com/personalrobotics/mj_franka/blob/main/python/mj_franka/examples/sphere_reaches.py)
+builds the scene and the arcs, so the program shows only the calls you make. It ships with the
+package as illustrative code, outside the API's
+[compatibility guarantees](https://github.com/personalrobotics/mj_franka/blob/main/docs/semver_policy.md).
+The reflex stops the arcs that dive into the sphere. The application's cost is the distance left
+to the goal plus a weight times the peak contact force, from a `load` trace and nothing else. With
+0.002 m/N, a slide along the sphere wins; with 0.2 m/N, an arc that clears it. The second batch starts from the
+selected future's final checkpoint.
+
+<!-- check: python futures -->
+```python
+import sys
+
+import numpy as np
+import mj_franka as mjf
+from mj_franka.examples.sphere_reaches import OFFSETS, reaches, scene  # the scene, 25 arcs
+
+panda, data, goal = scene()
+controller = mjf.CartesianImpedance(panda)          # 1. choose a controller
+controller.start(data)
+pool = mjf.make_pool(controller, workers=8)         #    and build its batch kernel
+parent = controller.capture(data)                   # 2. capture a checkpoint
+batch = pool.rollout(parent, reaches(controller.pose(data), goal), trace=["load"])  # 3. roll out
+
+
+def peak_force(batch):                              # N: the largest force at the reflex site
+    force = np.linalg.norm(batch.series("load")[..., 7:10], axis=-1)
+    return np.where(batch.valid, force, 0).max(axis=1)
+
+
+def cost(batch, weight):                            # m left to the goal + weight (m/N) x peak N
+    return np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1) + weight * peak_force(batch)
+
+
+print(f"{np.sum(batch.status == mjf.RolloutStatus.REFLEX)} of 25 stopped by the reflex")
+ok = batch.branchable()                             # 4. the futures that can be continued
+best = batch.select(cost(batch, 0.002), accept=ok)  # 5. score and select: an index, or None
+around = batch.select(cost(batch, 0.2), accept=ok)
+if best is None or around is None:
+    sys.exit("every reach stopped: keep the parent and replan")
+print(f"0.002 m/N: the arc at {OFFSETS[best] * 100:+.1f} cm, peak {peak_force(batch)[best]:.0f} N")
+print(f"0.2 m/N: the arc at {OFFSETS[around] * 100:+.1f} cm, peak {peak_force(batch)[around]:.0f} N")
+
+child = batch.children[best]                        # 6. branch again from where it ended
+again = pool.rollout(child, reaches(batch.terminal.ee[best], goal), trace=["load"])
+then = again.select(cost(again, 0.002), accept=again.branchable())
+if then is None:
+    sys.exit("every reach from the child stopped: replan")
+left = np.linalg.norm(again.terminal.ee[then, :3, 3] - goal)
+print(f"then: the arc at {OFFSETS[then] * 100:+.1f} cm ends {left * 1000:.0f} mm from the goal")
+```
+
+<!-- check: output futures -->
+```text
+10 of 25 stopped by the reflex
+0.002 m/N: the arc at +2.5 cm, peak 13 N
+0.2 m/N: the arc at +10.0 cm, peak 0 N
+then: the arc at -2.5 cm ends 1 mm from the goal
+```
+
+`accept=batch.branchable()` selects only among futures that can be continued exactly, and `select`
+returns None when none qualifies: check it before indexing. All of this
+is simulation; the hardware adapters have been tested offline only.
+
+[Guide: evaluate multiple futures](https://github.com/personalrobotics/mj_franka/blob/main/docs/futures.md) · [Write a scoring function](https://github.com/personalrobotics/mj_franka/blob/main/examples/scoring.py) · [Your own stop in C++](https://github.com/personalrobotics/mj_franka/blob/main/docs/futures.md#4-can-i-define-my-own-termination-conditions)
+
 ## Run the sphere demo
 
 From a [source checkout](https://github.com/personalrobotics/mj_franka) with the package installed,
@@ -140,6 +247,8 @@ python examples/mpc_sphere.py
 python examples/mpc_sphere.py --robot fr3
 python examples/mpc_sphere.py --stiffness 400
 python examples/mpc_sphere.py --w-contact 5
+python examples/async_mpc_sphere.py               # the planner in NumPy, through mf.Mpc
+python examples/async_mpc_sphere.py --robot fr3
 ```
 
 For the interactive [ssmjviser](https://pypi.org/project/ssmjviser/) viewer, install
@@ -158,7 +267,12 @@ moving arm is predicted to be in 100 ms, when the next plan can take over. Each 
 runs Cartesian impedance control at 1 kHz for up to 3.5 seconds. You can also hold the target path fixed and vary the
 stiffness and damping to compare how the arm responds to contact.
 
-Use `Pool` for batches of timed joint targets and `ImpedancePool` for Cartesian impedance.
+Each command mode has a batch kernel. `Pool` takes timed joint targets and `ImpedancePool` Cartesian
+impedance. `TorquePool`, `JointImpedancePool`, `MotionPool` (joint position and velocity) and
+`CartesianMotionPool` (pose and twist) take the other command modes ([rollout.md](https://github.com/personalrobotics/mj_franka/blob/main/docs/rollout.md)).
+For any control, `mj_franka.make_pool(control, workers=8)` builds its batch kernel:
+[examples/make_pool_branching.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/make_pool_branching.py)
+branches across two command modes with it.
 The [command modes](https://github.com/personalrobotics/mj_franka#command-modes) determine how each candidate drives the arm.
 
 ### 2. Simulate many futures
@@ -183,17 +297,20 @@ the same inputs bit for bit on the same build and platform.
 
 ### 3. Evaluate and select
 
-You choose the objective. In the [sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md),
-we use the execution status and trajectory trace to reject stops and stalls. We score
-the remaining reaches by their final distance to the goal, mean external force and path length.
+The robot's reflex rejects some reaches on its own; your code scores the rest after the rollout
+([Evaluate multiple futures](https://github.com/personalrobotics/mj_franka#evaluate-multiple-futures)).
+In the [sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md), the
+score is the final distance to the goal, the mean contact force and the path length, and a stall
+is rejected too.
 
 <p align="center">
   <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/ff1076545fd463bc7343ecda3651b59bcc315147/docs/figures/evaluate-select.svg" alt="Six stops, five slides and four clear paths. The selected arc changes from a slide at +9 cm to a clear path at −20 cm.">
 </p>
 
-At the first Panda decision, a force weight of `0.05` selects a slide with a +9 cm arc
-offset. Set `--w-contact 5` and the same candidates yield a clear reach with a −20 cm
-offset. MPC scores the paths again at each decision, so later motions can still touch the sphere.
+At the first Panda decision, a force weight of `0.05` selects a slide with a +9 cm arc offset, and
+`--w-contact 5` a clear reach at −20 cm, from the same candidates
+([examples/mpc_weights.py](https://github.com/personalrobotics/mj_franka/blob/main/examples/mpc_weights.py)
+re-weights them without rerunning physics).
 
 ### 4. Execute and observe
 
@@ -206,12 +323,85 @@ interpolates the reference and computes joint torques from simulated or measured
 In the sphere demo, the arm follows the start of the winning trajectory while the planner
 uses the latest observation to choose the next one.
 
+`mj_franka.Mpc` runs that loop for any control. Its native executor steps the arm every 1 ms on
+its own thread. Each decision observes the arm, predicts its state at the handoff, and calls your
+`plan(request)` with that prediction as a checkpoint, while the arm keeps executing its committed
+targets. The executor switches to your plan at the handoff if it arrived in time and the arm is
+where the prediction said. Below, the planner is the futures example's:
+
+<!-- check: python async-mpc -->
+```python
+import numpy as np
+import mj_franka as mjf
+from mj_franka.examples.sphere_reaches import reaches, scene  # the scene, 25 arcs
+
+panda, data, goal = scene()
+controller = mjf.CartesianImpedance(panda)
+controller.start(data)
+pool = mjf.make_pool(controller, workers=8)
+
+
+def plan(request):                                  # on the planner's thread, while the arm moves
+    targets = reaches(request.committed[-1], goal)  # from the last committed target
+    batch = pool.rollout(request.checkpoint, targets, trace=["load"])  # at the predicted handoff
+    force = np.linalg.norm(batch.series("load")[..., 7:10], axis=-1)
+    peak = np.where(batch.valid, force, 0).max(axis=1)
+    left = np.linalg.norm(batch.terminal.ee[:, :3, 3] - goal, axis=1)
+    best = batch.select(left + 0.002 * peak, accept=batch.branchable())
+    return None if best is None else targets[best]  # None: keep executing the committed plan
+
+
+mpc = mjf.Mpc(controller, planner=plan, lead=0.1, horizon=3.5, fallback="hold",
+              terminate=mjf.stop_near(controller, goal, 0.01),   # end the run at the goal
+              clock=mjf.MpcClock.DETERMINISTIC, delay=0.04,      # 40 ms of planning, declared
+              max_ticks=20000)                                   # at most 20 s
+mpc.start(controller.capture(data), np.tile(controller.pose(data), (100, 1, 1)))  # 100 ms at rest
+mpc.wait()
+kinds = [mjf.MpcEventKind(int(k)).name.lower() for k in mpc.events()["kind"]]
+final = mpc.final_result().status
+print(f"{mpc.status.name.lower()} at the goal: {final.name.lower()}, "
+      f"branchable {mjf.branchable(final)}")
+print(f"every handoff switched: {kinds.count('switched') == len(kinds) > 0}")
+```
+
+<!-- check: output async-mpc -->
+```text
+terminated at the goal: judge, branchable True
+every handoff switched: True
+```
+
+The deterministic clock charges each decision its declared delay, so the run is the same on any
+host; the default clock measures the planner's real time.
+
+[Plan while the arm moves](https://github.com/personalrobotics/mj_franka/blob/main/docs/async_mpc.md) · [The sphere demo in Python](https://github.com/personalrobotics/mj_franka/blob/main/examples/async_mpc_sphere.py) · [A learned policy's proposals](https://github.com/personalrobotics/mj_franka/blob/main/examples/async_mpc_policy.py)
+
 **Hardware status.** The [hardware adapters](https://github.com/personalrobotics/mj_franka/blob/main/docs/hardware.md)
 use [libfranka](https://github.com/frankarobotics/libfranka) (0.9.2 for the Panda, 0.21.3 for the FR3)
 or, on the Panda, [franky](https://github.com/TimSchneider42/franky), for timed joint targets.
 They have been tested offline only. On a physical arm, the
 application must estimate the scene state from observations. Exact replay applies to
 simulation.
+
+#### Hold 10 N while sliding along a plate
+
+How should the arm move to keep pressing with 10 N as the surface rises? The simulated
+Panda slides 15 cm along a plate that rises 13 mm. With a fixed target height, the arm
+presses harder as it moves uphill. Every 50 ms, MPC tries 31 target heights in simulation
+and compares the predicted forces over the next half second.
+
+<p align="center">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/personalrobotics/mj_franka/09af4dfd26a7e57d4ebe6a88e471d4fbcf4b6708/docs/assets/mpc_plate.jpg">
+  <img width="100%" src="https://raw.githubusercontent.com/personalrobotics/mj_franka/09af4dfd26a7e57d4ebe6a88e471d4fbcf4b6708/docs/assets/mpc_plate.webp" alt="A simulated Panda slides uphill. Open-loop force rises to 13.3 N while MPC stays near 10 N. At one decision, six of 31 futures trigger the reflex and MPC selects the remaining trajectory with the smallest RMS force error.">
+</picture>
+</p>
+
+At the decision shown, six futures trigger the collision reflex. Of the remaining 25,
+MPC picks the one with the smallest RMS force error, executes its first 50 ms and replans.
+Over the same 3.275 s slide, the RMS error is 1.669 N with a fixed target height and
+0.196 N with MPC.
+
+[Run the plate example](https://github.com/personalrobotics/mj_franka/blob/main/examples/plate_mpc.py) · [See the setup and results for both arms](https://github.com/personalrobotics/mj_franka/blob/main/docs/plate.md)
 
 ## Command modes
 
@@ -322,6 +512,27 @@ shows how to audit the changes and export the compiled model to C++.
 | Replay | On both arms in the [0.4 sphere example](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#run-it), every executed step matched the selected trace bit for bit, including during contact. Exact continuation requires the same model, configuration, build and platform. |
 | Planning time | In an [earlier Panda benchmark](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#timing-on-one-host) on a Linux Threadripper PRO 7975WX, 15 CPU workers evaluated 15 reaches with a 3.5 s horizon in a median 36.4 ms per decision. [0.4 benchmark results](https://github.com/personalrobotics/mj_franka/blob/main/docs/benchmark.md#04-against-03-98) cover native rollouts and controller timing. |
 | Franka behavior | We compare commands against pinned libfranka versions. The internal controllers, contact response and reflexes are simulation models. See [known gaps](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md#known-gaps) for Panda dynamics differences and FR3 false self-contacts. |
+
+## Upgrading from 0.4
+
+0.5 adds a common rollout and checkpoint contract, outcomes, selection and application
+termination, and planning while the arm moves. C++ consumers should use
+`find_package(mj_franka 0.5 CONFIG REQUIRED)`.
+
+- Checkpoints have a new layout (`world | controller | control | law | extra`), and a 0.4
+  checkpoint is refused. A tick checkpoint migrates with `Checkpoint::from_state(...)`, as in
+  0.4; a 1 ms control's must be re-captured, and its state is now `control()`, not `extra()`.
+- `TorqueLaw` gained `state_size()`, `save_state`, `restore_state` and `state_id()`: recompile
+  C++ laws. A batch kernel refuses a law that leaves `state_size()` undeclared; a law without
+  state returns 0.
+- The 0.4 batch calls still work, with deprecation warnings, until 0.6. The
+  [compatibility table](https://github.com/personalrobotics/mj_franka/blob/main/docs/rollout.md#compatibility-with-04) maps each to its 0.5 form.
+- Python periods are int32 on every kernel. `ImpedancePool` counts only executed physics
+  steps when the torque rate check rejects a command, so `steps` can be one less than in 0.4.
+- C++ code using `SphereMpc` must be recompiled. `MpcStatus` and `MpcEventKind` keep their
+  values and gain new ones.
+
+See [the API](https://github.com/personalrobotics/mj_franka/blob/main/docs/api.md#checkpoints) for detail.
 
 ## Upgrading from 0.3
 

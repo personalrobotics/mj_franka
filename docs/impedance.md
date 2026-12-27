@@ -54,16 +54,17 @@ row = control.step(data, target)          # one period; row.O_T_EE, row.tau_task
 
   ```python
   pool = mj_franka.ImpedancePool(panda, config, workers=8)
-  out = pool.rollout(control.capture(data), targets)   # targets: n x T x 4 x 4
-  # optional: periods (n), stiffness and damping (n x 6 x 6 each), trace=True
+  batch = pool.rollout(control.capture(data), targets)   # targets: n x T x 4 x 4
+  # optional: periods (n, int32), stiffness and damping (n x 6 x 6 each), trace=True
   ```
 
   Each item restores the checkpoint and computes its own feedback from its own state, period by
   period, so candidates that meet an obstacle at different times each respond to their own
-  contact. `out` holds each item's `status`, `periods` run and child checkpoint. With
-  `trace=True`, `out["trace"]` is `n × T × 25`: time, q (7), the end effector's position after the
-  period (3), whether a contact touches the arm, and the reflex's load (13); rows past an item's
-  end are NaN. An item's result does not depend on the worker that ran it or on the other items.
+  contact. `batch` is a `RolloutBatch` ([rollout.md](rollout.md)): each item's `status`,
+  `periods` run and child checkpoint. With `trace=True`, `batch.trace` is `n × T × 25`, whose
+  columns `pool.trace_columns` names: time, q (7), the end effector's position after the period
+  (3), whether a contact touches the arm, and the reflex's load (13). `batch.valid` (`n × T`)
+  marks the rows an item ran; rows past an item's end are NaN. An item's result does not depend on the worker that ran it or on the other items.
   The call releases the GIL.
 
 ## What has been checked

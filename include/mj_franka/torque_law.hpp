@@ -8,6 +8,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 #include "mj_franka/impedance.hpp"
@@ -67,6 +68,26 @@ class TorqueLaw {
   // start (its O_T_EE taken under the session's end effector, which the backend sets after start)
   // and the first queued target. By default always accepted.
   virtual std::string check_start(const TorqueObservation &o, const double *first_target) const;
+  // The doubles of state the law keeps from one period to the next (docs/rollout.md, D4;
+  // docs/outcomes.md, "Stateful native laws"): 0 for a law whose torque depends only on the
+  // observation and the target. By default -1, undeclared. A motion with an external torque
+  // reads it, with state_id(), once at construction: a law that declares state > 0 has it saved
+  // into the law block of the motion's checkpoints (save_state) and restored from it
+  // (restore_state); an undeclared law's checkpoints have no law block, as before. A batch kernel
+  // refuses an undeclared law. The declaration is trusted, not verified: a law that keeps state
+  // it does not declare fails the A, B, A check (examples/downstream/stateful_law.cpp).
+  // TorqueSession never checkpoints and does not read it.
+  virtual int state_size() const;
+  // Outside the loop's arithmetic, but called on the motion's thread (a kernel's worker): no
+  // allocation, lock, throw, Python or blocking. save_state writes the state_size() doubles that
+  // continue the law; restore_state sets the law from them, so that the law then continues
+  // bitwise as the one that saved them. By default they do nothing (a law without state).
+  virtual void save_state(double *out) const noexcept;
+  virtual void restore_state(const double *in) noexcept;
+  // What the state means: a hash of the law's type and of every configuration that changes how
+  // it continues from its state; a checkpoint records it as its law_id and restores only into a
+  // law with the same one. 0 by default, which a law declaring state may not return.
+  virtual std::uint64_t state_id() const;
 };
 
 // libfranka 0.9.2's Cartesian impedance example (CartesianImpedance's law, the same function,
@@ -89,6 +110,7 @@ class CartesianImpedanceLaw final : public TorqueLaw {
   void rest_target(const TorqueObservation &o, const double *last, double *out) noexcept override;
   std::string check_target(const double *target) const override;
   std::string check_start(const TorqueObservation &o, const double *first_target) const override;
+  int state_size() const override { return 0; }
 
  private:
   ImpedanceGains gains_;
@@ -114,6 +136,7 @@ class JointImpedanceLaw final : public TorqueLaw {
   int target_width() const override { return 7; }
   void torque(const TorqueObservation &o, const double *target, double *tau) noexcept override;
   void rest_target(const TorqueObservation &o, const double *last, double *out) noexcept override;
+  int state_size() const override { return 0; }
 
  private:
   std::array<double, 7> stiffness_, damping_;

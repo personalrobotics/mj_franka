@@ -30,6 +30,9 @@ const char *to_string(MotionStatus s) {
 
 namespace {
 
+// The capacity Motion reserves for its reason (every reason is a literal of at most 65 chars).
+constexpr size_t kReasonCapacity = 128;
+
 bool at_rest(const std::array<double, 7> &dq, double rest) {
   for (double v : dq)
     if (!(std::abs(v) <= rest)) return false;
@@ -41,6 +44,8 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 Motion::Motion(const PandaModel &panda, MotionConfig config)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  // Every reason is a literal shorter than this: a batch kernel's worker then never allocates.
+  reason_.reserve(kReasonCapacity);
   if (c_.controller == InternalController::kCartesianImpedance)
     internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (c_.external_torque)
@@ -61,6 +66,7 @@ Motion::Motion(const PandaModel &panda, MotionConfig config)
 Motion::Motion(const PandaModel &panda, MotionConfig config, TorqueLaw &law)
     : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  reason_.reserve(kReasonCapacity);
   if (c_.controller == InternalController::kCartesianImpedance)
     internal_impedance::check(c_.cartesian_stiffness, c_.EE_T_K, c_.external_torque);
   if (!c_.external_torque)
@@ -84,15 +90,17 @@ void Motion::start(mjData *d) {
   }
   status_ = MotionStatus::kRunning;
   reason_.clear();
+  cause_ = StopCause{};
   stopping_ = false;
   stop_periods_ = 0;
   p_ = MotionPeriod{};
   p_.period = -1;
 }
 
-void Motion::end(MotionStatus status, const char *reason) {
+void Motion::end(MotionStatus status, const char *reason, StopCause cause) {
   status_ = status;
   reason_ = reason;
+  cause_ = cause;
   p_.status = status;
   p_.flags |= kMotionLast;
 }
@@ -108,7 +116,7 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
 
   std::array<double, 7> q_d, dq_d, ddq_d;
   if (const char *error = generate(command, q_d, dq_d, ddq_d)) {
-    end(MotionStatus::kFault, error);
+    end(MotionStatus::kFault, error, generated_);
     return p_;
   }
   q_d_ = q_d, dq_d_ = dq_d, ddq_d_ = ddq_d;
@@ -129,7 +137,8 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, bool finished
         p_.dq[j] = d->qvel[panda_.dadr[j]];
       }
       p_.tau.fill(0.0);
-      end(MotionStatus::kFault, "the internal controller's torque is infinite or NaN (model)");
+      end(MotionStatus::kFault, "the internal controller's torque is infinite or NaN (model)",
+          StopCause{RolloutCause::kFaultNonFinite});
       return p_;
     }
     p_.tau_published = published;
@@ -154,6 +163,7 @@ const char *Motion::generate(const double *command, std::array<double, 7> &q_d,
                              std::array<double, 7> &dq_d, std::array<double, 7> &ddq_d) {
   const bool position = c_.type == MotionType::kJointPosition;
   const PandaConfig &pc = one_.config();
+  generated_ = StopCause{};
 
   // 1. The published command: libfranka's ControlLoop::convertMotion of the caller's command, or
   // of stop()'s rest command (the desired position held, or zero velocity), which a
@@ -173,7 +183,10 @@ const char *Motion::generate(const double *command, std::array<double, 7> &q_d,
       for (int j = 0; j < 7; ++j) p_.command[j] = command[j];
     }
     for (int j = 0; j < 7; ++j) {
-      if (!std::isfinite(p_.command[j])) return "the command is infinite or NaN";
+      if (!std::isfinite(p_.command[j])) {
+        generated_ = StopCause{RolloutCause::kFaultNonFinite, j, p_.command[j]};
+        return "the command is infinite or NaN";
+      }
     }
     // The reference the command is filtered and limited against: the desired state, except
     // that libfranka 0.21.3 (the FR3) takes a position motion's first command as its own
@@ -220,7 +233,7 @@ const char *Motion::generate(const double *command, std::array<double, 7> &q_d,
 
   // 3. The robot's continuity checks on the command (model), at the profile's nominal limits,
   // named as libfranka names the errors (generator_checks.hpp, shared with the FCI shim).
-  return generator_checks::joint_error(panda_, pc, q_d, dq_d, ddq_d, ddq_d_);
+  return generator_checks::joint_error(panda_, pc, q_d, dq_d, ddq_d, ddq_d_, &generated_);
 }
 
 void Motion::conclude(bool reflex, bool finished) {
@@ -231,12 +244,14 @@ void Motion::conclude(bool reflex, bool finished) {
     if (at_rest(dq_d_, c_.rest_velocity))
       end(MotionStatus::kStopped, "stopped");
     else if (stop_periods_ >= c_.max_stop_periods)
-      end(MotionStatus::kFault, "the stop did not reach rest");
+      end(MotionStatus::kFault, "the stop did not reach rest",
+          StopCause{RolloutCause::kFaultStopNotAtRest});
   } else if (finished) {
     if (at_rest(dq_d_, c_.rest_velocity))
       end(MotionStatus::kFinished, "finished");
     else
-      end(MotionStatus::kFault, "motion_finished_while_moving");
+      end(MotionStatus::kFault, "motion_finished_while_moving",
+          StopCause{RolloutCause::kFaultFinishedWhileMoving});
   }
 }
 
@@ -270,24 +285,31 @@ const MotionPeriod &Motion::step(mjData *d, const double *command, const double 
                      p_.flags);
   };
   const char *error = nullptr;
+  StopCause cause;  // the failing check's
+  const StopCause non_finite{RolloutCause::kFaultNonFinite};
   if (x.control_first()) {
-    if (!run_law()) error = "Commanding value is infinite or NaN.";
-    else error = generate(generator ? (stopping_ ? q_d_.data() : command) : nullptr, q_d, dq_d,
-                          ddq_d);
+    if (!run_law()) {
+      error = "Commanding value is infinite or NaN.", cause = non_finite;
+    } else {
+      error = generate(generator ? (stopping_ ? q_d_.data() : command) : nullptr, q_d, dq_d,
+                       ddq_d);
+      cause = generated_;
+    }
   } else {
     error = generate(generator ? (stopping_ ? q_d_.data() : command) : nullptr, q_d, dq_d, ddq_d);
-    if (!error && !run_law()) error = "Commanding value is infinite or NaN.";
+    cause = generated_;
+    if (!error && !run_law()) error = "Commanding value is infinite or NaN.", cause = non_finite;
   }
   p_.tau_published = published;
   // The robot's torque rate check (model, A4), after its generator checks.
-  if (!error) error = x.rate_error(published);
+  if (!error) error = x.rate_error(published, &cause);
   if (error) {
     for (int j = 0; j < 7; ++j) {
       p_.q[j] = d->qpos[panda_.qadr[j]];
       p_.dq[j] = d->qvel[panda_.dadr[j]];
     }
     p_.tau.fill(0.0);
-    end(MotionStatus::kFault, error);
+    end(MotionStatus::kFault, error, cause);
     return p_;
   }
   last_published_ = p_.published;
@@ -329,10 +351,12 @@ constexpr int kMotionExtra = 4 + 4 * 7;
 }  // namespace
 
 Checkpoint Motion::capture(const mjData *d) const {
-  if (!external_)
-    throw std::invalid_argument(
-        "only a motion with an external torque or the internal Cartesian impedance controller "
-        "checkpoints");
+  Checkpoint out;
+  capture_into(d, out);
+  return out;
+}
+
+void Motion::capture_into(const mjData *d, Checkpoint &out) const {
   std::array<double, kMotionExtra> x{};
   double *o = x.data();
   *o++ = static_cast<double>(status_);
@@ -343,15 +367,25 @@ Checkpoint Motion::capture(const mjData *d) const {
   o = std::copy(dq_d_.begin(), dq_d_.end(), o);
   o = std::copy(ddq_d_.begin(), ddq_d_.end(), o);
   std::copy(last_published_.begin(), last_published_.end(), o);
-  return external_->capture(one_, d, x.data(), kMotionExtra);
+  if (!external_) {
+    // Under the internal joint impedance controller: d's world, the servo's controller block,
+    // and the motion's part.
+    detail::CheckpointAccess::capture(out, one_, Layout::kMotionJointImpedance,
+                                      motion_config_id(c_), d, controller_, x);
+    return;
+  }
+  external_->capture_into(one_, Layout::kMotion, motion_config_id(c_), d, x.data(), kMotionExtra,
+                          out);
 }
 
 void Motion::restore(mjData *d, const Checkpoint &checkpoint) {
-  if (!external_)
-    throw std::invalid_argument(
-        "only a motion with an external torque or the internal Cartesian impedance controller "
-        "checkpoints");
-  const double *x = external_->restore(one_, d, checkpoint, kMotionExtra);
+  const double *x =
+      external_
+          ? external_->restore(one_, Layout::kMotion, motion_config_id(c_), d, checkpoint,
+                               kMotionExtra)
+          : detail::CheckpointAccess::restore(checkpoint, one_, Layout::kMotionJointImpedance,
+                                              motion_config_id(c_), kMotionExtra, d, controller_)
+                .data();
   status_ = static_cast<MotionStatus>(static_cast<int>(*x++));
   stopping_ = *x++ != 0.0;
   stop_periods_ = static_cast<int>(*x++);
@@ -361,6 +395,7 @@ void Motion::restore(mjData *d, const Checkpoint &checkpoint) {
   std::copy(x, x + 7, ddq_d_.begin()), x += 7;
   std::copy(x, x + 7, last_published_.begin());
   reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  cause_ = StopCause{};
   p_ = MotionPeriod{};
   p_.period = period;
   p_.status = status_;

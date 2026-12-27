@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(mj_franka VERSION 0.4.0 LANGUAGES CXX)
+project(mj_franka VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +26,8 @@ include(cmake/eigen.cmake)   # Eigen3::Eigen (build only)
 add_library(mj_franka STATIC src/model.cpp src/controller.cpp src/pool.cpp src/checkpoint.cpp
   src/hardware.cpp src/motion.cpp src/motion_session.cpp src/cartesian_motion.cpp
   src/cartesian_session.cpp src/torque.cpp src/impedance.cpp src/torque_law.cpp src/mpc.cpp
-  src/torque_session.cpp src/joint_impedance.cpp src/internal_impedance.cpp)
+  src/mpc_loop.cpp src/torque_session.cpp src/joint_impedance.cpp src/internal_impedance.cpp
+  src/kernels.cpp src/outcome.cpp src/select.cpp src/terminate.cpp src/trace_rows.cpp)
 add_library(mj_franka::mj_franka ALIAS mj_franka)
 target_include_directories(mj_franka PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

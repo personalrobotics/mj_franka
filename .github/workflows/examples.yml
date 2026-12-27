@@ -25,7 +25,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15]  # Linux x86-64, macOS arm64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 55  # #103's replay study, run twice, takes about 11 of them
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -62,6 +62,11 @@ jobs:
           "$RUNNER_TEMP/build-downstream/joint_motion" > "$RUNNER_TEMP/joint-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/cartesian_motion" > "$RUNNER_TEMP/cartesian-motion-cpp.txt"
           "$RUNNER_TEMP/build-downstream/torque_law" > "$RUNNER_TEMP/torque-law-cpp.txt"
+          # docs/outcomes.md, "Stateful native laws" (#101): a law with state in a batch, and the
+          # restored vs uninterrupted, batch vs standalone and A, B, A checks; a hidden state fails.
+          "$RUNNER_TEMP/build-downstream/stateful_law" | tee "$RUNNER_TEMP/stateful-law-cpp.txt"
+          # docs/rollout.md (#99): branch, choose and branch again with both kernels.
+          "$RUNNER_TEMP/build-downstream/branch_again" | tee "$RUNNER_TEMP/branch-again-cpp.txt"
           # docs/motion.md, "With an external torque" (#97): libfranka's joint impedance example;
           # tests/test_combined_motion.py compares the traces with Python's.
           mkdir -p "$RUNNER_TEMP/combined-cpp"
@@ -72,6 +77,26 @@ jobs:
           # docs/mpc.md#planning-while-the-arm-moves (#52): the handoff rules, deterministic clock.
           "$RUNNER_TEMP/build-downstream/mpc_handoff" --out "$RUNNER_TEMP/mpc-handoff.json" \
             | tee "$RUNNER_TEMP/mpc-handoff.txt"
+          # docs/mpc.md#the-executor-without-the-sphere (#102): the task-independent Mpc, against
+          # SphereMpc tick for tick, and its rules on a scripted planner. Each report twice.
+          for k in 1 2; do
+            "$RUNNER_TEMP/build-downstream/mpc_sphere" --out "$RUNNER_TEMP/mpc-sphere-cpp-$k.json" \
+              | tee "$RUNNER_TEMP/mpc-sphere-cpp-$k.txt"
+            "$RUNNER_TEMP/build-downstream/mpc_checks" --out "$RUNNER_TEMP/mpc-checks-$k.json" \
+              | tee "$RUNNER_TEMP/mpc-checks-$k.txt"
+            # Every control and both arms against their rollout kernels; a scene body at handoff.
+            "$RUNNER_TEMP/build-downstream/mpc_controls" --out "$RUNNER_TEMP/mpc-controls-$k.json" \
+              | tee "$RUNNER_TEMP/mpc-controls-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/mpc-sphere-cpp-1.json" "$RUNNER_TEMP/mpc-sphere-cpp-2.json"
+          cmp "$RUNNER_TEMP/mpc-checks-1.json" "$RUNNER_TEMP/mpc-checks-2.json"
+          cmp "$RUNNER_TEMP/mpc-controls-1.json" "$RUNNER_TEMP/mpc-controls-2.json"
+          # docs/observations.md (#103): observation mode's schedule rules from C++. Twice.
+          for k in 1 2; do
+            "$RUNNER_TEMP/build-downstream/mpc_observe" --out "$RUNNER_TEMP/mpc-observe-$k.json" \
+              | tee "$RUNNER_TEMP/mpc-observe-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/mpc-observe-1.json" "$RUNNER_TEMP/mpc-observe-2.json"
           # docs/api.md#models (#119): an installed model edited with MuJoCo's mjSpec API in C++;
           # tests/test_model_editing.py compares it with mj_franka.models.spec().
           for robot in panda fr3; do
@@ -104,10 +129,133 @@ jobs:
           mkdir "$RUNNER_TEMP/empty" && cd "$RUNNER_TEMP/empty"
           python -I "$GITHUB_WORKSPACE/tests/doc_check.py" "$GITHUB_WORKSPACE/README.md" \
             "$GITHUB_WORKSPACE/docs/guide.md" "$GITHUB_WORKSPACE/docs/api.md" \
+            "$GITHUB_WORKSPACE/docs/futures.md" \
             --output cpp-press="$RUNNER_TEMP/press-cpp.txt" --output cpp-timed="$RUNNER_TEMP/timed-cpp.txt" \
             --output cpp-joint-motion="$RUNNER_TEMP/joint-motion-cpp.txt" \
             | tee "$RUNNER_TEMP/doc_check.txt"
           python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
+
+      - name: Check the common rollout and checkpoint contract, twice (#99)
+        # docs/rollout.md: the refusals, identity rollouts, layouts and 0.4 forms, the
+        # branch-again example, and the 1 ms kernels of #100; each report is written twice and
+        # must be byte-identical. The 0.4 example press.py runs unchanged and warns of its
+        # deprecated forms.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          mkdir -p "$RUNNER_TEMP/rollout" && cd "$RUNNER_TEMP/rollout"
+          for k in 1 2; do
+            python -I "$GITHUB_WORKSPACE/tests/test_rollout_contract.py" "contract-$k.json" \
+              | tee "contract-$k.txt"
+            python -I -W error::DeprecationWarning "$GITHUB_WORKSPACE/examples/branch_again.py" \
+              "branch-again-$k.json" | tee "branch-again-$k.txt"
+            # #100: make_pool, branching across command modes.
+            python -I -W error::DeprecationWarning \
+              "$GITHUB_WORKSPACE/examples/make_pool_branching.py" "make-pool-$k.json" \
+              | tee "make-pool-$k.txt"
+            # #100: TorquePool and JointImpedancePool on both arms.
+            # #101's terminate section uses examples/downstream/terminate.cpp's module, built
+            # against the installed package above.
+            python -I "$GITHUB_WORKSPACE/tests/test_batch_kernels.py" "batch-kernels-$k.json" \
+              --terminate-module "$RUNNER_TEMP/build-downstream" | tee "batch-kernels-$k.txt"
+            # #101: selection, against the native code through select_cases.
+            python -I "$GITHUB_WORKSPACE/tests/test_selection.py" "selection-$k.json" \
+              --cpp "$RUNNER_TEMP/build-downstream/select_cases" | tee "selection-$k.txt"
+          done
+          cmp contract-1.json contract-2.json && cmp branch-again-1.json branch-again-2.json
+          cmp make-pool-1.json make-pool-2.json
+          cmp batch-kernels-1.json batch-kernels-2.json
+          cmp selection-1.json selection-2.json
+          python -I -W always::DeprecationWarning "$GITHUB_WORKSPACE/examples/press.py" \
+            > press.txt 2> press-warnings.txt
+          grep -q "RolloutBatch\['stop'\] is 0.4's dict form" press-warnings.txt
+
+      - name: "Evaluate multiple futures: the examples twice, and #38's reference (#101)"
+        # docs/futures.md's examples from the installed wheel; each report is written twice and
+        # must be byte-identical. terminate_example is built here against the wheel's CMake package
+        # alone, as docs/futures.md shows. tests/check_mpc_weights.py applies #38's pinned
+        # reference (tests/mpc_reference.py) to mpc_weights.py's candidates: the same behaviors,
+        # rejections and winners. scoring.py imports mj_franka.examples.sphere_reaches from the
+        # wheel, as the README's program does (run above by doc_check, outside the checkout).
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cmake -S examples/downstream -B "$RUNNER_TEMP/terminate-wheel" \
+            -DCMAKE_PREFIX_PATH="$(python -I -c 'import mj_franka; print(mj_franka.get_cmake_dir())')" \
+            -DMJF_PYTHON_EXECUTABLE="$(which python)"
+          cmake --build "$RUNNER_TEMP/terminate-wheel" --target terminate_example -j
+          mkdir -p "$RUNNER_TEMP/futures" && cd "$RUNNER_TEMP/futures"
+          for k in 1 2; do
+            python -I "$GITHUB_WORKSPACE/examples/scoring.py" "scoring-$k.json" | tee "scoring-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/plan_expand.py" "plan-expand-$k.json" \
+              | tee "plan-expand-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/mpc_weights.py" "mpc-weights-$k.json" \
+              --traces "mpc-weights-$k.npz" | tee "mpc-weights-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/policy_batch.py" "policy-batch-$k.json" \
+              | tee "policy-batch-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/downstream/terminate.py" \
+              "$RUNNER_TEMP/terminate-wheel" "terminate-$k.json" | tee "terminate-$k.txt"
+          done
+          cmp scoring-1.json scoring-2.json && cmp plan-expand-1.json plan-expand-2.json
+          cmp mpc-weights-1.json mpc-weights-2.json && cmp policy-batch-1.json policy-batch-2.json
+          cmp terminate-1.json terminate-2.json
+          python -I "$GITHUB_WORKSPACE/tests/check_mpc_weights.py" mpc-weights-1.json \
+            mpc-weights-1.npz | tee check-mpc-weights.txt
+
+      - name: "Hold a force while sliding along a sprung plate, reflex on, both arms, twice (#104)"
+        # docs/plate.md: the program exits 1 unless every declared success, refusal and force check
+        # passes; it runs from the installed wheel outside the checkout, and each report is written
+        # twice and must be byte-identical.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          mkdir -p "$RUNNER_TEMP/plate" && cd "$RUNNER_TEMP/plate"
+          for robot in panda fr3; do
+            for k in 1 2; do
+              python -I "$GITHUB_WORKSPACE/examples/plate_slide.py" --robot "$robot" \
+                --out "plate-$robot-$k.json" | tee "plate-$robot-$k.txt"
+            done
+            cmp "plate-$robot-1.json" "plate-$robot-2.json"
+          done
+
+      - name: "The sphere and plate MPC consumers through Mpc, built from the wheel's CMake package, twice (#104)"
+        # docs/plate.md and docs/async_mpc.md: examples/downstream/plate_mpc.cpp and mpc_sphere.cpp
+        # use the public headers only, and are built here against the installed wheel alone
+        # (mj_franka.get_cmake_dir()), in a build directory outside the checkout. plate_mpc exits 1
+        # unless every declared check passes on its arm; mpc_sphere unless its four runs reproduce
+        # SphereMpc's. Each report is written twice and must be byte-identical.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cmake -S examples/downstream -B "$RUNNER_TEMP/mpc-wheel" \
+            -DCMAKE_PREFIX_PATH="$(python -I -c 'import mj_franka; print(mj_franka.get_cmake_dir())')" \
+            -DMJF_PYTHON_EXECUTABLE="$(which python)"
+          cmake --build "$RUNNER_TEMP/mpc-wheel" --target plate_mpc mpc_sphere -j
+          cd "$RUNNER_TEMP/plate"
+          for k in 1 2; do
+            for robot in panda fr3; do
+              "$RUNNER_TEMP/mpc-wheel/plate_mpc" --robot "$robot" --out "plate-mpc-$robot-$k.json" \
+                | tee "plate-mpc-$robot-$k.txt"
+            done
+            "$RUNNER_TEMP/mpc-wheel/mpc_sphere" --out "mpc-sphere-wheel-$k.json" \
+              | tee "mpc-sphere-wheel-$k.txt"
+          done
+          cmp plate-mpc-panda-1.json plate-mpc-panda-2.json
+          cmp plate-mpc-fr3-1.json plate-mpc-fr3-2.json
+          cmp mpc-sphere-wheel-1.json mpc-sphere-wheel-2.json
+
+      - name: "The plate task through mf.Mpc from Python, both arms, twice, against the C++ consumer (#104)"
+        # docs/plate.md: examples/plate_mpc.py imports only the installed package. It exits 1
+        # unless every declared check passes, including same_as_cpp against the previous step's
+        # plate_mpc report for the same arm. Each report is written twice (8 and 3 rollout
+        # workers) and must be byte-identical.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP/plate"
+          for robot in panda fr3; do
+            for k in 1 2; do
+              python -I "$GITHUB_WORKSPACE/examples/plate_mpc.py" --robot "$robot" \
+                --workers "$([ "$k" = 1 ] && echo 8 || echo 3)" --cpp "plate-mpc-$robot-1.json" \
+                --out "plate-py-$robot-$k.json" | tee "plate-py-$robot-$k.txt"
+            done
+            cmp "plate-py-$robot-1.json" "plate-py-$robot-2.json"
+          done
 
       - name: Check the command and feedback matrix's tests and jobs (#98)
         # docs/matrix.md: every test it names exists and is run by the job it names; doc_check
@@ -287,7 +435,7 @@ jobs:
               | tee "$RUNNER_TEMP/models/mounted-tool-$robot.txt"
           done
 
-      - name: Run the MPC demo around a sphere while the arm moves, and check it from Python (#38, #52)
+      - name: Run the MPC demo around a sphere while the arm moves, and check it from Python (#38, #52, #102)
         # docs/mpc.md: the demo exits 1 unless it reaches the goal, every switched plan executes its
         # scored trace bitwise (one or more in contact), a decision shows a reflex stop, a slide and
         # a clear, and every decision is on time. tests/test_mpc.py checks the native candidates and
@@ -306,6 +454,52 @@ jobs:
           python -I "$GITHUB_WORKSPACE/tests/test_mpc.py" "$RUNNER_TEMP/mpc-report.json" \
             --cpp "$RUNNER_TEMP/mpc-handoff.json" --timing diagnostic \
             | tee -a "$RUNNER_TEMP/mpc-sphere.txt"
+          # docs/mpc.md#from-python (#102): mf.Mpc with planners in Python, against the same log;
+          # shutdown without the planner, the atexit hook and the GIL. Twice, byte-identical.
+          for k in 1 2; do
+            python -I "$GITHUB_WORKSPACE/tests/test_async_mpc.py" "$RUNNER_TEMP/async-mpc-$k.json" \
+              --cpp "$RUNNER_TEMP/mpc-handoff.json" | tee "$RUNNER_TEMP/async-mpc-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/async-mpc-1.json" "$RUNNER_TEMP/async-mpc-2.json"
+          # docs/async_mpc.md's examples 1 and 3 (#102), from the installed wheel: the sphere's arcs
+          # and score in NumPy, and a policy's 64 proposals per decision, through mf.Mpc. Each
+          # exits 1 unless it ends at its goal with every handoff switched (the sphere: every
+          # switched plan replayed bitwise, some in contact; the policy: no proposal faulted).
+          # Both arms, each report written twice and compared.
+          mkdir -p "$RUNNER_TEMP/async-mpc" && cd "$RUNNER_TEMP/async-mpc"
+          for robot in panda fr3; do
+            for example in sphere policy; do
+              for k in 1 2; do
+                python -I "$GITHUB_WORKSPACE/examples/async_mpc_$example.py" --robot "$robot" \
+                  --out "$example-$robot-$k.json" | tee "$example-$robot-$k.txt"
+              done
+              cmp "$example-$robot-1.json" "$example-$robot-2.json"
+            done
+          done
+          # docs/observations.md (#103): observation mode, records only, on both arms. Twice,
+          # byte-identical.
+          for k in 1 2; do
+            python -I "$GITHUB_WORKSPACE/tests/test_observations.py" \
+              "$RUNNER_TEMP/observations-$k.json" | tee "$RUNNER_TEMP/observations-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/observations-1.json" "$RUNNER_TEMP/observations-2.json"
+
+      - name: The observation replay study and its stale-state case, both arms, twice (#103)
+        # docs/observations.md: both tasks, both arms. Each exits 1 unless its numerical checks
+        # pass; each report twice, byte-identical. About 5 minutes a run on a hosted runner.
+        run: |
+          source "$RUNNER_TEMP/venv/bin/activate"
+          cd "$RUNNER_TEMP"
+          for k in 1 2; do
+            python -I "$GITHUB_WORKSPACE/examples/observation_study.py" \
+              --out "$RUNNER_TEMP/observation-study-$k.json" \
+              | tee "$RUNNER_TEMP/observation-study-$k.txt"
+            python -I "$GITHUB_WORKSPACE/examples/observation_stale.py" \
+              --out "$RUNNER_TEMP/observation-stale-$k.json" \
+              | tee "$RUNNER_TEMP/observation-stale-$k.txt"
+          done
+          cmp "$RUNNER_TEMP/observation-study-1.json" "$RUNNER_TEMP/observation-study-2.json"
+          cmp "$RUNNER_TEMP/observation-stale-1.json" "$RUNNER_TEMP/observation-stale-2.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
@@ -315,9 +509,19 @@ jobs:
             ${{ runner.temp }}/wheel/*.whl
             ${{ runner.temp }}/requirements.txt
             ${{ runner.temp }}/doc_check.txt
+            ${{ runner.temp }}/observations-*.json
+            ${{ runner.temp }}/observation-study-*
+            ${{ runner.temp }}/observation-stale-*
+            ${{ runner.temp }}/mpc-observe-*
             ${{ runner.temp }}/quickstart.txt
             ${{ runner.temp }}/press-cpp.txt
             ${{ runner.temp }}/press-fr3-cpp.txt
+            ${{ runner.temp }}/branch-again-cpp.txt
+            ${{ runner.temp }}/rollout/
+            ${{ runner.temp }}/futures/*.json
+            ${{ runner.temp }}/futures/*.txt
+            ${{ runner.temp }}/plate/
+            ${{ runner.temp }}/async-mpc/
             ${{ runner.temp }}/spec-edit-*
             ${{ runner.temp }}/wheel-consumer.json
             ${{ runner.temp }}/wheel-consumer.txt
@@ -327,6 +531,8 @@ jobs:
             ${{ runner.temp }}/models/
             ${{ runner.temp }}/mpc-handoff.json
             ${{ runner.temp }}/mpc-handoff.txt
+            ${{ runner.temp }}/mpc-sphere-cpp-*
+            ${{ runner.temp }}/mpc-checks-*
             ${{ runner.temp }}/joint-motion-cpp.txt
             ${{ runner.temp }}/franky-report.json
             ${{ runner.temp }}/franky.txt
@@ -347,6 +553,7 @@ jobs:
             ${{ runner.temp }}/torque-session-report.json
             ${{ runner.temp }}/mpc-sphere.json
             ${{ runner.temp }}/mpc-report.json
+            ${{ runner.temp }}/async-mpc-*
             ${{ runner.temp }}/mpc-sphere.txt
             ${{ runner.temp }}/mpc-sphere-fr3.json
             ${{ runner.temp }}/mpc-sphere-fr3.txt

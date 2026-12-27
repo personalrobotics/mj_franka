@@ -22,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "checkpoint_access.hpp"
 #include "franka_rate.hpp"
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/motion.hpp"
@@ -44,10 +45,15 @@ class ExternalTorque {
       : law_(law), torque_(torque), add_coriolis_(add_coriolis), F_T_NE_(F_T_NE),
         NE_T_EE_(NE_T_EE),
         plant_(panda, TorqueConfig{false, franka_rate::kMaxCutoffFrequency}, false),
-        limits_(franka_rate::limits(panda.config())), width_(law.target_width()) {
+        limits_(franka_rate::limits(panda.config())), width_(law.target_width()),
+        law_size_(std::max(law.state_size(), 0)), law_id_(law_size_ ? law.state_id() : 0) {
     if (width_ < 1 || width_ > kMaxTargetWidth)
       throw std::invalid_argument("a law's target width must be 1 to " +
                                   std::to_string(kMaxTargetWidth));
+    if (law_size_ && !law_id_)
+      throw std::invalid_argument("a law that declares state (state_size " +
+                                  std::to_string(law_size_) +
+                                  ") needs a state_id other than 0 (docs/outcomes.md)");
     if (!franka_rate::is_homogeneous(F_T_NE) || !franka_rate::is_homogeneous(NE_T_EE))
       throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
     F_T_EE_ = panda_kinematics::to_array(panda_kinematics::from_array(F_T_NE) *
@@ -56,6 +62,10 @@ class ExternalTorque {
 
   TorqueLaw &law() { return law_; }
   int width() const { return width_; }
+  // The law block of this stream's checkpoints: the law's declared state size (an undeclared law
+  // has none) and its state_id, as the law gave them at construction.
+  int law_size() const { return law_size_; }
+  std::uint64_t law_id() const { return law_id_; }
   bool control_first() const { return limits_.control_first; }
   const std::array<double, 7> &tau_J_d() const { return tau_J_d_; }
 
@@ -144,8 +154,9 @@ class ExternalTorque {
 
   // The robot's torque rate check (model, #97 A4): the plant's (TorqueControl::rate_error),
   // against the last published torque, which the plant holds as this stream does.
-  const char *rate_error(const std::array<double, 7> &published) const {
-    return plant_.rate_error(published);
+  // A failing check is recorded in cause, if given.
+  const char *rate_error(const std::array<double, 7> &published, StopCause *cause = nullptr) const {
+    return plant_.rate_error(published, plant_.tau_J_d(), cause);
   }
 
   // The robot applies the published torque for one physics step (and the reflex), leaving d
@@ -159,31 +170,53 @@ class ExternalTorque {
     return plant_.status() == MotionStatus::kReflex;
   }
 
-  // The checkpoint: the plant's (world, reflex, its own extra), then this stream's state, then
-  // the motion's (more). one must be the motion's one-period model: the plant's identity.
-  Checkpoint capture(const PandaModel &one, const mjData *d, const double *more, int n_more) const {
-    const Checkpoint t = plant_.capture(d);
-    std::vector<double> x(t.extra().begin(), t.extra().end());
-    x.insert(x.end(), tau_J_d_.begin(), tau_J_d_.end());
-    x.insert(x.end(), applied_.begin(), applied_.end());
-    x.insert(x.end(), load_.begin(), load_.end());
-    x.insert(x.end(), last_target_.begin(), last_target_.end());
-    x.insert(x.end(), rest_.begin(), rest_.end());
-    x.push_back(sent_ ? 1.0 : 0.0);
-    x.push_back(resting_ ? 1.0 : 0.0);
-    x.insert(x.end(), more, more + n_more);
-    return Checkpoint::from_state(one, t.world(), t.controller(), x);
+  // The checkpoint, of the motion's layout and configuration: the plant's world and reflex, then
+  // its control block: the plant's (status, period, tau_J_d), this stream's state, then the
+  // motion's (more); then the law's block (TorqueLaw::save_state), if it declares state. one must
+  // be the motion's one-period model: the plant's identity.
+  Checkpoint capture(const PandaModel &one, Layout layout, std::uint64_t config_id,
+                     const mjData *d, const double *more, int n_more) const {
+    Checkpoint out;
+    capture_into(one, layout, config_id, d, more, n_more, out);
+    return out;
+  }
+  // The same into out, reusing its buffer (and the plant's scratch checkpoint): no allocation
+  // once both have their shapes.
+  void capture_into(const PandaModel &one, Layout layout, std::uint64_t config_id,
+                    const mjData *d, const double *more, int n_more, Checkpoint &out) const {
+    plant_.capture_into(d, plant_cp_);
+    if (n_more < 0 || kPlantExtra + kExtra + n_more > kMaxControl)
+      throw std::invalid_argument("a motion's checkpoint block is too large");
+    std::array<double, kMaxControl> x;
+    double *o = std::copy(plant_cp_.control().begin(), plant_cp_.control().end(), x.data());
+    o = std::copy(tau_J_d_.begin(), tau_J_d_.end(), o);
+    o = std::copy(applied_.begin(), applied_.end(), o);
+    o = std::copy(load_.begin(), load_.end(), o);
+    o = std::copy(last_target_.begin(), last_target_.end(), o);
+    o = std::copy(rest_.begin(), rest_.end(), o);
+    *o++ = sent_ ? 1.0 : 0.0;
+    *o++ = resting_ ? 1.0 : 0.0;
+    o = std::copy(more, more + n_more, o);
+    detail::CheckpointAccess::compose_into(out, one, layout, config_id, plant_cp_.world(),
+                                           plant_cp_.controller(),
+                                           {x.data(), size_t(o - x.data())}, law_size_, law_id_);
+    if (law_size_) law_.save_state(detail::CheckpointAccess::law(out).data());
   }
 
-  // Restores the plant and this stream from a checkpoint capture() made; returns the motion's
-  // part of the extra block.
-  const double *restore(const PandaModel &one, mjData *d, const Checkpoint &c, int n_more) {
-    if (c.extra_size() != kPlantExtra + kExtra + n_more)
-      throw std::invalid_argument("not this motion's checkpoint");
-    c.check(one);
-    const std::span<const double> e = c.extra();
-    plant_.restore(d, Checkpoint::from_state(one, c.world(), c.controller(),
-                                             e.subspan(0, kPlantExtra)));
+  // Restores the plant, this stream and the law's state from a checkpoint capture() made, after
+  // checking its identity (with the law block's); returns the motion's part of the control block.
+  // Reuses the plant's scratch checkpoint: no allocation once it has its shape.
+  const double *restore(const PandaModel &one, Layout layout, std::uint64_t config_id, mjData *d,
+                        const Checkpoint &c, int n_more) {
+    c.check(one, layout, config_id, law_size_, law_id_);
+    if (c.control_size() != kPlantExtra + kExtra + n_more)
+      throw std::invalid_argument(std::string("the ") + to_string(layout) +
+                                  " checkpoint's control block has the wrong size");
+    const std::span<const double> e = c.control();
+    detail::CheckpointAccess::compose_into(plant_cp_, one, Layout::kTorque,
+                                           detail::CheckpointAccess::config_id(plant_), c.world(),
+                                           c.controller(), e.subspan(0, kPlantExtra));
+    plant_.restore(d, plant_cp_);
     const double *x = e.data() + kPlantExtra;
     std::copy(x, x + 7, tau_J_d_.begin()), x += 7;
     std::copy(x, x + 7, applied_.begin()), x += 7;
@@ -192,8 +225,12 @@ class ExternalTorque {
     std::copy(x, x + kMaxTargetWidth, rest_.begin()), x += kMaxTargetWidth;
     sent_ = *x++ != 0.0;
     resting_ = *x++ != 0.0;
+    if (law_size_) law_.restore_state(c.law().data());
     return x;
   }
+
+  // The reflex's load at the last applied period (tau_ext, then the wrench).
+  const std::array<double, 13> &load() const { return load_; }
 
  private:
   TorqueLaw &law_;
@@ -203,11 +240,17 @@ class ExternalTorque {
   TorqueControl plant_;
   const franka_rate::Limits &limits_;
   int width_;
+  int law_size_;
+  std::uint64_t law_id_;
 
   std::array<double, 7> tau_J_d_{}, applied_{};
   std::array<double, 13> load_{};
   std::array<double, kMaxTargetWidth> last_target_{}, rest_{};
   bool sent_ = false, resting_ = false;
+  // The largest control block a motion's checkpoint has (CartesianMotion with an external torque:
+  // 221), and the plant's checkpoint, reused by capture_into and restore.
+  static constexpr int kMaxControl = 256;
+  mutable Checkpoint plant_cp_;
 };
 
 }  // namespace mj_franka

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "checkpoint_access.hpp"
 #include "franka_rate.hpp"
 #include "joint_impedance.hpp"
 #include "v5_velocity.hpp"
@@ -29,8 +30,12 @@ constexpr int kExtra = 2 + 7;
 
 TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config, bool check_rate)
     : panda_(panda), c_(config), check_rate_(check_rate),
+      config_id_(torque_config_id(config, check_rate)),
       one_(panda.model(), one_period(panda)),
       controller_(one_) {
+  // Every reason the control writes itself is a literal shorter than this: a batch kernel's
+  // worker then never allocates on a fault or the reflex.
+  reason_.reserve(128);
   servo_gains(panda, kp_, kv_);
   const mjModel *m = panda.model();
   for (int j = 0; j < 7; ++j) {
@@ -54,11 +59,16 @@ const char *TorqueControl::rate_error(const std::array<double, 7> &published) co
 }
 
 const char *TorqueControl::rate_error(const std::array<double, 7> &published,
-                                      const std::array<double, 7> &tau_J_d) const {
+                                      const std::array<double, 7> &tau_J_d,
+                                      StopCause *cause) const {
   const double max = panda_.config().max_torque_rate;
-  for (int j = 0; j < 7; ++j)
-    if (!(std::abs(published[j] - tau_J_d[j]) / fr::kDeltaT <= max))
+  for (int j = 0; j < 7; ++j) {
+    const double rate = std::abs(published[j] - tau_J_d[j]) / fr::kDeltaT;
+    if (!(rate <= max)) {
+      if (cause) *cause = StopCause{RolloutCause::kFaultTorqueRate, j, rate};
       return "controller_torque_discontinuity";
+    }
+  }
   return nullptr;
 }
 
@@ -73,13 +83,15 @@ void TorqueControl::start(mjData *d, const std::array<double, 7> &tau_J_d) {
   tau_J_d_ = tau_J_d;
   status_ = MotionStatus::kRunning;
   reason_.clear();
+  cause_ = StopCause{};
   p_ = TorqueStep{};
   p_.period = -1;
 }
 
-void TorqueControl::end(MotionStatus status, const char *reason) {
+void TorqueControl::end(MotionStatus status, const char *reason, StopCause cause) {
   status_ = status;
   reason_ = reason;
+  cause_ = cause;
   p_.status = status;
 }
 
@@ -111,7 +123,8 @@ const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
   if (!finite(p_.published)) {
     p_.q = q, p_.dq = dq;
     p_.applied.fill(0.0);
-    end(MotionStatus::kFault, "Commanding value is infinite or NaN.");
+    end(MotionStatus::kFault, "Commanding value is infinite or NaN.",
+        StopCause{RolloutCause::kFaultNonFinite});
     return p_;
   }
   if (c_.limit_rate) {
@@ -122,10 +135,11 @@ const TorqueStep &TorqueControl::step(mjData *d, const double *tau) {
   }
   // The robot's rate check (model), on the torque it receives: refused before it is applied.
   if (check_rate_) {
-    if (const char *error = rate_error(p_.published)) {
+    StopCause cause;
+    if (const char *error = rate_error(p_.published, tau_J_d_, &cause)) {
       p_.q = q, p_.dq = dq;
       p_.applied.fill(0.0);
-      end(MotionStatus::kFault, error);
+      end(MotionStatus::kFault, error, cause);
       return p_;
     }
   }
@@ -190,17 +204,17 @@ void TorqueControl::capture_into(const mjData *d, Checkpoint &out) const {
   x[0] = static_cast<double>(status_);
   x[1] = static_cast<double>(p_.period);
   std::copy(tau_J_d_.begin(), tau_J_d_.end(), x.begin() + 2);
-  out.capture_into(one_, d, controller_, x);
+  detail::CheckpointAccess::capture(out, one_, Layout::kTorque, config_id_, d, controller_, x);
 }
 
 void TorqueControl::restore(mjData *d, const Checkpoint &checkpoint) {
-  if (checkpoint.extra_size() != kExtra)
-    throw std::invalid_argument("not a torque control's checkpoint");
-  checkpoint.restore(one_, d, controller_);
-  const double *x = checkpoint.extra().data();
+  const double *x = detail::CheckpointAccess::restore(checkpoint, one_, Layout::kTorque, config_id_,
+                                                      kExtra, d, controller_)
+                        .data();
   status_ = static_cast<MotionStatus>(static_cast<int>(x[0]));
   std::copy(x + 2, x + 9, tau_J_d_.begin());
   reason_ = status_ == MotionStatus::kRunning ? "" : to_string(status_);
+  cause_ = StopCause{};
   p_ = TorqueStep{};
   p_.period = static_cast<std::int64_t>(x[1]);
   p_.status = status_;

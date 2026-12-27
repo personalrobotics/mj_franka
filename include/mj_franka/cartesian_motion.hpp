@@ -19,6 +19,8 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -136,9 +138,11 @@ class CartesianMotion {
   // The motion's whole state with d's (world, internal controller, and the desired state in
   // extra), and its restoration: continuing from a restored checkpoint is bitwise the same as
   // continuing from the captured state. With an external torque or under the internal Cartesian
-  // impedance controller, also the torque stream's state (as Motion::capture), and restore leaves
-  // d current.
+  // impedance controller, also the torque stream's state, and the law's in the law block if it
+  // declares state (as Motion::capture), and restore leaves d current.
   Checkpoint capture(const mjData *d) const;
+  // The same into out, reusing its buffer when it has the shape already (no allocation).
+  void capture_into(const mjData *d, Checkpoint &out) const;
   void restore(mjData *d, const Checkpoint &checkpoint);
 
   // O_T_EE of joints q under this motion's end effector (the robot model's kinematics).
@@ -146,6 +150,8 @@ class CartesianMotion {
 
   MotionStatus status() const { return status_; }
   const std::string &reason() const { return reason_; }
+  // The check a fault ended the motion with (RolloutCause, its joint or axis and value); else none.
+  const StopCause &fault_cause() const { return cause_; }
   const CartesianPeriod &last() const { return p_; }
   const std::array<double, 7> &q_d() const { return q_d_; }
   // The robot's desired state now: after start() or the last period.
@@ -157,9 +163,11 @@ class CartesianMotion {
   double delbow_c() const { return delbow_c_; }
 
  private:
-  void end(MotionStatus status, const char *reason);
+  friend struct detail::CheckpointAccess;
+  friend struct detail::KernelAccess;
+  void end(MotionStatus status, const char *reason, StopCause cause = {});
   // A fault found before the period's physics step: the period records the arm as measured.
-  const CartesianPeriod &fault(const mjData *d, const char *reason);
+  const CartesianPeriod &fault(const mjData *d, const char *reason, StopCause cause = {});
   // Steps 1 to 5's command, desired state and checks for one command (null: re-send the last
   // published one, unconverted): the new desired state in n, or the fault's reason.
   const char *generate(const double *command, const double *elbow, CartesianDesired &n);
@@ -176,6 +184,8 @@ class CartesianMotion {
 
   MotionStatus status_ = MotionStatus::kIdle;
   std::string reason_;
+  StopCause cause_;
+  StopCause generated_;  // generate()'s failing check, for fault()
   bool stopping_ = false;
   int stop_periods_ = 0;
   // The last command sent through libfranka (a pose, or a twist in the first 6) and elbow: the
@@ -203,6 +213,76 @@ class CartesianMotion {
   std::unique_ptr<TorqueLaw> internal_law_;  // as Motion's
   std::unique_ptr<ExternalTorque> external_;
   bool internal_ = false;
+};
+
+// CartesianMotion's batch kernel (docs/rollout.md, #100), as MotionPool is Motion's: one
+// CartesianMotion per worker, each candidate restored from the parent and stepped through
+// CartesianMotion::step. It runs a pose or twist motion, with or without the elbow, under the
+// internal joint impedance controller (layout cartesian_motion) or the internal Cartesian
+// impedance controller (layout cartesian_motion_external), or with an external torque (#97;
+// layout cartesian_motion_external), one law per worker.
+class CartesianMotionPool {
+ public:
+  // workers and pin as Pool's; config as CartesianMotion's, which validates it.
+  CartesianMotionPool(const PandaModel &panda, CartesianConfig config, int workers,
+                      bool pin = true);
+  // With an external torque, as MotionPool's (motion.hpp).
+  CartesianMotionPool(const PandaModel &panda, CartesianConfig config,
+                      std::span<TorqueLaw *const> laws, bool pin = true);
+
+  int workers() const { return pool_.workers(); }
+  const CartesianConfig &config() const { return c_; }
+
+  // Item i restores parent (a CartesianMotion checkpoint of this model and configuration,
+  // running) and steps periods[i] commands from commands + i * commands_stride (per period a pose,
+  // 16 values column-major, or a twist, 6, as CartesianMotion::step takes them) and, with elbows,
+  // the elbows from elbows + i * elbows_stride (2 per period; null: no elbow), until they end or
+  // the motion does. finish, law_targets, children, results, trace, outcomes and the contract as
+  // MotionPool's (motion.hpp).
+  // terminate and ids (docs/outcomes.md, "Application termination"): as Pool's. The callback is
+  // checked after each period's physics step, after the control's own checks; one physics step
+  // per period, so its stop is always judge (stop_step 1), whose child may be branched from.
+  void rollout(const Checkpoint &parent, const double *commands, size_t commands_stride,
+               const double *elbows, size_t elbows_stride, const int *periods, int n,
+               std::span<Checkpoint> children, RolloutResult *results = nullptr,
+               const double *law_targets = nullptr, size_t law_stride = 0,
+               const bool *finish = nullptr, double *trace = nullptr, size_t trace_stride = 0,
+               RolloutOutcome *outcomes = nullptr, const TraceSpec *spec = nullptr,
+               const Terminate *terminate = nullptr, std::span<const std::int64_t> ids = {});
+
+  // The command period: 1 ms, one physics step.
+  double period_s() const { return panda_.model()->opt.timestep; }
+  int steps_per_period() const { return 1; }
+  // The trace's columns: ImpedancePool's 25, the end effector the configuration's.
+  static std::span<const char *const> trace_columns();
+  // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
+  // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
+  // its identity.
+  // With bodies and body_block, also body_block (bodies.size() x kBodyValues) := the parent's
+  // bodies, as TraceSpec::terminal_bodies.
+  RolloutOutcome parent_outcome(const Checkpoint &parent, std::span<const int> bodies = {},
+                                double *body_block = nullptr);
+  // The trace's layout for columns, following bodies bodies (TraceSpec, docs/outcomes.md): each
+  // group's offset and the row's width. std::invalid_argument for a group it has not.
+  TraceLayout trace_layout(TraceColumns columns, int bodies = 0) const;
+
+ private:
+  friend struct detail::KernelAccess;
+  // row_major: poses are 4 x 4 row-major (NumPy's), transposed by the worker per period.
+  void run(const Checkpoint &parent, const double *commands, size_t commands_stride,
+           bool row_major, const double *elbows, size_t elbows_stride, const int *periods, int n,
+           std::span<Checkpoint> children, RolloutResult *results, const double *law_targets,
+           size_t law_stride, const bool *finish, double *trace, size_t trace_stride,
+           RolloutOutcome *outcomes, const TraceSpec &spec,
+           const Terminate *terminate, std::span<const std::int64_t> ids);
+
+  const PandaModel &panda_;
+  CartesianConfig c_;
+  std::vector<TorqueLaw *> laws_;  // as MotionPool's
+  Pool pool_;
+  std::vector<std::unique_ptr<CartesianMotion>> ctl_;  // one per worker
+  std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)
+  std::array<double, 16> F_T_EE_{};
 };
 
 }  // namespace mj_franka

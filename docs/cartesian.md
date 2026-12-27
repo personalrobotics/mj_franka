@@ -55,7 +55,9 @@ motion.stop()                             # interrupt: the next periods bring th
 A velocity motion (`CartesianType.VELOCITY`) takes `n × 6` twists instead. `step(data, command,
 elbow=None, finished=False)` runs one period. `capture(data)` and `restore(data, checkpoint)` save
 and restore the world, the internal controller and the motion's whole state; continuing from a
-restored checkpoint is bitwise the same as continuing from the captured state.
+restored checkpoint is bitwise the same as continuing from the captured state. In C++,
+`capture_into` reuses a checkpoint's buffer. `CartesianMotionPool` runs batches from one
+([rollout.md](rollout.md), #100).
 
 `run` returns per-period arrays. Poses are `n × 4 × 4`, row-major as NumPy reads them; twists are
 `n × 6`:

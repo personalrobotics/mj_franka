@@ -125,6 +125,14 @@ Units: rad, rad/s, rad/s², N·m. Δt = 1 ms.
 Finish or stop it, then `start` the next one, on the same or another `Motion`, from the current
 state. Starting after a reflex is the simulated error recovery.
 
+**Checkpoints.** `capture()` (or `capture_into`, which reuses a checkpoint's buffer) and
+`restore()` save and restore the whole motion with the world: the internal controller's state,
+the desired state, the stop state and the period. Continuing from a restored checkpoint is bitwise
+the same as continuing from the captured state. Under the joint impedance controller the layout
+is `motion_joint_impedance` ([rollout.md](rollout.md)); a checkpoint of another layout, model or
+configuration is refused (`std::invalid_argument`, Python `ValueError`). `MotionPool` runs batches
+from one ([rollout.md](rollout.md), #100).
+
 The period's flags: `MOTION_FILTERED` (the filter ran), `MOTION_LIMITED` (the rate limiter changed
 the command's velocity), `MOTION_STOPPING` (stop's period), `MOTION_LAST`.
 
@@ -182,8 +190,12 @@ same in both versions; the sources show it is not, and each profile follows its 
 rest target (`TorqueLaw.rest_target`; zero for `JointImpedanceLaw`) until the joints are at rest.
 
 **Checkpoints.** `capture()` and `restore()` save and restore the whole motion, both streams and
-the world: continuing from a restored checkpoint is bitwise the same. A law's own state, if it
-has any, is the caller's.
+the world: continuing from a restored checkpoint is bitwise the same. A law that declares state
+(`TorqueLaw::state_size()` above 0, with a `state_id()`) has it saved into the checkpoint's law
+block and restored from it; an undeclared law's state, if it has any, is the caller's
+([outcomes.md](outcomes.md#stateful-native-laws), #101). `MotionPool` and `CartesianMotionPool`
+run batches from one with one law per worker; each law must declare its state, 0 for none
+([rollout.md](rollout.md), #100).
 
 **What it is not.** There is no second controller: with zero task torque the arm does not follow
 `q_d`. The example's law damps toward zero velocity, so a moving joint lags `q_d` by about

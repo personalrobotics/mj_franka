@@ -21,11 +21,13 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/checkpoint.hpp"
 #include "mj_franka/pool.hpp"
+#include "mj_franka/rollout.hpp"
 #include "mj_franka/torque.hpp"
 
 namespace mj_franka {
@@ -96,6 +98,10 @@ class CartesianImpedance {
   void capture_into(const mjData *d, Checkpoint &out) const { torque_.capture_into(d, out); }
   void restore(mjData *d, const Checkpoint &checkpoint) { torque_.restore(d, checkpoint); }
 
+  // End the running control with status stopped and this reason, as TorqueControl::halt: the
+  // robot is left as the last period left it (Mpc's stop fallback). Throws std::logic_error
+  // unless running.
+  void halt(const char *reason) { torque_.halt(reason); }
   MotionStatus status() const { return torque_.status(); }
   const std::string &reason() const { return torque_.reason(); }
   const ImpedanceStep &last() const { return p_; }
@@ -120,6 +126,10 @@ struct ImpedanceResult {
 // reflex's load (13).
 constexpr int kImpedanceTraceWidth = 1 + 7 + 3 + 1 + 13;
 
+namespace detail {
+struct ImpedancePoolAccess;  // the Python binding's batch form (src/impedance_batch.hpp)
+}
+
 class ImpedancePool {
  public:
   // workers and pin as Pool's. Every worker runs the same configuration; a batch may give each
@@ -134,17 +144,72 @@ class ImpedancePool {
   // does. It writes children[i] (reshaped if needed, else reused: no allocation), results[i] if
   // given, and, if trace is given, periods[i] rows of kImpedanceTraceWidth from
   // trace + i * trace_stride. gains, if given, holds one ImpedanceGains per item.
+  //
+  // The contract (docs/rollout.md): before any worker is touched it throws std::invalid_argument
+  // unless the parent is a torque checkpoint of this pool's control configuration that may be
+  // branched from (running), there are enough children, every periods[i] is >= 0 and every target
+  // row to be run and every gain is finite; the pool is then unchanged. A candidate of 0 periods
+  // is an identity rollout: its child is the parent, bit for bit.
+  //
+  // An empty children span asks for none (docs/outcomes.md, children=False). outcomes, if given,
+  // gets each candidate's terminal record (docs/outcomes.md), its end effector the configuration's
+  // F_T_NE * NE_T_EE; a zero-period candidate's is the parent's (parent_outcome()). spec as
+  // TorquePool's: tau the applied torque, command the period's target (16, as the call lays it
+  // out); no desired.
+  // terminate and ids (docs/outcomes.md, "Application termination"): as Pool's. The callback is
+  // checked after each period's physics step, after the control's own checks; one physics step
+  // per period, so its stop is always judge (stop_step 1), whose child may be branched from.
   void rollout(const Checkpoint &parent, const double *targets, size_t targets_stride,
                const int *periods, int n, std::span<Checkpoint> children,
-               ImpedanceResult *results = nullptr, const ImpedanceGains *gains = nullptr,
-               double *trace = nullptr, size_t trace_stride = 0);
+               RolloutResult *results = nullptr, const ImpedanceGains *gains = nullptr,
+               double *trace = nullptr, size_t trace_stride = 0,
+               RolloutOutcome *outcomes = nullptr, const TraceSpec *spec = nullptr,
+               const Terminate *terminate = nullptr, std::span<const std::int64_t> ids = {});
+  // 0.4's form, with ImpedanceResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
+  // deduced, so a literal nullptr picks the RolloutResult form above.
+  template <class R, std::enable_if_t<std::is_same_v<R, ImpedanceResult>, int> = 0>
+  [[deprecated("use RolloutResult (docs/rollout.md)")]] void rollout(
+      const Checkpoint &parent, const double *targets, size_t targets_stride, const int *periods,
+      int n, std::span<Checkpoint> children, R *results, const ImpedanceGains *gains = nullptr,
+      double *trace = nullptr, size_t trace_stride = 0) {
+    run(parent, targets, targets_stride, periods, n, children, nullptr, results, gains, trace,
+        trace_stride, nullptr, TraceSpec{});
+  }
+
+  // The command period: 1 ms, one physics step.
+  double period_s() const { return panda_.model()->opt.timestep; }
+  int steps_per_period() const { return 1; }
+  // The trace's columns, kImpedanceTraceWidth of them.
+  static std::span<const char *const> trace_columns();
+  // The parent's terminal record (docs/outcomes.md, batch.start), as Pool::parent_outcome: on
+  // the calling thread, between batches; std::invalid_argument for a parent rollout refuses by
+  // its identity.
+  // With bodies and body_block, also body_block (bodies.size() x kBodyValues) := the parent's
+  // bodies, as TraceSpec::terminal_bodies.
+  RolloutOutcome parent_outcome(const Checkpoint &parent, std::span<const int> bodies = {},
+                                double *body_block = nullptr);
+  // The trace's layout for columns, following bodies bodies (TraceSpec, docs/outcomes.md): each
+  // group's offset and the row's width. std::invalid_argument for a group it has not.
+  TraceLayout trace_layout(TraceColumns columns, int bodies = 0) const;
 
  private:
+  friend struct detail::ImpedancePoolAccess;
+  // How a batch's arrays are laid out. The C++ form: column-major targets. The Python binding's:
+  // row-major 4 x 4 targets (row_major), and spec.rows set, so that every row from a candidate's
+  // end is NaN, set by its worker.
+  void run(const Checkpoint &parent, const double *targets, size_t targets_stride,
+           const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
+           ImpedanceResult *legacy, const ImpedanceGains *gains, double *trace,
+           size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec,
+           bool row_major = false, const Terminate *terminate = nullptr,
+           std::span<const std::int64_t> ids = {});
+
   const PandaModel &panda_;
   ImpedanceConfig c_;
   Pool pool_;
   std::vector<std::unique_ptr<CartesianImpedance>> ctl_;  // one per worker
   std::vector<char> arm_;  // per body: whether it belongs to the arm (contact flag)
+  std::array<double, 16> F_T_EE_{};  // the configuration's end effector, F_T_NE * NE_T_EE
 };
 
 }  // namespace mj_franka
