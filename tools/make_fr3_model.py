@@ -48,7 +48,7 @@ packaged models never had). The hand's visual geometry is the Panda source's, it
 renamed hand_<name> (the two sources both define "black", differently).
 
 --check writes to a temporary directory and exits 1 unless the result equals the committed files
-byte for byte. Needs mujoco==3.14.0.
+byte for byte. Needs mujoco==4.2.0.
 """
 
 import argparse

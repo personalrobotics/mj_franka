@@ -35,7 +35,7 @@ Four variants share the directory and its meshes (#74, #75):
     meshes and materials it uses. It adds no contact, mass or inertia: the dynamics are the same.
 
 --check writes to a temporary directory and exits 1 unless the result equals the committed files
-byte for byte. Needs mujoco==3.14.0, the version the model is checked with.
+byte for byte. Needs mujoco==4.2.0, the version the model is checked with.
 """
 
 import argparse
@@ -58,7 +58,7 @@ import franka_model as ops  # noqa: E402  (the edits both generators share, by c
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "python" / "mj_franka" / "models" / "panda"
 CACHE = ROOT / ".cache" / "menagerie-panda"
-MUJOCO = "3.14.0"
+MUJOCO = "4.2.0"
 
 # mj_assembly nist_assets.py: Menagerie's Panda with hand, panda.xml, its LICENSE and the 67 mesh
 # files it names, and the SHA-256 of the lines "<path> <sha256>\n" over them.
