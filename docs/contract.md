@@ -170,7 +170,8 @@ the manifest:
 - the host;
 - the compiler and its version;
 - the flags `-O2 -DNDEBUG -ffp-contract=off -std=c++20` (`reference/pin.json`);
-- the MuJoCo 3.14.0 wheel binary;
+- the MuJoCo wheel binary: 3.14.0 for the committed reference, which is to be re-exported
+  under 4.2.0 (#158);
 - Eigen 3.4.0;
 - ssik 8.2.0.
 
@@ -179,7 +180,8 @@ new reference, compared within tolerances, not bitwise.
 
 The difference starts before any step. From the identical pinned `nist.json` and Panda files,
 MuJoCo 3.14.0 compiles a different model on siddh (Linux x86_64, sha256 `e0973349…`) than on
-macOS arm64 (`258d4eac…`).
+macOS arm64 (`258d4eac…`). These are 3.14.0's hashes; under 4.2.0 they are to be re-measured on
+siddh with the re-exported reference.
 - 33 of 513 model arrays differ: mesh vertices, faces and polygons, mesh frames, and the body
   inertias, geom sizes and BVHs derived from them.
 - On siddh, mj_assembly's committed plan (made on macOS) still completes and succeeds after its

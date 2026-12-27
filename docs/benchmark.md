@@ -5,6 +5,11 @@ a change must pass. It also records the pre-extraction baseline.
 The threshold, the procedure and the rule for the trial count were committed before any timing
 was compared.
 
+Every measurement recorded here was taken with MuJoCo 3.14.0, and stays a record of that engine.
+mj-franka now builds against 4.2.0 (#158); #154's study measured 4.2.0 against 3.14.0. A timing
+compared with these numbers must first be re-measured on 4.2.0, as must the baseline it gates
+against.
+
 ## The threshold
 
 **Gate.** For each primary case, the new implementation passes if the upper bound of the 95%

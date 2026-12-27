@@ -25,7 +25,7 @@ source build without a wheel has none; build the standalone package with CMake i
 
 The library is static and position-independent. Each program or extension that links it gets
 its own copy of the controller code, and its own controller instances. MuJoCo is not inside it.
-The library links the `mujoco==3.14.0` wheel's `libmujoco`, the one `import mujoco` loads. A
+The library links the `mujoco==4.2.0` wheel's `libmujoco`, the one `import mujoco` loads. A
 process therefore runs one MuJoCo, whichever of Python, the extension or a program calls it.
 
 ## With CMake
@@ -57,16 +57,16 @@ The same program with only a compiler. Here `$MJ` is the mujoco wheel's package 
 c++ -std=c++20 -O2 -ffp-contract=off -fno-fast-math \
   -I"$(python -c 'import mj_franka; print(mj_franka.get_include())')" -I"$MJ/include" \
   press.cpp "$(python -c 'import mj_franka; print(mj_franka.get_library())')" \
-  "$MJ"/libmujoco.so.3.14.0 -Wl,-rpath,"$MJ" -pthread -ldl -o press      # Linux
+  "$MJ"/libmujoco.so.4.2.0 -Wl,-rpath,"$MJ" -pthread -ldl -o press      # Linux
 ```
 
-On macOS the library is `"$MJ"/libmujoco.3.14.0.dylib`, without `-ldl`. That file names itself
-`@rpath/mujoco.framework/Versions/A/libmujoco.3.14.0.dylib`, so point the program at the file
+On macOS the library is `"$MJ"/libmujoco.4.2.0.dylib`, without `-ldl`. That file names itself
+`@rpath/mujoco.framework/Versions/A/libmujoco.4.2.0.dylib`, so point the program at the file
 beside its rpath after linking:
 
 ```sh
-install_name_tool -change @rpath/mujoco.framework/Versions/A/libmujoco.3.14.0.dylib \
-  @rpath/libmujoco.3.14.0.dylib press
+install_name_tool -change @rpath/mujoco.framework/Versions/A/libmujoco.4.2.0.dylib \
+  @rpath/libmujoco.4.2.0.dylib press
 ```
 
 Use `-ffp-contract=off -fno-fast-math`, as the library does. The headers' inline code then

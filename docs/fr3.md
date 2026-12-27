@@ -257,4 +257,4 @@ To reproduce one native FR3 trajectory elsewhere, for example behind an FCI serv
 | Payload | Only the hand: 0.73 kg plus two 0.015 kg fingers, with the inertias in `fr3.xml`. Nothing is grasped. |
 | Initial state | The keyframe `home`: q = 0, 0, 0, −1.57079, 0, 1.57079, −0.7853, fingers 0.04 m, at rest |
 | Controller | `PandaConfig::fr3()`: 10 ms ticks over 10 steps of 1 ms, interpolated, Coriolis feed-forward, the reflex at 20; motion generators with libfranka 0.21.3's rate limiting and `franka_description` 2.9.0's position-based limits |
-| Versions | MuJoCo 3.14.0, built as the wheel is (Release, `-ffp-contract=off`). Results are bitwise only on one platform. |
+| Versions | MuJoCo 4.2.0, built as the wheel is (Release, `-ffp-contract=off`). Results are bitwise only on one platform. |
