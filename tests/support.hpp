@@ -9,6 +9,7 @@
 
 #include <Eigen/Dense>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -77,6 +78,21 @@ inline std::map<std::string, std::vector<double>> read_scene(const std::string &
     out[key] = std::move(v);
   }
   return out;
+}
+
+// The scene's model, or null after printing the path and MuJoCo's reason to stderr: mj_loadModel
+// returns null for a missing, corrupt or other-version file and reports why as a warning.
+inline mjModel *load_model(const std::string &path) {
+  static std::string reason;
+  reason.clear();
+  void (*previous)(const char *) = mju_user_warning;
+  mju_user_warning = [](const char *msg) { reason = msg; };
+  mjModel *m = mj_loadModel(path.c_str(), nullptr);
+  mju_user_warning = previous;
+  if (!m)
+    std::fprintf(stderr, "FAIL: cannot load %s: %s\n", path.c_str(),
+                 reason.empty() ? "no reason given" : reason.c_str());
+  return m;
 }
 
 // mj_assembly's verdict codes and names (arm.hpp's Verdict).

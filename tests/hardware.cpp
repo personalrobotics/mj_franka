@@ -187,7 +187,8 @@ int main(int argc, char **argv) {
     return 2;
   }
   const std::string scene = argv[1], ref = argv[2];
-  mjModel *m = mj_loadModel((scene + "/assembly.mjb").c_str(), nullptr);
+  mjModel *m = t::load_model(scene + "/assembly.mjb");
+  if (!m) return 1;
   m->opt.timestep = 0.001;
   PandaConfig pc = PandaConfig::assembly_m1();
   pc.substeps = kSteps;
