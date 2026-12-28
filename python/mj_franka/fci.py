@@ -434,8 +434,10 @@ class Arm:
         the reflex above upper; torques (7, N m) and the wrench at the stiffness frame (6)."""
         lower = np.concatenate([lower_torque, lower_force]).astype(float)
         upper = np.concatenate([upper_torque, upper_force]).astype(float)
-        if lower.shape != (13,) or upper.shape != (13,) or not np.all(upper > 0):
-            raise ValueError("thresholds: 7 torques and 6 wrench components, upper positive")
+        if (lower.shape != (13,) or upper.shape != (13,)
+                or not np.all(np.isfinite(upper) & (upper > 0))):
+            raise ValueError("thresholds: 7 torques and 6 wrench components, upper finite and "
+                             "positive")
         with self._lock:
             self._lower, self._upper = lower, upper
             self._restart = True

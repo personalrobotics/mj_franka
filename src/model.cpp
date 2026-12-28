@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "config_checks.hpp"
+
 namespace mj_franka {
 
 namespace {
@@ -123,6 +125,7 @@ PandaModel::PandaModel(const mjModel *model, PandaConfig config) : m_(model), c_
   if (c_.reflex) reflex_site = id(m_, mjOBJ_SITE, c_.reflex_site, "reflex site");
   for (double x : c_.reflex_offset)
     if (!std::isfinite(x)) throw std::invalid_argument("reflex_offset must be finite");
+  detail::check_limits(c_);
   config_id_ = hash_config(c_);
   nint_ = mj_stateSize(m_, mjSTATE_INTEGRATION);
 }

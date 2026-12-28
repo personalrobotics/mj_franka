@@ -13,6 +13,7 @@
 
 #include "cartesian_desired.hpp"
 #include "checkpoint_access.hpp"
+#include "config_checks.hpp"
 #include "external_torque.hpp"
 #include "kernel_batch.hpp"
 #include "trace_rows.hpp"
@@ -501,7 +502,8 @@ void parent_bodies(const PandaModel &panda, Pool &pool, const Checkpoint &parent
 
 TorquePool::TorquePool(const PandaModel &panda, TorqueConfig config, bool check_rate, int workers,
                        bool pin)
-    : panda_(panda), c_(config), check_rate_(check_rate), pool_(panda, workers, pin),
+    : panda_(panda), c_(detail::checked(config)), check_rate_(check_rate),
+      pool_(panda, workers, pin),
       arm_(detail::arm_bodies(panda)), F_T_EE_(hand_F_T_EE()) {
   for (int w = 0; w < workers; ++w)
     ctl_.push_back(prepared(panda, std::make_unique<TorqueControl>(panda, c_, check_rate_)));
@@ -644,7 +646,8 @@ void JointImpedancePool::run(const Checkpoint &parent, const double *q_d, size_t
 // ---- MotionPool ----
 
 MotionPool::MotionPool(const PandaModel &panda, MotionConfig config, int workers, bool pin)
-    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(detail::arm_bodies(panda)),
+    : panda_(panda), c_(detail::checked(config)), pool_(panda, workers, pin),
+      arm_(detail::arm_bodies(panda)),
       F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < workers; ++w)
     ctl_.push_back(prepared(panda, std::make_unique<Motion>(panda, c_)));
@@ -652,7 +655,7 @@ MotionPool::MotionPool(const PandaModel &panda, MotionConfig config, int workers
 
 MotionPool::MotionPool(const PandaModel &panda, MotionConfig config,
                        std::span<TorqueLaw *const> laws, bool pin)
-    : panda_(panda), c_(config), laws_(laws.begin(), laws.end()),
+    : panda_(panda), c_(detail::checked(config)), laws_(laws.begin(), laws.end()),
       pool_(panda, checked_laws(laws, config.external_torque, "MotionConfig"), pin),
       arm_(detail::arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < pool_.workers(); ++w)
@@ -738,7 +741,8 @@ void MotionPool::run(const Checkpoint &parent, const double *commands, size_t co
 
 CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfig config,
                                          int workers, bool pin)
-    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(detail::arm_bodies(panda)),
+    : panda_(panda), c_(detail::checked(config)), pool_(panda, workers, pin),
+      arm_(detail::arm_bodies(panda)),
       F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < workers; ++w)
     ctl_.push_back(prepared(panda, std::make_unique<CartesianMotion>(panda, c_)));
@@ -746,7 +750,7 @@ CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfi
 
 CartesianMotionPool::CartesianMotionPool(const PandaModel &panda, CartesianConfig config,
                                          std::span<TorqueLaw *const> laws, bool pin)
-    : panda_(panda), c_(config), laws_(laws.begin(), laws.end()),
+    : panda_(panda), c_(detail::checked(config)), laws_(laws.begin(), laws.end()),
       pool_(panda, checked_laws(laws, config.external_torque, "CartesianConfig"), pin),
       arm_(detail::arm_bodies(panda)), F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < pool_.workers(); ++w)

@@ -96,12 +96,15 @@ class TorqueLaw {
 // more than the alignment tolerances from the measured pose.
 class CartesianImpedanceLaw final : public TorqueLaw {
  public:
+  // Throws std::invalid_argument for a gain that is not finite, naming it and its value.
   explicit CartesianImpedanceLaw(
       const ImpedanceGains &gains = compliance_gains({150, 150, 150}, {10, 10, 10}));
 
   const ImpedanceGains &gains() const { return gains_; }
-  // Between sessions, never while a session using this law runs.
-  void set_gains(const ImpedanceGains &gains) { gains_ = gains; }
+  // Between sessions, never while a session using this law runs. Throws as the constructor, the
+  // gains unchanged.
+  void set_gains(const ImpedanceGains &gains);
+  // Finite and >= 0: check_start refuses the start, naming the tolerance, otherwise.
   double alignment_translation = 0.01;  // m
   double alignment_rotation = 0.01;     // rad
 
@@ -123,12 +126,12 @@ class CartesianImpedanceLaw final : public TorqueLaw {
 // target is zero. The session or motion adds Coriolis.
 class JointImpedanceLaw final : public TorqueLaw {
  public:
-  // The example's gains: K (N m/rad) and D (N m s/rad).
+  // The example's gains: K (N m/rad) and D (N m s/rad). Throws std::invalid_argument for a gain
+  // that is not finite and >= 0, naming it and its value.
   static constexpr std::array<double, 7> kStiffness{600, 600, 600, 600, 250, 150, 50};
   static constexpr std::array<double, 7> kDamping{50, 50, 50, 50, 30, 25, 15};
   explicit JointImpedanceLaw(const std::array<double, 7> &stiffness = kStiffness,
-                             const std::array<double, 7> &damping = kDamping)
-      : stiffness_(stiffness), damping_(damping) {}
+                             const std::array<double, 7> &damping = kDamping);
 
   const std::array<double, 7> &stiffness() const { return stiffness_; }
   const std::array<double, 7> &damping() const { return damping_; }

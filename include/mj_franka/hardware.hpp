@@ -96,6 +96,8 @@ struct TraceRow {
 
 class Session {
  public:
+  // Throws std::invalid_argument for non-positive sizes or a gain or limit outside its range
+  // (docs/api.md, "What each configuration accepts").
   explicit Session(const HardwareConfig &config = {});
   Session(const Session &) = delete;
   Session &operator=(const Session &) = delete;
