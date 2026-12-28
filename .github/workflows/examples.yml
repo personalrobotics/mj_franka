@@ -87,7 +87,12 @@ jobs:
             # Every control and both arms against their rollout kernels; a scene body at handoff.
             "$RUNNER_TEMP/build-downstream/mpc_controls" --out "$RUNNER_TEMP/mpc-controls-$k.json" \
               | tee "$RUNNER_TEMP/mpc-controls-$k.txt"
+            # docs/outcomes.md, "Tests" (#174, #177): a batch's FAULT_NON_FINITE, from a
+            # deliberately faulty law of the consumer's own, both arms.
+            "$RUNNER_TEMP/build-downstream/faulty_law" --out "$RUNNER_TEMP/faulty-law-$k.json" \
+              | tee "$RUNNER_TEMP/faulty-law-$k.txt"
           done
+          cmp "$RUNNER_TEMP/faulty-law-1.json" "$RUNNER_TEMP/faulty-law-2.json"
           cmp "$RUNNER_TEMP/mpc-sphere-cpp-1.json" "$RUNNER_TEMP/mpc-sphere-cpp-2.json"
           cmp "$RUNNER_TEMP/mpc-checks-1.json" "$RUNNER_TEMP/mpc-checks-2.json"
           cmp "$RUNNER_TEMP/mpc-controls-1.json" "$RUNNER_TEMP/mpc-controls-2.json"
@@ -160,11 +165,16 @@ jobs:
             # #101: selection, against the native code through select_cases.
             python -I "$GITHUB_WORKSPACE/tests/test_selection.py" "selection-$k.json" \
               --cpp "$RUNNER_TEMP/build-downstream/select_cases" | tee "selection-$k.txt"
+            # #177: every shipped control's, session's and law's gains and limits refused where
+            # they are given, naming the parameter.
+            python -I "$GITHUB_WORKSPACE/tests/test_gain_refusals.py" "gain-refusals-$k.json" \
+              | tee "gain-refusals-$k.txt"
           done
           cmp contract-1.json contract-2.json && cmp branch-again-1.json branch-again-2.json
           cmp make-pool-1.json make-pool-2.json
           cmp batch-kernels-1.json batch-kernels-2.json
           cmp selection-1.json selection-2.json
+          cmp gain-refusals-1.json gain-refusals-2.json
           python -I -W always::DeprecationWarning "$GITHUB_WORKSPACE/examples/press.py" \
             > press.txt 2> press-warnings.txt
           grep -q "RolloutBatch\['stop'\] is 0.4's dict form" press-warnings.txt
@@ -533,6 +543,7 @@ jobs:
             ${{ runner.temp }}/mpc-handoff.txt
             ${{ runner.temp }}/mpc-sphere-cpp-*
             ${{ runner.temp }}/mpc-checks-*
+            ${{ runner.temp }}/faulty-law-*
             ${{ runner.temp }}/joint-motion-cpp.txt
             ${{ runner.temp }}/franky-report.json
             ${{ runner.temp }}/franky.txt

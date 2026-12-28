@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "cartesian_desired.hpp"
+#include "config_checks.hpp"
 #include "cartesian_stop.hpp"
 #include "external_torque.hpp"
 #include "franka_rate.hpp"
@@ -95,7 +96,7 @@ CartesianDesired cartesian_desired(bool pose, const std::array<double, 16> &publ
 }
 
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
+    : panda_(panda), c_(detail::checked(config)), one_(panda.model(), one_period(panda)),
       controller_(one_) {
   // Every reason is a literal shorter than this: a batch kernel's worker then never allocates.
   reason_.reserve(128);
@@ -118,7 +119,7 @@ CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config
 }
 
 CartesianMotion::CartesianMotion(const PandaModel &panda, CartesianConfig config, TorqueLaw &law)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
+    : panda_(panda), c_(detail::checked(config)), one_(panda.model(), one_period(panda)),
       controller_(one_) {
   reason_.reserve(128);
   if (c_.controller == InternalController::kCartesianImpedance)

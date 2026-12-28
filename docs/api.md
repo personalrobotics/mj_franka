@@ -131,6 +131,43 @@ out-of-tree program.
 - The **model** must outlive every object built from it. Construction throws if a named
   element is missing, an actuator does not drive its joint, or `tick != substeps * timestep`.
 
+### What each configuration accepts
+
+Every gain and limit is checked where it is given, before anything is built (#177): a NaN, an
+infinity or a value outside the range below throws `std::invalid_argument` (Python `ValueError`)
+whose message names the parameter, with its index, and the value, for example
+`MotionConfig.cartesian_stiffness[2] must be finite and > 0, got nan`. A pool checks its
+configuration before it starts a worker. Valid values behave as before.
+
+| Where it is given | Parameter | Accepted | Why |
+|---|---|---|---|
+| `TorqueConfig`, and the `torque` of `ImpedanceConfig`, `MotionConfig`, `CartesianConfig` and `TorqueSessionConfig` | `cutoff_frequency` | finite, > 0 | libfranka's `lowpassFilter` refuses zero, negative, infinite or NaN; 1000 or more turns the filter off |
+| `MotionConfig`, `CartesianConfig` | `cutoff_frequency` | finite, > 0 | as above |
+| | `rest_velocity` | finite, ≥ 0 | a bound on a speed |
+| | `cartesian_stiffness` (6) | finite, > 0 | setCartesianImpedance's K_x; checked under either internal controller |
+| `CartesianConfig` | `stop_deceleration` (3) | finite, > 0 | the stop's ramp lasts (π/2) speed / deceleration |
+| `ImpedanceConfig` | `stiffness`, `damping` (6 × 6) | finite | |
+| | `stop_force` | ≥ 0, +inf included | a force norm's bound; +inf, the default, is no stop |
+| `CartesianImpedance::set_gains`, `CartesianImpedanceLaw` and its `set_gains` | stiffness, damping (6 × 6) | finite | a refused `set_gains` leaves the gains unchanged |
+| `compliance_gains` | `translational`, `rotational` (3) | finite, ≥ 0 | the damping is 2 √k |
+| `JointImpedanceLaw` | `stiffness`, `damping` (7) | finite, ≥ 0 | |
+| `CartesianImpedanceLaw` | `alignment_translation`, `alignment_rotation` | finite, ≥ 0 | members set after construction: its `check_start` refuses the start |
+| `PandaConfig` (every control's model; `JointImpedance` has no other configuration) | `reflex_thresholds` (13), `max_velocity`, `max_acceleration`, `max_jerk`, `max_torque` (7), `max_torque_rate` | finite, > 0 | each divides a use that stops at 1 |
+| `HardwareConfig` (Python `hardware.Config`) | `stiffness`, `damping` (7) | finite, ≥ 0 | |
+| | `max_servo_torque` (7) | finite, > 0 | the servo's forcerange |
+| | `alignment_tolerance` | finite, ≥ 0 | |
+| `HardwareConfig`, `MotionSessionConfig`, `CartesianSessionConfig`, `TorqueSessionConfig` | `joint_reflex_nm` (7), `cartesian_reflex` (6) | finite, > 0 | setCollisionBehavior's thresholds |
+| `MotionSessionConfig`, `CartesianSessionConfig` | `motion` | as `MotionConfig`, `CartesianConfig` | |
+| | `joint_impedance` (7) | finite, ≥ 0 | setJointImpedance's stiffness |
+| `MotionSessionConfig` | `alignment_tolerance` | finite, ≥ 0 | |
+| `CartesianSessionConfig` | `alignment_translation`, `alignment_rotation` | finite, ≥ 0 | |
+| `TorqueSessionConfig` | `rest_velocity` | finite, ≥ 0 | |
+
+`PandaConfig`'s `grasp_force` and `reflex_offset` keep their own checks (above), and the
+transforms (`F_T_NE`, `NE_T_EE`, `EE_T_K`) theirs: a homogeneous transform. The servo's K and D
+are the model's, not a configuration's. `tests/gain_refusals.cpp` (ctest) and
+`tests/test_gain_refusals.py` try NaN, ±inf and the out-of-range values on every element above.
+
 ## Models
 
 `mj_franka.models` ships each robot (`"panda"`, `"fr3"`) in four variants, written by
@@ -618,8 +655,8 @@ The fault causes, with each one's index and value, and where a batch cannot reac
 - `FAULT_NON_FINITE`: a command, desired state or torque infinite or NaN. Index -1, value 0, except a
   joint command or a joint impedance's desired state: the joint, and the value. Every batch refuses
   a non-finite target, command or law target before any worker is touched, so in a batch it is only
-  a torque law's torque (`MotionPool` or `CartesianMotionPool` with `laws`, such as a
-  `JointImpedanceLaw` with an infinite gain), index -1. The joint forms are standalone only: a
+  a torque law's torque (`MotionPool` or `CartesianMotionPool` with `laws`; the shipped laws refuse
+  a non-finite gain, so only a law of your own), index -1. The joint forms are standalone only: a
   `Motion`'s command or a `JointImpedance`'s desired state given to `step`.
 - `FAULT_INVALID_COMMAND`: a pose that is no transformation, or an elbow sign other than ±1. Index
   -1, value 0.

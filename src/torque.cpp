@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "checkpoint_access.hpp"
+#include "config_checks.hpp"
 #include "franka_rate.hpp"
 #include "joint_impedance.hpp"
 #include "v5_velocity.hpp"
@@ -29,7 +30,7 @@ constexpr int kExtra = 2 + 7;
 }  // namespace
 
 TorqueControl::TorqueControl(const PandaModel &panda, TorqueConfig config, bool check_rate)
-    : panda_(panda), c_(config), check_rate_(check_rate),
+    : panda_(panda), c_(detail::checked(config)), check_rate_(check_rate),
       config_id_(torque_config_id(config, check_rate)),
       one_(panda.model(), one_period(panda)),
       controller_(one_) {

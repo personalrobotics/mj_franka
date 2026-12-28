@@ -4,8 +4,10 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <stdexcept>
 #include <string>
 
+#include "config_checks.hpp"
 #include "franka_rate.hpp"
 #include "impedance_law.hpp"
 #include "panda_kinematics.hpp"
@@ -34,7 +36,12 @@ void TorqueLaw::restore_state(const double *) noexcept {}
 
 std::uint64_t TorqueLaw::state_id() const { return 0; }
 
-CartesianImpedanceLaw::CartesianImpedanceLaw(const ImpedanceGains &gains) : gains_(gains) {}
+CartesianImpedanceLaw::CartesianImpedanceLaw(const ImpedanceGains &gains)
+    : gains_(detail::checked(gains, "CartesianImpedanceLaw", "stiffness", "damping")) {}
+
+void CartesianImpedanceLaw::set_gains(const ImpedanceGains &gains) {
+  gains_ = detail::checked(gains, "CartesianImpedanceLaw.set_gains", "stiffness", "damping");
+}
 
 void CartesianImpedanceLaw::torque(const TorqueObservation &o, const double *target,
                                    double *tau) noexcept {
@@ -58,6 +65,15 @@ std::string CartesianImpedanceLaw::check_target(const double *target) const {
 
 std::string CartesianImpedanceLaw::check_start(const TorqueObservation &o,
                                                const double *first_target) const {
+  // The tolerances are public members, set after construction: checked here, before the start.
+  try {
+    detail::require("CartesianImpedanceLaw", "alignment_translation", alignment_translation,
+                    detail::Range::kNonNegative);
+    detail::require("CartesianImpedanceLaw", "alignment_rotation", alignment_rotation,
+                    detail::Range::kNonNegative);
+  } catch (const std::invalid_argument &e) {
+    return e.what();
+  }
   std::array<double, 16> first;
   std::copy(first_target, first_target + 16, first.begin());
   const pk::Pose want = pk::from_array(first), at = pk::from_array(o.O_T_EE);
@@ -68,6 +84,13 @@ std::string CartesianImpedanceLaw::check_start(const TorqueObservation &o,
          " rad from the measured end effector pose (tolerances " +
          std::to_string(alignment_translation) + " m, " + std::to_string(alignment_rotation) +
          " rad)";
+}
+
+JointImpedanceLaw::JointImpedanceLaw(const std::array<double, 7> &stiffness,
+                                     const std::array<double, 7> &damping)
+    : stiffness_(stiffness), damping_(damping) {
+  detail::require("JointImpedanceLaw", "stiffness", stiffness_, detail::Range::kNonNegative);
+  detail::require("JointImpedanceLaw", "damping", damping_, detail::Range::kNonNegative);
 }
 
 void JointImpedanceLaw::torque(const TorqueObservation &o, const double *target,

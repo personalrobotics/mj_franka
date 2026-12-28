@@ -2670,9 +2670,9 @@ def fault_cause_checks(arm, low):
     - with the elbow (raw pose): the elbow stepped 0.01 rad (FAULT_ELBOW, velocity 0, 10 rad/s);
       the rotation scaled by 1.01, no transformation (FAULT_INVALID_COMMAND); the elbow's sign 0.5
       (FAULT_INVALID_COMMAND); the elbow's sign flipped (FAULT_ELBOW_SIGN on q4, index 3, the
-      solution's q4);
-    - a torque law with infinite stiffness (MotionPool, JointImpedanceLaw): its torque is not
-      finite: FAULT_NON_FINITE, -1, 0.
+      solution's q4).
+    A batch's FAULT_NON_FINITE, a law's torque that is not finite, needs a deliberately faulty
+    law, which Python cannot pass to a batch: examples/downstream/faulty_law.cpp has it (#177).
     And where only a standalone control reaches it (fault_cause):
     - a non-finite torque (TorqueControl: FAULT_NON_FINITE, -1), joint 3's desired position NaN
       (JointImpedance: index 2, the NaN) and joint 4's command inf (Motion: index 3, inf): every
@@ -2732,15 +2732,6 @@ def fault_cause_checks(arm, low):
           "is no transformation, an elbow sign 0.5 and a flipped one: FAULT_ELBOW (velocity), "
           "FAULT_INVALID_COMMAND twice, FAULT_ELBOW_SIGN on q4", ok,
           "; ".join(cause_text(b, i) for i in range(m)))
-    law = MotLaw(arm, "joint position")
-    lp, lqt = law.parent(False)
-    infinite = mj_franka.hardware.JointImpedanceLaw(stiffness=np.full(7, np.inf))
-    b = law.rollout(mj_franka.MotionPool(arm.panda, law.config, 2, laws=infinite), lp,
-                    law.commands(lp, lqt, ["free"]))
-    check("cause", f"{sec} MotionPool with a JointImpedanceLaw of infinite stiffness: the law's "
-          "torque is not finite: FAULT_NON_FINITE, -1, 0 at the first period",
-          fault_named(b, 0, RC.FAULT_NON_FINITE, -1) and b.terminal.cause_value[0] == 0.0
-          and b.periods[0] == 1, cause_text(b, 0))
 
     nan = np.full(7, np.nan)
     d = arm.home()

@@ -70,15 +70,18 @@ struct ImpedanceStep {
 
 class CartesianImpedance {
  public:
-  // Throws std::invalid_argument as TorqueControl does, or for an F_T_NE or NE_T_EE that is not a
-  // homogeneous transform. The PandaModel's mjModel must outlive the object.
+  // Throws std::invalid_argument as TorqueControl does, for an F_T_NE or NE_T_EE that is not a
+  // homogeneous transform, or for a gain or stop_force outside its range (docs/api.md, "What
+  // each configuration accepts").
+  // The PandaModel's mjModel must outlive the object.
   CartesianImpedance(const PandaModel &panda, ImpedanceConfig config = {});
   CartesianImpedance(const CartesianImpedance &) = delete;
   CartesianImpedance &operator=(const CartesianImpedance &) = delete;
 
   const ImpedanceConfig &config() const { return c_; }
   // Change the gains between periods (configuration, not state: a checkpoint does not hold them).
-  void set_gains(const ImpedanceGains &gains) { c_.gains = gains; }
+  // Throws std::invalid_argument, the gains unchanged, for a value that is not finite.
+  void set_gains(const ImpedanceGains &gains);
 
   void start(mjData *d) { torque_.start(d); }
   // One period toward target (O_T_EE_d, 16 values column-major). Throws std::logic_error unless
@@ -132,8 +135,8 @@ struct ImpedancePoolAccess;  // the Python binding's batch form (src/impedance_b
 
 class ImpedancePool {
  public:
-  // workers and pin as Pool's. Every worker runs the same configuration; a batch may give each
-  // item its own gains.
+  // workers and pin as Pool's. Every worker runs the same configuration, checked as
+  // CartesianImpedance's before any worker is built; a batch may give each item its own gains.
   ImpedancePool(const PandaModel &panda, ImpedanceConfig config, int workers, bool pin = true);
 
   int workers() const { return pool_.workers(); }

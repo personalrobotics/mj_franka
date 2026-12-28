@@ -100,8 +100,9 @@ struct CartesianPeriod {
 class CartesianMotion {
  public:
   // Throws std::invalid_argument for a model timestep other than 1 ms, a non-direct target
-  // mapping, an F_T_NE or NE_T_EE that is not a homogeneous transform, or, under the internal
-  // Cartesian impedance controller, as Motion's. The PandaModel's mjModel must outlive the motion.
+  // mapping, an F_T_NE or NE_T_EE that is not a homogeneous transform, a gain or limit outside
+  // its range (docs/api.md, "What each configuration accepts"), or, under the internal Cartesian
+  // impedance controller, as Motion's. The PandaModel's mjModel must outlive the motion.
   CartesianMotion(const PandaModel &panda, CartesianConfig config = {});
   // With an external torque (config.external_torque set), as Motion's.
   CartesianMotion(const PandaModel &panda, CartesianConfig config, TorqueLaw &law);

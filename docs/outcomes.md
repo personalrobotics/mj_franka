@@ -874,8 +874,10 @@ points:
    - finishing while moving;
    - the fault causes the raw candidates do not plant: a joint walked past its position limit,
      a joint's and a twist's jerk, an elbow jump, a pose that is no transformation, an elbow sign
-     0.5 and a flipped one (raw `MotionPool` and `CartesianMotionPool`), and a torque law with
-     infinite stiffness (`FAULT_NON_FINITE`, `MotionPool`);
+     0.5 and a flipped one (raw `MotionPool` and `CartesianMotionPool`), and a deliberately faulty
+     torque law whose torque is NaN (`FAULT_NON_FINITE`, `MotionPool`, both arms; the downstream
+     consumer `examples/downstream/faulty_law.cpp`, since the shipped laws refuse a non-finite
+     gain, #177);
    - what only a standalone control reaches, through its `fault_cause`: `FAULT_NON_FINITE` on a
      joint (every batch refuses a non-finite input) and `FAULT_STOP_NOT_AT_REST` (no kernel calls
      `stop()`); and `restore()` clearing `fault_cause`, which no checkpoint holds;

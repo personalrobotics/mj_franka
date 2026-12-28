@@ -101,6 +101,14 @@ target_link_libraries(stateful_law PRIVATE mj_franka::mj_franka)
 target_compile_definitions(stateful_law PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}")
 mjf_link_mujoco(stateful_law)
 
+# A deliberately faulty law whose torque is NaN in a batch, on both arms: the candidate's cause is
+# FAULT_NON_FINITE (docs/outcomes.md, "Tests"; #174, #177); offline.
+add_executable(faulty_law faulty_law.cpp)
+target_link_libraries(faulty_law PRIVATE mj_franka::mj_franka)
+target_compile_definitions(faulty_law PRIVATE MJF_PANDA_XML="${mj_franka_PANDA_XML}"
+  MJF_FR3_XML="${mj_franka_FR3_XML}")
+mjf_link_mujoco(faulty_law)
+
 # examples/branch_again.py in C++ (docs/rollout.md): branch, choose and branch again with Pool and
 # ImpedancePool behind one contract; offline.
 add_executable(branch_again branch_again.cpp)

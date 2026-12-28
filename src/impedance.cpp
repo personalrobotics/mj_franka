@@ -11,6 +11,7 @@
 #include <stdexcept>
 
 #include "cartesian_desired.hpp"
+#include "config_checks.hpp"
 #include "franka_rate.hpp"
 #include "impedance_law.hpp"
 #include "outcome.hpp"
@@ -30,6 +31,10 @@ constexpr size_t kParallelCheckValuesPerWorker = size_t(1) << 14;
 
 ImpedanceGains compliance_gains(const std::array<double, 3> &translational,
                                 const std::array<double, 3> &rotational, const double *O_R_C) {
+  // The damping is 2 sqrt(k).
+  using detail::Range;
+  detail::require("compliance_gains", "translational", translational, Range::kNonNegative);
+  detail::require("compliance_gains", "rotational", rotational, Range::kNonNegative);
   Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
   if (O_R_C) R = Eigen::Matrix3d::Map(O_R_C);
   Eigen::Matrix<double, 6, 6> K = Eigen::Matrix<double, 6, 6>::Zero(), D = K;
@@ -45,10 +50,15 @@ ImpedanceGains compliance_gains(const std::array<double, 3> &translational,
 }
 
 CartesianImpedance::CartesianImpedance(const PandaModel &panda, ImpedanceConfig config)
-    : panda_(panda), c_(config), torque_(panda, config.torque, config.check_rate) {
+    : panda_(panda), c_(detail::checked(config)),
+      torque_(panda, config.torque, config.check_rate) {
   if (!franka_rate::is_homogeneous(c_.F_T_NE) || !franka_rate::is_homogeneous(c_.NE_T_EE))
     throw std::invalid_argument("F_T_NE and NE_T_EE must be homogeneous transforms");
   F_T_EE_ = pk::to_array(pk::from_array(c_.F_T_NE) * pk::from_array(c_.NE_T_EE));
+}
+
+void CartesianImpedance::set_gains(const ImpedanceGains &gains) {
+  c_.gains = detail::checked(gains, "CartesianImpedance.set_gains", "stiffness", "damping");
 }
 
 std::array<double, 16> CartesianImpedance::forward(const std::array<double, 7> &q) const {
@@ -105,7 +115,8 @@ MotionStatus CartesianImpedance::run(mjData *d, const double *targets, int n,
 
 ImpedancePool::ImpedancePool(const PandaModel &panda, ImpedanceConfig config, int workers,
                              bool pin)
-    : panda_(panda), c_(config), pool_(panda, workers, pin), arm_(detail::arm_bodies(panda)),
+    : panda_(panda), c_(detail::checked(config)), pool_(panda, workers, pin),
+      arm_(detail::arm_bodies(panda)),
       F_T_EE_(end_effector(config.F_T_NE, config.NE_T_EE)) {
   for (int w = 0; w < workers; ++w) ctl_.push_back(std::make_unique<CartesianImpedance>(panda, c_));
 }

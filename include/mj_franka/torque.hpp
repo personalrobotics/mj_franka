@@ -66,8 +66,9 @@ struct TorqueStep {
 
 class TorqueControl {
  public:
-  // Throws std::invalid_argument for a model timestep other than 1 ms or a non-direct target
-  // mapping. The PandaModel's mjModel must outlive the object. check_rate is the robot's torque
+  // Throws std::invalid_argument for a model timestep other than 1 ms, a non-direct target
+  // mapping, or a cutoff_frequency that is not finite and > 0. The PandaModel's mjModel must
+  // outlive the object. check_rate is the robot's torque
   // rate check (rate_error), on as on the robot. Off, a torque is applied however fast it
   // changes: for the robot's own internal controllers, which the check does not cover, and for
   // callers that check it themselves or compare with a reference that did not (docs/torque.md).

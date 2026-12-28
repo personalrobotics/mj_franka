@@ -5,6 +5,8 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "config_checks.hpp"
+
 namespace mj_franka {
 
 namespace {
@@ -17,7 +19,8 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 
 }  // namespace
 
-MotionSession::MotionSession(const MotionSessionConfig &config) : c_(config) {
+MotionSession::MotionSession(const MotionSessionConfig &config)
+    : c_(detail::checked(config)) {
   if (c_.max_commands < 1 || c_.trace_steps < 1)
     throw std::invalid_argument("max_commands and trace_steps must be positive");
   if (c_.motion.controller != InternalController::kJointImpedance)

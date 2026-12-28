@@ -82,8 +82,9 @@ struct TorqueTraceRow {
 class TorqueSession {
  public:
   // The law must outlive the session. Throws std::invalid_argument for a target width outside
-  // 1..kMaxTargetWidth, non-positive sizes, a negative rest_velocity or max_stop_periods, or an
-  // F_T_NE or NE_T_EE that is not a homogeneous transform.
+  // 1..kMaxTargetWidth, non-positive sizes, a negative max_stop_periods, an F_T_NE or NE_T_EE
+  // that is not a homogeneous transform, or a gain or limit outside its range (rest_velocity
+  // included; docs/api.md, "What each configuration accepts").
   TorqueSession(TorqueLaw &law, const TorqueSessionConfig &config = {});
   TorqueSession(const TorqueSession &) = delete;
   TorqueSession &operator=(const TorqueSession &) = delete;

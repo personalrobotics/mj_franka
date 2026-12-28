@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "cartesian_desired.hpp"
+#include "config_checks.hpp"
 #include "external_torque.hpp"
 #include "franka_rate.hpp"
 #include "generator_checks.hpp"
@@ -42,7 +43,7 @@ bool at_rest(const std::array<double, 7> &dq, double rest) {
 }  // namespace
 
 Motion::Motion(const PandaModel &panda, MotionConfig config)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
+    : panda_(panda), c_(detail::checked(config)), one_(panda.model(), one_period(panda)),
       controller_(one_) {
   // Every reason is a literal shorter than this: a batch kernel's worker then never allocates.
   reason_.reserve(kReasonCapacity);
@@ -64,7 +65,7 @@ Motion::Motion(const PandaModel &panda, MotionConfig config)
 }
 
 Motion::Motion(const PandaModel &panda, MotionConfig config, TorqueLaw &law)
-    : panda_(panda), c_(config), one_(panda.model(), one_period(panda)),
+    : panda_(panda), c_(detail::checked(config)), one_(panda.model(), one_period(panda)),
       controller_(one_) {
   reason_.reserve(kReasonCapacity);
   if (c_.controller == InternalController::kCartesianImpedance)
