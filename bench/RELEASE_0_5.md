@@ -853,3 +853,31 @@ Q2 is satisfied for the merged candidate. The two earlier failures stay in this 
 5. **The controls fail as before: hit.**
 
 **What the miss changes:** nothing about a gate. The prediction assumed the 5-pair runs' traced excess. At 20 pairs that excess is near the floor of what the run resolves. #169 keeps the T = 4000 page-fault step, which is measured directly and does not depend on this fit.
+
+## Re-frozen on MuJoCo 4.2.0 (#158 step 1; declared 2026-12-29, before running)
+
+#158 moves mj_franka to MuJoCo 4.2.0. The baseline above is 0.4.0's library on 3.14.0, so a later
+candidate on 4.2.0 compared against it would measure the engine as well as the candidate. This
+re-freeze gives the next release's gates a baseline on the same engine. The 3.14.0 baseline and
+its results above stay as they are, the record for 0.5.0.
+
+- **What it is.** `bench/siddh-rollout-baseline-42.sh`, on siddh, at the commit that adds it: the
+  branch `mujoco-4.2`, 0.5.0's library on MuJoCo 4.2.0. Same instrument, units, scenes, pairing,
+  statistics, rounds, pinning (`taskset -c 0-15`), outputs and 30 pairs as the 3.14.0 baseline:
+  - **B1, A/A:** the source build against itself, the 28 native units.
+  - **B2, Python against native:** the wheel's Python against `rollout_bench` linked to the same
+    wheel's archive (`bench/wheel`), the 12 Python units.
+  - **B4, wheel against source (reported):** the 28 native units.
+- **The wheel.** `mj_franka-0.5.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl`,
+  built by the release workflow from 5fa7065 (run 52259539659), sha256
+  `baad9327b049df11306300121d75f996a9753be2115c5ad01a8181f42646cfaa`, requiring
+  `mujoco==4.2.0`. The commit that adds the job changes only `bench/` and this file, so its
+  Python sources, headers and models equal the wheel's; the job checks that before timing.
+- **Engine and numpy.** The source build takes MuJoCo from a fresh venv with `mujoco==4.2.0` and
+  `numpy==2.5.5`, the 3.14.0 baseline's numpy (its `py040-freeze.txt`). The wheel's venv pins the
+  same numpy. Both venvs must report mujoco 4.2.0, and both freezes are saved with the run.
+- **Dropped stages.**
+  - ctest `alloc` and `branching`: they load `reference/`'s assembly scene, exported by 3.14.0,
+    which 4.2.0 cannot load. They run again once #158 step 2 re-exports it.
+  - B3, v0.3.0 against 0.4: v0.3.0 is pinned to MuJoCo 3.14.0 and does not build on 4.2.0.
+- **Not read.** Nothing in the job reads `.cache/mj_assembly` or `reference/`.
