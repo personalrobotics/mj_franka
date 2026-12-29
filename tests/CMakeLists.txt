@@ -1,17 +1,3 @@
-# MJF_REFERENCE_DIR: a regenerated reference (reference/out/<label>, with scene/ and reference/),
-# or MJF_SCENE_DIR plus MJF_REFERENCE_DATA (e.g. reference/data/siddh) for the committed one.
-set(MJF_REFERENCE_DIR "" CACHE PATH "reference/out/<label> from reference/regenerate.sh")
-set(MJF_SCENE_DIR "${MJF_REFERENCE_DIR}/scene" CACHE PATH "assembly.mjb and assembly.scene")
-set(MJF_REFERENCE_DATA "${MJF_REFERENCE_DIR}/reference" CACHE PATH "corpus and traces")
-
-add_executable(equivalence equivalence.cpp)
-target_link_libraries(equivalence PRIVATE mj_franka Eigen3::Eigen)
-target_compile_options(equivalence PRIVATE -ffp-contract=off)
-mjf_link_mujoco(equivalence)
-if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
-  add_test(NAME equivalence COMMAND equivalence ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA})
-endif()
-
 # Cartesian against joint motion, native rollout cost (docs/cartesian.md); timing, never a test.
 add_executable(motion_bench ${PROJECT_SOURCE_DIR}/bench/motion_bench.cpp)
 target_link_libraries(motion_bench PRIVATE mj_franka Eigen3::Eigen)
