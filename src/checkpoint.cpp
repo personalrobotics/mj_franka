@@ -6,8 +6,10 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "checkpoint_access.hpp"
+#include "test_plants.hpp"
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/joint_impedance.hpp"
 #include "mj_franka/torque.hpp"
@@ -161,8 +163,19 @@ void Checkpoint::assign_state(const PandaModel &panda, const mjData *d, const Co
 void restore_state(const PandaModel &panda, mjData *d, Controller &controller, const double *world,
                    const double *block) {
   const mjModel *m = panda.model();
+#ifdef MJF_TEST_PLANTS
+  namespace tp = test_plants;
+  std::vector<double> warm;  // the warmstart d held
+  if (tp::defect == tp::kRestoreKeepWarmstart)
+    warm.assign(d->qacc_warmstart, d->qacc_warmstart + m->nv);
+#endif
   mj_resetData(m, d);
   mj_setState(m, d, world, mjSTATE_INTEGRATION);
+#ifdef MJF_TEST_PLANTS
+  if (tp::defect == tp::kRestoreFlipByte) reinterpret_cast<unsigned char *>(d->qvel)[0] ^= 1;
+  if (tp::defect == tp::kRestoreKeepWarmstart)
+    std::copy(warm.begin(), warm.end(), d->qacc_warmstart);
+#endif
   mj_forward(m, d);
   controller.restore(block);
 }

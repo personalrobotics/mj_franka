@@ -17,38 +17,10 @@ target_link_libraries(core_bench PRIVATE mj_franka Eigen3::Eigen)
 target_compile_options(core_bench PRIVATE -ffp-contract=off)
 mjf_link_mujoco(core_bench)
 
-add_executable(alloc alloc.cpp)
-target_link_libraries(alloc PRIVATE mj_franka Eigen3::Eigen)
-target_compile_options(alloc PRIVATE -ffp-contract=off)
-target_compile_definitions(alloc PRIVATE
-  MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
-mjf_link_mujoco(alloc)
-if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
-  add_test(NAME alloc COMMAND alloc ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA})
-endif()
-
 add_executable(profile ${PROJECT_SOURCE_DIR}/bench/profile.cpp)
 target_link_libraries(profile PRIVATE mj_franka Eigen3::Eigen)
 target_compile_options(profile PRIVATE -ffp-contract=off)
 mjf_link_mujoco(profile)
-
-add_executable(branching branching.cpp)
-target_link_libraries(branching PRIVATE mj_franka Eigen3::Eigen)
-target_compile_options(branching PRIVATE -ffp-contract=off)
-mjf_link_mujoco(branching)
-if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
-  add_test(NAME branching COMMAND branching ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA}
-           ${CMAKE_CURRENT_BINARY_DIR}/branching.json)
-endif()
-
-add_executable(hardware hardware.cpp)
-target_link_libraries(hardware PRIVATE mj_franka Eigen3::Eigen)
-target_compile_options(hardware PRIVATE -ffp-contract=off)
-mjf_link_mujoco(hardware)
-if(MJF_REFERENCE_DIR OR MJF_REFERENCE_DATA)
-  add_test(NAME hardware COMMAND hardware ${MJF_SCENE_DIR} ${MJF_REFERENCE_DATA}
-           ${CMAKE_CURRENT_BINARY_DIR}/hardware.json)
-endif()
 
 # Cartesian against joint motion, native rollout cost (docs/cartesian.md); timing, never a test.
 add_executable(motion_bench ${PROJECT_SOURCE_DIR}/bench/motion_bench.cpp)
@@ -175,3 +147,17 @@ target_compile_definitions(mpc_checks PRIVATE
   MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml")
 mjf_link_mujoco(mpc_checks)
 add_test(NAME mpc_checks COMMAND mpc_checks --out ${CMAKE_CURRENT_BINARY_DIR}/mpc_checks.json)
+
+# Pool, checkpoints and the hardware path on the packaged arms pressing on a table
+# (packaged_scene.hpp): exact branching (#3), zero steady-state allocation (#2) and the Session's
+# law on recorded edges (#6), each with the planted defects it must catch (src/test_plants.hpp).
+foreach(_t branching alloc hardware)
+  add_executable(${_t} ${_t}.cpp)
+  target_link_libraries(${_t} PRIVATE mj_franka_planted Eigen3::Eigen)
+  target_compile_options(${_t} PRIVATE -ffp-contract=off)
+  target_compile_definitions(${_t} PRIVATE
+    MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml"
+    MJF_FR3_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/fr3/fr3.xml")
+  mjf_link_mujoco(${_t})
+  add_test(NAME ${_t} COMMAND ${_t} ${CMAKE_CURRENT_BINARY_DIR}/${_t}.json)
+endforeach()

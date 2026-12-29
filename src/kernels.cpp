@@ -19,6 +19,7 @@
 #include "trace_rows.hpp"
 #include "outcome.hpp"
 #include "pool_access.hpp"
+#include "test_plants.hpp"
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/impedance.hpp"
 #include "mj_franka/joint_impedance.hpp"
@@ -55,23 +56,8 @@ TorqueLaw *detail::KernelAccess::law(CartesianMotion &m) {
 }
 
 #ifdef MJF_TEST_PLANTS
-// Defects planted in a test build only (tests/batch_kernels.cpp): each makes a worker's restore
-// skip or damage one part of the parent, which the A, B, A and restored-vs-uninterrupted checks
-// must detect, or (kShareLaw, read at construction) makes every worker's motion use law 0, or
-// (kSkipLawState) leaves a worker's law with the state its previous candidate left, as a restore
-// that skips TorqueLaw::restore_state would. The library proper has none of this code.
-namespace test_plants {
-enum : int {
-  kNone = 0,
-  kSkipController = 1,
-  kSkipControl = 2,
-  kSkipWarmstart = 3,
-  kZeroHistory = 4,
-  kShareLaw = 5,
-  kSkipLawState = 6
-};
-int defect = kNone;
-}  // namespace test_plants
+// The planted defects (test_plants.hpp), which the kernels' restore of a parent reads.
+int test_plants::defect = test_plants::kNone;
 #endif
 
 namespace {

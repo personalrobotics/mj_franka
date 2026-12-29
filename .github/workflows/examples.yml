@@ -1007,7 +1007,7 @@ jobs:
     timeout-minutes: 30
     env:
       # Each name is a ctest that writes tests/<name>.json, given as its only argument.
-      CTESTS: gain_refusals batch_kernels law_state  # #177, #100, #101
+      CTESTS: gain_refusals batch_kernels law_state branching alloc hardware  # #177, #100, #101, #3, #2, #6
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
