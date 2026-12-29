@@ -35,7 +35,12 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
 {
   stage "start: tools $T, B $B, baseline run $BTS, repeats $NK, diagnosis $ND, host $(hostname)"
   date -u +%FT%TZ; sha256sum "$0"
-  ASMPY=$(cd $M/.cache/mj_assembly && uv run --frozen python -c 'import sys;print(sys.executable)')
+  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): the repository's pin, with the numpy and Python
+  # of the environment the 0.5 runs took it from.
+  [ -x $O/mujoco-py/bin/python ] || { uv venv -q --python 3.14 --python-preference only-managed \
+    $O/mujoco-py && VIRTUAL_ENV=$O/mujoco-py uv pip install -q mujoco==3.14.0 numpy==2.5.3; } \
+    || die "mujoco venv"
+  MJPY=$O/mujoco-py/bin/python
   echo "c++ $(c++ --version | head -1); uv $(uv --version); kernel $(uname -r); glibc $(ldd --version | head -1)"
   lscpu | grep -E "Model name|^CPU\(s\)"; free -g | head -2; tmux ls
 
@@ -72,7 +77,7 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
   build() {  # build <arm> <worktree>
     stage "build $1 from $2 ($(git -C $2 rev-parse HEAD))"; git -C $2 status --porcelain; git -C $2 diff
     $CMAKE -S $2 -B $O/build-$1 -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DMJF_PYTHON_EXECUTABLE=$ASMPY -DEIGEN3_INCLUDE_DIR=$E -DMJF_SCENE_DIR=$RO/scene \
+      -DMJF_PYTHON_EXECUTABLE=$MJPY -DEIGEN3_INCLUDE_DIR=$E -DMJF_SCENE_DIR=$RO/scene \
       -DMJF_REFERENCE_DATA=$2/reference/data/siddh > $O/build-$1.log 2>&1 \
       && $CMAKE --build $O/build-$1 --target rollout_memory >> $O/build-$1.log 2>&1 \
       || { tail -30 $O/build-$1.log; die "build $1"; }
