@@ -993,3 +993,56 @@ jobs:
           name: fr3-libfranka
           path: ${{ runner.temp }}/fr3/
           if-no-files-found: warn
+
+  ctests:
+    # The standalone ctests, which need no reference scene (tests/CMakeLists.txt; #207), from the
+    # library built as the release builds it (Release; the target's -ffp-contract=off), with the
+    # pinned mujoco wheel as MuJoCo. Each runs twice; its two reports must be byte-identical.
+    # mpc_checks runs in the examples job, built against the installed package.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      # Each name is a ctest that writes tests/<name>.json, given as its only argument.
+      CTESTS: gain_refusals batch_kernels law_state  # #177, #100, #101
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: "0.13.0"
+
+      - name: Build the standalone ctests
+        run: |
+          mkdir -p "$RUNNER_TEMP/ctests"
+          uv venv --python 3.12 --python-preference only-managed "$RUNNER_TEMP/venv"
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install -r pyproject.toml
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip freeze | tee "$RUNNER_TEMP/ctests/requirements.txt"
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release \
+            -DMJF_PYTHON_EXECUTABLE="$RUNNER_TEMP/venv/bin/python"
+          cmake --build "$RUNNER_TEMP/build" -j --target $CTESTS
+
+      - name: Run them twice and compare the reports
+        run: |
+          for k in 1 2; do
+            ctest --test-dir "$RUNNER_TEMP/build" -R "^(${CTESTS// /|})\$" \
+              --no-tests=error --output-on-failure | tee "$RUNNER_TEMP/ctests/ctest-$k.txt"
+            for t in $CTESTS; do
+              cp "$RUNNER_TEMP/build/tests/$t.json" "$RUNNER_TEMP/ctests/$t-$k.json"
+            done
+          done
+          for t in $CTESTS; do
+            cmp "$RUNNER_TEMP/ctests/$t-1.json" "$RUNNER_TEMP/ctests/$t-2.json"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: ctests-${{ matrix.os }}
+          path: ${{ runner.temp }}/ctests/
+          if-no-files-found: warn

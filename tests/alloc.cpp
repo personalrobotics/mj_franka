@@ -128,7 +128,8 @@ int main(int argc, char **argv) {
   mju_user_malloc = count_malloc;
   mju_user_free = count_free;
   const std::string scene = argv[1], ref = argv[2];
-  mjModel *m = mj_loadModel((scene + "/assembly.mjb").c_str(), nullptr);
+  mjModel *m = t::load_model(scene + "/assembly.mjb");
+  if (!m) return 1;
   const t::AssemblyJudge judge(m, t::read_scene(scene + "/assembly.scene"));
   const PandaModel panda(m, PandaConfig::assembly_m1());
   const auto cases = t::read_scene(ref + "/bench_cases.txt");
