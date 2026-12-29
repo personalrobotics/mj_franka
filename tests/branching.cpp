@@ -229,9 +229,10 @@ std::string split(const Arm &a, std::ostringstream &json) {
       return name + ": a resume without the " + (warm ? "controller history" : "warmstart") +
              " was not told apart";
     for (const Tick &tk : whole) all.value(tk.digest);
-    if (verbose) std::printf("  split: %s, %zu ticks (stop: %s), resumed at %zu boundaries: equal bitwise; "
-                "resumes without the warmstart or the controller history differ\n",
-                run.name, whole.size(), verdict_name(whole.back().verdict), splits.size());
+    if (verbose)
+      std::printf("  split: %s, %zu ticks (stop: %s), resumed at %zu boundaries: equal bitwise; "
+                  "resumes without the warmstart or the controller history differ\n",
+                  run.name, whole.size(), verdict_name(whole.back().verdict), splits.size());
     json << "      {\"run\": \"" << run.name << "\", \"ticks\": " << whole.size()
          << ", \"stop\": \"" << verdict_name(whole.back().verdict) << "\", \"splits\": [";
     for (size_t i = 0; i < splits.size(); ++i) json << (i ? ", " : "") << splits[i];
@@ -264,8 +265,9 @@ std::string aba(const Arm &a, std::ostringstream &json) {
   if (!(parent == parent_copy)) return "aba: the parent checkpoint changed";
   Fnv f;
   f.bytes(af.data().data(), af.data().size() * 8);
-  if (verbose) std::printf("  aba: A, B, A from the contact parent on one worker: both A equal a fresh A; "
-              "parent unchanged\n");
+  if (verbose)
+    std::printf("  aba: A, B, A from the contact parent on one worker: both A equal a fresh A; "
+                "parent unchanged\n");
   json << "    \"aba\": {\"a\": \"contact_edge_" << ea << "\", \"b\": \"contact_edge_" << eb
        << "\", \"a_child\": \"" << hex(f.h) << "\", \"pass\": true},\n";
   return "";
@@ -329,9 +331,10 @@ std::string order(const Arm &a, std::ostringstream &json) {
     }
     if (pi == 1 && stops[static_cast<int>(Stop::kReflex)] == 0)
       return "order: no contact sibling was reflex-terminated";
-    if (verbose) std::printf("  order: %s parent, %d siblings (%d complete, %d reflex, %d task, %d limit) x 3 "
-                "orders x {1, 4, 18} workers equal the serial run\n",
-                names[pi], n, stops[0], stops[1], stops[2], stops[3]);
+    if (verbose)
+      std::printf("  order: %s parent, %d siblings (%d complete, %d reflex, %d task, %d limit) x "
+                  "3 orders x {1, 4, 18} workers equal the serial run\n",
+                  names[pi], n, stops[0], stops[1], stops[2], stops[3]);
     json << "      {\"parent\": \"" << names[pi] << "\", \"siblings\": " << n
          << ", \"stops\": {\"none\": " << stops[0] << ", \"reflex\": " << stops[1]
          << ", \"task\": " << stops[2] << ", \"limit\": " << stops[3] << "}, \"batches\": "
@@ -424,7 +427,8 @@ int main(int argc, char **argv) {
     } plants[] = {{"pool_keep_warmstart", test_plants::kPoolKeepWarmstart, false, false, true},
                   {"pool_keep_controller", test_plants::kPoolKeepController, false, false, true},
                   {"restore_flip_byte", test_plants::kRestoreFlipByte, true, false, false},
-                  {"restore_keep_warmstart", test_plants::kRestoreKeepWarmstart, true, true, false}};
+                  {"restore_keep_warmstart", test_plants::kRestoreKeepWarmstart, true, true,
+                   false}};
     std::printf("planted defects (panda):\n");
     verbose = false;
     json << "  \"plants\": {\n";
