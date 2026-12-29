@@ -46,10 +46,10 @@ PASS
 | Surface | Arms | End effector | Client / profile | Tooling | Status | Test (job) | Gap |
 |---|---|---|---|---|---|---|---|
 | C++ | Panda, FR3 | H | — | `find_package(mj_franka)` or the wheel's CMake dir | supported | `tests/branching.cpp` (siddh only); `examples/downstream/press.cpp` (`examples`) | — |
-| Python | Panda, FR3 | H, B, T | — | the wheel | supported | `tests/test_profiles.py::siblings` (`examples`); `tests/test_models.py::config` (`examples`); `tests/test_self_collision.py::tool` (`examples`); `tests/test_python.py::pool` (siddh only); `tests/test_batch_kernels.py::outcomes` (`examples`); `tests/test_batch_kernels.py::trace groups` (`examples`) | #114 |
+| Python | Panda, FR3 | H, B, T | — | the wheel | supported | `tests/test_profiles.py::siblings` (`examples`); `tests/test_models.py::config` (`examples`); `tests/test_self_collision.py::tool` (`examples`); `tests/test_batch_kernels.py::outcomes` (`examples`); `tests/test_batch_kernels.py::trace groups` (`examples`) | #114 |
 | `fci.Arm` | — | — | — | — | not offered | — | — |
 | Served clients | — | — | — | — | not offered | — | — |
-| `FrankaRobot` `Session` | Panda | H | libfranka 0.9.2 | `-DMJF_LIBFRANKA=ON` | supported offline, never connected | `tests/hardware.cpp::setup` (siddh only); `tests/test_python.py::hardware` (siddh only) | #7 |
+| `FrankaRobot` `Session` | Panda | H | libfranka 0.9.2 | `-DMJF_LIBFRANKA=ON` | supported offline, never connected | `tests/hardware.cpp::setup` (siddh only) | #7 |
 | `FrankaRobot` `Session` | FR3 | H | libfranka 0.21.3 against the served FR3 | the pinned `.deb`, Ubuntu 24.04 | supported | `tests/fr3_hardware/e2e.py::timed_stop` (`fr3-libfranka`); `tests/franka_adapters/fr3.cpp` (`fr3-libfranka`) | #18 |
 | `FrankyRun` `Session` | Panda | H | franky-control 2.1.0+libfranka.0.9.2 | Python only; franky imported when run | supported offline, never connected | `tests/test_franky.py::agreement` (`examples`); `tests/test_franky.py::closed` (`examples`) | #7 |
 | `FrankyRun` `Session` | FR3 | — | — | — | not offered | — | no FR3 franky frontend |

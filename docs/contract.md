@@ -188,3 +188,24 @@ macOS arm64 (`258d4eac…`).
 The committed reference is therefore siddh's (`reference/data/siddh/`). On macOS, the same
 harness reproduces mj_assembly's committed plan bit for bit, which is the evidence that it runs
 the original code path.
+
+## Retiring the frozen reference (2026-12-29)
+
+The frozen reference is removed from the tree. The last commit that has it is 3c17027. It removed:
+- `reference/`: the 0.1 harness, its export, regeneration and timing scripts, `pin.json`, and
+  the committed `reference/data/siddh/`;
+- the `equivalence` ctest and `tests/test_python.py`, which ran against it, and the helpers in
+  `tests/support.hpp`;
+- the benches on its scene (`core_bench`, `profile`, `bench/py_bench.py`, `bench/sweep.py`);
+- the CMake cache variables `MJF_REFERENCE_DIR`, `MJF_SCENE_DIR` and `MJF_REFERENCE_DATA`;
+- the siddh jobs of the gates and studies that ran it.
+
+**Why.** The reference was exported from a downstream assembly task, and that task is no longer
+a supported consumer. Regenerating it needed that task's code on the same MuJoCo, which blocked
+moving to a new MuJoCo. The library properties it protected are now tested on the packaged
+models in CI (#209): exact branching (`branching`), zero steady-state allocation (`alloc`) and
+the hardware path's law on recorded edges (`hardware`). Each is run twice with byte-identical
+reports, and each catches planted defects. The bitwise comparison with the 0.1 harness has no
+oracle without the reference, so it is retired, not ported.
+
+The sections above that cite `reference/` describe the contract as it was checked up to 3c17027.
