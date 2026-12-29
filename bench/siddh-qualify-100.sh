@@ -115,9 +115,14 @@ finish() {  # finish <stage> <summary> <process outputs found> <expected>
 {
   stage "start: candidate $C, wheel $WHL, TS $TS, smoke $SMOKE, resume $RESUME, only ${ONLY:-all}, Q2 pairs $NP2, Q2 fit horizons only $FITONLY, host $(hostname)"
   date -u +%FT%TZ; sha256sum "$0" "$WHL"
-  ASMPY=$(cd $M/.cache/mj_assembly && uv run --frozen python -c 'import sys;print(sys.executable)')
+  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): the repository's pin, with the numpy and Python
+  # of the environment the 0.5 runs took it from.
+  [ -x $O/mujoco-py/bin/python ] || { uv venv -q --python 3.14 --python-preference only-managed \
+    $O/mujoco-py && VIRTUAL_ENV=$O/mujoco-py uv pip install -q mujoco==3.14.0 numpy==2.5.3; } \
+    || die "mujoco venv"
+  MJPY=$O/mujoco-py/bin/python
   echo "c++ $(c++ --version | head -1); uv $(uv --version); kernel $(uname -r); glibc $(ldd --version | head -1)"
-  $ASMPY -c 'import mujoco,numpy;print("mujoco",mujoco.__version__,"numpy",numpy.__version__)'
+  $MJPY -c 'import mujoco,numpy;print("mujoco",mujoco.__version__,"numpy",numpy.__version__)'
   lscpu | grep -E "Model name|^CPU\(s\)|Thread"; free -g | head -2; tmux ls
 
   stage "candidate $C and the frozen artifacts"
@@ -170,7 +175,7 @@ finish() {  # finish <stage> <summary> <process outputs found> <expected>
   cmake_build() {  # cmake_build <source> <build> <log> [targets...]
     local src=$1 dir=$2 log=$3; shift 3
     $CMAKE -S $src -B $dir -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DMJF_PYTHON_EXECUTABLE=$ASMPY -DEIGEN3_INCLUDE_DIR=$E -DMJF_SCENE_DIR=$RO/scene \
+      -DMJF_PYTHON_EXECUTABLE=$MJPY -DEIGEN3_INCLUDE_DIR=$E -DMJF_SCENE_DIR=$RO/scene \
       -DMJF_REFERENCE_DATA=$src/reference/data/siddh > $log 2>&1 \
       && $CMAKE --build $dir ${1:+--target "$@"} >> $log 2>&1 || { tail -30 $log; die "build $dir"; }
     echo "built $dir: warnings $(grep -c warning: $log)"

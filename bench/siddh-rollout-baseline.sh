@@ -29,9 +29,14 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
 {
   stage "start: commit $C, v0.3.0 $BASE, host $(hostname)"; date -u +%FT%TZ
   sha256sum "$0"
-  ASMPY=$(cd $M/.cache/mj_assembly && uv run --frozen python -c 'import sys;print(sys.executable)')
+  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): the repository's pin, with the numpy and Python
+  # of the environment the 0.5 runs took it from.
+  [ -x $O/mujoco-py/bin/python ] || { uv venv -q --python 3.14 --python-preference only-managed \
+    $O/mujoco-py && VIRTUAL_ENV=$O/mujoco-py uv pip install -q mujoco==3.14.0 numpy==2.5.3; } \
+    || die "mujoco venv"
+  MJPY=$O/mujoco-py/bin/python
   echo "c++ $(c++ --version | head -1); uv $(uv --version); kernel $(uname -r)"
-  $ASMPY -c 'import mujoco,numpy;print("mujoco",mujoco.__version__,"numpy",numpy.__version__)'
+  $MJPY -c 'import mujoco,numpy;print("mujoco",mujoco.__version__,"numpy",numpy.__version__)'
   lscpu | grep -E "Model name|^CPU\(s\)|Thread"; tmux ls
   uv venv -q --python 3.12 --python-preference only-managed $O/tools \
     && VIRTUAL_ENV=$O/tools uv pip install -q cmake==4.5.1 ninja || die tools
@@ -58,7 +63,7 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
     B=$O/build-$(basename $W)
     stage "build $W"
     $CMAKE -S $W -B $B -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DMJF_PYTHON_EXECUTABLE=$ASMPY -DEIGEN3_INCLUDE_DIR=$E -DMJF_SCENE_DIR=$RO/scene \
+      -DMJF_PYTHON_EXECUTABLE=$MJPY -DEIGEN3_INCLUDE_DIR=$E -DMJF_SCENE_DIR=$RO/scene \
       -DMJF_REFERENCE_DATA=$W/reference/data/siddh > $B.log 2>&1 \
       && $CMAKE --build $B >> $B.log 2>&1 || { tail -30 $B.log; die "build $W"; }
     echo "warnings: $(grep -c warning: $B.log)"; sha256sum $B/tests/rollout_bench
