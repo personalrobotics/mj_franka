@@ -4,8 +4,8 @@
 
 Source: MuJoCo Menagerie's franka_emika_panda at a pinned commit, fetched and checked against
 its digest. The edits are mj_assembly's (franka.py, panda_spec(), and scene.py, at commit
-881f5fa69b7a456831345aa0103e8efa200b898a, the pin in reference/pin.json), so the packaged arm is
-the controller's reference arm:
+881f5fa69b7a456831345aa0103e8efa200b898a, the frozen reference's pin, reference/pin.json in
+3c17027), so the packaged arm is the controller's reference arm:
   - the arm's position servos actuator1..7 with libfranka's joint impedance K and D, Isaac Lab
     NIST's armature, no joint damping, and the Panda's torque limits as forcerange
   - the fingers' force motors finger1, finger2, armature 0.1, no damping; each finger collides

@@ -5,6 +5,12 @@ a change must pass. It also records the pre-extraction baseline.
 The threshold, the procedure and the rule for the trial count were committed before any timing
 was compared.
 
+The threshold, the paired procedure and the pair-count rule still govern speed gates; 0.5's
+rollout gates apply them with their own instrument ([bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md)).
+The primary cases, the corpus and the results through 0.4 were measured on the frozen reference,
+retired after 3c17027 ([contract.md](contract.md#retiring-the-frozen-reference-2026-12-29)): those
+sections, and the files and jobs they name, are history.
+
 ## The threshold
 
 **Gate.** For each primary case, the new implementation passes if the upper bound of the 95%
@@ -17,6 +23,11 @@ confidence interval on the median paired ratio (new / baseline) is **at most 1.0
 case: each edge's verdict and child state. If they do not, the timing is not a comparison.
 
 ## Primary cases
+
+*History: this gate ran on the frozen reference's corpus and its benches (`core_bench`,
+`reference/bench.py`), which were retired after 3c17027
+([contract.md](contract.md#retiring-the-frozen-reference-2026-12-29)). Check out 3c17027 to rerun
+it.*
 
 All cases are on the frozen corpus.
 
@@ -62,11 +73,16 @@ these targets on siddh:
 
 | Target | Requirement |
 |---|---|
-| Controller overhead | Time over the physics floor is **≤ 10%**, on both primary single-worker batches. The pre-extraction code spends about 20% there. Nearly all of it goes to each tick's closing `mj_forward` (`bench/profile.cpp`); the reflex's load estimate costs under 1%. |
+| Controller overhead | Time over the physics floor is **≤ 10%**, on both primary single-worker batches. The pre-extraction code spends about 20% there. Nearly all of it goes to each tick's closing `mj_forward` (`bench/profile.cpp`, last in 3c17027); the reflex's load estimate costs under 1%. |
 | Scaling | Completed edges/s is reported from 1 worker up to 32, the physical core count. The report also says where scaling flattens and why. |
 | Python | A batch through the Python binding is ≤ 1.05× the same native batch (#3). |
 
 ## Corpus
+
+*History: this corpus was the frozen reference's, built by its harness and timed with its benches
+(`core_bench`, `reference/bench.py`), which were retired after 3c17027
+([contract.md](contract.md#retiring-the-frozen-reference-2026-12-29)). Check out 3c17027 to
+rebuild it.*
 
 `baseline reference` builds the corpus with fixed rules, so that it is the same on every run
 of the pinned build.
@@ -100,6 +116,10 @@ cannot pass for a faster one.
 
 ## Procedure
 
+The files this section names, `reference/pin.json` and `reference/bench.py`, were retired with the
+frozen reference (last in 3c17027). Later gates follow the same procedure with their own
+instruments, such as `bench/rollout_compare.py` ([bench/RELEASE_0_5.md](../bench/RELEASE_0_5.md)).
+
 **Host.** `siddh`: AMD Ryzen Threadripper PRO 7975WX, 32 cores / 64 threads, Ubuntu 24.04,
 g++ 13.3.
 - Release build with `reference/pin.json`'s flags, OpenMP.
@@ -125,6 +145,11 @@ This puts the interval's half-width near 2% or less, so that an implementation w
 ratio of 1.03 or less passes the gate.
 
 ## Results
+
+*History: every result in this section ran on the frozen reference's corpus and its benches
+(`core_bench`, `reference/bench.py`), which were retired after 3c17027
+([contract.md](contract.md#retiring-the-frozen-reference-2026-12-29)). Check out 3c17027 to rerun
+it.*
 
 **Pilot and baseline on siddh** (`results/reference_siddh.json`, the A/A pilot):
 - 30 pairs of the baseline against itself, at commit 3ea94d8, clean.
@@ -632,6 +657,11 @@ items, 16 workers). Ratios to A, median [95% bootstrap interval]:
 
 
 ## 0.4 against 0.3 (#98)
+
+*History: G1 and G3 timed `core_bench` on the frozen reference's corpus. That bench, the driver
+`bench/siddh-release-gate.sh` and the G1–G3 jobs were retired with the frozen reference after
+3c17027 ([contract.md](contract.md#retiring-the-frozen-reference-2026-12-29)). Check out 3c17027
+to rerun them.*
 
 The release's speed check, run once on siddh by `bench/siddh-release-gate.sh`: main at 1400944
 against v0.3.0 (8fa1d30). The protocol and predictions were declared on #98 before the run.

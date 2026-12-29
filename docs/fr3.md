@@ -44,8 +44,9 @@ FR3 as they do on the Panda:
 | Physics | 1 ms implicitfast steps, elliptic cones, impratio 10, gravity compensation, the Panda's contact parameters; robot geoms collide with the scene and with each other | as the packaged Panda's |
 | Home | 0, 0, 0, −1.57079, 0, 1.57079, −0.7853, fingers open 0.04 m | Menagerie's keyframe |
 
-The Panda's dynamics come from mj_assembly, which sets the armature from Isaac Lab's NIST setup,
-zero damping and no friction. The FR3 keeps Menagerie's identified values instead. So the two arms
+The Panda's dynamics come from the assembly task the controller was extracted from
+([contract.md](contract.md); `tools/make_panda_model.py`), which sets the armature from Isaac
+Lab's NIST setup, zero damping and no friction. The FR3 keeps Menagerie's identified values instead. So the two arms
 differ in their friction modeling as well as in their geometry, mass and limits.
 
 At home, the grasp site's pose is the same on both robots, bitwise. Their masses differ: the arm
@@ -196,7 +197,8 @@ rotational jerk limiter, which the Panda's do.
 
 Results from one host, siddh: AMD Ryzen Threadripper PRO 7975WX, Ubuntu 24.04, g++ 13.3, Release.
 Commit 924dc8e, clean, run as one process on a quiet host (load 0.04 at the start). Job
-[bench/siddh-fr3-job.sh](../bench/siddh-fr3-job.sh), run `20261212T145850Z-fr3`. Times from
+`bench/siddh-fr3-job.sh` (removed with the frozen reference; last in 3c17027), run
+`20261212T145850Z-fr3`. Times from
 other hosts are not comparable.
 
 **The FR3 against the Panda.** [bench/profile_bench.cpp](../bench/profile_bench.cpp) uses
@@ -227,7 +229,9 @@ same children, and 25 workers gave the same children as 1
 
 **The Panda is not slower after #17.** The gate is docs/benchmark.md's: the upper bound of the 95%
 interval on the median paired ratio must be at most 1.05, and the outputs must be equal.
-`reference/bench.py` timed `core_bench` before #17 (79146c1, v0.1.0) against 924dc8e:
+`reference/bench.py` timed `core_bench` before #17 (79146c1, v0.1.0) against 924dc8e (both on
+the frozen reference, retired since; last in 3c17027,
+[contract.md](contract.md#retiring-the-frozen-reference-2026-12-29)):
 - 30 interleaved pairs on the frozen corpus;
 - CPUs 0–17, 10 timed repetitions after 3 warmup.
 
