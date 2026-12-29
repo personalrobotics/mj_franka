@@ -1,7 +1,8 @@
 // Headless: load a model with a Panda, optionally restore a world state (float64,
 // mjSTATE_INTEGRATION), hold the arm's posture for 50 ticks, then step joint 7's target by +0.1
 // rad and hold it for 50 more; write qpos after every tick (float64, ticks x nq) to <out>.
-// tests/test_python.py reproduces the file through the Python package.
+// The controller is the default PandaConfig with a 120 N total grasp, which needs a model with a
+// 2 ms timestep (5 physics steps per 10 ms tick) and finger motors that reach 60 N each.
 //
 //   hold_and_step <model.mjb|model.xml> <out> [<state>]
 #include <mj_franka/controller.hpp>
@@ -36,7 +37,9 @@ int main(int argc, char **argv) {
     mj_setState(m, d, state.data(), mjSTATE_INTEGRATION);
   }
   mj_forward(m, d);
-  const mj_franka::PandaModel panda(m, mj_franka::PandaConfig::assembly_m1());
+  mj_franka::PandaConfig config;
+  config.grasp_force = 120.0;  // N, total
+  const mj_franka::PandaModel panda(m, config);
   mj_franka::Controller controller(panda);
   double q[7];
   for (int j = 0; j < 7; ++j) q[j] = d->qpos[panda.qadr[j]];
