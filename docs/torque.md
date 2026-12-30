@@ -193,7 +193,8 @@ byte for byte.
 | the reference's own checks | pass | pass |
 
 On Linux, the same commit's four C++ suites (`ctest`: equivalence, alloc, branching, hardware)
-pass against the committed reference.
+passed against the committed frozen reference, which was retired after 3c17027
+([contract.md](contract.md#retiring-the-frozen-reference-2026-12-29)).
 
 ### Protocol record
 

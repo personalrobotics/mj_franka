@@ -149,8 +149,9 @@ Rows that do not fit because the ring was not drained in time are dropped and co
 
 The trace separates what was requested (`target`) from what was issued (`q_ref`, `tau`) and what
 was measured (`q`, `tau_J`, the collision flags). In simulation, the same quantities come from
-`ctrl`, the actuator force plus feedforward, and `qpos`. `tests/test_python.py` builds such a
-simulated recording.
+`ctrl`, the actuator force plus feedforward, and `qpos`. The `hardware` ctest (`tests/hardware.cpp`)
+records such a simulation of the packaged Panda pressing on a table, and drives a `Session` with
+it.
 
 ## The franky frontend
 
@@ -713,7 +714,7 @@ not gated: lockstep on a hosted runner says nothing about 1 kHz on a robot.
 
 | Claim | Robot | Versions | Evidence |
 |---|---|---|---|
-| The session's `q_ref` equals the simulated `ctrl` bitwise, and `tau` equals the simulated torque (bitwise observed; the tolerance is 1e-12 N·m), on the reference contact and free edges, 1 ms, 10 steps per tick | simulated | MuJoCo 3.14.0, macOS arm64 | `hardware` ctest; `tests/test_python.py` |
+| The session's `q_ref` equals the simulated `ctrl` bitwise, and `tau` equals the simulated torque (bitwise observed; the tolerance is 1e-12 N·m), on the packaged Panda's contact and free edges on a table, 1 ms, 10 steps per tick (on the frozen reference's edges until 3c17027) | simulated | MuJoCo 3.14.0: Linux x86-64 and macOS arm64 | `hardware` ctest |
 | The same on the packaged Panda, on the example's sequence | simulated | MuJoCo 3.14.0: Linux x86-64 bitwise; macOS arm64 within 2.3e-13 N·m (the wheel fuses the servo bias's multiply-adds) | `tests/test_franky.py` |
 | Period gaps, underrun hold, finish, stop, reflex, refused starts (including a non-finite joint reading), allocation-free `step` | simulated, scripted | as above | `hardware` ctest, report JSON |
 | `run_session` order: no setting changes on a refusal; setup and control-loop errors become `fault` or `reflex` with the robot's message | a fake robot | none | `hardware` ctest, case `setup` |

@@ -10,6 +10,7 @@
 
 #include "config_checks.hpp"
 #include "ramp.hpp"
+#include "test_plants.hpp"
 
 namespace mj_franka {
 
@@ -127,6 +128,9 @@ void Session::law(const Observation &o, Command &out, std::uint32_t &flags) cons
     }
     out.tau[j] = servo + o.coriolis[j];
   }
+#ifdef MJF_TEST_PLANTS
+  if (test_plants::defect == test_plants::kSessionTorque && step_ == 25) out.tau[3] += 1e-9;
+#endif
 }
 
 Command Session::step(const Observation &o) {

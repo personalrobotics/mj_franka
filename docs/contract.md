@@ -1,13 +1,15 @@
 # The joint-target contract
 
-This is the command interface that mj_franka takes over from mj_assembly (issue #1). It
-describes the controller at
-[`mj_assembly@881f5fa`](https://github.com/personalrobotics/mj_assembly/tree/881f5fa69b7a456831345aa0103e8efa200b898a)
-`planner/arm.hpp` (`assembly::Scene`), as it runs today. The extraction (#2) must reproduce it
-exactly. Any change to it is a new controller, and is versioned as one.
+This is the joint-target command interface of mj_franka's controller. The controller was
+extracted (issues #1, #2) from a downstream assembly task's controller, pinned at commit 881f5fa
+of that task, and reproduced it exactly (#2). Any change to it is a new controller, and is versioned as
+one. Until 3c17027 the extraction was checked bitwise against a frozen reference of that
+controller; [Retiring the frozen reference](#retiring-the-frozen-reference-2026-12-29) says why it
+no longer is, and [The regression contract](#the-regression-contract) what checks it now.
 
-Values below come from the compiled model (`assembly.mjb`, sha256 `258d4eac…` on macOS arm64)
-and the scene constants that `planner/export.py` writes. `reference/regenerate.sh` rebuilds both.
+Values below come from that task's compiled model (sha256 `258d4eac…` on macOS arm64) and its
+scene constants: a 2 ms timestep and a 120 N grasp. The packaged models and presets are in
+[api.md](api.md).
 
 ## Ownership
 
@@ -73,7 +75,7 @@ taken after each physics step.
 
 | Quantity | Treatment |
 |---|---|
-| Collision reflex | **Enforced.** After each physics step, the external load is computed (13 values): τ_ext from `qfrc_constraint` with the joint-limit rows' forces removed, at lower and upper limits alike (7; mj_assembly removed an upper limit's with the wrong sign, #42), and the joint friction rows' too (frictionloss, which the FR3 model has: friction acts before the robot's link-side torque sensors), then the wrench at the grasp site, pinv(Jᵀ) τ_ext (6). If any component's \|value\| / 20 > 1, the robot stops: the tick ends **at that physics step**, without its remaining steps, and `reflex` holds the world time. A stopped robot refuses further ticks. |
+| Collision reflex | **Enforced.** After each physics step, the external load is computed (13 values): τ_ext from `qfrc_constraint` with the joint-limit rows' forces removed, at lower and upper limits alike (7; the pre-extraction code removed an upper limit's with the wrong sign, #42), and the joint friction rows' too (frictionloss, which the FR3 model has: friction acts before the robot's link-side torque sensors), then the wrench at the grasp site, pinv(Jᵀ) τ_ext (6). If any component's \|value\| / 20 > 1, the robot stops: the tick ends **at that physics step**, without its remaining steps, and `reflex` holds the world time. A stopped robot refuses further ticks. |
 | Joint velocity, acceleration and jerk of the targets; measured velocity; torque; torque rate | **Monitored.** The largest fraction of a Panda limit over the tick (`limit_use`) becomes the verdict `limit` above 1. Nothing is clamped or slowed. `last_limits()` reports each term per joint (see "Limit channels"). |
 | Peg–fixture penetration, net fixture force, robot–fixture contact, grasp slip | Task judgements (assembly's `judge`). They are not part of the controller, and #2 separates them from it. |
 
@@ -149,8 +151,8 @@ block, as long as the world restores first.
 
 The command generator's 12 values are written only when a tick is commanded through IK
 (`Scene::command`). An edge driven by joint targets alone leaves them at the parent's values.
-Everything else in its child is identical to the IK edge's child: `reference/baseline.cpp`
-checks all 180 corpus edges for this.
+Everything else in its child is identical to the IK edge's child: the 0.1 harness checked this on
+all 180 corpus edges (`reference/baseline.cpp`, last in 3c17027).
 
 **The library's checkpoint** (`mj_franka::Checkpoint`, #3) is this composition:
 - the integration state;
@@ -163,10 +165,35 @@ that a run split at any tick boundary and resumed elsewhere is bitwise the unint
 including inside sustained contact and through the reflex. Resuming without the warmstart, or
 without the controller's history, is detected as different.
 
+## The regression contract
+
+What checks the controller and its kernels against regressions, in CI on every pull request:
+- **The ctests** `branching` (exact branching, #3), `alloc` (zero steady-state allocation, #2),
+  `hardware` (the Session's law on recorded edges, #6), `gain_refusals` (#177), `batch_kernels`
+  (#100) and `law_state` (#101), on the packaged Panda and FR3. The `ctests` job builds them as
+  Release on Linux x86-64 and macOS arm64, runs each twice and requires the two reports to be
+  byte-identical (`cmp`). All but `gain_refusals` also run planted defects that they must detect
+  (`src/test_plants.hpp`, `src/kernels.cpp`).
+- **The pinned motion and Cartesian references**, `tests/data/motion_reference.json`
+  (`tests/test_motion.py`, [motion.md](motion.md)) and `tests/data/cartesian_reference.json`
+  (`tests/test_cartesian.py`, [cartesian.md](cartesian.md)): bitwise on Linux x86-64, and within
+  their declared tolerances on macOS.
+- **The FCI common corpus**, `tests/test_fci_corpus.py` ([fci.md](fci.md#the-common-corpus-98)):
+  served, in-process and native runs on both arms, bitwise equal to each other, and their
+  tracking values within 1e-10 of its references across hosts (Linux x86-64).
+
 ## Scope of bitwise equality
 
-The frozen reference is bitwise only on **one pinned build and platform**, the one named in
-the manifest:
+A bitwise claim holds on **one host and build**: the same CPU and OS, compiler, flags (the
+library's `-ffp-contract=off`, without fast-math, whatever the including program uses) and
+MuJoCo binary. Another CPU, OS, compiler, flag or library build may differ in the last bits; there
+a reference is compared within declared tolerances, as the motion and Cartesian references are on
+macOS.
+
+### The frozen reference's scope (to 3c17027)
+
+The frozen reference was bitwise only on **one pinned build and platform**, the one named in
+its manifest:
 - the host;
 - the compiler and its version;
 - the flags `-O2 -DNDEBUG -ffp-contract=off -std=c++20` (`reference/pin.json`);
@@ -175,18 +202,38 @@ the manifest:
 - Eigen 3.4.0;
 - ssik 8.2.0.
 
-Another CPU, OS, compiler, flag or library build may differ in the last bits. Such a run is a
-new reference, compared within tolerances, not bitwise.
+A run elsewhere was a new reference, compared within tolerances, not bitwise.
 
-The difference starts before any step. From the identical pinned `nist.json` and Panda files,
+The difference started before any step. From the identical pinned `nist.json` and Panda files,
 MuJoCo 3.14.0 compiles a different model on siddh (Linux x86_64, sha256 `e0973349…`) than on
 macOS arm64 (`258d4eac…`). These are 3.14.0's hashes; under 4.2.0 they are to be re-measured on
 siddh with the re-exported reference.
 - 33 of 513 model arrays differ: mesh vertices, faces and polygons, mesh frames, and the body
   inertias, geom sizes and BVHs derived from them.
-- On siddh, mj_assembly's committed plan (made on macOS) still completes and succeeds after its
-  hold, but its peg pose differs from tick 1.
+- On siddh, the task's committed plan (made on macOS) still completed and succeeded after its
+  hold, but its peg pose differed from tick 1.
 
-The committed reference is therefore siddh's (`reference/data/siddh/`). On macOS, the same
-harness reproduces mj_assembly's committed plan bit for bit, which is the evidence that it runs
-the original code path.
+The committed reference was therefore siddh's (`reference/data/siddh/`, last in 3c17027). On
+macOS, the same harness reproduced the task's committed plan bit for bit, which was the evidence
+that it ran the original code path.
+
+## Retiring the frozen reference (2026-12-29)
+
+The frozen reference is removed from the tree. The last commit that has it is 3c17027. It removed:
+- `reference/`: the 0.1 harness, its export, regeneration and timing scripts, `pin.json`, and
+  the committed `reference/data/siddh/`;
+- the `equivalence` ctest and `tests/test_python.py`, which ran against it, and the helpers in
+  `tests/support.hpp`;
+- the benches on its scene (`core_bench`, `profile`, `bench/py_bench.py`, `bench/sweep.py`);
+- the CMake cache variables `MJF_REFERENCE_DIR`, `MJF_SCENE_DIR` and `MJF_REFERENCE_DATA`;
+- the siddh jobs of the gates and studies that ran it.
+
+**Why.** The reference was exported from a downstream assembly task, and that task is no longer
+a supported consumer. Regenerating it needed that task's code on the same MuJoCo, which blocked
+moving to a new MuJoCo. The library properties it protected are now tested on the packaged
+models in CI (#209): exact branching (`branching`), zero steady-state allocation (`alloc`) and
+the hardware path's law on recorded edges (`hardware`). Each is run twice with byte-identical
+reports, and each catches planted defects. The bitwise comparison with the 0.1 harness has no
+oracle without the reference, so it is retired, not ported.
+
+The passages above that cite `reference/` describe how the contract was checked up to 3c17027.

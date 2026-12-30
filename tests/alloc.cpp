@@ -1,6 +1,7 @@
 // Steady state allocates nothing (issue #2): after a warmup batch, further batches through a pool
 // (one worker, and several) and further ticks through a bare controller make no C++ allocation
-// and no MuJoCo allocation, on free-motion, sustained-contact and reflex-terminated edges. The
+// and no MuJoCo allocation, on free-motion, sustained-contact and reflex-terminated edges of the
+// packaged Panda pressing on a table (packaged_scene.hpp's two parents and 36 edges). The
 // same for TorquePool, JointImpedancePool and MotionPool (#100; joint position and velocity under
 // the joint impedance controller, joint position under the internal Cartesian impedance
 // controller, some candidates finishing) and CartesianMotionPool (pose with the elbow and twist
@@ -15,11 +16,15 @@
 // batches where one candidate is rejected at its first period and one after 50; and
 // JointImpedancePool, whose only stop is the reflex, with a reflex from period 0 and one from 50.
 //
-//   alloc <scene_dir> <reference_dir>
+//   alloc <report.json>
 //
 // C++ allocations are counted by replacing the global operator new; MuJoCo's by its
-// mju_user_malloc hook. Exits 1 with the counts if any allocation happens. Every checkpoint batch
-// also writes each candidate's terminal record (docs/outcomes.md, #101), and Pool, TorquePool and
+// mju_user_malloc hook. Exits 1 with the counts if any allocation happens. A defect planted in the
+// library (src/test_plants.hpp, pool_allocate: one allocation per candidate in Pool's restore)
+// must be counted, on one worker and on four. Writes <report.json>: every line printed (the
+// counts, no timings) and the verdict, so two runs produce the same bytes (compare with cmp).
+// Every checkpoint batch also writes each candidate's terminal record (docs/outcomes.md, #101),
+// and Pool, TorquePool and
 // JointImpedancePool also compute the parent's (parent_outcome). Pool's checkpoint batches are
 // also ranked and selected (eligible, rank, select) into the caller's buffers. Pool, TorquePool,
 // JointImpedancePool, MotionPool and CartesianMotionPool also run with every trace group they have
@@ -31,10 +36,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <new>
+#include <string>
+#include <vector>
 
 #include "mj_franka/cartesian_motion.hpp"
 #include "mj_franka/joint_impedance.hpp"
@@ -44,7 +54,7 @@
 #include "mj_franka/torque.hpp"
 #include "mj_franka/torque_law.hpp"
 #include "mj_franka/trace.hpp"
-#include "support.hpp"
+#include "packaged_scene.hpp"
 
 namespace {
 std::atomic<long> news{0}, mallocs{0};
@@ -68,10 +78,30 @@ void operator delete[](void *p) noexcept { std::free(p); }
 void operator delete(void *p, size_t) noexcept { std::free(p); }
 void operator delete[](void *p, size_t) noexcept { std::free(p); }
 
-namespace t = mjf_test;
+namespace sc = mjf_scene;
 using namespace mj_franka;
 
+namespace mj_franka::test_plants {
+extern int defect;  // src/kernels.cpp, in the MJF_TEST_PLANTS build (src/test_plants.hpp)
+constexpr int kPoolAllocate = 7;
+}  // namespace mj_franka::test_plants
+
 namespace {
+// Print a line and keep it for the report; never counted.
+std::vector<std::string> lines;
+void say(const char *fmt, ...) {
+  const bool was = counting.exchange(false);
+  char buf[1024];
+  va_list args;
+  va_start(args, fmt);
+  std::vsnprintf(buf, sizeof buf, fmt, args);
+  va_end(args);
+  std::fputs(buf, stdout);
+  std::string line(buf);
+  while (!line.empty() && line.back() == '\n') line.pop_back();
+  lines.push_back(line);
+  counting = was;
+}
 // A callback whose clone() is not counted: the kernel clones once per worker per batch, on the
 // calling thread before the batch's loop (docs/outcomes.md), and only the loop must not allocate.
 class Uncounted final : public Terminate {
@@ -121,40 +151,32 @@ class IntegralLaw final : public TorqueLaw {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 3) {
-    std::fprintf(stderr, "usage: alloc <scene_dir> <reference_dir>\n");
+  if (argc != 2) {
+    std::fprintf(stderr, "usage: alloc <report.json>\n");
     return 2;
   }
   mju_user_malloc = count_malloc;
   mju_user_free = count_free;
-  const std::string scene = argv[1], ref = argv[2];
-  mjModel *m = mj_loadModel((scene + "/assembly.mjb").c_str(), nullptr);
-  const t::AssemblyJudge judge(m, t::read_scene(scene + "/assembly.scene"));
-  const PandaModel panda(m, PandaConfig::assembly_m1());
-  const auto cases = t::read_scene(ref + "/bench_cases.txt");
-  const t::Array parents = t::read_npy(ref + "/parents.npy");
-  const t::Array targets = t::read_npy(ref + "/targets.npy");
-  const size_t S = parents.shape[1], A = targets.shape[1], T = targets.shape[2];
+  mjModel *m = sc::table_scene(MJF_PANDA_XML);
+  const PandaModel panda(m, PandaConfig::panda());
+  const sc::TableJudge judge{m};
+  const size_t A = sc::kSiblings, T = sc::kTicks;
   const int nint = mj_stateSize(m, mjSTATE_INTEGRATION);
+  const sc::Parent scene_parents[2] = {sc::parent(panda, false), sc::parent(panda, true)};
 
   // Two expansions: the free parent's 18 children and the contact parent's 18, which include
-  // the corpus's reflex-terminated edges.
+  // reflex-terminated presses.
   std::vector<double> pw, pc, q;
   std::vector<int> lens;
   int reflexes = 0;
-  for (const char *key : {"free_parent", "contact_parent"}) {
-    const size_t p = static_cast<size_t>(cases.at(key)[0]);
-    const double *node = parents.f8.data() + p * S;
+  for (int p = 0; p < 2; ++p) {
+    const Checkpoint &node = scene_parents[p].checkpoint;
     for (size_t a = 0; a < A; ++a) {
-      pw.insert(pw.end(), node, node + nint);
-      double block[kStateSize];
-      t::assembly_to_library(node + nint, block);
-      pc.insert(pc.end(), block, block + kStateSize);
-      const double *e = targets.f8.data() + (p * A + a) * T * 7;
-      q.insert(q.end(), e, e + T * 7);
-      int n = 0;
-      while (n < static_cast<int>(T) && !std::isnan(e[7 * n])) ++n;
-      lens.push_back(n);
+      pw.insert(pw.end(), node.world().begin(), node.world().end());
+      pc.insert(pc.end(), node.controller().begin(), node.controller().end());
+      const std::vector<double> e = sc::edge(scene_parents[p], p == 1, static_cast<int>(a));
+      q.insert(q.end(), e.begin(), e.end());
+      lens.push_back(static_cast<int>(T));
     }
   }
   const int B = static_cast<int>(lens.size());
@@ -174,10 +196,10 @@ int main(int argc, char **argv) {
     counting = true;
     { Pool fresh(panda, 2); }
     counting = false;
-    std::printf("control: building a pool: %ld C++ and %ld MuJoCo allocations\n", news.load(),
+    say("control: building a pool: %ld C++ and %ld MuJoCo allocations\n", news.load(),
                 mallocs.load());
     if (news == 0 || mallocs == 0) {
-      std::printf("FAIL: the allocation counters do not count\n");
+      say("FAIL: the allocation counters do not count\n");
       return 1;
     }
   }
@@ -190,10 +212,21 @@ int main(int argc, char **argv) {
     counting = true;
     for (int k = 0; k < 3; ++k) pool.rollout(b, judge);
     counting = false;
-    std::printf("pool, %d worker(s): %d edges x 3 batches (%d reflex-terminated): %ld C++ and %ld "
+    say("pool, %d worker(s): %d edges x 3 batches (%d reflex-terminated): %ld C++ and %ld "
                 "MuJoCo allocations\n",
                 workers, B, reflexes, news.load(), mallocs.load());
     failures += news != 0 || mallocs != 0;
+    // The planted defect: one allocation per candidate in Pool's restore must be counted.
+    test_plants::defect = test_plants::kPoolAllocate;
+    news = mallocs = 0;
+    counting = true;
+    pool.rollout(b, judge);
+    counting = false;
+    test_plants::defect = 0;
+    const bool caught = news >= B;
+    say("planted: pool_allocate, %d worker(s): %ld C++ allocations in one batch of %d: %s\n",
+                workers, news.load(), B, caught ? "caught" : "NOT CAUGHT");
+    failures += !caught;
   }
 
   // Checkpoints: each expansion from its parent checkpoint into reused child checkpoints, then
@@ -247,7 +280,7 @@ int main(int argc, char **argv) {
       counting = true;
       for (int k = 0; k < 3; ++k) expansions();
       counting = false;
-      std::printf("checkpoint pool, 4 workers, %s: 2 expansions of %d x 3, each ranked (%d "
+      say("checkpoint pool, 4 workers, %s: 2 expansions of %d x 3, each ranked (%d "
                   "eligible, best %d): %ld C++ and %ld MuJoCo allocations\n",
                   traced ? "every group and 2 bodies" : "no trace", n, ranked, best, news.load(),
                   mallocs.load());
@@ -266,7 +299,7 @@ int main(int argc, char **argv) {
       counting = true;
       for (int k = 0; k < 3; ++k) expansions();
       counting = false;
-      std::printf("checkpoint pool, 4 workers, a never-stopping callback, every group and 2 "
+      say("checkpoint pool, 4 workers, a never-stopping callback, every group and 2 "
                   "bodies: 2 expansions of %d x 3: %ld C++ and %ld MuJoCo allocations\n",
                   n, news.load(), mallocs.load());
       failures += news != 0 || mallocs != 0;
@@ -286,7 +319,7 @@ int main(int argc, char **argv) {
     counting = true;
     for (int i = 0; i < B; ++i) edge(i);
     counting = false;
-    std::printf("checkpoint capture_into and restore: %d edges: %ld C++ and %ld MuJoCo "
+    say("checkpoint capture_into and restore: %d edges: %ld C++ and %ld MuJoCo "
                 "allocations\n", B, news.load(), mallocs.load());
     failures += news != 0 || mallocs != 0;
     mj_deleteData(d);
@@ -308,7 +341,7 @@ int main(int argc, char **argv) {
     counting = true;
     for (int i = 0; i < B; ++i) edge(i);
     counting = false;
-    std::printf("controller: %d edges: %ld C++ and %ld MuJoCo allocations\n", B, news.load(),
+    say("controller: %d edges: %ld C++ and %ld MuJoCo allocations\n", B, news.load(),
                 mallocs.load());
     failures += news != 0 || mallocs != 0;
     mj_deleteData(d);
@@ -319,7 +352,7 @@ int main(int argc, char **argv) {
     char err[1000] = "";
     mjModel *pm = mj_loadXML(MJF_PANDA_XML, nullptr, err, sizeof err);
     if (!pm) {
-      std::printf("FAIL: %s\n", err);
+      say("FAIL: %s\n", err);
       return 1;
     }
     const PandaModel pp(pm, PandaConfig::panda());
@@ -402,7 +435,7 @@ int main(int argc, char **argv) {
         counting = true;
         for (int k = 0; k < 3; ++k) both();
         counting = false;
-        std::printf("TorquePool and JointImpedancePool, %d worker(s), %s: %d candidates x 3 "
+        say("TorquePool and JointImpedancePool, %d worker(s), %s: %d candidates x 3 "
                     "batches each: %ld C++ and %ld MuJoCo allocations\n",
                     workers, kTraced[traced], n, news.load(), mallocs.load());
         failures += news != 0 || mallocs != 0;
@@ -455,7 +488,7 @@ int main(int argc, char **argv) {
           counting = true;
           for (int k = 0; k < 3; ++k) run();
           counting = false;
-          std::printf("MotionPool (%s), %d worker(s), %s: %d candidates x 3 batches: %ld "
+          say("MotionPool (%s), %d worker(s), %s: %d candidates x 3 batches: %ld "
                       "C++ and %ld MuJoCo allocations\n",
                       mode.name, workers, kTraced[traced], n, news.load(),
                       mallocs.load());
@@ -526,7 +559,7 @@ int main(int argc, char **argv) {
           counting = true;
           for (int k = 0; k < 3; ++k) run();
           counting = false;
-          std::printf("CartesianMotionPool (%s), %d worker(s), %s: %d candidates x 3 "
+          say("CartesianMotionPool (%s), %d worker(s), %s: %d candidates x 3 "
                       "batches: %ld C++ and %ld MuJoCo allocations\n",
                       mode.name, workers, kTraced[traced], n, news.load(),
                       mallocs.load());
@@ -575,7 +608,7 @@ int main(int argc, char **argv) {
           counting = true;
           for (int k = 0; k < 3; ++k) run();
           counting = false;
-          std::printf("MotionPool (joint position, JointImpedanceLaw, %s), %d worker(s), %s trace: "
+          say("MotionPool (joint position, JointImpedanceLaw, %s), %d worker(s), %s trace: "
                       "%d candidates (%d faulting) x 3 batches: %ld C++ and %ld MuJoCo "
                       "allocations\n",
                       how, workers, traced ? "with" : "without", n, faults, news.load(),
@@ -626,7 +659,7 @@ int main(int argc, char **argv) {
           counting = true;
           for (int k = 0; k < 3; ++k) run();
           counting = false;
-          std::printf("CartesianMotionPool (pose with the elbow, JointImpedanceLaw, %s), %d "
+          say("CartesianMotionPool (pose with the elbow, JointImpedanceLaw, %s), %d "
                       "worker(s), %s trace: %d candidates (%d faulting) x 3 batches: %ld C++ and "
                       "%ld MuJoCo allocations\n",
                       how, workers, traced ? "with" : "without", n, faults, news.load(),
@@ -688,7 +721,7 @@ int main(int argc, char **argv) {
             counting = false;
             bool blocks = true;
             for (const Checkpoint &c : kids) blocks = blocks && c.law_size() == 7;
-            std::printf("%s (IntegralLaw, stateful), %d worker(s), %s trace: %d candidates x 3 "
+            say("%s (IntegralLaw, stateful), %d worker(s), %s trace: %d candidates x 3 "
                         "batches: %ld C++ and %ld MuJoCo allocations%s\n",
                         cartesian ? "CartesianMotionPool (pose)" : "MotionPool (joint position)",
                         workers, traced ? "with" : "without", n, news.load(), mallocs.load(),
@@ -724,10 +757,10 @@ int main(int argc, char **argv) {
                               kres[i].periods == fperiods[i]);
         }
         if (!ok) {
-          std::printf("FAIL: %s: the declared stops did not happen:", what);
+          say("FAIL: %s: the declared stops did not happen:", what);
           for (int i = 0; i < nf; ++i)
-            std::printf(" %s at %d", to_string(kres[i].status), kres[i].periods);
-          std::printf("\n");
+            say(" %s at %d", to_string(kres[i].status), kres[i].periods);
+          say("\n");
         }
         failures += !ok;
       };
@@ -739,7 +772,7 @@ int main(int argc, char **argv) {
         counting = true;
         for (int k = 0; k < 3; ++k) run();
         counting = false;
-        std::printf("%s, %s, %d worker(s), %s trace: %d candidates x 3 batches: %ld C++ and "
+        say("%s, %s, %d worker(s), %s trace: %d candidates x 3 batches: %ld C++ and "
                     "%ld MuJoCo allocations\n",
                     what, end == RolloutStatus::kFault ? "faults" : "reflexes", workers,
                     traced ? "with" : "without", nf, news.load(), mallocs.load());
@@ -870,10 +903,31 @@ int main(int argc, char **argv) {
     mj_deleteModel(pm);
   }
   if (reflexes == 0) {
-    std::printf("FAIL: no reflex-terminated edge was covered\n");
-    return 1;
+    say("FAIL: no reflex-terminated edge was covered\n");
+    ++failures;
   }
-  std::printf(failures ? "FAIL\n" : "PASS\n");
+  say(failures ? "FAIL\n" : "PASS\n");
+  {  // the report: every line printed, then the verdict; atomically replaced
+    const std::string tmp = std::string(argv[1]) + ".part";
+    {
+      std::ofstream f(tmp, std::ios::binary);
+      f << "{\n  \"lines\": [\n";
+      for (size_t i = 0; i < lines.size(); ++i) {
+        std::string e;
+        for (char c : lines[i]) {
+          if (c == '"' || c == '\\') e += '\\';
+          e += c;
+        }
+        f << "    \"" << e << "\"" << (i + 1 < lines.size() ? ",\n" : "\n");
+      }
+      f << "  ],\n  \"pass\": " << (failures ? "false" : "true") << "\n}\n";
+      if (!f) {
+        std::fprintf(stderr, "FAIL: cannot write %s\n", tmp.c_str());
+        return 1;
+      }
+    }
+    std::filesystem::rename(tmp, argv[1]);
+  }
   mj_deleteModel(m);
   return failures ? 1 : 0;
 }

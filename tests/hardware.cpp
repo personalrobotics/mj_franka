@@ -1,15 +1,18 @@
 // The hardware command path against recorded observations, without a robot (issue #6).
 //
-//   hardware <scene_dir> <reference_dir> <report.json>
+//   hardware <report.json>
 //
-// Records a 1 ms simulation of the reference's contact edge and free edge (10 physics steps per
-// 10 ms tick, interpolated targets, Coriolis feedforward, then a hold): per physics step, the
-// measured joints, velocities and MuJoCo's Coriolis force, and the simulated reference (ctrl) and
-// torque (actuator force + feedforward). The observations then drive a Session as the robot
+// Records a 1 ms simulation of the packaged Panda pressing on a table (packaged_scene.hpp: contact
+// edge 0, a sustained press, and free edge 0, each from its parent; the profile's 10 physics steps
+// per 10 ms tick, interpolated targets, Coriolis feedforward, then a hold; reflex off): per physics
+// step, the measured joints, velocities and MuJoCo's Coriolis force, and the simulated reference
+// (ctrl) and torque (actuator force + feedforward). The observations then drive a Session as the robot
 // would, and:
 //   law       every issued reference equals the simulated ctrl bitwise, and every torque equals
 //             the simulated torque within 1e-12 N*m (the first difference is reported); the
 //             session ends exactly after the hold, with status finished
+//             A defect planted in the library (src/test_plants.hpp, session_torque: joint 4's
+//             torque 1e-9 N m off at one step) must fail both law cases
 //   gains     HardwareConfig's K, D and servo torque limits are the simulated actuators'
 //   gap       a lost control period (period 2) keeps the reference on the step clock: the
 //             commands after the gap equal the simulation's at the same step, flagged
@@ -38,7 +41,7 @@
 
 #include "mj_franka/controller.hpp"
 #include "mj_franka/hardware.hpp"
-#include "support.hpp"
+#include "packaged_scene.hpp"
 
 namespace {
 std::atomic<long> news{0};
@@ -56,8 +59,13 @@ void operator delete[](void *p) noexcept { std::free(p); }
 void operator delete(void *p, size_t) noexcept { std::free(p); }
 void operator delete[](void *p, size_t) noexcept { std::free(p); }
 
-namespace t = mjf_test;
+namespace sc = mjf_scene;
 using namespace mj_franka;
+
+namespace mj_franka::test_plants {
+extern int defect;  // src/kernels.cpp, in the MJF_TEST_PLANTS build (src/test_plants.hpp)
+constexpr int kSessionTorque = 12;
+}  // namespace mj_franka::test_plants
 
 namespace {
 
@@ -122,10 +130,11 @@ Recording record(const mjModel *m, const PandaModel &panda, const double *node, 
 struct Out {
   std::string json;
   int failures = 0;
+  bool quiet = false;  // the planted runs: their failures are expected, and not printed
   void add(const std::string &name, bool ok, const std::string &detail) {
     if (!json.empty()) json += ",\n";
     json += "  \"" + name + "\": {\"ok\": " + (ok ? "true" : "false") + ", " + detail + "}";
-    std::printf("%s %s: {%s}\n", ok ? "ok" : "FAIL", name.c_str(), detail.c_str());
+    if (!quiet) std::printf("%s %s: {%s}\n", ok ? "ok" : "FAIL", name.c_str(), detail.c_str());
     failures += !ok;
   }
 };
@@ -182,33 +191,41 @@ void law_case(Out &out, const std::string &name, const Recording &r) {
 }  // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 4) {
-    std::fprintf(stderr, "usage: hardware <scene_dir> <reference_dir> <report.json>\n");
+  if (argc != 2) {
+    std::fprintf(stderr, "usage: hardware <report.json>\n");
     return 2;
   }
-  const std::string scene = argv[1], ref = argv[2];
-  mjModel *m = mj_loadModel((scene + "/assembly.mjb").c_str(), nullptr);
-  m->opt.timestep = 0.001;
-  PandaConfig pc = PandaConfig::assembly_m1();
-  pc.substeps = kSteps;
-  pc.interpolate = true;
+  mjModel *m = sc::table_scene(MJF_PANDA_XML);
+  PandaConfig pc = PandaConfig::panda();  // 1 ms, 10 interpolated steps per tick
   pc.reflex = false;
+  if (pc.substeps != kSteps || m->opt.timestep != 0.001) {
+    std::fprintf(stderr, "FAIL: the packaged Panda's profile is not 10 steps of 1 ms per tick\n");
+    return 1;
+  }
   const PandaModel panda(m, pc);
-  const auto cases = t::read_scene(ref + "/bench_cases.txt");
-  const t::Array parents = t::read_npy(ref + "/parents.npy");
-  const t::Array targets = t::read_npy(ref + "/targets.npy");
-  const size_t S = parents.shape[1], A = targets.shape[1], T = targets.shape[2];
   const int nint = mj_stateSize(m, mjSTATE_INTEGRATION);
-  auto rec = [&](const char *key) {
-    const size_t e = static_cast<size_t>(cases.at(key)[0]), p = e / A, a = e % A;
-    return record(m, panda, parents.f8.data() + p * S, nint,
-                  targets.f8.data() + (p * A + a) * T * 7, static_cast<int>(T));
+  auto rec = [&](bool contact) {
+    const sc::Parent p = sc::parent(panda, contact);
+    const std::vector<double> e = sc::edge(p, contact, 0);
+    if (static_cast<int>(p.checkpoint.world().size()) != nint) throw std::logic_error("state size");
+    return record(m, panda, p.checkpoint.world().data(), nint, e.data(), sc::kTicks);
   };
-  const Recording contact = rec("contact_edge"), free = rec("free_edge");
+  const Recording contact = rec(true), free = rec(false);
   Out out;
 
   law_case(out, "law_contact_edge", contact);
   law_case(out, "law_free_edge", free);
+  {  // the planted defect: joint 4's torque 1e-9 N m off at one step must fail both law cases
+    test_plants::defect = test_plants::kSessionTorque;
+    Out planted;
+    planted.quiet = true;
+    law_case(planted, "planted_law_contact_edge", contact);
+    law_case(planted, "planted_law_free_edge", free);
+    test_plants::defect = 0;
+    out.add("plant_session_torque", planted.failures == 2,
+            "\"law_contact_edge\": \"fails\", \"law_free_edge\": \"fails\", "
+            "\"failed_cases\": " + std::to_string(planted.failures));
+  }
 
   {  // gains
     const HardwareConfig h;
@@ -220,7 +237,7 @@ int main(int argc, char **argv) {
       ok &= m->actuator_biasprm[a * mjNBIAS + 2] == -h.damping[j];
       ok &= m->actuator_forcerange[2 * a + 1] == h.max_servo_torque[j];
     }
-    out.add("gains", ok, "\"source\": \"assembly.mjb arm actuators\"");
+    out.add("gains", ok, "\"source\": \"the packaged panda.xml arm actuators\"");
   }
 
   const Recording &r = contact;
@@ -407,9 +424,9 @@ int main(int argc, char **argv) {
     out.add("alloc", news == 0, "\"cpp_allocations\": " + std::to_string(news.load()));
   }
 
-  std::ofstream(argv[3]) << "{\n" << out.json << "\n}\n";
+  std::ofstream(argv[1]) << "{\n" << out.json << "\n}\n";
   std::printf("%s: %d case(s) failed; wrote %s\n", out.failures ? "FAIL" : "PASS", out.failures,
-              argv[3]);
+              argv[1]);
   mj_deleteModel(m);
   return out.failures ? 1 : 0;
 }

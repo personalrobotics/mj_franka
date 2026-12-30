@@ -26,7 +26,9 @@ and are not tested.
 - MuJoCo is pinned exactly. The extension loads the `mujoco` wheel's own `libmujoco`, never a copy
   of its own. Bitwise results depend on that build.
 - A MuJoCo upgrade is a new mj-franka release. Even a minor MuJoCo bump may change results
-  bitwise, so it is checked against the frozen reference (docs/reproducing.md) before release.
+  bitwise, so it is checked against the regression contract's references
+  ([contract.md](contract.md#the-regression-contract)) before release. A reference it changes is
+  re-recorded, with an account of the change.
 - franky is never a dependency. The franky frontend imports it only when a robot is used.
 
 ## What the workflow checks
@@ -34,8 +36,8 @@ and are not tested.
 1. **wheels:** cibuildwheel (`[tool.cibuildwheel]` in pyproject.toml) builds each wheel. It
    repairs the wheel without vendoring `libmujoco`, then runs the quickstart and the franky
    offline check in a fresh venv.
-2. **sdist:** `uv build --sdist`. The frozen reference, results, benchmarks, tools and CI stay
-   out (`sdist.exclude`).
+2. **sdist:** `uv build --sdist`. Results, benchmarks, tools, CI and any local `reference/out/`
+   stay out (`sdist.exclude`).
 3. **inspect:** `tests/inspect_dist.py` checks every artifact, `twine check --strict` checks the
    description, and on a tag the tag must equal `v` plus pyproject's version. The inspection
    requires:

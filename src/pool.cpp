@@ -3,6 +3,7 @@
 #include "cartesian_desired.hpp"
 #include "mj_franka/motion.hpp"
 #include "outcome.hpp"
+#include "test_plants.hpp"
 #include "trace_rows.hpp"
 
 #include <cmath>
@@ -71,8 +72,25 @@ Pool::~Pool() {
 // The contract's composition (docs/contract.md): mj_resetData, mj_setState(INTEGRATION),
 // mj_forward, then the controller block.
 void Pool::restore_item(const Batch &b, int i, Worker &w) const {
+#ifdef MJF_TEST_PLANTS
+  namespace tp = test_plants;
+  static double *volatile allocated;  // volatile: the compiler may not elide the new
+  if (tp::defect == tp::kPoolAllocate) allocated = new double(0.0), delete allocated;
+  std::vector<double> before;  // what the previous candidate left on the worker
+  if (tp::defect == tp::kPoolKeepWarmstart)
+    before.assign(w.data->qacc_warmstart, w.data->qacc_warmstart + p_.model()->nv);
+  if (tp::defect == tp::kPoolKeepController) {
+    before.resize(kStateSize);
+    w.controller.save(before.data());
+  }
+#endif
   restore_state(p_, w.data, w.controller, b.parent_world + i * b.parent_world_stride,
                 b.parent_controller + i * b.parent_controller_stride);
+#ifdef MJF_TEST_PLANTS
+  if (tp::defect == tp::kPoolKeepWarmstart)
+    std::copy(before.begin(), before.end(), w.data->qacc_warmstart);
+  if (tp::defect == tp::kPoolKeepController) w.controller.restore(before.data());
+#endif
 }
 
 void Pool::save_item(const Batch &b, int i, Worker &w, const RunResult &r) const {

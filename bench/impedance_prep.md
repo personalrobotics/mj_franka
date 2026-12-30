@@ -58,7 +58,7 @@ way:
 
 | Check | Pass when |
 |---|---|
-| ctest (equivalence, alloc, branching, hardware) on B | 4 of 4 pass |
+| ctest (equivalence, alloc, branching, hardware) on B, against the frozen reference (retired after 3c17027) | 4 of 4 pass |
 | `tests/test_rollout_contract.py`, `examples/branch_again.py`, `tests/test_impedance_native.py` | each passes on A and B; each B report is byte-identical to A's, and to B's own rerun |
 | A large batch's refusal (16 × 4096, two nonfinite items, checked on the workers) | names the lower item and its period, then the next valid batch equals a fresh pool's (in the contract test) |
 | Every compared unit and sweep point | A's and B's output digests are equal |
@@ -121,7 +121,8 @@ bash runs/<TS>-impedance-prep.sh <B commit> <TS>
 
 Its log is `runs/<TS>-impedance-prep.log` and ends `EXIT=`. Its outputs are under
 `runs/<TS>-impedance-prep/`, with one `summary.json` per comparison and `checks.json` with the gates.
-The job is [siddh-impedance-prep.sh](siddh-impedance-prep.sh).
+The job was `bench/siddh-impedance-prep.sh`, removed with the frozen reference's jobs; it is last
+in 3c17027.
 
 ## Results (2026-12-23)
 

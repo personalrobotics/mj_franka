@@ -507,7 +507,7 @@ mj_franka::SessionStatus status = robot.run(session);  // refused unless the arm
 |---|---|---|---|---|
 | Native MuJoCo (`Controller`) | this guide, CI | n/a | n/a | n/a |
 | franky frontend (`mj_franka.franky_io`) | closed loop on the external-torque path, CI | CI, `tests/test_franky.py` | franky-control 2.1.0+libfranka.0.9.2 (settings checked; never connected) | pending (#7) |
-| libfranka backend (`FrankaRobot`) | n/a | CI (this program); the `hardware` ctest on the reference scene | libfranka 0.9.2 (compiles and links; never connected) | pending (#7) |
+| libfranka backend (`FrankaRobot`) | n/a | CI (this program); the `hardware` ctest on the packaged Panda | libfranka 0.9.2 (compiles and links; never connected) | pending (#7) |
 
 The franky frontend is verified against recorded observations and native simulation; physical
 Panda validation is pending. `FrankaRobot` with libfranka 0.21.3 targets the FR3 and
