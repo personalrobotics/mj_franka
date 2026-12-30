@@ -936,12 +936,14 @@ Its success rate was 0.99927 (hold, 28 cycles with two commands) to 1.0. Its own
   success rate was predicted to fall below 0.999 and did not.
 
 **No regression for native code.** #82 changed `src/` (`CartesianMotion`'s desired state moved
-into a shared function), so the speed gates ran on siddh, base 94f08e3 against 2497e51:
-- the core gate ([benchmark.md](benchmark.md), [bench/siddh-fr3-job.sh](../bench/siddh-fr3-job.sh),
+into a shared function), so the speed gates ran on siddh, base 94f08e3 against 2497e51. Both jobs ran on the frozen
+reference or its builds and were removed with it (last in 3c17027,
+[contract.md](contract.md#retiring-the-frozen-reference-2026-12-29)):
+- the core gate ([benchmark.md](benchmark.md), `bench/siddh-fr3-job.sh`,
   run `20261214T020526Z-fr3`): every primary case passes, outputs equal; median ratios
   0.9994–1.0022, upper bounds 1.0007–1.0052. ctest passed 4 of 4.
 - `motion_bench`, the only bench that runs `CartesianMotion`
-  ([bench/siddh-motion-gate.sh](../bench/siddh-motion-gate.sh), run `20261214T024611Z-motion`,
+  (`bench/siddh-motion-gate.sh`, run `20261214T024611Z-motion`,
   20 pairs): Cartesian pose 1.0029 (95% interval 0.9999–1.0047), Cartesian velocity 1.0032
   (0.9997–1.0062), both within the 1.05 gate; joint position 1.0010 (reported). The first run
   of this stage passed no model path and timed nothing; it was rerun unchanged otherwise.

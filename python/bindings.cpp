@@ -4096,7 +4096,15 @@ NB_MODULE(_core, m) {
 
   nb::class_<PandaConfig>(m, "Config")
       .def(nb::init<>())
-      .def_static("assembly_m1", &PandaConfig::assembly_m1)
+      .def_static("assembly_m1",
+                  [] {
+                    deprecated("Config.assembly_m1() is deprecated and removed in 0.7; set "
+                               "grasp_force = 120.0 on a Config() instead (docs/api.md)");
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+                    return PandaConfig::assembly_m1();
+#pragma GCC diagnostic pop
+                  })
       .def_static("panda", &PandaConfig::panda)
       .def_static("fr3", &PandaConfig::fr3)
       .def_rw("robot", &PandaConfig::robot)

@@ -1,22 +1,13 @@
-# Reproducing the frozen reference
+# Reproducing the frozen reference (retired)
 
 This page is for contributors. Users start with the [README](../README.md).
 
-## The frozen reference (M1, #1)
+The frozen reference (M1, #1) was a pre-extraction build of the controller that mj_franka
+extracted, with traces and a timing corpus regenerated from a pinned source. Until 3c17027 it was
+the bitwise oracle for the controller. It was removed on 2026-12-29:
+[contract.md](contract.md#retiring-the-frozen-reference-2026-12-29) records what was removed and
+why, and [The regression contract](contract.md#the-regression-contract) says what checks the
+controller now.
 
-The controller that mj_franka extracts is mj_assembly's `planner/arm.hpp`, at the commit
-pinned in `reference/pin.json`. [docs/contract.md](contract.md) specifies its joint-target
-interface: units, timing, the control law, what is enforced and what is monitored, and the node
-state at a tick boundary. One command rebuilds the reference traces and the timing corpus from a
-clean checkout:
-
-```sh
-reference/regenerate.sh [label]   # needs uv, git, curl and a C++20 compiler; label defaults to the host
-```
-
-It fetches the pinned mj_assembly (its environment and assets) and Eigen into `.cache/`. It then
-builds `reference/baseline.cpp`, which includes `arm.hpp` verbatim and is the retained
-pre-extraction executable. Finally it writes `reference/out/<label>/` and checks the result
-against `reference/data/<label>/manifest.json`, if one is committed. The first run spends about
-10 minutes extracting the pinned NIST assets. [docs/benchmark.md](benchmark.md) gives the
-corpus, the timing procedure, the regression threshold and the baseline.
+To reproduce it, check out 3c17027 and follow this page there (`reference/regenerate.sh`). The
+measurements made on it are kept as history in [benchmark.md](benchmark.md).

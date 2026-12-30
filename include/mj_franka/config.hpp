@@ -74,9 +74,10 @@ struct PandaConfig {
   std::array<double, 7> max_torque{87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0};
   double max_torque_rate = 1000.0;
 
-  // The frozen reference's controller (docs/contract.md): the defaults above, but its grasp of
-  // 60 N on each finger, 120 N total.
-  static PandaConfig assembly_m1() {
+  // The retired frozen reference's controller (docs/contract.md): the defaults above, but a grasp
+  // of 60 N on each finger, 120 N total. Deprecated in 0.6; removal targeted for 0.7 (docs/api.md).
+  [[deprecated("set grasp_force = 120.0 on a default PandaConfig instead; removed in 0.7 "
+               "(docs/api.md)")]] static PandaConfig assembly_m1() {
     PandaConfig c;
     c.grasp_force = 120.0;
     return c;

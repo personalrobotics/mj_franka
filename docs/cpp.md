@@ -117,9 +117,9 @@ the release workflow on each of the ten release wheels:
   stops the compile with the guard's message.
 
 **Speed.** The wheel's library runs as fast as a source build, and computes the same results.
-`bench/siddh-wheel-job.sh` timed `core_bench` linked against the release workflow's cp312 Linux
-wheel against the source build at the same commit (9da8a50). Both were compiled by siddh's GCC
-13.3 and linked to the same `libmujoco`. The run used docs/benchmark.md's gate: 30 pairs on CPUs
+`bench/siddh-wheel-job.sh` (removed with the frozen reference's benches; last in 3c17027) timed
+`core_bench` linked against the release workflow's cp312 Linux wheel against the source build at
+the same commit (9da8a50). Both were compiled by siddh's GCC 13.3 and linked to the same `libmujoco`. The run used docs/benchmark.md's gate: 30 pairs on CPUs
 0-17; it passes when every upper bound is at most 1.05 and the outputs are equal.
 
 All six primary cases passed with equal outputs. Median ratios were 0.997 to 1.002; the highest

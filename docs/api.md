@@ -49,7 +49,10 @@ out-of-tree program.
     the packaged models allow up to 70 N, Franka's continuous maximum. Before 0.4 each finger got
     the full value, twice the force.
 
-  `PandaConfig::assembly_m1()` is the frozen reference's controller. `PandaConfig::panda()` and
+  `PandaConfig::assembly_m1()` (Python `Config.assembly_m1()`), the retired frozen reference's
+  controller (the defaults with a 120 N grasp), is deprecated: C++ marks it `[[deprecated]]` and
+  Python warns `DeprecationWarning`. Its removal is targeted for 0.7; set `grasp_force = 120.0` on
+  a default `PandaConfig` instead. `PandaConfig::panda()` and
   `PandaConfig::fr3()` are the robots as they run (Python `mj_franka.models.config("panda")` and
   `"fr3"`); `robot` names the profile, and a model that names its robot takes only that profile
   ([fr3.md](fr3.md#the-profile)). The model owns the servo gains: the library reads them and never
@@ -905,12 +908,12 @@ branches across two command modes with it.
 ## Reproducibility and speed
 
 - The library is compiled with `-ffp-contract=off` and without fast-math, whatever flags the
-  including program uses. A rollout is bitwise equal to the frozen reference on the same
-  platform and build. The scope of that claim is in [contract.md](contract.md).
-- The controller's cost over the bare physics, measured on the assembly batch on the Mac with
-  `bench/profile.cpp`:
+  including program uses. A rollout is bitwise repeatable on the same platform and build; the
+  scope of that claim, and what checks it, are in [contract.md](contract.md#scope-of-bitwise-equality).
+- The controller's cost over the bare physics, as measured on the frozen reference's assembly
+  batch on the Mac in 0.1 (`bench/profile.cpp`, last in 3c17027):
   - 1.07× the physics floor in contact;
   - 1.03× in free space.
 
-  The remaining cost is the closing `mj_forward`'s constraint solve, which the task judge needs.
-  The cost is measured with [benchmark.md](benchmark.md)'s procedure.
+  The remaining cost was the closing `mj_forward`'s constraint solve, which the task judge needed.
+  [benchmark.md](benchmark.md) has the procedure and the later measurements.
