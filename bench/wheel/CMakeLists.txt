@@ -7,7 +7,7 @@ cmake_minimum_required(VERSION 3.24)
 project(mj_franka_wheel_bench LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(mj_franka 0.5 CONFIG REQUIRED)
+find_package(mj_franka 0.6 CONFIG REQUIRED)
 include(${CMAKE_CURRENT_LIST_DIR}/../../cmake/eigen.cmake)  # Eigen3::Eigen, as tests/ uses it
 # #105's rollout instrument (bench/RELEASE_0_5.md), against the same archive: the native side of
 # the Python comparison, so that both sides run the wheel's own library.
