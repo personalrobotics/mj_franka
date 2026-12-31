@@ -112,13 +112,28 @@ class gil_release {
 // thread (a planner= thread still planning after its run ended, and the main thread or the next
 // run's planner) would reuse them mid-batch. Each rollout first takes its pool's lock, waiting
 // without the GIL, and holds it until it returns. Each call's results depend only on its own
-// inputs, so the order the callers take turns in changes no result.
-std::unique_lock<std::mutex> one_call(std::mutex &m) {
-  std::unique_lock<std::mutex> lock(m, std::defer_lock);
-  if (!lock.try_lock()) {
+// inputs, so the order the callers take turns in changes no result. Once the gate below has
+// closed (the interpreter is finalizing), the thread holding the lock may be parked for good, so
+// a call that would have to wait raises RuntimeError instead of waiting forever.
+std::unique_lock<std::timed_mutex> one_call(std::timed_mutex &m, const char *kind) {
+  std::unique_lock<std::timed_mutex> lock(m, std::defer_lock);
+  if (lock.try_lock()) return lock;
+  bool closed = false;
+  {
     gil_release release;
-    lock.lock();
+    GilGate &g = gil_gate();
+    while (!lock.try_lock_for(std::chrono::milliseconds(10))) {
+      std::lock_guard<std::mutex> hold(g.m);
+      if (g.closed) {
+        closed = true;
+        break;
+      }
+    }
   }
+  if (closed)
+    throw std::runtime_error(std::string(kind) +
+                             ".rollout: the interpreter is shutting down, and another thread's "
+                             "rollout on this pool has not returned; not waiting for it");
   return lock;
 }
 
@@ -685,7 +700,7 @@ struct PyPool {
   Pool pool;
   int nint;
   const mjModel *model;  // bodies= names' (the Panda keeps it alive)
-  std::mutex calls;  // one_call's
+  std::timed_mutex calls;  // one_call's
 };
 
 std::span<const double> span_of(const std::optional<In> &a) {
@@ -792,7 +807,7 @@ struct PyMotionPool {
   MotionPool pool;
   std::vector<Checkpoint> children;
   const mjModel *model;
-  std::mutex calls;  // one_call's
+  std::timed_mutex calls;  // one_call's
 };
 
 // A batch's finish flags: None, or n booleans (a bool array as given, else NumPy's copy).
@@ -1094,7 +1109,7 @@ void bind_motion(nb::module_ &m) {
           [](PyMotionPool &p, const Checkpoint &parent, In commands, nb::object periods,
              nb::object finish, nb::object trace, std::optional<In> law_targets, nb::object ids,
              bool terminal, bool children, nb::object bodies, nb::object terminate) {
-            const auto turn = one_call(p.calls);
+            const auto turn = one_call(p.calls, "MotionPool");
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
@@ -1143,7 +1158,7 @@ struct PyCartesianMotionPool {
   CartesianMotionPool pool;
   std::vector<Checkpoint> children;
   const mjModel *model;
-  std::mutex calls;  // one_call's
+  std::timed_mutex calls;  // one_call's
 };
 
 struct PyCartesian {
@@ -1439,7 +1454,7 @@ void bind_cartesian(nb::module_ &m) {
              std::optional<In> elbows, nb::object finish, nb::object trace,
              std::optional<In> law_targets, nb::object ids, bool terminal, bool children,
              nb::object bodies, nb::object terminate) {
-            const auto turn = one_call(p.calls);
+            const auto turn = one_call(p.calls, "CartesianMotionPool");
             const bool pose = p.pool.config().type == CartesianType::kPose;
             if (pose)
               check_shape(commands, {-1, -1, 4, 4}, "commands (n x T x 4 x 4 poses)");
@@ -1630,7 +1645,7 @@ struct PyTorquePool {
   TorquePool pool;
   std::vector<Checkpoint> children;
   const mjModel *model;
-  std::mutex calls;  // one_call's
+  std::timed_mutex calls;  // one_call's
 };
 
 struct PyJointImpedancePool {
@@ -1639,7 +1654,7 @@ struct PyJointImpedancePool {
   JointImpedancePool pool;
   std::vector<Checkpoint> children;
   const mjModel *model;
-  std::mutex calls;  // one_call's
+  std::timed_mutex calls;  // one_call's
 };
 
 nb::dict torque_trace_dict(const std::vector<TorqueStep> &t) {
@@ -1826,7 +1841,7 @@ void bind_torque(nb::module_ &m) {
           "rollout",
           [](PyTorquePool &p, const Checkpoint &parent, In commands, nb::object periods,
              nb::object trace, nb::object ids, bool terminal, bool children, nb::object bodies, nb::object terminate) {
-            const auto turn = one_call(p.calls);
+            const auto turn = one_call(p.calls, "TorquePool");
             check_shape(commands, {-1, -1, 7}, "commands");
             const int n = static_cast<int>(commands.shape(0));
             const int T = static_cast<int>(commands.shape(1));
@@ -1944,7 +1959,7 @@ void bind_joint_impedance(nb::module_ &m) {
           [](PyJointImpedancePool &p, const Checkpoint &parent, std::optional<In> q_d_opt,
              std::optional<In> dq_d_opt, nb::object periods, nb::object trace, nb::object ids,
              bool terminal, bool children, nb::object bodies, nb::object terminate) {
-            const auto turn = one_call(p.calls);
+            const auto turn = one_call(p.calls, "JointImpedancePool");
             if (!q_d_opt || !dq_d_opt) throw nb::type_error("rollout() needs q_d and dq_d");
             In q_d = *q_d_opt, dq_d = *dq_d_opt;
             check_shape(q_d, {-1, -1, 7}, "q_d");
@@ -2005,7 +2020,7 @@ struct PyImpedancePool {
   ImpedancePool pool;
   std::vector<Checkpoint> children;
   const mjModel *model;
-  std::mutex calls;  // one_call's
+  std::timed_mutex calls;  // one_call's
 };
 
 nb::dict impedance_trace_dict(const std::vector<ImpedanceStep> &t) {
@@ -2203,7 +2218,7 @@ void bind_impedance(nb::module_ &m) {
              nb::object periods, std::optional<In> stiffness, std::optional<In> damping,
              nb::object trace, nb::object checkpoint, nb::object ids, bool terminal, bool children,
              nb::object bodies, nb::object terminate) {
-            const auto turn = one_call(p.calls);
+            const auto turn = one_call(p.calls, "ImpedancePool");
             if (!checkpoint.is_none()) {
               if (!parent_obj.is_none())
                 throw nb::type_error("give parent, not both parent and checkpoint");
@@ -4426,7 +4441,7 @@ NB_MODULE(_core, m) {
           [](PyPool &p, const Checkpoint &parent, In targets, nb::object periods, bool forward,
              nb::object ticks, nb::object ids, bool terminal, bool children, nb::object trace,
              nb::object bodies, nb::object terminate) {
-            const auto turn = one_call(p.calls);
+            const auto turn = one_call(p.calls, "Pool");
             check_shape(targets, {-1, -1, 7}, "targets");
             const size_t B = targets.shape(0), T = targets.shape(1);
             if (!ticks.is_none()) {
@@ -4492,7 +4507,7 @@ NB_MODULE(_core, m) {
           "rollout",
           [](PyPool &p, In parent_world, In parent_controller, In targets,
              nb::ndarray<const int, nb::c_contig, nb::device::cpu> ticks, bool forward) {
-            const auto turn = one_call(p.calls);
+            const auto turn = one_call(p.calls, "Pool");
             check_shape(targets, {-1, -1, 7}, "targets");
             const size_t B = targets.shape(0), T = targets.shape(1), n = p.nint;
             const bool shared_world = parent_world.ndim() == 1;
