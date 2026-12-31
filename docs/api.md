@@ -13,7 +13,7 @@ persistent worker pool.
 **C++.** Every wheel ships the headers, a static library and a CMake package:
 `mj_franka.get_cmake_dir()`, `get_include()` and `get_library()` find them
 ([cpp.md](cpp.md)). From a checkout, build and install the same package; the library links the
-`libmujoco` of the pinned `mujoco==3.14.0` wheel:
+`libmujoco` of the pinned `mujoco==4.2.0` wheel:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=<prefix>
@@ -25,7 +25,7 @@ A downstream project uses `find_package(mj_franka 0.5 REQUIRED)`, then
 sets the rpath to MuJoCo. [examples/downstream/](../examples/downstream/) is a complete
 out-of-tree program.
 
-**Python.** Run `pip install .`. The only runtime dependencies are `mujoco==3.14.0` and `numpy`.
+**Python.** Run `pip install .`. The only runtime dependencies are `mujoco==4.2.0` and `numpy`.
 
 ## The three layers
 
@@ -219,8 +219,8 @@ checkpoints of the original are refused. In C++ the same edit is MuJoCo's `mj_pa
 `mjs_findElement` and `mj_compile`, on the installed XML:
 [examples/downstream/spec_edit.cpp](../examples/downstream/spec_edit.cpp), which
 [tests/test_model_editing.py](../tests/test_model_editing.py) requires to agree with `spec()`
-bitwise. In MuJoCo 3.14, `MjSpec.to_xml()` writes numbers to 6 significant digits, so its output is
-not the same model.
+bitwise. In MuJoCo 4.2, as in 3.14, `MjSpec.to_xml()` writes numbers to 6 significant digits, so
+its output is not the same model.
 
 **Calibrating a model.** `load()` and `spec()` take `calibration=`: a lab's measured physical
 parameters, which replace the packaged ones. It is a mapping, a `.json` file, or a `.yaml` file

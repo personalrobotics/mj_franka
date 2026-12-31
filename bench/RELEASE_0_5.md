@@ -853,3 +853,74 @@ Q2 is satisfied for the merged candidate. The two earlier failures stay in this 
 5. **The controls fail as before: hit.**
 
 **What the miss changes:** nothing about a gate. The prediction assumed the 5-pair runs' traced excess. At 20 pairs that excess is near the floor of what the run resolves. #169 keeps the T = 4000 page-fault step, which is measured directly and does not depend on this fit.
+
+## Re-frozen on MuJoCo 4.2.0 (#158 step 1; declared 2026-12-29, before running)
+
+#158 moves mj_franka to MuJoCo 4.2.0. The baseline above is 0.4.0's library on 3.14.0, so a later
+candidate on 4.2.0 compared against it would measure the engine as well as the candidate. This
+re-freeze gives the next release's gates a baseline on the same engine. The 3.14.0 baseline and
+its results above stay as they are, the record for 0.5.0.
+
+- **What it is.** `bench/siddh-rollout-baseline-42.sh`, on siddh, at the commit that adds it: the
+  branch `mujoco-4.2`, 0.5.0's library on MuJoCo 4.2.0. Same instrument, units, scenes, pairing,
+  statistics, rounds, pinning (`taskset -c 0-15`), outputs and 30 pairs as the 3.14.0 baseline:
+  - **B1, A/A:** the source build against itself, the 28 native units.
+  - **B2, Python against native:** the wheel's Python against `rollout_bench` linked to the same
+    wheel's archive (`bench/wheel`), the 12 Python units.
+  - **B4, wheel against source (reported):** the 28 native units.
+- **The wheel.** `mj_franka-0.5.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl`,
+  built by the release workflow from 5fa7065 (run 52259539659), sha256
+  `baad9327b049df11306300121d75f996a9753be2115c5ad01a8181f42646cfaa`, requiring
+  `mujoco==4.2.0`. The commit that adds the job changes only `bench/` and this file, so its
+  Python sources, headers and models equal the wheel's; the job checks that before timing.
+- **Engine and numpy.** The source build takes MuJoCo from a fresh venv with `mujoco==4.2.0` and
+  `numpy==2.5.5`, the 3.14.0 baseline's numpy (its `py040-freeze.txt`). The wheel's venv pins the
+  same numpy. Both venvs must report mujoco 4.2.0, and both freezes are saved with the run.
+- **Dropped stages.**
+  - ctest `alloc` and `branching`: they load `reference/`'s assembly scene, exported by 3.14.0,
+    which 4.2.0 cannot load. They run again once #158 step 2 re-exports it.
+  - B3, v0.3.0 against 0.4: v0.3.0 is pinned to MuJoCo 3.14.0 and does not build on 4.2.0.
+- **Not read.** Nothing in the job reads `.cache/mj_assembly` or `reference/`.
+
+### Results (2026-12-29)
+
+The re-freeze is siddh run `20261229T061617Z-i105-baseline-42`, by `bench/siddh-rollout-baseline-42.sh`
+at commit 8d8dbfc. The log ends `EXIT=0`. Before timing, the job found the wheel's 168 Python
+sources, headers and models equal to the commit's. The wheel's sha256 is
+`baad9327b049df11306300121d75f996a9753be2115c5ad01a8181f42646cfaa`. Both venvs' freezes report
+`mujoco==4.2.0` and `numpy==2.5.5`. The load average was 0.43 at the start and 1.1–4.0 during the
+pairs. The stage summaries are in `results/release_0_5_baseline_mujoco42.json`. The protocol was not
+changed after the run.
+
+| Stage | Units | Result |
+|---|---|---|
+| B1, A/A | 28 | every digest constant; ratios 0.9849–1.0047; largest half-width 1.94% (`restore-joint`), next 1.85% (`pool-contact`, Panda, 16 workers) |
+| B2, Python/native | 12 | every digest equal to native's; 1.145–1.199 (below) |
+| B4, wheel/source (reported) | 28 | outputs equal; ratios 0.9958–1.0171; every interval within [0.974, 1.029] |
+
+**The pair count.** The largest A/A half-width is w = 0.0194, which gives N = 29 by the A/A rule,
+rounded up to **30 pairs** for gate runs against this baseline.
+
+**B2, Python against native, on 4.2.0:**
+
+| Unit (Panda) | 1 worker | 16 workers |
+|---|---|---|
+| `pool-free` | 1.199 (+24.5 ms) | 1.145 (+1.3 ms) |
+| `pool-contact` | 1.186 (+21.1 ms) | 1.154 (+1.6 ms) |
+| `impedance-free` | 1.181 (+24.0 ms) | 1.192 (+1.9 ms) |
+| `impedance-contact` | 1.163 (+20.3 ms) | 1.198 (+2.1 ms) |
+| `impedance-free-trace` | 1.179 (+24.4 ms) | 1.186 (+1.9 ms) |
+| `impedance-contact-trace` | 1.164 (+21.3 ms) | 1.190 (+2.0 ms) |
+
+These are median ratios, with the added time per batch of 32 candidates × 1000 periods in
+parentheses. The half-widths are at most 0.52% at 1 worker and at most 1.42% at 16 workers.
+At 1 worker, the ratios and the added time are higher than on 3.14.0 (1.088–1.117,
++15.0–19.1 ms). This is tracked separately; it does not change this baseline.
+
+**B4.** Four intervals exclude 1, all within the range above: `impedance-contact-trace` on the Panda
+and `impedance-free` and `impedance-contact` on the FR3, at 16 workers (upper bounds 1.017–1.028), and
+`impedance-free-trace` on the FR3 at 1 worker ([0.9925, 0.9988]).
+
+**Real-time qualification on the same wheel:** passed, siddh run `20261229T060932Z-mpc-realtime`
+(`bench/siddh-mpc-realtime-job.sh`, mujoco 4.2.0), 0 failed checks; `report.json` sha256
+`8d22eece6202e4224d1a2aaa69b805ea08245c4e83b777d1fcbce59f3bb72d78`.

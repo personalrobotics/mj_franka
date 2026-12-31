@@ -61,7 +61,7 @@ Each quickstart moves one simulated joint and reports tracking error and limit u
 You need no robot, server or libfranka installation. The wheels include both arms,
 [C++ headers, a static library and a CMake package](https://github.com/personalrobotics/mj_franka/blob/main/docs/cpp.md).
 
-CPython 3.10–3.14 · Linux x86-64 (glibc 2.28+) and macOS arm64 (11+) · MuJoCo 3.14.0 and NumPy.
+CPython 3.11–3.14 · Linux x86-64 (glibc 2.28+) and macOS arm64 (11+) · MuJoCo 4.2.0 and NumPy.
 
 ## Compare three motions
 

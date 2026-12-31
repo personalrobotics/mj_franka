@@ -38,7 +38,7 @@ defaults:
 
 jobs:
   wheels:
-    # cibuildwheel: CPython 3.10-3.14, manylinux_2_28 x86-64 and macOS 11+ arm64, each wheel
+    # cibuildwheel: CPython 3.11-3.14, manylinux_2_28 x86-64 and macOS 11+ arm64, each wheel
     # repaired without vendoring libmujoco and tested in its own venv ([tool.cibuildwheel]).
     strategy:
       fail-fast: false
@@ -125,7 +125,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15]
-        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python: ["3.11", "3.12", "3.13", "3.14"]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -264,8 +264,8 @@ jobs:
               *) echo "::error::$(basename "$f") is not version $want"; exit 1 ;;
             esac
           done
-          test "$n" -eq 11 || { echo "::error::$n artifacts, expected 11"; exit 1; }
-          echo "OK: 11 artifacts, all version $want"
+          test "$n" -eq 9 || { echo "::error::$n artifacts, expected 9"; exit 1; }
+          echo "OK: 9 artifacts, all version $want"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
@@ -334,8 +334,8 @@ jobs:
               *) echo "::error::$(basename "$f") is not version $want"; exit 1 ;;
             esac
           done
-          test "$n" -eq 11 || { echo "::error::$n artifacts, expected 11"; exit 1; }
-          echo "OK: 11 artifacts, all version $want"
+          test "$n" -eq 9 || { echo "::error::$n artifacts, expected 9"; exit 1; }
+          echo "OK: 9 artifacts, all version $want"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
 
   smoke:

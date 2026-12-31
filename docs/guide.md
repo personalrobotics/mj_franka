@@ -241,12 +241,12 @@ package also installs the Panda model, and `mj_franka_PANDA_XML` gives its path.
 
 With mj-franka installed from a wheel, `-DCMAKE_PREFIX_PATH` set to `mj_franka.get_cmake_dir()`
 is all the build needs ([cpp.md](cpp.md)). From a checkout, build and install the package first.
-To build it, you need CMake 3.24 or later, a C++20 compiler, and a Python with `mujoco==3.14.0`.
+To build it, you need CMake 3.24 or later, a C++20 compiler, and a Python with `mujoco==4.2.0`.
 The build links that wheel's MuJoCo library, so the C++ program and the Python package run the
 same MuJoCo:
 
 ```sh
-python -m pip install mujoco==3.14.0
+python -m pip install mujoco==4.2.0
 cmake -S . -B build -DMJF_TESTS=OFF -DMJF_PYTHON_EXECUTABLE="$(which python)" \
   -DCMAKE_INSTALL_PREFIX="$PWD/prefix"
 cmake --build build -j && cmake --install build
