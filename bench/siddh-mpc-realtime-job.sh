@@ -11,7 +11,9 @@
 #   1. quiet: the 1-minute load average is at most 4 (of 64 CPUs), and this user runs no other tmux
 #      session than the job's own, named <anything>-mpc-realtime-<TS>. Otherwise the job stops
 #      before running anything, with EXIT=3: not run, not a result.
-#   2. a venv with the wheel (and its mujoco==3.14.0)
+#   2. a venv with the wheel, the mujoco it requires (4.2.0 since #158) and numpy==2.5.5: the 4.2.0
+#      rollout baseline's (runs/20261229T061617Z-i105-baseline-42) and the 0.5 qualifications'.
+#      Unpinned, the first 4.2.0 run (20261229T060932Z-mpc-realtime) got numpy 2.6.0.
 #   3. examples/downstream's mpc_handoff, built against the wheel alone (get_cmake_dir()), and its
 #      deterministic log (--out), as CI runs it
 #   4. tests/test_mpc.py --cpp <that log> --timing mandatory: every check gates, the timing
@@ -49,7 +51,7 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
 
   stage "venv with the wheel"
   uv venv -q --python 3.12 --python-preference only-managed $O/venv \
-    && VIRTUAL_ENV=$O/venv uv pip install -q "$WHEEL" || die venv
+    && VIRTUAL_ENV=$O/venv uv pip install -q "$WHEEL" numpy==2.5.5 || die venv
   VIRTUAL_ENV=$O/venv uv pip freeze
   PY=$O/venv/bin/python
 
