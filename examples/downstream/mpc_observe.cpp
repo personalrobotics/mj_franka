@@ -25,6 +25,7 @@
 //   - ids: each refusal and deferral names a record that arrived with that id and measured tick;
 //   - the executor thread allocates nothing, with the sensor and the camera on; no log drops.
 // The report holds no wall time: two runs on one host must be byte-identical.
+// Only while each planner answer arrives within the 60 s bound: docs/async_mpc.md, #216.
 #include <mj_franka/impedance.hpp>
 #include <mj_franka/mpc.hpp>
 
