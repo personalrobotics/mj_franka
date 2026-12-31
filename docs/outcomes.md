@@ -828,6 +828,7 @@ the text above in these points:
     Code 3 shows `begin(id)` and per-candidate state, and the tests use it to show that ids reach
     the callback. `tests/test_batch_kernels.py` now requires `--terminate-module <dir>`.
 11. **Python's 0.4 dict form** of `Pool`'s batch maps `judge_step` to `Stop.TASK`, as `judge`.
+    0.6 removes that form.
 12. **Tests** (section `terminate` of `tests/test_batch_kernels.py`, both arms):
     - the transient contact is a free ball passing a gate geom with `margin = gap`, a contact that
       is detected but applies no force, for 4 physics steps inside one tick;

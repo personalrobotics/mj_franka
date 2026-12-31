@@ -31,6 +31,7 @@
 //     branchable, and Pool branches from it;
 //   - the executor thread allocates nothing.
 // The report holds no wall time: two runs on one host must be byte-identical.
+// Only while each planner answer arrives within the 60 s bound: docs/async_mpc.md, #216.
 #include <mujoco/mujoco.h>
 
 #include <mj_franka/cartesian_motion.hpp>

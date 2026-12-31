@@ -513,6 +513,56 @@ shows how to audit the changes and export the compiled model to C++.
 | Planning time | In an [earlier Panda benchmark](https://github.com/personalrobotics/mj_franka/blob/main/docs/mpc.md#timing-on-one-host) on a Linux Threadripper PRO 7975WX, 15 CPU workers evaluated 15 reaches with a 3.5 s horizon in a median 36.4 ms per decision. [0.4 benchmark results](https://github.com/personalrobotics/mj_franka/blob/main/docs/benchmark.md#04-against-03-98) cover native rollouts and controller timing. |
 | Franka behavior | We compare commands against pinned libfranka versions. The internal controllers, contact response and reflexes are simulation models. See [known gaps](https://github.com/personalrobotics/mj_franka/blob/main/docs/matrix.md#known-gaps) for Panda dynamics differences and FR3 false self-contacts. |
 
+## Upgrading from 0.5
+
+0.6 removes the 0.4 rollout forms that 0.5 deprecated. Code that ran without deprecation warnings
+on 0.5 needs no change for this. The supported raw-buffer forms stay: C++ `Pool::rollout(const
+Batch&)` with `Batch::rollout_results`, and Python's `Pool.rollout(parent_world,
+parent_controller, targets, ticks)`, which still returns its dict.
+
+- **C++.** `Pool::rollout`'s `RunResult*` overloads, `Batch::results`, and `ImpedancePool::rollout`'s
+  `ImpedanceResult*` overload are gone, with `ImpedanceResult`. Pass `RolloutResult*` instead.
+  `Controller::run` still returns a `RunResult`.
+
+  ```cpp
+  // 0.5, deprecated
+  std::vector<mj_franka::RunResult> results(n);
+  pool.rollout(cp, targets, T * 7, ticks, n, children, results.data());
+  if (results[i].stop == mj_franka::Stop::kReflex) ...  // results[i].ticks, .stop_substep
+  batch.results = run_results;                          // Batch's 0.4 field
+
+  // 0.6
+  std::vector<mj_franka::RolloutResult> results(n);
+  pool.rollout(cp, targets, T * 7, ticks, n, children, results.data());
+  if (results[i].status == mj_franka::RolloutStatus::kReflex) ...  // .periods, .stop_step
+  batch.rollout_results = rollout_results;
+  ```
+
+- **Python.** A `RolloutBatch` is no longer subscriptable: read its attributes. `Pool.rollout`
+  no longer takes `ticks=`, and `ImpedancePool.rollout` no longer takes `checkpoint=`. Float
+  `periods` raise `TypeError`; pass int32.
+
+  ```python
+  # 0.5, deprecated
+  out = pool.rollout(cp, targets, ticks=n)
+  out["children"], out["stop"], out["ticks"], out["stop_substep"]
+  out = ipool.rollout(checkpoint=cp, targets=targets, periods=np.full(8, 1000.0))
+  out["status"], out["periods"], out["trace"]
+
+  # 0.6
+  out = pool.rollout(cp, targets, n)        # or periods=n
+  out.children, out.status, out.periods, out.stop_step
+  out = ipool.rollout(cp, targets, np.full(8, 1000, np.int32))
+  out.status, out.periods, out.trace
+  ```
+
+  `status` holds `RolloutStatus` values: `COMPLETE` where 0.4 said `Stop.NONE` or
+  `MotionStatus.RUNNING`, `REFLEX`, `LIMIT`, `JUDGE` for `Stop.TASK`, and `STOP_FORCE` for
+  `MotionStatus.STOPPED`. `stop_step` is 0 for a run that did not stop, where 0.4's
+  `stop_substep` gave the tick's substeps. The
+  [compatibility table](https://github.com/personalrobotics/mj_franka/blob/main/docs/rollout.md#compatibility-with-04)
+  maps every 0.4 call.
+
 ## Upgrading from 0.4
 
 0.5 adds a common rollout and checkpoint contract, outcomes, selection and application
@@ -525,7 +575,7 @@ termination, and planning while the arm moves. C++ consumers should use
 - `TorqueLaw` gained `state_size()`, `save_state`, `restore_state` and `state_id()`: recompile
   C++ laws. A batch kernel refuses a law that leaves `state_size()` undeclared; a law without
   state returns 0.
-- The 0.4 batch calls still work, with deprecation warnings, until 0.6. The
+- The 0.4 batch calls still work in 0.5, with deprecation warnings; 0.6 removes them. The
   [compatibility table](https://github.com/personalrobotics/mj_franka/blob/main/docs/rollout.md#compatibility-with-04) maps each to its 0.5 form.
 - Python periods are int32 on every kernel. `ImpedancePool` counts only executed physics
   steps when the torque rate check rejects a command, so `steps` can be one less than in 0.4.

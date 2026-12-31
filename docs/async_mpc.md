@@ -314,6 +314,16 @@ The acceptance rules that follow from this order:
   so the same call may be retried.
 - **The deterministic clock's wait** is bounded by `deterministic_timeout` (default 60 s of wall
   time). It then ends the run `timeout`. The real-time clock has no such wait.
+  - **A limitation (#216).** The bound is wall time. On a slow or heavily loaded host, an answer
+    that normally takes milliseconds can take longer than 60 s. The run then ends `timeout` early,
+    at the waiting decision's delivery tick. A deterministic run is byte-identical only while each
+    planner answer arrives within the bound.
+  - **Raising it.** C++ callers can raise `MpcOptions::deterministic_timeout_s`, as `SphereMpc`
+    and `examples/downstream/mpc_sphere.cpp` (#215) do: 1e9 s, with their own run-level liveness
+    check. Python's `Mpc` does not expose it, so Python's bound is fixed at 60 s for now (#216).
+  - **The planner is not interrupted.** Its call in progress continues; its next library call
+    returns `ended`, and its answer is discarded. In Python the `planner=` thread runs until
+    `plan()` returns.
 - **Cancellation.** A request is cancelled when the run ends while it is outstanding: the planner's
   next `submit` returns `ended`, and so does `next_request`. A batch in progress is not
   interrupted. Kernels cannot cancel a batch, and this design does not add that.
@@ -324,7 +334,7 @@ The executor stops and is joined without the planner's cooperation.
 - **`stop()`** sets a flag and returns. The executor reads it at the start of its next tick, and on
   the deterministic clock inside its bounded wait (at least every 0.1 ms). It then ends the run.
 - **`wait(timeout)`** waits for the executor thread alone, and joins it. It never waits for a
-  planner.
+  planner: Python's `wait_planner(timeout)` does that, separately (below).
 - **Destruction** stops the executor, joins it, and returns. The bound is the same: one period, plus
   the operating system's wakeup latency. The functional check is `wait(1.0)` returning True after
   `stop()`, with the measured time reported.
@@ -360,6 +370,38 @@ busy in its own code, is abandoned:
   `submit` writes nothing.
 - **C++ without a shared handle:** join the planner thread before destroying the `Mpc`, as the
   example below does. Calling into a destroyed `Mpc` is undefined, as for any C++ object.
+
+### Waiting for the planner before reusing what it uses (#219)
+
+The end of the run is not the end of the planner. When `wait()` returns true the executor has
+ended, but a planner that took a request before the end may still be in its own code: in
+`pool.rollout`, or writing the application's records. Its later library calls return `ended`, and
+nothing it computes is used, but whatever it touches is still in use.
+
+**The rule, on both sides: join the planner before reusing anything it uses.** That includes a pool,
+which takes one caller at a time ([api.md](api.md#the-three-layers)), the next run's planner, and
+the application's own records that the planner writes.
+- **C++.** The planner thread is the application's, so the application joins it after `wait()`,
+  as the example below does (`planner.join()`). Without a shared handle it must also do so before
+  destroying the `Mpc`.
+- **Python.** `wait_planner(timeout=None)` joins the `planner=` thread, releasing the GIL while it
+  waits.
+  - It returns True once the thread has returned, and at once for an `Mpc` without `planner=`.
+  - It returns False at the timeout, with the thread still running. A planner that never returns
+    cannot hang the caller, and the caller decides what to do, for example to fail rather than
+    reuse the pool.
+  - The thread returns once the run has ended and its current `plan()` has returned: its next
+    `next_request` then returns `ended`, within 1 ms as above.
+  - Waiting is opt-in. `stop()`, `wait()`, destruction and the `atexit` hook never wait for the
+    planner, so shutdown stays bounded whatever the planner is doing.
+
+**Why a separate call.** `wait_planner(timeout)` was chosen over:
+- a `wait(planner=True, timeout=...)` keyword. That would give one call two threads to wait for
+  and a single timeout and result for both, and it would change what `wait()`'s result means;
+- a `planner_done` property, which would leave each caller to write a polling loop.
+
+`wait_planner` is Python's form of the C++ application's own `join`, so the two sides follow the
+same rule.
 
 ### The final checkpoint
 
@@ -481,7 +523,7 @@ tick, as #101's E5 rule does in rollouts.
 | Executable prefix exhausted | the declared fallback: `"hold"` repeats the last command, `"stop"` ends the run through the control's stop |
 | State deviates from prediction | `invalid` at T; the committed commands continue; the next request is issued at that tick, from the actual state |
 | Robot reflex or fault | the run ends at that tick with the robot's status; the outstanding request is cancelled; nothing restarts it |
-| User requests stop | `stop()`: the run ends at the next tick boundary; `wait()` joins the executor without waiting for the planner, whose next call returns `ended` |
+| User requests stop | `stop()`: the run ends at the next tick boundary; `wait()` joins the executor without waiting for the planner, whose next call returns `ended`; `wait_planner(timeout)` (Python) waits for the planner |
 
 ### Responsibilities
 
@@ -520,6 +562,7 @@ class Mpc:                                     # mj_franka.Mpc
     def start(self, parent, initial): ...      # a running Checkpoint of the control; first commands
     def stop(self): ...
     def wait(self, timeout=None): ...          # True once ended; releases the GIL; re-raises
+    def wait_planner(self, timeout=None): ...  # True once planner='s thread returned (#219)
     # status, reason, robot_status, error: properties
     def ticks(self): ...                       # each drained since the last call, as SphereMpc's
     def events(self): ...
@@ -1339,7 +1382,10 @@ Decisions 19–24, raised by the amendments, were then approved on #175 with the
 14. **Records.** The library records scheduling and timing only. Scores stay with the application,
     keyed by decision id. The tick log uses #101's trace groups. *Default: yes.*
 15. **The deterministic clock's wait.** Bounded by `deterministic_timeout` (60 s), after which the run
-    ends `timeout`. *Default: yes.*
+    ends `timeout`. *Default: yes.* Amended for 0.6 (#216): the bound is wall time, so a
+    deterministic run is byte-identical only while each answer arrives within it ("Bounded
+    storage and synchronization"). C++ can raise it; Python's stays at 60 s until #216's API
+    extension, which is deferred.
 16. **`start`.** Takes a running `Checkpoint` and the initial commands, rather than `MjData`.
     *Default: a checkpoint; `controller.capture(data)` is the one extra call.*
 17. **`Controller`'s 10 ms tick.** Included as one of the six instantiations, with its period as the
@@ -1354,7 +1400,9 @@ Decisions 19–24, raised by the amendments, were then approved on #175 with the
     pose error already shows a moved object. *Default: not compared.*
 21. **An abandoned planner.** Python's `planner=` thread is a daemon. `stop()`, `wait()` and
     destruction never join it, its later results are discarded as `ended`, and an `atexit` hook
-    joins the executors. *Default: yes.*
+    joins the executors. *Default: yes.* Amended for 0.6 (#219): the caller joins it before
+    reusing what it uses, with `wait_planner(timeout)`, a separate, opt-in call ("Waiting for the
+    planner before reusing what it uses").
 22. **The final record** is `final_result()`, a `RolloutResult` with #101's statuses and
     branchability, beside `final_checkpoint()`. *Default: yes; no new result type.*
 23. **`JointImpedance` hold:** allowed only when the last executable dq_d is zero, and refused at

@@ -180,8 +180,7 @@ void deprecated(const std::string &what) {
   if (PyErr_WarnEx(PyExc_DeprecationWarning, what.c_str(), 1) < 0) throw nb::python_error();
 }
 
-// One batch's outcome, the same object from every kernel (docs/rollout.md). Subscripting gives
-// 0.4's dict values, deprecated.
+// One batch's outcome, the same object from every kernel (docs/rollout.md).
 struct RolloutBatch {
   nb::object children = nb::none();  // a list of Checkpoint, or None with children=False
   nb::object status, reason, periods, steps, stop_step;
@@ -192,11 +191,10 @@ struct RolloutBatch {
   // docs/outcomes.md, "Selective traces": the trace's column names, and per group its first
   // column and width (a dict, for series()); None without a trace.
   nb::object trace_columns = nb::none(), groups = nb::none();
-  nb::dict legacy;
 };
 
-// periods: n values in [0, T], int32 (other integer dtypes are range-checked, then cast; whole
-// floats are 0.4's form, deprecated). None runs all T.
+// periods: n values in [0, T], int32 (other integer dtypes are range-checked, then cast). None
+// runs all T.
 bool truthy(nb::handle h) {  // numpy's bool_ is not a Python bool
   const int r = PyObject_IsTrue(h.ptr());
   if (r < 0) throw nb::python_error();
@@ -213,13 +211,8 @@ std::vector<int> periods_of(nb::handle obj, size_t n, int T, const char *name) {
     nb::module_ np = nb::module_::import_("numpy");
     nb::object arr = np.attr("asarray")(obj);
     const std::string kind = nb::cast<std::string>(arr.attr("dtype").attr("kind"));
-    if (kind == "f") {
-      deprecated(std::string(name) + " as floats is 0.4's form; pass int32 (docs/rollout.md)");
-      if (!truthy(np.attr("all")(np.attr("equal")(arr, np.attr("floor")(arr)))))
-        throw nb::value_error((std::string(name) + " must be whole numbers in [0, T]").c_str());
-    } else if (kind != "i" && kind != "u") {
+    if (kind != "i" && kind != "u")
       throw nb::type_error((std::string(name) + " must be integers (int32)").c_str());
-    }
     if (nb::cast<size_t>(arr.attr("size")) > 0 &&
         (truthy(np.attr("any")(np.attr("less")(arr, 0))) ||
          truthy(np.attr("any")(np.attr("greater")(arr, T)))))
@@ -264,17 +257,6 @@ nb::ndarray<nb::numpy, bool> valid_rows(const std::vector<RolloutResult> &r, int
     std::memset(row, 1, k), std::memset(row + k, 0, size_t(T) - k);
   }
   return valid;
-}
-
-// 0.4's ImpedanceResult status from the contract's.
-MotionStatus motion_status(RolloutStatus s) {
-  switch (s) {
-    case RolloutStatus::kComplete: return MotionStatus::kRunning;
-    case RolloutStatus::kFinished: return MotionStatus::kFinished;
-    case RolloutStatus::kStopForce: return MotionStatus::kStopped;
-    case RolloutStatus::kReflex: return MotionStatus::kReflex;
-    default: return MotionStatus::kFault;
-  }
 }
 
 nb::list names(std::span<const char *const> columns) {
@@ -2214,22 +2196,11 @@ void bind_impedance(nb::module_ &m) {
       })
       .def(
           "rollout",
-          [](PyImpedancePool &p, nb::object parent_obj, std::optional<In> targets_opt,
-             nb::object periods, std::optional<In> stiffness, std::optional<In> damping,
-             nb::object trace, nb::object checkpoint, nb::object ids, bool terminal, bool children,
-             nb::object bodies, nb::object terminate) {
+          [](PyImpedancePool &p, const Checkpoint &parent, In targets, nb::object periods,
+             std::optional<In> stiffness, std::optional<In> damping, nb::object trace,
+             nb::object ids, bool terminal, bool children, nb::object bodies,
+             nb::object terminate) {
             const auto turn = one_call(p.calls, "ImpedancePool");
-            if (!checkpoint.is_none()) {
-              if (!parent_obj.is_none())
-                throw nb::type_error("give parent, not both parent and checkpoint");
-              deprecated("ImpedancePool.rollout(checkpoint=) is 0.4's form; use parent= "
-                         "(docs/rollout.md)");
-              parent_obj = checkpoint;
-            }
-            if (parent_obj.is_none()) throw nb::type_error("rollout() needs a parent Checkpoint");
-            if (!targets_opt) throw nb::type_error("rollout() needs targets");
-            const Checkpoint &parent = nb::cast<const Checkpoint &>(parent_obj);
-            In targets = *targets_opt;
             check_shape(targets, {-1, -1, 4, 4}, "targets");
             const int n = static_cast<int>(targets.shape(0)), T = static_cast<int>(targets.shape(1));
             const std::vector<int> per = periods_of(periods, n, T, "periods");
@@ -2263,19 +2234,13 @@ void bind_impedance(nb::module_ &m) {
             RolloutBatch out;
             put(out, p.children, n, o, tr);
             fill(out, results);
-            auto status = owned<int>({size_t(n)});
-            for (int i = 0; i < n; ++i)
-              status.data()[i] = static_cast<int>(motion_status(results[i].status));
-            out.legacy["children"] = out.children, out.legacy["status"] = status;
-            out.legacy["periods"] = out.periods;
             trace_into(out, results, T, tr);
-            if (tr.on) out.legacy["trace"] = out.trace;
             return out;
           },
-          "parent"_a = nb::none(), "targets"_a = nb::none(), "periods"_a = nb::none(),
-          "stiffness"_a = nb::none(), "damping"_a = nb::none(), "trace"_a = false,
-          "checkpoint"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(), "terminal"_a = true,
-          "children"_a = true, "bodies"_a = nb::none(), "terminate"_a = nb::none(),
+          "parent"_a, "targets"_a, "periods"_a = nb::none(), "stiffness"_a = nb::none(),
+          "damping"_a = nb::none(), "trace"_a = false, nb::kw_only(), "ids"_a = nb::none(),
+          "terminal"_a = true, "children"_a = true, "bodies"_a = nb::none(),
+          "terminate"_a = nb::none(),
           "Candidate i runs targets[i] (n x T x 4 x 4 O_T_EE_d; its first periods[i] rows, int32) "
           "from parent, each period's feedback from its own state, with optional per-candidate "
           "gains (n x 6 x 6 each). Returns a RolloutBatch (docs/rollout.md); with trace, its "
@@ -4244,16 +4209,7 @@ NB_MODULE(_core, m) {
               "The parent's record (a RolloutOutcome of one), or None with terminal=False.")
       .def_ro("ids", &RolloutBatch::ids,
               "The candidates' ids: n int64, read-only, copied at the call (docs/outcomes.md).")
-      .def("__len__", [](const RolloutBatch &b) { return nb::len(b.status); })
-      .def("__getitem__", [](const RolloutBatch &b, const std::string &key) {
-        deprecated("RolloutBatch['" + key + "'] is 0.4's dict form; use its attributes "
-                   "(docs/rollout.md)");
-        if (!b.legacy.contains(key.c_str())) throw nb::key_error(key.c_str());
-        return nb::object(b.legacy[key.c_str()]);
-      })
-      .def("__contains__", [](const RolloutBatch &b, const std::string &key) {
-        return b.legacy.contains(key.c_str());
-      });
+      .def("__len__", [](const RolloutBatch &b) { return nb::len(b.status); });
   nb::class_<PyOutcome>(m, "RolloutOutcome",
                         "A terminal record as arrays (docs/outcomes.md): batch.terminal has a row "
                         "per candidate, batch.start the parent's one record.")
@@ -4439,16 +4395,11 @@ NB_MODULE(_core, m) {
       .def(
           "rollout",
           [](PyPool &p, const Checkpoint &parent, In targets, nb::object periods, bool forward,
-             nb::object ticks, nb::object ids, bool terminal, bool children, nb::object trace,
-             nb::object bodies, nb::object terminate) {
+             nb::object ids, bool terminal, bool children, nb::object trace, nb::object bodies,
+             nb::object terminate) {
             const auto turn = one_call(p.calls, "Pool");
             check_shape(targets, {-1, -1, 7}, "targets");
             const size_t B = targets.shape(0), T = targets.shape(1);
-            if (!ticks.is_none()) {
-              if (!periods.is_none()) throw nb::type_error("give periods, not both periods and ticks");
-              deprecated("Pool.rollout(ticks=) is 0.4's form; use periods= (docs/rollout.md)");
-              periods = ticks;
-            }
             const std::vector<int> per = periods_of(periods, B, static_cast<int>(T), "periods");
             Outputs o = outputs_of(ids, terminal, children, B, terminate);
             std::vector<Checkpoint> kids(o.keep ? B : 0);
@@ -4472,31 +4423,11 @@ NB_MODULE(_core, m) {
             put(out, kids, static_cast<int>(B), o, tr);
             fill(out, results);
             trace_into(out, results, int(T), tr);
-            // 0.4's result form, from the contract's (Pool::rollout_result's inverse): a tick runs
-            // all its physics steps unless the reflex stops it, so a run that did not stop had
-            // substeps in its last tick.
-            auto stop = owned<std::int32_t>({B});
-            auto sub = owned<std::int32_t>({B});
-            const int substeps = p.pool.steps_per_period();
-            for (size_t i = 0; i < B; ++i) {
-              const RolloutResult &r = results[i];
-              const Stop st = r.status == RolloutStatus::kReflex  ? Stop::kReflex
-                              : r.status == RolloutStatus::kJudge ||
-                                      r.status == RolloutStatus::kJudgeStep
-                                  ? Stop::kTask
-                              : r.status == RolloutStatus::kLimit ? Stop::kLimit
-                                                                  : Stop::kNone;
-              stop.data()[i] = static_cast<std::int32_t>(st);
-              sub.data()[i] = st != Stop::kNone ? r.stop_step : r.periods > 0 ? substeps : 0;
-            }
-            out.legacy["children"] = out.children, out.legacy["stop"] = stop;
-            out.legacy["ticks"] = out.periods, out.legacy["steps"] = out.steps;
-            out.legacy["stop_substep"] = sub;
             return out;
           },
-          "parent"_a, "targets"_a, "periods"_a = nb::none(), "forward"_a = true,
-          "ticks"_a = nb::none(), nb::kw_only(), "ids"_a = nb::none(), "terminal"_a = true,
-          "children"_a = true, "trace"_a = false, "bodies"_a = nb::none(), "terminate"_a = nb::none(),
+          "parent"_a, "targets"_a, "periods"_a = nb::none(), "forward"_a = true, nb::kw_only(),
+          "ids"_a = nb::none(), "terminal"_a = true, "children"_a = true, "trace"_a = false,
+          "bodies"_a = nb::none(), "terminate"_a = nb::none(),
           "Branch children from one parent Checkpoint: candidate i runs targets[i] (n x T x 7; "
           "its first periods[i] rows, int32, default T) to the first reflex or limit stop. "
           "Returns a RolloutBatch (docs/rollout.md); children carry the parent's extra. "
@@ -4527,7 +4458,7 @@ NB_MODULE(_core, m) {
             auto ran = owned<std::int32_t>({B});
             auto steps = owned<std::int64_t>({B});
             auto sub = owned<std::int32_t>({B});
-            std::vector<RunResult> res(B);
+            std::vector<RolloutResult> res(B);
             Batch b;
             b.size = static_cast<int>(B);
             b.parent_world = parent_world.data(), b.parent_world_stride = shared_world ? 0 : n;
@@ -4536,20 +4467,26 @@ NB_MODULE(_core, m) {
             b.targets = targets.data(), b.targets_stride = T * 7;
             b.ticks = ticks.data();
             b.child_world = world.data(), b.child_controller = ctrl.data();
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-            b.results = res.data();  // 0.4's raw form keeps 0.4's results
-#pragma GCC diagnostic pop
+            b.rollout_results = res.data();
             b.forward = forward;
             {
               gil_release release;
               p.pool.rollout(b);
             }
+            // This form's results are Controller::run's (RunResult), from the contract's
+            // (Pool::rollout_result's inverse): a tick runs all its physics steps unless the
+            // reflex stops it, so a run that did not stop had substeps in its last tick.
+            const int substeps = p.pool.steps_per_period();
             for (size_t i = 0; i < B; ++i) {
-              stop.data()[i] = static_cast<std::int32_t>(res[i].stop);
-              ran.data()[i] = res[i].ticks;
-              steps.data()[i] = res[i].steps;
-              sub.data()[i] = res[i].stop_substep;
+              const RolloutResult &r = res[i];
+              const Stop st = r.status == RolloutStatus::kReflex  ? Stop::kReflex
+                              : r.status == RolloutStatus::kJudge ? Stop::kTask
+                              : r.status == RolloutStatus::kLimit ? Stop::kLimit
+                                                                  : Stop::kNone;
+              stop.data()[i] = static_cast<std::int32_t>(st);
+              ran.data()[i] = r.periods;
+              steps.data()[i] = r.steps;
+              sub.data()[i] = st != Stop::kNone ? r.stop_step : r.periods > 0 ? substeps : 0;
             }
             nb::dict out;
             out["world"] = world, out["controller"] = ctrl, out["stop"] = stop;

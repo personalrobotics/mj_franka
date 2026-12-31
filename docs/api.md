@@ -119,6 +119,9 @@ out-of-tree program.
   fallback=, planner=)` takes seconds and plans with a `planner=` callable or with `requests()`,
   `submit` and `decline`, on the same six controls, with `check=HandoffCheck(bodies=...)`,
   `terminate=` and the tick log's `trace=` and `bodies=`: [from Python](mpc.md#from-python).
+  `wait(timeout)` joins the executor alone; `wait_planner(timeout)` joins the `planner=` thread,
+  which can outlive the run. Call it before reusing anything `plan` uses, such as a pool
+  ([async_mpc.md](async_mpc.md#waiting-for-the-planner-before-reusing-what-it-uses-219)).
 - **Observation mode** (`MpcPrediction::kObserved`, Python `prediction="observed"`) builds every
   request from timestamped `ObservationRecord`s alone, never the executor's state: a simulated
   sensor (`ObservationModel`: delay, noise, missing records, timestamp faults, a camera on scene
@@ -619,7 +622,8 @@ batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, p
 - the checks made before any worker is touched;
 - zero-period candidates;
 - `RolloutResult` and `RolloutBatch`;
-- 0.4's forms, which work in 0.5 with a deprecation warning. Their removal is targeted for 0.6.
+- how each 0.4 form maps to its supported form. 0.6 removes the 0.4 forms; the supported
+  raw-buffer forms above remain.
 
 **Outcomes, ids and children** ([outcomes.md](outcomes.md), #101). Every kernel's `rollout` takes
 three keyword-only arguments in Python:

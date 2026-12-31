@@ -48,6 +48,18 @@ double quantile(std::vector<double> v, double f) {
 
 const char *status_name(MotionStatus s) { return to_string(s); }
 
+// 0.4's ImpedanceResult status from the contract's, so the output is the one this instrument gave
+// with 0.4's result form, which 0.6 removed.
+MotionStatus motion_of(RolloutStatus s) {
+  switch (s) {
+    case RolloutStatus::kComplete: return MotionStatus::kRunning;
+    case RolloutStatus::kFinished: return MotionStatus::kFinished;
+    case RolloutStatus::kStopForce: return MotionStatus::kStopped;
+    case RolloutStatus::kReflex: return MotionStatus::kReflex;
+    default: return MotionStatus::kFault;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -126,8 +138,7 @@ int main(int argc, char **argv) {
     std::vector<int> periods(kItems, kPeriods), ticks(kItems);
     std::vector<double> trace(size_t(kItems) * kPeriods * kImpedanceTraceWidth, NAN);
     std::vector<Checkpoint> children(kItems);
-    std::vector<ImpedanceResult> results(kItems);
-    std::vector<RunResult> joint_results(kItems);
+    std::vector<RolloutResult> results(kItems), joint_results(kItems);
     {
       ImpedancePool pool(panda, config, 1);
       pool.rollout(ci_parent, targets.data(), size_t(kPeriods) * 16, periods.data(), kItems,
@@ -146,7 +157,7 @@ int main(int argc, char **argv) {
     }
     std::printf("%s\n  \"%s\": {\"items\": [", sc ? "," : "", scenes[sc]);
     for (int i = 0; i < kItems; ++i)
-      std::printf("%s[\"%s\", %d]", i ? ", " : "", status_name(results[i].status),
+      std::printf("%s[\"%s\", %d]", i ? ", " : "", status_name(motion_of(results[i].status)),
                   results[i].periods);
     std::printf("],\n   \"workers\": {");
 

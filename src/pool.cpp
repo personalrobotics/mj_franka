@@ -101,10 +101,6 @@ void Pool::save_item(const Batch &b, int i, Worker &w, const RunResult &r) const
                 mjSTATE_INTEGRATION);
   if (b.child_controller) w.controller.save(b.child_controller + static_cast<size_t>(i) * kStateSize);
   if (b.rollout_results) b.rollout_results[i] = rollout_result(r);
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  if (b.results) b.results[i] = r;
-#pragma GCC diagnostic pop
 }
 
 RolloutResult Pool::rollout_result(const RunResult &r, bool within) {

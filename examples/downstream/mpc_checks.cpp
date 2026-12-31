@@ -40,6 +40,7 @@
 //     and the prediction's), lead periods apart;
 //   - the executor thread allocates nothing.
 // The report holds no wall time: two runs on one host must be byte-identical.
+// Only while each planner answer arrives within the 60 s bound: docs/async_mpc.md, #216.
 #include <mj_franka/impedance.hpp>
 #include <mj_franka/mpc.hpp>
 #include <mj_franka/terminate.hpp>

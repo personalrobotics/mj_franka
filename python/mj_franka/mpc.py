@@ -382,7 +382,7 @@ class Mpc:
 
     The executor is native and never takes the GIL. stop(), wait() and destruction end it
     without the planner's cooperation; at interpreter exit an atexit hook stops and joins every
-    executor still running."""
+    executor still running. wait_planner(timeout) waits for planner='s thread, separately."""
 
     def __init__(self, controller, *, lead, horizon, fallback, period=0, execute=None,
                  planner=None, on_error="stop", check=None, prediction="exact", terminate=None,
@@ -467,6 +467,18 @@ class Mpc:
         if ended and self._errors and self._native.status == MpcStatus.ERROR:
             raise self._errors[0]
         return ended
+
+    def wait_planner(self, timeout=None):
+        """Wait for planner='s thread to return, and join it (None: no bound). True once it has
+        returned, and without planner=; False at the timeout, the thread still running. It returns
+        only after the run has ended and plan() has returned, so a plan() that took a request
+        before the end may still be running when wait() returns. Call this before reusing
+        anything plan() uses, such as a pool. Releases the GIL; stop() and wait() never wait
+        for the planner."""
+        if self._thread is None:
+            return True
+        self._thread.join(timeout)
+        return not self._thread.is_alive()
 
     def requests(self, timeout=0.1):
         """Without planner=: yield each PlanRequest as the executor issues it, until the run

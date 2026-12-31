@@ -3,7 +3,8 @@
 //
 //   rollout_bench <case> <robot.xml> <panda|fr3> <workers> <reps> <warmup>
 //
-// Written against 0.4's public API, which 0.5 keeps, so the same source builds against both.
+// Written against 0.5's public API, so the same source builds against 0.5 and 0.6; its output is
+// the one it gave with 0.4's result forms (stop_of, motion_of).
 // The scene is the packaged robot with the hand from its home keyframe; "contact" cases add a 5 cm
 // sphere 20 cm ahead of the end effector (contype 1, conaffinity 2), which the near candidates hit
 // and the wide ones clear. A batch is 32 candidates: the end effector's target moves 0.30 m along
@@ -82,6 +83,31 @@ long peak_rss_kb() {
 #else
   return u.ru_maxrss;  // kilobytes on Linux
 #endif
+}
+
+// 0.4's RunResult values from the contract's result (Pool::rollout_result's inverse; a tick runs
+// all its physics steps unless the reflex stops it), so the output is the one this instrument gave
+// with 0.4's result form, which 0.6 removed.
+Stop stop_of(const RolloutResult &r) {
+  return r.status == RolloutStatus::kReflex  ? Stop::kReflex
+         : r.status == RolloutStatus::kJudge ? Stop::kTask
+         : r.status == RolloutStatus::kLimit ? Stop::kLimit
+                                             : Stop::kNone;
+}
+int stop_substep_of(const RolloutResult &r, int substeps) {
+  return stop_of(r) != Stop::kNone ? r.stop_step : r.periods > 0 ? substeps : 0;
+}
+
+// 0.4's ImpedanceResult status from the contract's, so the output is the one this instrument gave
+// with 0.4's result form, which 0.6 removed.
+MotionStatus motion_of(RolloutStatus s) {
+  switch (s) {
+    case RolloutStatus::kComplete: return MotionStatus::kRunning;
+    case RolloutStatus::kFinished: return MotionStatus::kFinished;
+    case RolloutStatus::kStopForce: return MotionStatus::kStopped;
+    case RolloutStatus::kReflex: return MotionStatus::kReflex;
+    default: return MotionStatus::kFault;
+  }
 }
 
 }  // namespace
@@ -173,8 +199,7 @@ int main(int argc, char **argv) {
   const size_t tw = size_t(kPeriods) * kImpedanceTraceWidth;
   std::vector<double> trace(size_t(kItems) * tw, NAN);
   std::vector<Checkpoint> children(kItems);
-  std::vector<ImpedanceResult> iresults(kItems);
-  std::vector<RunResult> jresults(kItems);
+  std::vector<RolloutResult> iresults(kItems), jresults(kItems);
   std::vector<double> joints(size_t(kItems) * kTicks * 7);
   if (pool_case) {
     ImpedancePool pool(panda, config, 1, false);
@@ -256,14 +281,14 @@ int main(int argc, char **argv) {
         steps += x.steps, total_periods += x.periods;
         early += x.periods < kPeriods;
       } else if (pool_case) {
-        const RunResult &x = jresults[i];
-        digest.add(static_cast<int>(x.stop)), digest.add(x.ticks), digest.add(x.steps),
-            digest.add(x.stop_substep);
-        steps += x.steps, total_periods += x.ticks;
-        early += x.ticks < ticks[i];
+        const RolloutResult &x = jresults[i];
+        digest.add(static_cast<int>(stop_of(x))), digest.add(x.periods), digest.add(x.steps),
+            digest.add(stop_substep_of(x, jpool->steps_per_period()));
+        steps += x.steps, total_periods += x.periods;
+        early += x.periods < ticks[i];
       } else {
-        const ImpedanceResult &x = iresults[i];
-        digest.add(static_cast<int>(x.status)), digest.add(x.periods);
+        const RolloutResult &x = iresults[i];
+        digest.add(static_cast<int>(motion_of(x.status))), digest.add(x.periods);
         steps += x.periods, total_periods += x.periods;
         early += x.periods < kPeriods;
       }

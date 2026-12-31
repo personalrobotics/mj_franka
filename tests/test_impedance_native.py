@@ -308,10 +308,14 @@ def main():
     pool1 = mj_franka.ImpedancePool(panda, config, 1)
     b4 = pool4.rollout(checkpoint, targets, stiffness=Ks, damping=Ds, trace=True)
     b1 = pool1.rollout(checkpoint, targets, stiffness=Ks, damping=Ds, trace=True)
-    same_workers = bool(np.array_equal(b4["trace"], b1["trace"], equal_nan=True) and
-                        np.array_equal(b4["status"], b1["status"]) and
-                        np.array_equal(b4["periods"], b1["periods"]) and
-                        all(a == b for a, b in zip(b4["children"], b1["children"])))
+    same_workers = bool(np.array_equal(b4.trace, b1.trace, equal_nan=True) and
+                        np.array_equal(b4.status, b1.status) and
+                        np.array_equal(b4.periods, b1.periods) and
+                        all(a == b for a, b in zip(b4.children, b1.children)))
+    # The standalone control's status as the batch's (docs/rollout.md).
+    MS, RS = mj_franka.MotionStatus, mj_franka.RolloutStatus
+    as_rollout = {MS.RUNNING: RS.COMPLETE, MS.FINISHED: RS.FINISHED, MS.STOPPED: RS.STOP_FORCE,
+                  MS.REFLEX: RS.REFLEX, MS.FAULT: RS.FAULT}
     check(same_workers, "batch: 1 worker and 4 workers differ")
     items = {}
     for i, name in enumerate(names):
@@ -320,16 +324,16 @@ def main():
         st = ci.run(d, targets[i])
         n = len(st["q"])
         ee = np.array([ci.forward(q)[:3, 3] for q in st["q"]])
-        row = b4["trace"][i]
-        equal = bool(n == b4["periods"][i] and int(ci.status) == int(b4["status"][i]) and
+        row = b4.trace[i]
+        equal = bool(n == b4.periods[i] and int(as_rollout[ci.status]) == int(b4.status[i]) and
                      np.array_equal(row[:n, 0], st["time"]) and
                      np.array_equal(row[:n, 1:8], st["q"]) and
                      np.array_equal(row[:n, 8:11], ee) and
                      np.array_equal(row[:n, 12:25], st["load"]) and
-                     ci.capture(d) == b4["children"][i])
-        status = mj_franka.MotionStatus(int(b4["status"][i])).name.lower()
+                     ci.capture(d) == b4.children[i])
+        status = RS(int(b4.status[i])).name.lower()
         contact = bool(row[n - 1, 11] == 1.0) if n else False
-        items[name] = {"periods": int(b4["periods"][i]), "status": status,
+        items[name] = {"periods": int(b4.periods[i]), "status": status,
                        "contact_at_end": contact, "standalone_bitwise": equal}
         check(equal, f"batch {name}: differs from its standalone run")
         if name == "15 cm deeper":
@@ -337,7 +341,7 @@ def main():
         elif name == "up":
             check(not contact, f"batch {name}: the arm is still in contact at the end")
         else:
-            check(status == "running" and n == T and contact,
+            check(status == "complete" and n == T and contact,
                   f"batch {name}: {status}, {n} periods, contact at end {contact}")
         print(f"batch {name}: {status}, {n} periods, contact at end {contact}; standalone "
               f"{'bitwise equal' if equal else 'DIFFERENT'}")
@@ -351,13 +355,13 @@ def main():
     after = ci.capture(d)
     one = pool4.rollout(checkpoint, targets, periods=np.where(np.arange(N) == sel, P, 0),
                         stiffness=Ks, damping=Ds, trace=True)
-    prefix_rows = bool(np.array_equal(b4["trace"][sel, :P, 1:8], st["q"]) and
-                       np.array_equal(b4["trace"][sel, :P, 12:25], st["load"]))
-    prefix_state = bool(after == one["children"][sel])
+    prefix_rows = bool(np.array_equal(b4.trace[sel, :P, 1:8], st["q"]) and
+                       np.array_equal(b4.trace[sel, :P, 12:25], st["load"]))
+    prefix_state = bool(after == one.children[sel])
     check(prefix_rows and prefix_state, f"prefix: rows {prefix_rows}, state {prefix_state}")
     report["prefix"] = {"item": "+x", "periods": P, "rows_bitwise": prefix_rows,
                         "state_bitwise": prefix_state,
-                        "contact_throughout": bool(np.all(b4["trace"][sel, :P, 11] == 1.0))}
+                        "contact_throughout": bool(np.all(b4.trace[sel, :P, 11] == 1.0))}
     print(f"prefix: +x's first {P} periods standalone: rows "
           f"{'bitwise equal' if prefix_rows else 'DIFFERENT'}, state "
           f"{'bitwise equal' if prefix_state else 'DIFFERENT'}; in contact throughout: "
