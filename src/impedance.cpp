@@ -154,16 +154,16 @@ void ImpedancePool::rollout(const Checkpoint &parent, const double *targets,
                             const ImpedanceGains *gains, double *trace, size_t trace_stride,
                             RolloutOutcome *outcomes, const TraceSpec *spec,
                             const Terminate *terminate, std::span<const std::int64_t> ids) {
-  run(parent, targets, targets_stride, periods, n, children, results, nullptr, gains, trace,
-      trace_stride, outcomes, spec ? *spec : TraceSpec{}, false, terminate, ids);
+  run(parent, targets, targets_stride, periods, n, children, results, gains, trace, trace_stride,
+      outcomes, spec ? *spec : TraceSpec{}, false, terminate, ids);
 }
 
 void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t targets_stride,
                         const int *periods, int n, std::span<Checkpoint> children,
-                        RolloutResult *results, ImpedanceResult *legacy,
-                        const ImpedanceGains *gains, double *trace, size_t trace_stride,
-                        RolloutOutcome *outcomes, const TraceSpec &spec, bool row_major,
-                        const Terminate *terminate, std::span<const std::int64_t> ids) {
+                        RolloutResult *results, const ImpedanceGains *gains, double *trace,
+                        size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec,
+                        bool row_major, const Terminate *terminate,
+                        std::span<const std::int64_t> ids) {
   // Every check before a worker is touched (docs/rollout.md).
   if (n < 0) throw std::invalid_argument("a batch cannot have a negative size");
   const TraceLayout layout = trace_layout(spec.columns, int(spec.bodies.size()));
@@ -229,7 +229,6 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
         detail::body_block(m, d, kin, spec.bodies, bodies);
       }
       if (results) results[i] = RolloutResult{};
-      if (legacy) legacy[i] = {MotionStatus::kRunning, 0};
       nan_rows(row, 0);
       return;
     }
@@ -308,7 +307,6 @@ void ImpedancePool::run(const Checkpoint &parent, const double *targets, size_t 
       r.stop_step = judged ? 1 : st == MotionStatus::kRunning ? 0 : stepped ? 1 : 0;
       results[i] = r;
     }
-    if (legacy) legacy[i] = {st, k};
   });
 }
 

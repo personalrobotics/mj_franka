@@ -33,8 +33,8 @@ slot that `Pool` reserves for the caller's generator state. They tell each other
 `extra_size()`.
 
 0.5 keeps both kernels, which are specialized and allocation-free. It gives them one contract,
-below, and keeps every 0.4 call working as a tested, deprecated form through 0.5 (the
-compatibility section). #100 adds the remaining command modes under the same contract. #101 adds
+below, and kept every 0.4 call working as a tested, deprecated form through 0.5. 0.6 removes those
+forms (the compatibility section). #100 adds the remaining command modes under the same contract. #101 adds
 outcomes, application termination, selective traces and selection.
 
 #101's design is in [outcomes.md](outcomes.md). It separates three responsibilities:
@@ -316,8 +316,9 @@ that may stop a candidate during the rollout, the status `judge_step` and `termi
 ([outcomes.md](outcomes.md#application-termination-a-compiled-callback)). [outcomes.md](outcomes.md) owns them;
 [api.md](api.md#checkpoints) lists them.
 
-`periods` is int32. Another integer dtype is range-checked, then cast. Whole-number floats are
-0.4's form and warn `DeprecationWarning`. `RolloutStatus` holds the status constants
+`periods` is int32. Another integer dtype is range-checked, then cast. Floats are refused with
+`TypeError` (0.6; 0.5 accepted whole-number floats, 0.4's form, with a `DeprecationWarning`).
+`RolloutStatus` holds the status constants
 (`COMPLETE`, ..., `FAULT`, `JUDGE_STEP`). `period_s`, `steps_per_period` and `trace_columns` are properties of
 both kernels.
 
@@ -350,22 +351,22 @@ loops: the contract is the arguments, results and checks around them.
 
 ## Compatibility with 0.4
 
-The deprecated forms are kept through 0.5. Their removal is targeted for 0.6, subject to the
-downstream projects having migrated, and the release notes of 0.5 announce it.
+0.5 kept the deprecated forms, and the release notes of 0.5 announced their removal. 0.6 removes
+them; the README's "Upgrading from 0.5" shows each change in both languages.
 
-| 0.4 call | 0.5 form | 0.4 call in 0.5 |
-|---|---|---|
-| C++ `Pool::rollout(parent, targets, stride, ticks, n, children, RunResult*, judge, forward)` | the same arguments with `RolloutResult*` | works; `RunResult` overload marked `[[deprecated]]` |
-| C++ `Pool::rollout(const Batch&)` (raw buffers) | unchanged; results in the new `Batch::rollout_results` (`RolloutResult*`) | works; `Batch::results` (`RunResult*`) `[[deprecated]]` |
-| C++ `ImpedancePool::rollout(..., ImpedanceResult*, gains, trace, stride)` | `RolloutResult*` | works; `ImpedanceResult` overload `[[deprecated]]` |
-| C++ `checkpoint.extra()` on a 1 ms control's checkpoint | `checkpoint.control()` | returns the caller's (empty) extra; code that read the control state from `extra()` must move to `control()`; listed in the release notes |
-| C++ `Checkpoint::from_state(panda, world, controller, extra)` | the same, for `tick` | works, meaning `tick` as in 0.4; a 0.4 1 ms checkpoint's arrays are refused by layout (above) |
-| Python `Pool.rollout(parent, targets, ticks, forward)` | `Pool.rollout(parent, targets, periods, forward=)` | works (third argument positional; the `ticks=` keyword warns `DeprecationWarning`); returns `RolloutBatch`, whose `["stop"]`, `["ticks"]`, `["steps"]`, `["stop_substep"]`, `["children"]` still give 0.4's values with a `DeprecationWarning` |
-| Python `Pool.rollout(world, controller, targets, ticks, forward)` (raw arrays) | unchanged | works |
-| Python `ImpedancePool.rollout(checkpoint, targets, periods (float64), stiffness, damping, trace)` | `rollout(parent, targets, periods (int32), ...)` | `checkpoint=` keyword and whole-number floats work with a `DeprecationWarning`; `["status"]` gives 0.4's MotionStatus values, `["periods"]`, `["trace"]`, `["children"]` as in 0.4 |
-| Python `Checkpoint.extra` on a 1 ms control's checkpoint | `Checkpoint.control` | as in C++ |
+| 0.4 call | 0.5 form | 0.4 call in 0.5 | in 0.6 |
+|---|---|---|---|
+| C++ `Pool::rollout(parent, targets, stride, ticks, n, children, RunResult*, judge, forward)` | the same arguments with `RolloutResult*` | works; `RunResult` overload marked `[[deprecated]]` | removed: a `RunResult*` does not compile |
+| C++ `Pool::rollout(const Batch&)` (raw buffers) | unchanged; results in the new `Batch::rollout_results` (`RolloutResult*`) | works; `Batch::results` (`RunResult*`) `[[deprecated]]` | supported; `Batch::results` removed |
+| C++ `ImpedancePool::rollout(..., ImpedanceResult*, gains, trace, stride)` | `RolloutResult*` | works; `ImpedanceResult` overload `[[deprecated]]` | removed, with `ImpedanceResult` |
+| C++ `checkpoint.extra()` on a 1 ms control's checkpoint | `checkpoint.control()` | returns the caller's (empty) extra; code that read the control state from `extra()` must move to `control()`; listed in the release notes | as in 0.5 |
+| C++ `Checkpoint::from_state(panda, world, controller, extra)` | the same, for `tick` | works, meaning `tick` as in 0.4; a 0.4 1 ms checkpoint's arrays are refused by layout (above) | as in 0.5 |
+| Python `Pool.rollout(parent, targets, ticks, forward)` | `Pool.rollout(parent, targets, periods, forward=)` | works (third argument positional; the `ticks=` keyword warns `DeprecationWarning`); returns `RolloutBatch`, whose `["stop"]`, `["ticks"]`, `["steps"]`, `["stop_substep"]`, `["children"]` still give 0.4's values with a `DeprecationWarning` | the positional form is the 0.5 form; `ticks=` and subscripting a `RolloutBatch` are removed (`TypeError`) |
+| Python `Pool.rollout(world, controller, targets, ticks, forward)` (raw arrays) | unchanged | works | supported, unchanged: a dict of `world`, `controller`, `stop`, `ticks`, `steps`, `stop_substep` |
+| Python `ImpedancePool.rollout(checkpoint, targets, periods (float64), stiffness, damping, trace)` | `rollout(parent, targets, periods (int32), ...)` | `checkpoint=` keyword and whole-number floats work with a `DeprecationWarning`; `["status"]` gives 0.4's MotionStatus values, `["periods"]`, `["trace"]`, `["children"]` as in 0.4 | removed: `checkpoint=`, float periods and subscripting are a `TypeError` |
+| Python `Checkpoint.extra` on a 1 ms control's checkpoint | `Checkpoint.control` | as in C++ | as in 0.5 |
 
-The public examples of 0.3 and 0.4 (`examples/press.py`, `examples/downstream/press.cpp`) run unchanged in CI, and their deprecation warnings are checked. #98's matrix (`docs/matrix.md`) gives the qualified mode set. Its refusal table gains the layout row.
+In 0.6 the public examples of 0.3 and 0.4 (`examples/press.py`, `examples/downstream/press.cpp`) use the supported forms, and CI runs `press.py` with deprecation warnings as errors. #98's matrix (`docs/matrix.md`) gives the qualified mode set. Its refusal table gains the layout row.
 
 ## The example, in both languages
 

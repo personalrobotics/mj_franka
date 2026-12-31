@@ -56,6 +56,19 @@ struct Fnv {
   std::exit(1);
 }
 
+// 0.4's RunResult values from the contract's result (Pool::rollout_result's inverse; a tick runs
+// all its physics steps unless the reflex stops it), so the output is the one this instrument gave
+// with 0.4's result form, which 0.6 removed.
+Stop stop_of(const RolloutResult &r) {
+  return r.status == RolloutStatus::kReflex  ? Stop::kReflex
+         : r.status == RolloutStatus::kJudge ? Stop::kTask
+         : r.status == RolloutStatus::kLimit ? Stop::kLimit
+                                             : Stop::kNone;
+}
+int stop_substep_of(const RolloutResult &r, int substeps) {
+  return stop_of(r) != Stop::kNone ? r.stop_step : r.periods > 0 ? substeps : 0;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -138,8 +151,7 @@ int main(int argc, char **argv) {
   std::vector<int> periods(n, T), ticks(n);
   const size_t tw = size_t(T) * kImpedanceTraceWidth;
   std::vector<Checkpoint> children(n);
-  std::vector<RolloutResult> iresults(n);
-  std::vector<RunResult> jresults(n);
+  std::vector<RolloutResult> iresults(n), jresults(n);
   std::vector<double> joints(size_t(n) * ticks_max * 7);
   if (pool_case) {
     // In batches of 8 candidates, unpinned on the bench's workers, to bound the trace's size.
@@ -219,10 +231,10 @@ int main(int argc, char **argv) {
     const auto w = children[i].world();
     digest.add(w.data(), w.size() * sizeof(double));
     if (pool_case) {
-      const RunResult &x = jresults[i];
-      digest.add(static_cast<int>(x.stop)), digest.add(x.ticks), digest.add(x.steps),
-          digest.add(x.stop_substep);
-      steps += x.steps, early += x.ticks < ticks[i];
+      const RolloutResult &x = jresults[i];
+      digest.add(static_cast<int>(stop_of(x))), digest.add(x.periods), digest.add(x.steps),
+          digest.add(stop_substep_of(x, jpool->steps_per_period()));
+      steps += x.steps, early += x.periods < ticks[i];
     } else {
       const RolloutResult &x = iresults[i];
       digest.add(static_cast<int>(x.status)), digest.add(x.periods);

@@ -16,8 +16,7 @@ import mj_franka
 
 DEPTHS = [0.006 * (i + 1) for i in range(8)]  # rad past contact on joint 2, one per sibling
 PRESS, HOLD = 50, 50  # ticks: a cosine ramp to the depth, then holding it
-STOPS = {int(s): s.name for s in (mj_franka.Stop.NONE, mj_franka.Stop.REFLEX,
-                                  mj_franka.Stop.TASK, mj_franka.Stop.LIMIT)}
+COMPLETE, REFLEX = mj_franka.RolloutStatus.COMPLETE, mj_franka.RolloutStatus.REFLEX
 LOADS = [f"joint {j} torque" for j in range(1, 8)] + [
     f"{a} {c} at the grasp site" for a in ("force", "moment") for c in "xyz"]
 
@@ -83,17 +82,17 @@ def main():
     pool = mj_franka.Pool(panda, workers=4)
     out = pool.rollout(cp, targets, np.full(len(DEPTHS), ticks, np.int32))
     print(f"{len(DEPTHS)} siblings in one Pool.rollout call:")
-    print(f"{'depth [rad]':>12} {'stop':>7} {'ticks':>6} {'joint 2 [rad]':>14}")
+    print(f"{'depth [rad]':>12} {'status':>8} {'periods':>7} {'joint 2 [rad]':>14}")
     for i, depth in enumerate(DEPTHS):
         child = mujoco.MjData(model)
-        out["children"][i].restore(panda, child, mj_franka.Controller(panda))
-        print(f"{depth:12.3f} {STOPS[int(out['stop'][i])]:>7} {int(out['ticks'][i]):6d} "
-              f"{child.qpos[1]:14.4f}")
+        out.children[i].restore(panda, child, mj_franka.Controller(panda))
+        status = mj_franka.RolloutStatus(int(out.status[i])).name.lower()
+        print(f"{depth:12.3f} {status:>8} {int(out.periods[i]):7d} {child.qpos[1]:14.4f}")
 
     # ---- select the deepest press that held, and replay it from the checkpoint twice ----
-    held = [i for i in range(len(DEPTHS)) if out["stop"][i] == mj_franka.Stop.NONE]
+    held = [i for i in range(len(DEPTHS)) if out.status[i] == COMPLETE]
     best = max(held, key=lambda i: DEPTHS[i])
-    child = out["children"][best]
+    child = out.children[best]
 
     data, controller = mujoco.MjData(model), mj_franka.Controller(panda)
     cp.restore(panda, data, controller)
@@ -119,7 +118,7 @@ def main():
           f"child equals: library-stepped {library}, caller-stepped {caller}")
 
     # ---- read the shallowest stopped press back: requested, measured, the reflex event ----
-    stopped = min((i for i in range(len(DEPTHS)) if out["stop"][i] == mj_franka.Stop.REFLEX),
+    stopped = min((i for i in range(len(DEPTHS)) if out.status[i] == REFLEX),
                   key=lambda i: DEPTHS[i], default=None)
     if stopped is None:
         sys.exit("FAIL: no press reached the reflex")
@@ -133,12 +132,12 @@ def main():
     use = np.abs(result.load) / np.asarray(panda.config.reflex_thresholds)
     worst = int(np.argmax(use))
     print(f"depth {DEPTHS[stopped]:.3f} rad stopped on the reflex in tick {k + 1}, physics step "
-          f"{result.substeps} of {panda.config.substeps} (batch: tick {int(out['ticks'][stopped])}, "
-          f"step {int(out['stop_substep'][stopped])})")
+          f"{result.substeps} of {panda.config.substeps} (batch: tick {int(out.periods[stopped])}, "
+          f"step {int(out.stop_step[stopped])})")
     print(f"  requested joint 2 {target[1]:+.4f} rad, measured {data.qpos[1]:+.4f} rad")
     print(f"  reflex use {result.reflex_use:.3f}: {LOADS[worst]} {result.load[worst]:+.2f} "
           f"against its threshold {panda.config.reflex_thresholds[worst]:.0f}")
-    same = (k + 1 == out["ticks"][stopped] and result.substeps == out["stop_substep"][stopped])
+    same = (k + 1 == out.periods[stopped] and result.substeps == out.stop_step[stopped])
     return 0 if library and caller and same else 1
 
 

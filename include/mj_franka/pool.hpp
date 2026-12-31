@@ -18,7 +18,6 @@
 #include <span>
 #include <stdexcept>
 #include <thread>
-#include <type_traits>
 #include <vector>
 
 #include "mj_franka/checkpoint.hpp"
@@ -48,8 +47,6 @@ struct Batch {
   double *child_world = nullptr;       // size x state_size()
   double *child_controller = nullptr;  // size x kStateSize
   RolloutResult *rollout_results = nullptr;  // size
-  // 0.4's result form (deprecated; removal targeted for 0.6, docs/rollout.md).
-  [[deprecated("use rollout_results (docs/rollout.md)")]] RunResult *results = nullptr;
   bool forward = true;                 // each tick's closing mj_forward (see Controller::run)
 };
 
@@ -147,27 +144,6 @@ class Pool {
              if (results) results[i] = rollout_result(r, within);
            },
            trace, trace_stride, spec ? *spec : TraceSpec{}, terminate, ids);
-  }
-  // 0.4's form, with RunResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
-  // deduced, so a literal nullptr picks the RolloutResult form above.
-  template <class R, class Judge, std::enable_if_t<std::is_same_v<R, RunResult>, int> = 0>
-  [[deprecated("use RolloutResult (docs/rollout.md)")]] void rollout(
-      const Checkpoint &parent, const double *targets, size_t targets_stride, const int *ticks,
-      int n, std::span<Checkpoint> children, R *results, const Judge &judge,
-      bool forward = true) {
-    branch(parent, targets, targets_stride, ticks, n, children, judge, forward, nullptr,
-           [results](int i, const RunResult &r, bool) {
-             if (results) results[i] = r;
-           });
-  }
-  template <class R, std::enable_if_t<std::is_same_v<R, RunResult>, int> = 0>
-  [[deprecated("use RolloutResult (docs/rollout.md)")]] void rollout(
-      const Checkpoint &parent, const double *targets, size_t targets_stride, const int *ticks,
-      int n, std::span<Checkpoint> children, R *results, bool forward = true) {
-    branch(parent, targets, targets_stride, ticks, n, children, [](const mjData *) { return 0; },
-           forward, nullptr, [results](int i, const RunResult &r, bool) {
-             if (results) results[i] = r;
-           });
   }
 
   // The command period: one tick of steps_per_period() physics steps.

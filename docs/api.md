@@ -619,7 +619,8 @@ batch = pool.rollout(cp, targets, ticks)   # a RolloutBatch: children, status, p
 - the checks made before any worker is touched;
 - zero-period candidates;
 - `RolloutResult` and `RolloutBatch`;
-- 0.4's forms, which work in 0.5 with a deprecation warning. Their removal is targeted for 0.6.
+- how each 0.4 form maps to its supported form. 0.6 removes the 0.4 forms; the supported
+  raw-buffer forms above remain.
 
 **Outcomes, ids and children** ([outcomes.md](outcomes.md), #101). Every kernel's `rollout` takes
 three keyword-only arguments in Python:

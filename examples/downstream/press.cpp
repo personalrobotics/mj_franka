@@ -25,7 +25,6 @@ namespace mjf = mj_franka;
 namespace {
 
 constexpr int kSiblings = 8, kPress = 50, kHold = 50, kTicks = kPress + kHold;
-const char *kStops[] = {"NONE", "REFLEX", "TASK", "LIMIT"};
 
 double depth(int i) { return 0.006 * (i + 1); }
 
@@ -134,23 +133,23 @@ int main(int argc, char **argv) {
     }
   mjf::Pool pool(panda, 4);
   std::vector<mjf::Checkpoint> children(kSiblings);
-  std::vector<mjf::RunResult> results(kSiblings);
+  std::vector<mjf::RolloutResult> results(kSiblings);
   std::vector<int> ticks(kSiblings, kTicks);
   pool.rollout(cp, targets.data(), kTicks * 7, ticks.data(), kSiblings, children, results.data());
   std::printf("%d siblings in one Pool.rollout call:\n", kSiblings);
-  std::printf("%12s %7s %6s %14s\n", "depth [rad]", "stop", "ticks", "joint 2 [rad]");
+  std::printf("%12s %8s %7s %14s\n", "depth [rad]", "status", "periods", "joint 2 [rad]");
   mjData *child = mj_makeData(m);
   mjf::Controller scratch(panda);
   for (int i = 0; i < kSiblings; ++i) {
     children[i].restore(panda, child, scratch);
-    std::printf("%12.3f %7s %6d %14.4f\n", depth(i), kStops[static_cast<int>(results[i].stop)],
-                results[i].ticks, child->qpos[1]);
+    std::printf("%12.3f %8s %7d %14.4f\n", depth(i), mjf::to_string(results[i].status),
+                results[i].periods, child->qpos[1]);
   }
 
   // ---- select the deepest press that held, and replay it from the checkpoint twice ----
   int best = -1;
   for (int i = 0; i < kSiblings; ++i)
-    if (results[i].stop == mjf::Stop::kNone) best = i;  // depths increase with i
+    if (results[i].status == mjf::RolloutStatus::kComplete) best = i;  // depths increase with i
   const double *chosen = targets.data() + best * kTicks * 7;
 
   mjf::Controller replay(panda);
@@ -178,7 +177,7 @@ int main(int argc, char **argv) {
   // ---- read the shallowest stopped press back: requested, measured, the reflex event ----
   int stopped = -1;
   for (int i = kSiblings - 1; i >= 0; --i)
-    if (results[i].stop == mjf::Stop::kReflex) stopped = i;
+    if (results[i].status == mjf::RolloutStatus::kReflex) stopped = i;
   if (stopped < 0) {
     std::fprintf(stderr, "FAIL: no press reached the reflex\n");
     return 1;
@@ -199,13 +198,13 @@ int main(int argc, char **argv) {
       worst = i;
   std::printf("depth %.3f rad stopped on the reflex in tick %d, physics step %d of %d (batch: "
               "tick %d, step %d)\n",
-              depth(stopped), k + 1, r.substeps, panda.config().substeps, results[stopped].ticks,
-              results[stopped].stop_substep);
+              depth(stopped), k + 1, r.substeps, panda.config().substeps,
+              results[stopped].periods, results[stopped].stop_step);
   std::printf("  requested joint 2 %+.4f rad, measured %+.4f rad\n", pressed[7 * k + 1],
               d->qpos[1]);
   std::printf("  reflex use %.3f: %s %+.2f against its threshold %.0f\n", r.reflex_use,
               load_name(worst).c_str(), r.load[worst], thresholds[worst]);
-  const bool same = k + 1 == results[stopped].ticks && r.substeps == results[stopped].stop_substep;
+  const bool same = k + 1 == results[stopped].periods && r.substeps == results[stopped].stop_step;
   mj_deleteData(child);
   mj_deleteData(d);
   mj_deleteModel(m);

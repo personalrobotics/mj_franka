@@ -25,7 +25,6 @@ import struct
 import sys
 import threading
 import time
-import warnings
 
 import numpy as np
 
@@ -39,6 +38,17 @@ class Fnv:
         for byte in bytes(data):
             h = ((h ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
         self.h = h
+
+
+def stop_fields(mj_franka, out, i, substeps):
+    """Candidate i's 0.4 Pool fields (stop, ticks, steps, stop_substep) from the contract's
+    attributes, as 0.4's dict form, removed in 0.6, gave them: the digest is unchanged."""
+    S, R = mj_franka.Stop, mj_franka.RolloutStatus
+    stop = {int(R.REFLEX): S.REFLEX, int(R.JUDGE): S.TASK,
+            int(R.LIMIT): S.LIMIT}.get(int(out.status[i]), S.NONE)
+    periods = int(out.periods[i])
+    sub = int(out.stop_step[i]) if stop != S.NONE else substeps if periods > 0 else 0
+    return int(stop), periods, int(out.steps[i]), sub
 
 
 def threads():
@@ -254,11 +264,8 @@ def main(argv):
     digest, steps, early = Fnv(), 0, 0
     for i in range(n):
         digest.add(np.ascontiguousarray(out.children[i].world, dtype=np.float64).tobytes())
-        if pool_case:  # 0.4's fields, as gap_bench.cpp's RunResult digest
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", DeprecationWarning)
-                x = (int(out["stop"][i]), int(out["ticks"][i]), int(out["steps"][i]),
-                     int(out["stop_substep"][i]))
+        if pool_case:  # 0.4's fields, as gap_bench.cpp's digest
+            x = stop_fields(mj_franka, out, i, pool.steps_per_period)
             digest.add(struct.pack("<iiqi", *x))
             steps, early = steps + x[2], early + int(x[1] < ticks[i])
         else:

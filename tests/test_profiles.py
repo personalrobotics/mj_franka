@@ -19,8 +19,8 @@ Across profiles:
               differ.
   refused     the FR3 model with the Panda profile raises ValueError (the model names its robot);
               a Panda checkpoint restored into an FR3 controller raises ValueError.
-The report holds, per profile, the quickstart output's digest, the split, every sibling's stop and
-a digest of its child; two runs on one host must write it byte for byte. Exits 1 on any failure.
+The report holds, per profile, the quickstart output's digest, the split, every sibling's status
+and a digest of its child; two runs on one host must write it byte for byte. Exits 1 on any failure.
 """
 
 import contextlib
@@ -123,21 +123,21 @@ def profile(robot):
     n = np.full(len(DEPTHS), ticks, np.int32)
     batch = mj_franka.Pool(panda, workers=4).rollout(cp, targets, n)
     single = mj_franka.Pool(panda, workers=1).rollout(cp, targets, n)
-    stops = [int(s) for s in batch["stop"]]
-    held = [i for i, s in enumerate(stops) if s == int(mj_franka.Stop.NONE)]
-    stopped = [i for i, s in enumerate(stops) if s == int(mj_franka.Stop.REFLEX)]
+    status = [int(s) for s in batch.status]
+    held = [i for i, s in enumerate(status) if s == int(mj_franka.RolloutStatus.COMPLETE)]
+    stopped = [i for i, s in enumerate(status) if s == int(mj_franka.RolloutStatus.REFLEX)]
     check(bool(held) and bool(stopped), f"{robot} siblings: {len(held)} held, {len(stopped)} "
           "stopped on the reflex")
-    same = all(digest(a) == digest(b) for a, b in zip(batch["children"], single["children"]))
+    same = all(digest(a) == digest(b) for a, b in zip(batch.children, single.children))
     check(same, f"{robot} siblings: 4 workers and 1 worker give the same {len(DEPTHS)} children")
     report["siblings"] = [
-        {"depth": DEPTHS[i], "stop": stops[i], "ticks": int(batch["ticks"][i]),
-         "stop_substep": int(batch["stop_substep"][i]), "child": digest(batch["children"][i])}
+        {"depth": DEPTHS[i], "status": status[i], "periods": int(batch.periods[i]),
+         "stop_step": int(batch.stop_step[i]), "child": digest(batch.children[i])}
         for i in range(len(DEPTHS))]
 
     if held:
         best = max(held)
-        child = batch["children"][best]
+        child = batch.children[best]
         data, controller = mujoco.MjData(model), mj_franka.Controller(panda)
         cp.restore(panda, data, controller)
         controller.run(data, targets[best])
@@ -169,11 +169,11 @@ def profile(robot):
             if result.reflex:
                 break
             controller.limit_use(data)
-        same = (result.reflex and k + 1 == batch["ticks"][first]
-                and result.substeps == batch["stop_substep"][first])
+        same = (result.reflex and k + 1 == batch.periods[first]
+                and result.substeps == batch.stop_step[first])
         check(bool(same), f"{robot} replay: the reflex stop at depth {DEPTHS[first]:.3f} rad comes "
-              f"at tick {k + 1}, step {result.substeps} (batch: tick {int(batch['ticks'][first])}, "
-              f"step {int(batch['stop_substep'][first])})")
+              f"at tick {k + 1}, step {result.substeps} (batch: tick {int(batch.periods[first])}, "
+              f"step {int(batch.stop_step[first])})")
     return report, (model, panda, cp)
 
 
