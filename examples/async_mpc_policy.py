@@ -94,6 +94,8 @@ def run(robot, workers):
     while not mpc.wait(0.1):                                  # releases the GIL
         parts.append((mpc.ticks(), mpc.events()))
     parts.append((mpc.ticks(), mpc.events()))
+    if not mpc.wait_planner(60.0):  # plan() writes decisions, which the record reads (#219)
+        raise RuntimeError("the planner did not return within 60 s of the run's end")
     ticks = {k: np.concatenate([p[0][k] for p in parts]) for k in parts[0][0]}
     events = {k: np.concatenate([p[1][k] for p in parts]) for k in parts[0][1]}
     return mpc, decisions, ticks, events

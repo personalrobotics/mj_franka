@@ -463,6 +463,10 @@ while not mpc.wait(0.05):                                # releases the GIL
   shared core, never the `Mpc`. A `plan` that never returns is abandoned: its thread is a daemon,
   and its late answer is `ended` and discarded. At interpreter exit an `atexit` hook stops and
   joins every executor still running, so the program exits with its own status.
+- **Before reusing what `plan` uses,** such as a pool, call `wait_planner(timeout)`: a `plan` that
+  took a request before the run ended can still be running after `wait()` returns. It returns
+  False at the timeout, so a `plan` that never returns cannot hang the caller
+  ([async_mpc.md](async_mpc.md#waiting-for-the-planner-before-reusing-what-it-uses-219)).
 
 [tests/test_async_mpc.py](../tests/test_async_mpc.py) checks it from the installed wheel:
 - **The sphere, planned in Python.** `SphereMpc.candidates`' arcs, rolled out from
