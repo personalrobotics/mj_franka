@@ -11,7 +11,7 @@ The checks below were declared before the first run.
                 limiter off against on);
               - a parent that may not be branched from (a reflex-stopped child);
               - a nonfinite target in a period to be run;
-              - periods negative, above T, non-whole, or of the wrong length;
+              - periods negative, above T, or of the wrong length; float periods (TypeError);
               - targets of the wrong shape;
               - nonfinite gains (ImpedancePool);
               - ImpedancePool: nonfinite targets in two items of a batch large enough that its
@@ -38,17 +38,18 @@ The checks below were declared before the first run.
               terminal record (docs/outcomes.md, #101) is its child's state, bitwise (time, q,
               dq), with its last row's load (zero after a rejection), the standalone
               CartesianImpedance's pose() and, for a fault, its reason as the message.
-  0.4 forms   each works and warns DeprecationWarning, with 0.4's values, which agree with the new
-              form's: Pool.rollout(ticks=) and RolloutBatch["stop", "ticks", "steps",
-              "stop_substep", "children"]; ImpedancePool.rollout(checkpoint=), float periods and
-              RolloutBatch["status"] (0.4's MotionStatus), ["periods"], ["trace"].
+  raw arrays  Pool.rollout(parent_world, parent_controller, targets, ticks) (docs/api.md,
+              "Batches") from the parent's arrays agrees with Pool.rollout(parent, targets,
+              periods): world and controller equal each child's, bitwise; stop, ticks, steps and
+              stop_substep are the results' (Stop for the status, stop_substep the stop_step, or
+              all the tick's substeps for a run that did not stop).
+  branchable  mj_franka.branchable is true for COMPLETE and JUDGE only.
 Writes the report and exits 1 if any check failed. Running it twice gives the same report.
 """
 
 import json
 import math
 import sys
-import warnings
 
 import mujoco
 import numpy as np
@@ -160,14 +161,6 @@ def same_batch(a, b):
     return bool(ok)
 
 
-def deprecated(call):
-    """call() under recorded warnings: (result, the DeprecationWarning messages)."""
-    with warnings.catch_warnings(record=True) as w:
-        warnings.simplefilter("always")
-        out = call()
-    return out, [str(x.message) for x in w if issubclass(x.category, DeprecationWarning)]
-
-
 def main():
     model, other = scene(), scene(0.56)
     panda = mj_franka.Panda(model, mj_franka.models.config("panda"))
@@ -195,16 +188,14 @@ def main():
                              ["[0, T]"]),
         "periods above T": (lambda: pool.rollout(parent, targets, np.array([1, T + 1, 1, 1], np.int32)),
                             ["[0, T]"]),
-        "non-whole periods": (lambda: pool.rollout(parent, targets, np.array([1.5, 1, 1, 1])),
-                              ["whole"]),
+        "float periods": (lambda: pool.rollout(parent, targets, np.array([1.0, 1, 1, 1])),
+                          ["integers"], TypeError),
         "periods length": (lambda: pool.rollout(parent, targets, np.array([1, 1], np.int32)),
                            ["one entry per item"]),
         "targets shape": (lambda: pool.rollout(parent, targets[..., :6]), ["targets"]),
     }
-    for name, (call, needles) in cases.items():
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)  # the non-whole float's
-            ok, msg = refused(call, *needles)
+    for name, (call, needles, *kind) in cases.items():
+        ok, msg = refused(call, *needles, kind=kind[0] if kind else ValueError)
         check("refusals", f"Pool: {name}", ok, msg)
     periods = np.array([0, T, 0, T], np.int32)
     after = pool.rollout(parent, targets, periods)
@@ -247,8 +238,8 @@ def main():
                                                    np.array([1, -1, 1, 1], np.int32)), ["[0, T]"]),
         "periods above T": (lambda: ipool.rollout(torque_cp, ctargets,
                                                   np.array([1, P + 1, 1, 1], np.int32)), ["[0, T]"]),
-        "non-whole periods": (lambda: ipool.rollout(torque_cp, ctargets, np.array([1.5, 1, 1, 1])),
-                              ["whole"]),
+        "float periods": (lambda: ipool.rollout(torque_cp, ctargets, np.array([1.0, 1, 1, 1])),
+                          ["integers"], TypeError),
         "periods length": (lambda: ipool.rollout(torque_cp, ctargets, np.array([1], np.int32)),
                            ["one entry per item"]),
         "targets shape": (lambda: ipool.rollout(torque_cp, ctargets[:, :, :3]), ["targets"]),
@@ -261,10 +252,8 @@ def main():
     big[3, 4095, 0, 0] = np.inf
     icases["nonfinite targets, checked on the workers"] = (
         lambda: ipool.rollout(torque_cp, big), ["item 3's target at period 4095", "not finite"])
-    for name, (call, needles) in icases.items():
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            ok, msg = refused(call, *needles)
+    for name, (call, needles, *kind) in icases.items():
+        ok, msg = refused(call, *needles, kind=kind[0] if kind else ValueError)
         check("refusals", f"ImpedancePool: {name}", ok, msg)
     iperiods = np.array([0, P, 0, P], np.int32)
     iafter = ipool.rollout(torque_cp, ctargets, iperiods, stiffness=K, damping=D, trace=True)
@@ -352,44 +341,27 @@ def main():
     check("layouts", "0.4's from_state builds a tick checkpoint equal to the capture",
           migrated.layout == "tick" and migrated == parent)
 
-    # ---------------- 0.4 forms ----------------
+    # ---------------- raw arrays ----------------
     ticks = np.array([T, 30, 0, T], np.int32)
     new = pool.rollout(parent, targets, ticks)
-    old, warned = deprecated(lambda: pool.rollout(parent, targets, ticks=ticks))
-    values, warned_keys = deprecated(lambda: {k: old[k] for k in
-                                              ("stop", "ticks", "steps", "stop_substep", "children")})
+    raw = pool.rollout(parent.world, parent.controller, targets, ticks)
     stop_of = {int(mj_franka.RolloutStatus.COMPLETE): int(mj_franka.Stop.NONE),
                int(mj_franka.RolloutStatus.REFLEX): int(mj_franka.Stop.REFLEX),
                int(mj_franka.RolloutStatus.JUDGE): int(mj_franka.Stop.TASK),
                int(mj_franka.RolloutStatus.LIMIT): int(mj_franka.Stop.LIMIT)}
-    agree = (same_batch(new, old)
-             and [stop_of[int(s)] for s in new.status] == [int(s) for s in values["stop"]]
-             and np.array_equal(values["ticks"], new.periods)
-             and np.array_equal(values["steps"], new.steps)
-             and all(int(values["stop_substep"][i]) == (int(new.stop_step[i]) if new.stop_step[i]
-                                                       else panda.config.substeps if ticks[i] else 0)
+    agree = ([stop_of[int(s)] for s in new.status] == [int(s) for s in raw["stop"]]
+             and np.array_equal(raw["ticks"], new.periods)
+             and np.array_equal(raw["steps"], new.steps)
+             and all(int(raw["stop_substep"][i]) == (int(new.stop_step[i]) if new.stop_step[i]
+                                                     else panda.config.substeps if ticks[i] else 0)
                      for i in range(4))
-             and all(a == b for a, b in zip(values["children"], new.children)))
-    check("0.4 forms", "Pool: ticks= and the dict keys give 0.4's values",
-          agree and len(warned) == 1 and len(warned_keys) == 5, f"{len(warned) + len(warned_keys)} warnings")
-    inew = ipool.rollout(torque_cp, ctargets, iperiods, trace=True)
-    iold, iwarned = deprecated(lambda: ipool.rollout(checkpoint=torque_cp, targets=ctargets,
-                                                     periods=iperiods.astype(float), trace=True))
-    ivalues, iwarned_keys = deprecated(lambda: {k: iold[k] for k in
-                                                ("status", "periods", "trace", "children")})
-    motion_of = {int(mj_franka.RolloutStatus.COMPLETE): int(mj_franka.MotionStatus.RUNNING),
-                 int(mj_franka.RolloutStatus.REFLEX): int(mj_franka.MotionStatus.REFLEX),
-                 int(mj_franka.RolloutStatus.STOP_FORCE): int(mj_franka.MotionStatus.STOPPED),
-                 int(mj_franka.RolloutStatus.FINISHED): int(mj_franka.MotionStatus.FINISHED)}
-    iagree = (same_batch(inew, iold)
-              and [motion_of[int(s)] for s in inew.status] == [int(s) for s in ivalues["status"]]
-              and np.array_equal(ivalues["periods"], inew.periods)
-              and np.array_equal(ivalues["trace"], inew.trace, equal_nan=True)
-              and all(a == b for a, b in zip(ivalues["children"], inew.children)))
-    check("0.4 forms", "ImpedancePool: checkpoint=, float periods and the dict keys give 0.4's "
-          "values", iagree and len(iwarned) == 2 and len(iwarned_keys) == 4,
-          f"{len(iwarned) + len(iwarned_keys)} warnings")
-    check("0.4 forms", "branchable is complete or judge",
+             and all(raw["world"][i].tobytes() == c.world.tobytes()
+                     and raw["controller"][i].tobytes() == c.controller.tobytes()
+                     for i, c in enumerate(new.children)))
+    check("raw arrays", "Pool: the raw-array form agrees with the checkpoint form", agree)
+
+    # ---------------- branchable ----------------
+    check("branchable", "branchable is complete or judge",
           [mj_franka.branchable(s) for s in mj_franka.RolloutStatus]
           == [s in (mj_franka.RolloutStatus.COMPLETE, mj_franka.RolloutStatus.JUDGE)
               for s in mj_franka.RolloutStatus])

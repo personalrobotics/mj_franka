@@ -21,7 +21,6 @@
 #include <memory>
 #include <span>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 #include "mj_franka/cartesian_motion.hpp"
@@ -118,12 +117,6 @@ class CartesianImpedance {
   ImpedanceStep p_;
 };
 
-// One item's outcome: its final status (running: it ran every period) and periods run.
-struct ImpedanceResult {
-  MotionStatus status = MotionStatus::kRunning;
-  int periods = 0;
-};
-
 // The trace's row, per item and period (kImpedanceTraceWidth doubles): time, q (7), the end
 // effector's position after the period (3), whether a contact touches the arm (0 or 1), and the
 // reflex's load (13).
@@ -168,16 +161,6 @@ class ImpedancePool {
                double *trace = nullptr, size_t trace_stride = 0,
                RolloutOutcome *outcomes = nullptr, const TraceSpec *spec = nullptr,
                const Terminate *terminate = nullptr, std::span<const std::int64_t> ids = {});
-  // 0.4's form, with ImpedanceResult (deprecated; removal targeted for 0.6, docs/rollout.md). R is
-  // deduced, so a literal nullptr picks the RolloutResult form above.
-  template <class R, std::enable_if_t<std::is_same_v<R, ImpedanceResult>, int> = 0>
-  [[deprecated("use RolloutResult (docs/rollout.md)")]] void rollout(
-      const Checkpoint &parent, const double *targets, size_t targets_stride, const int *periods,
-      int n, std::span<Checkpoint> children, R *results, const ImpedanceGains *gains = nullptr,
-      double *trace = nullptr, size_t trace_stride = 0) {
-    run(parent, targets, targets_stride, periods, n, children, nullptr, results, gains, trace,
-        trace_stride, nullptr, TraceSpec{});
-  }
 
   // The command period: 1 ms, one physics step.
   double period_s() const { return panda_.model()->opt.timestep; }
@@ -202,8 +185,8 @@ class ImpedancePool {
   // end is NaN, set by its worker.
   void run(const Checkpoint &parent, const double *targets, size_t targets_stride,
            const int *periods, int n, std::span<Checkpoint> children, RolloutResult *results,
-           ImpedanceResult *legacy, const ImpedanceGains *gains, double *trace,
-           size_t trace_stride, RolloutOutcome *outcomes, const TraceSpec &spec,
+           const ImpedanceGains *gains, double *trace, size_t trace_stride,
+           RolloutOutcome *outcomes, const TraceSpec &spec,
            bool row_major = false, const Terminate *terminate = nullptr,
            std::span<const std::int64_t> ids = {});
 

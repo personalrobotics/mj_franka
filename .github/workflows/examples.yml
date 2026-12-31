@@ -141,10 +141,10 @@ jobs:
           python -I -m mj_franka.quickstart > "$RUNNER_TEMP/quickstart.txt" || true
 
       - name: Check the common rollout and checkpoint contract, twice (#99)
-        # docs/rollout.md: the refusals, identity rollouts, layouts and 0.4 forms, the
+        # docs/rollout.md: the refusals, identity rollouts, layouts and the raw-array form, the
         # branch-again example, and the 1 ms kernels of #100; each report is written twice and
-        # must be byte-identical. The 0.4 example press.py runs unchanged and warns of its
-        # deprecated forms.
+        # must be byte-identical. The 0.4 example press.py, ported to the supported forms in 0.6,
+        # runs with deprecation warnings as errors.
         run: |
           source "$RUNNER_TEMP/venv/bin/activate"
           mkdir -p "$RUNNER_TEMP/rollout" && cd "$RUNNER_TEMP/rollout"
