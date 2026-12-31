@@ -200,7 +200,8 @@ run() { "$@" >> "$O/$CUR/stage.log" 2>&1; }  # a command's output into the stage
   CMAKE=$S/tools/bin/cmake
   export PATH=$S/tools/bin:$PATH
   run uv venv -q --python 3.12 --python-preference only-managed "$S/venv" || die "wheel venv"
-  VIRTUAL_ENV=$S/venv run uv pip install -q "$WHL" || die "wheel venv"
+  # numpy: the frozen baseline's (runs/20261223T080821Z-i105-baseline/py040-freeze.txt)
+  VIRTUAL_ENV=$S/venv run uv pip install -q "$WHL" numpy==2.5.5 || die "wheel venv"
   VIRTUAL_ENV=$S/venv uv pip freeze > "$S/venv-freeze.txt"; cat "$S/venv-freeze.txt"
   PY=$S/venv/bin/python
   "$PY" -I - "$WHL" "$W" <<'EOF' >> "$S/stage.log" 2>&1 || die "the wheel is not $C's"

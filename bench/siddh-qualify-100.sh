@@ -115,8 +115,10 @@ finish() {  # finish <stage> <summary> <process outputs found> <expected>
 {
   stage "start: candidate $C, wheel $WHL, TS $TS, smoke $SMOKE, resume $RESUME, only ${ONLY:-all}, Q2 pairs $NP2, Q2 fit horizons only $FITONLY, host $(hostname)"
   date -u +%FT%TZ; sha256sum "$0" "$WHL"
-  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): the repository's pin, with the numpy and Python
-  # of the environment the 0.5 runs took it from.
+  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): 3.14.0, the engine of the 0.5 records this job
+  # reproduces (not the repository's 4.2.0 pin), with the numpy and Python of mj_assembly's
+  # environment, which those records' builds took it from (2.5.3, 3.14). The records' wheel venvs
+  # had numpy 2.5.5 (runs/20261223T080821Z-i105-baseline/py040-freeze.txt).
   [ -x $O/mujoco-py/bin/python ] || { uv venv -q --python 3.14 --python-preference only-managed \
     $O/mujoco-py && VIRTUAL_ENV=$O/mujoco-py uv pip install -q mujoco==3.14.0 numpy==2.5.3; } \
     || die "mujoco venv"

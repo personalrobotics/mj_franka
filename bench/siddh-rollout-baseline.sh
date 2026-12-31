@@ -29,8 +29,10 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
 {
   stage "start: commit $C, v0.3.0 $BASE, host $(hostname)"; date -u +%FT%TZ
   sha256sum "$0"
-  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): the repository's pin, with the numpy and Python
-  # of the environment the 0.5 runs took it from.
+  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): 3.14.0, the engine of the 0.5 records this job
+  # reproduces (not the repository's 4.2.0 pin), with the numpy and Python of mj_assembly's
+  # environment, which those records' builds took it from (2.5.3, 3.14). The records' wheel venvs
+  # had numpy 2.5.5 (runs/20261223T080821Z-i105-baseline/py040-freeze.txt).
   [ -x $O/mujoco-py/bin/python ] || { uv venv -q --python 3.14 --python-preference only-managed \
     $O/mujoco-py && VIRTUAL_ENV=$O/mujoco-py uv pip install -q mujoco==3.14.0 numpy==2.5.3; } \
     || die "mujoco venv"
@@ -43,7 +45,7 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
   CMAKE=$O/tools/bin/cmake CTEST=$O/tools/bin/ctest
   export PATH=$O/tools/bin:$PATH
   uv venv -q --python 3.12 --python-preference only-managed $O/py040 \
-    && VIRTUAL_ENV=$O/py040 uv pip install -q mj-franka==0.4.0 || die "0.4.0 wheel venv"
+    && VIRTUAL_ENV=$O/py040 uv pip install -q mj-franka==0.4.0 numpy==2.5.5 || die "0.4.0 wheel venv"
   $O/py040/bin/python -c 'import mj_franka,mujoco,numpy;print("wheel mj_franka",mj_franka.__version__,"mujoco",mujoco.__version__,"numpy",numpy.__version__)'
   VIRTUAL_ENV=$O/py040 uv pip freeze > $O/py040-freeze.txt
 

@@ -35,8 +35,9 @@ die() { echo "FAILED: $*"; echo EXIT=1; exit 1; }
 {
   stage "start: tools $T, B $B, baseline run $BTS, repeats $NK, diagnosis $ND, host $(hostname)"
   date -u +%FT%TZ; sha256sum "$0"
-  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): the repository's pin, with the numpy and Python
-  # of the environment the 0.5 runs took it from.
+  # MuJoCo for the builds (MJF_PYTHON_EXECUTABLE): 3.14.0, the engine of the 0.5 records this job
+  # reproduces (not the repository's 4.2.0 pin), with the numpy and Python of mj_assembly's
+  # environment, which those records' builds took it from (2.5.3, 3.14).
   [ -x $O/mujoco-py/bin/python ] || { uv venv -q --python 3.14 --python-preference only-managed \
     $O/mujoco-py && VIRTUAL_ENV=$O/mujoco-py uv pip install -q mujoco==3.14.0 numpy==2.5.3; } \
     || die "mujoco venv"
