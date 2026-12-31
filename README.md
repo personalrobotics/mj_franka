@@ -515,6 +515,12 @@ shows how to audit the changes and export the compiled model to C++.
 
 ## Upgrading from 0.5
 
+0.6 moves to MuJoCo 4.2.0 and drops CPython 3.10; it supports 3.11–3.14. C++ consumers should use
+`find_package(mj_franka 0.6 CONFIG REQUIRED)`. Under 4.2 the packaged models compile to the same
+physics values within round-off, but simulated results are not bitwise 0.5's: a trajectory may
+differ in the last bits from the first tick, and a run near a threshold, such as a reflex, may
+end a few periods earlier or later.
+
 **Every `model_id` value changes in 0.6** (#220). Under MuJoCo 4.2 the compiled model stores
 each asset file's full path. In 0.5 that path was part of the hashed model, so the same model
 loaded from two directories or installations had two ids, and their checkpoints were refused
@@ -523,7 +529,6 @@ across them. 0.6 hashes every compiled value except the asset paths
 A model now has one id wherever it is loaded, and every real model change still changes it. Ids
 recorded by 0.5, such as `calibration_report()["model_id"]`, are not comparable with 0.6's.
 Checkpoints live in memory only, so none carries a 0.5 id into 0.6.
-
 
 0.6 removes the 0.4 rollout forms that 0.5 deprecated. Code that ran without deprecation warnings
 on 0.5 needs no change for this. The supported raw-buffer forms stay: C++ `Pool::rollout(const
