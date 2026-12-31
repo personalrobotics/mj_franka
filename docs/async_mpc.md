@@ -314,6 +314,16 @@ The acceptance rules that follow from this order:
   so the same call may be retried.
 - **The deterministic clock's wait** is bounded by `deterministic_timeout` (default 60 s of wall
   time). It then ends the run `timeout`. The real-time clock has no such wait.
+  - **A limitation (#216).** The bound is wall time. On a slow or heavily loaded host, an answer
+    that normally takes milliseconds can take longer than 60 s. The run then ends `timeout` early,
+    at the waiting decision's delivery tick. A deterministic run is byte-identical only while each
+    planner answer arrives within the bound.
+  - **Raising it.** C++ callers can raise `MpcOptions::deterministic_timeout_s`, as `SphereMpc`
+    and `examples/downstream/mpc_sphere.cpp` (#215) do: 1e9 s, with their own run-level liveness
+    check. Python's `Mpc` does not expose it, so Python's bound is fixed at 60 s for now (#216).
+  - **The planner is not interrupted.** Its call in progress continues; its next library call
+    returns `ended`, and its answer is discarded. In Python the `planner=` thread runs until
+    `plan()` returns.
 - **Cancellation.** A request is cancelled when the run ends while it is outstanding: the planner's
   next `submit` returns `ended`, and so does `next_request`. A batch in progress is not
   interrupted. Kernels cannot cancel a batch, and this design does not add that.
@@ -1372,7 +1382,10 @@ Decisions 19–24, raised by the amendments, were then approved on #175 with the
 14. **Records.** The library records scheduling and timing only. Scores stay with the application,
     keyed by decision id. The tick log uses #101's trace groups. *Default: yes.*
 15. **The deterministic clock's wait.** Bounded by `deterministic_timeout` (60 s), after which the run
-    ends `timeout`. *Default: yes.*
+    ends `timeout`. *Default: yes.* Amended for 0.6 (#216): the bound is wall time, so a
+    deterministic run is byte-identical only while each answer arrives within it ("Bounded
+    storage and synchronization"). C++ can raise it; Python's stays at 60 s until #216's API
+    extension, which is deferred.
 16. **`start`.** Takes a running `Checkpoint` and the initial commands, rather than `MjData`.
     *Default: a checkpoint; `controller.capture(data)` is the one extra call.*
 17. **`Controller`'s 10 ms tick.** Included as one of the six instantiations, with its period as the

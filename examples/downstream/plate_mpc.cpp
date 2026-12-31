@@ -15,6 +15,7 @@
 // one tick late, and one batch has no eligible candidate; both leave the arm on its committed
 // commands. Exits 1 unless every check in docs/plate.md's executor section passes. The report holds
 // no wall time: two runs on one host are byte-identical.
+// Only while each planner answer arrives within the 60 s bound: docs/async_mpc.md, #216.
 #include <mj_franka/config.hpp>
 #include <mj_franka/impedance.hpp>
 #include <mj_franka/model.hpp>
