@@ -924,3 +924,44 @@ and `impedance-free` and `impedance-contact` on the FR3, at 16 workers (upper bo
 **Real-time qualification on the same wheel:** passed, siddh run `20261229T060932Z-mpc-realtime`
 (`bench/siddh-mpc-realtime-job.sh`, mujoco 4.2.0), 0 failed checks; `report.json` sha256
 `8d22eece6202e4224d1a2aaa69b805ea08245c4e83b777d1fcbce59f3bb72d78`.
+
+### Python's added time on 4.2.0 (#210, 2026-12-31)
+
+**Result: an engine cost.** The B2 rise at 1 worker is `mjcb_time`, the hook `import mujoco` sets
+(#153), called more often per step by libmujoco 4.2.0. Nothing in mj_franka's Python path grew.
+
+- **Calls per step** (`bench/pygap/i210/hook_count.py`, `hook_callers.py`; exact counts, not
+  timings). One `mj_step` on the Panda scene calls the hook 38 times on 4.2.0 and 32 times on
+  3.14.0 (`mj_forward`: 34 against 28). The extra calls are in `mj_fwdPosition` and in internal
+  stages of `mj_forward` and `mj_step`. In one batch (`hook_count_wrap.py`), the 4.2.0/3.14.0 call
+  ratio is 1.187 for every unit: for example `impedance-free`, 1,217,334 against 1,025,072.
+- **The hook is the same code.** `mujoco/_callbacks`'s hook is byte-identical at the same offset in
+  both packages, a steady-clock read (`hook_where.py`, `objdump`).
+- **Paired, one session** (siddh `20261231T005020Z-i210`, `bench/pygap/i210/siddh-i210.sh` at
+  6899b61; CPUs 0–15; 20 pairs, or 10 for EM and numpy; every comparison's outputs equal). Arms:
+  N is native on the wheel's archive. P is the released Python path. PN is P with the hook cleared
+  (#153's `gap_notime.py`). EM is native in a process that has imported numpy and mujoco. These are
+  the 1-worker ranges over the 6 Panda units:
+
+  | | 4.2.0 | 3.14.0 |
+  |---|---|---|
+  | P against N | 1.163–1.199, +20.5–24.2 ms | 1.096–1.109, +15.2–18.2 ms |
+  | PN against N | 1.008–1.020, +1.0–2.4 ms | 0.990–1.024, −1.6–+5.2 ms |
+  | EM against N | 1.157–1.189, +19.6–23.7 ms | 1.088–1.101, +15.5–17.3 ms |
+  | hook, P − PN | 19.3–22.4 ms | 12.8–19.3 ms |
+  | hook per call | 9.1–9.2 ns (Pool), 17.9–18.2 ns (ImpedancePool) | 8.3–8.4, 14.2–18.9 ns |
+
+  - P against N reproduces the re-freeze's B2 (1.163–1.199).
+  - Without Python in the rollout, EM shows the same rise, so neither nanobind, numpy, `mjData`
+    copies nor allocations cause it.
+  - With the hook cleared, Python is within 2% of native on both engines.
+  - The hook's cost per call is unchanged. It costs more per batch because there are 19% more
+    calls, and as a ratio because native is 27% faster on 4.2.0.
+- **numpy 2.6.0 against 2.5.5** (P26 against P, 4.2.0): 0.993–1.002 at 1 worker and 0.987–1.004
+  at 16 workers. No effect.
+- **At 16 workers** with the hook cleared, Pool is 0.977–1.011 of native and ImpedancePool
+  1.038–1.058 (+0.36–0.62 ms). The rest is #153's serial preparation, which is smaller than on
+  3.14.0 (1.101–1.152).
+
+**Not changed.** The hook stays as the `mujoco` package sets it (`bench/impedance_prep.md`). It is
+a process-wide global that other code in the same process may rely on to fill `mjData.timer`.
