@@ -15,7 +15,8 @@
 //   - every resolved decision has the same observation and handoff ticks, the same predicted
 //     state (the whole world, and q, dq and contact), and the same winner;
 //   - the Mpc executor thread allocates nothing.
-// The report holds no wall time: two runs on one host must be byte-identical.
+// The report holds no wall time, and neither side's deterministic wait is bounded by it: two runs
+// on one host must be byte-identical whatever its load (a run not ended within 120 s fails).
 #include <mj_franka/impedance.hpp>
 #include <mj_franka/mpc.hpp>
 #include <mj_franka/select.hpp>
@@ -199,6 +200,9 @@ void run_mpc(Runs &r, const mjf::PandaModel &panda, const mjf::MpcConfig &c) {
   mjf::MpcOptions o;
   o.lead = c.timing.lead, o.horizon = task.horizon, o.fallback = mjf::MpcFallback::kHold;
   o.clock = mjf::MpcClock::kDeterministic, o.default_delay = c.default_delay_ticks;
+  // As SphereMpc's: no wall-time limit on the deterministic wait, so a slow or loaded host
+  // delays the run but cannot end it early (#214). The 120 s bound below is the liveness check.
+  o.deterministic_timeout_s = 1e9;
   o.delay = c.delay;
   o.max_decisions = c.timing.max_decisions;
   o.prediction = c.stale ? mjf::MpcPrediction::kNone : mjf::MpcPrediction::kExact;
