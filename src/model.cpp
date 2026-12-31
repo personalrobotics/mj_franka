@@ -4,7 +4,9 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <vector>
+#include <string_view>
+
+#include <mujoco/mjxmacro.h>
 
 #include "config_checks.hpp"
 
@@ -38,11 +40,101 @@ struct Fnv {
   }
 };
 
+// The model identity (docs/design/model_identity.md, #220): every size and array that MuJoCo's
+// X-macros list for mjModel, and its option, statistic and visual structs field by field, except
+// the asset paths. MuJoCo 4.2 stores each asset file's resolved path, directory included, so a
+// hash of the paths would differ for the same model in another directory. A file's contents are
+// in the compiled arrays (mesh_vert, tex_data, hfield_data, skin_*), so nothing the simulation
+// reads is left out. The tag versions the definition.
+constexpr char kIdentityTag[] = "mj_franka model identity 2";
+
+// The fields that hold or index into mjModel::paths. tex_contenttypeadr indexes a texture's
+// content type in paths: the type is hashed by value instead.
+constexpr std::string_view kPathFields[] = {"npaths",       "nbuffer",        "paths",
+                                            "mesh_pathadr", "skin_pathadr",   "hfield_pathadr",
+                                            "tex_pathadr",  "tex_contenttypeadr"};
+
+constexpr std::string_view kModelFields[] = {
+#define X(n) #n,
+    MJMODEL_SIZES
+#undef X
+#define X(type, name, nr, nc) #name,
+    MJMODEL_POINTERS
+#undef X
+};
+
+constexpr bool path_field(std::string_view name) {
+  for (auto p : kPathFields)
+    if (p == name) return true;
+  return false;
+}
+
+// Guard: a MuJoCo upgrade that adds a field named *path* fails the build until it is classified,
+// and every excluded name must still exist.
+constexpr bool every_path_field_excluded() {
+  for (auto n : kModelFields)
+    if (n.find("path") != std::string_view::npos && !path_field(n)) return false;
+  return true;
+}
+constexpr bool every_exclusion_exists() {
+  for (auto p : kPathFields) {
+    bool found = false;
+    for (auto n : kModelFields) found = found || n == p;
+    if (!found) return false;
+  }
+  return true;
+}
+static_assert(every_path_field_excluded(),
+              "an mjModel field names a path: add it to kPathFields or show it holds none");
+static_assert(every_exclusion_exists(), "kPathFields names a field mjModel no longer has");
+
 std::uint64_t hash_model(const mjModel *m) {
-  std::vector<unsigned char> buf(mj_sizeModel(m));
-  mj_saveModel(m, nullptr, buf.data(), static_cast<int>(buf.size()));
   Fnv f;
-  f.bytes(buf.data(), buf.size());
+  f.bytes(kIdentityTag, sizeof kIdentityTag - 1);
+  f.value(sizeof(mjtNum));
+#define X(n) \
+  if (!path_field(#n)) f.value(m->n);
+  MJMODEL_SIZES
+#undef X
+#define X(type, name, n) f.value(m->opt.name);
+#define XVEC(type, name, n) f.bytes(m->opt.name, sizeof(type) * (n));
+  MJOPTION_FIELDS
+#undef X
+#undef XVEC
+#define X(name, n) f.value(m->stat.name);
+#define XVEC(name, n) f.bytes(m->stat.name, sizeof(mjtNum) * (n));
+  MJSTATISTIC_FIELDS
+#undef X
+#undef XVEC
+#define X(type, name, n) f.value(m->vis.global.name);
+  MJVISUAL_GLOBAL_FIELDS
+#undef X
+#define X(type, name, n) f.value(m->vis.quality.name);
+  MJVISUAL_QUALITY_FIELDS
+#undef X
+#define X(type, name, n) f.value(m->vis.headlight.name);
+#define XVEC(type, name, n) f.bytes(m->vis.headlight.name, sizeof(type) * (n));
+  MJVISUAL_HEADLIGHT_FIELDS
+#undef X
+#undef XVEC
+#define X(type, name, n) f.value(m->vis.map.name);
+  MJVISUAL_MAP_FIELDS
+#undef X
+#define X(type, name, n) f.value(m->vis.scale.name);
+  MJVISUAL_SCALE_FIELDS
+#undef X
+#define XVEC(type, name, n) f.bytes(m->vis.rgba.name, sizeof(type) * (n));
+  MJVISUAL_RGBA_FIELDS
+#undef XVEC
+  for (int i = 0; i < m->ntex; ++i)
+    f.text(m->tex_contenttypeadr[i] >= 0 ? std::string(m->paths + m->tex_contenttypeadr[i])
+                                         : std::string());
+  MJMODEL_POINTERS_PREAMBLE(m)
+#define X(type, name, nr, nc) \
+  if (!path_field(#name))     \
+    f.bytes(m->name, sizeof(type) * static_cast<size_t>(m->nr) * static_cast<size_t>(nc));
+  MJMODEL_POINTERS
+#undef X
   return f.h;
 }
 

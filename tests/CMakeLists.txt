@@ -127,13 +127,17 @@ add_test(NAME mpc_checks COMMAND mpc_checks --out ${CMAKE_CURRENT_BINARY_DIR}/mp
 # Pool, checkpoints and the hardware path on the packaged arms pressing on a table
 # (packaged_scene.hpp): exact branching (#3), zero steady-state allocation (#2) and the Session's
 # law on recorded edges (#6), each with the planted defects it must catch (src/test_plants.hpp).
+# MJF_TEST_MODELS: where they load the packaged models from; CI points it at a copy elsewhere
+# to show the reports do not depend on the models' directory (#220).
+set(MJF_TEST_MODELS "${PROJECT_SOURCE_DIR}/python/mj_franka/models" CACHE PATH
+    "the packaged models' directory for branching, alloc and hardware")
 foreach(_t branching alloc hardware)
   add_executable(${_t} ${_t}.cpp)
   target_link_libraries(${_t} PRIVATE mj_franka_planted Eigen3::Eigen)
   target_compile_options(${_t} PRIVATE -ffp-contract=off)
   target_compile_definitions(${_t} PRIVATE
-    MJF_PANDA_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/panda/panda.xml"
-    MJF_FR3_XML="${PROJECT_SOURCE_DIR}/python/mj_franka/models/fr3/fr3.xml")
+    MJF_PANDA_XML="${MJF_TEST_MODELS}/panda/panda.xml"
+    MJF_FR3_XML="${MJF_TEST_MODELS}/fr3/fr3.xml")
   mjf_link_mujoco(${_t})
   add_test(NAME ${_t} COMMAND ${_t} ${CMAKE_CURRENT_BINARY_DIR}/${_t}.json)
 endforeach()

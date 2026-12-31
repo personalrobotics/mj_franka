@@ -14,7 +14,9 @@
 namespace mj_franka {
 
 // A compiled model's identity, as PandaModel::model_id and checkpoints record it: FNV-1a 64 over
-// its mj_saveModel bytes, names, visual geometry and options included. Tens of ms with meshes.
+// every size and array of the compiled model that MuJoCo's mjxmacro.h lists, names, visual
+// geometry and options included, except the asset paths (docs/design/model_identity.md). The same
+// model gives the same id from any directory or installation. Tens of ms with meshes.
 std::uint64_t model_id(const mjModel *model);
 
 class PandaModel {
@@ -27,8 +29,8 @@ class PandaModel {
   const mjModel *model() const { return m_; }
   const PandaConfig &config() const { return c_; }
 
-  // Identity (docs/api.md, checkpoints): FNV-1a 64 over the compiled model's mj_saveModel bytes,
-  // and over every PandaConfig field. A checkpoint restores only where both match. model_id hashes
+  // Identity (docs/api.md, checkpoints): mj_franka::model_id of the compiled model, and FNV-1a 64
+  // over every PandaConfig field. A checkpoint restores only where both match. model_id hashes
   // the whole model (tens of ms with meshes), so it is computed at its first use, normally the
   // first checkpoint, and fixed from then on; config_id is fixed at construction. Changes made to
   // the model after this object is built are not detected: build it last.

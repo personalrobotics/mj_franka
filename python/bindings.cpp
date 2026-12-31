@@ -4047,7 +4047,8 @@ NB_MODULE(_core, m) {
       [](nb::object model) { return mj_franka::model_id(address_of<const mjModel>(model, "MjModel")); },
       "model"_a,
       "The compiled model's identity, as a checkpoint records it (Checkpoint.model_id): FNV-1a 64 "
-      "over its mj_saveModel bytes. Computed on each call (tens of ms with meshes).");
+      "over every size and array of the compiled model except the asset paths, so the same model "
+      "gives the same id from any directory. Computed on each call (tens of ms with meshes).");
   // Selection's native core (docs/outcomes.md, "Selection"); RolloutBatch.eligible, rank and
   // select in mj_franka/__init__.py check their arguments and call these. Private.
   using F64 = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;

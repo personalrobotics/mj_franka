@@ -430,9 +430,13 @@ jobs:
           # docs/api.md#models: models.spec() for every variant, isolation, and the C++ mjSpec
           # edit above; calibration, with YAML through the extra (#119).
           VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$(ls "$RUNNER_TEMP"/wheel/*.whl)[calibration]"
+          # #220: a second installation of the same wheel elsewhere, for the identity stage.
+          other="$RUNNER_TEMP/another/installation/at/a/longer/path/venv"
+          uv venv --python "$(python -c 'import sys; print(sys._base_executable)')" "$other"
+          VIRTUAL_ENV="$other" uv pip install "$(ls "$RUNNER_TEMP"/wheel/*.whl)[calibration]"
           python -I "$GITHUB_WORKSPACE/tests/test_model_editing.py" \
             "$RUNNER_TEMP/models/model-editing.json" --cpp "$RUNNER_TEMP" \
-            | tee "$RUNNER_TEMP/models/model-editing.txt"
+            --other-python "$other/bin/python" | tee "$RUNNER_TEMP/models/model-editing.txt"
           # docs/api.md#contact: self-contact demos, reflex and planner outcomes, continuations (#110).
           python -I "$GITHUB_WORKSPACE/tests/test_self_collision.py" \
             "$RUNNER_TEMP/models/self-collision.json" | tee "$RUNNER_TEMP/models/self-collision.txt"
@@ -1037,6 +1041,17 @@ jobs:
           for t in $CTESTS; do
             cmp "$RUNNER_TEMP/ctests/$t-1.json" "$RUNNER_TEMP/ctests/$t-2.json"
           done
+
+      - name: Run branching on a copy of the models elsewhere and compare (#220)
+        run: |
+          # model_id does not depend on the models' directory: the same report from another path.
+          elsewhere="$RUNNER_TEMP/models-elsewhere/at/a/longer/path"
+          mkdir -p "$elsewhere" && cp -R python/mj_franka/models "$elsewhere/"
+          cmake -S . -B "$RUNNER_TEMP/build" -DMJF_TEST_MODELS="$elsewhere/models"
+          cmake --build "$RUNNER_TEMP/build" -j --target branching
+          "$RUNNER_TEMP/build/tests/branching" "$RUNNER_TEMP/ctests/branching-elsewhere.json" \
+            | tee "$RUNNER_TEMP/ctests/branching-elsewhere.txt"
+          cmp "$RUNNER_TEMP/ctests/branching-1.json" "$RUNNER_TEMP/ctests/branching-elsewhere.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()

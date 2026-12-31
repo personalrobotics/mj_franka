@@ -887,12 +887,16 @@ branches across two command modes with it.
 - **Exact resume.** Restoring a checkpoint and continuing is bitwise the uninterrupted run, on
   any worker, in any order, as often as wanted. `tests/branching` checks this and writes a
   deterministic artifact.
-- **Compatibility.** A checkpoint records `model_id`, an FNV-1a hash of the compiled model's
-  `mj_saveModel` bytes, and `config_id`, a hash of every `PandaConfig` field. `config_id` is
+- **Compatibility.** A checkpoint records `model_id`, an FNV-1a hash of every size and array of
+  the compiled model except the asset files' paths
+  ([design/model_identity.md](design/model_identity.md)), and `config_id`, a hash of every `PandaConfig` field. `config_id` is
   fixed when the `PandaModel` is built; `model_id`, which hashes the whole model, at its first
   use (normally the first checkpoint), so a `PandaModel` that never checkpoints never pays for it. `restore`, `capture_into` and the pool refuse a checkpoint
   whose ids or sizes differ, throwing `std::invalid_argument` (`ValueError` in Python) that names
-  what differs.
+  what differs. The same model loaded from another directory or installation, or from its
+  exported `.mjb`, has the same `model_id`, so checkpoints restore across them. Any change to a
+  compiled value changes it, including a mesh's or texture's content under the same file name;
+  the asset files' names and paths do not.
 - **Not detected:** changes made to an `mjModel` after its `PandaModel` was built. Build the
   `PandaModel` once the model is final.
 - **No cross-platform transfer.** Checkpoints do not travel between platforms or builds, which

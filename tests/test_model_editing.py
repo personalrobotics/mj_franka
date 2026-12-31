@@ -2,6 +2,7 @@
 installed package.
 
     python tests/test_model_editing.py <report.json> [--cpp DIR] [--baseline FILE]
+                                       [--other-python PY]
 
 For each robot (mj_franka.models.ROBOTS) and variant (hand/bare x headless/visual: 8 models),
 declared before the first run:
@@ -91,6 +92,37 @@ declared before the first run:
              (I_zz = m r^2 / 2, I_xx = I_yy = m (3 r^2 + (2h)^2) / 12), within 1e-12 relative;
              link7's own mass is unchanged and its subtree mass grows by the tool's. Guards the
              packaged compiler settings: inertiafromgeom="false" once made such a tool massless
+  identity   (#220, declared before its first run; docs/design/model_identity.md) model_id does
+             not depend on where the model's files are, and still tells every model change apart.
+             The oracle throughout: a path-only change gives equal ids, and a tick checkpoint
+             captured on one model (20 ticks at home) restores on the other and continues (joint
+             2 ramping 0.02 rad over 50 ticks) with qpos bitwise equal to the uninterrupted run;
+             a content change gives different ids and the restore is refused ("the checkpoint is
+             of another model").
+             paths        each of the 8 variants from the package, from copies of the models'
+                          directory at a short and a long path, by a path relative to the
+                          working directory, from this checkout's python/mj_franka/models, and
+                          from its export()ed .mjb moved to another directory: one model_id
+                          (their paths buffers differ); the 4 headless variants restore from the
+                          short copy on the long one
+             calibration  C (as in stage 3) from the package and set directly on the long copy:
+                          same; against the packaged model, and against C with joint2's
+                          frictionloss 0.26: differ; calibration_report's model_id is the
+                          exported .mjb's, moved elsewhere
+             tool         the pusher (0.1 kg) on the bare arm from the package and from the long
+                          copy: same; 0.1 kg against 0.2 kg, and against no tool: differ
+             geometry     the floor's size, a visual mesh scaled 1.05, the first mesh file
+                          replaced by the second's content under its own name, a geom renamed:
+                          differ; the first mesh file renamed with the XML following: same
+             options      solver iterations + 1, impratio x2: differ
+             texture      a 2x2 PNG on the floor: the same image at two paths: same; another
+                          image under the same file name: differ
+             cpp          with --cpp DIR, spec_edit's model_id for the exported .mjb equals the
+                          same edit on the long copy
+             install      with --other-python PY (another installation of the same mj_franka):
+                          its 8 variants' and both calibrated models' ids equal this one's
+             The build-time guard (src/model.cpp: every mjModel field named *path* excluded,
+             every excluded name existing) is a static_assert, not checked here.
 Amended after the edits' run 1 (macOS arm64), the failure kept in the record: the collision edit
 was the left finger's first box, which the press never touches (only the right finger's
 fingertip box does, on both arms), so it could not change the press; its arrays were as
@@ -109,8 +141,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import struct
+import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 import mj_franka
@@ -320,9 +356,9 @@ def cal(robot, hand=True):
     return c
 
 
-def direct(robot, hand, visual, c):
-    """C's values set directly on a spec with MuJoCo's API."""
-    s = models.spec(robot, hand, visual)
+def direct(robot, hand, visual, c, s=None):
+    """C's values set directly on a spec (default models.spec's) with MuJoCo's API."""
+    s = models.spec(robot, hand, visual) if s is None else s
     j = s.joint("joint2")
     v = c["joints"]["joint2"]
     j.damping = [v["damping"], *list(j.damping)[1:]]
@@ -690,6 +726,267 @@ def tool(robot, hand, visual):
     return masses
 
 
+IDENTITY_TICKS = 20, 50  # held at home before the checkpoint; joint 2 ramping 0.02 rad after
+SOURCE_MODELS = Path(__file__).resolve().parents[1] / "python" / "mj_franka" / "models"
+OTHER_INSTALL = """
+import json, sys
+import mj_franka
+from mj_franka import models
+cals = json.loads(sys.argv[1])
+out = {"package": str(models.path("panda").parent.parent)}
+for r in models.ROBOTS:
+    for h in (True, False):
+        for v in (False, True):
+            n = r + ("" if h else "_flange") + ("_visual" if v else "")
+            out[n] = f"{mj_franka.model_id(models.load(r, h, v)):016x}"
+    out[r + "_calibrated"] = f"{mj_franka.model_id(models.load(r, calibration=cals[r])):016x}"
+print(json.dumps(out))
+"""
+
+
+def png(path, rgb):
+    """A 2x2 RGB PNG of one colour, written with the standard library."""
+    raw = b"".join(b"\x00" + bytes(rgb) * 2 for _ in range(2))
+
+    def chunk(kind, data):
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def hex_id(m):
+    return f"{mj_franka.model_id(m):016x}"
+
+
+def across(a, b, robot, hand=True):
+    """A tick checkpoint captured on model a, restored on model b (each with its own Panda), then
+    joint 2's target ramping on both: "accepted" with whether b's qpos equals a's uninterrupted
+    run at every tick, bitwise, or "refused" with the ValueError's message."""
+    config = models.config(robot, hand)
+    runs = []
+    for m in (a, b):
+        panda = mj_franka.Panda(m, config)
+        d = mujoco.MjData(m)
+        mujoco.mj_resetDataKeyframe(m, d, m.key("home").id)
+        mujoco.mj_forward(m, d)
+        c = mj_franka.Controller(panda)
+        c.reset(d.qpos[:7].copy())
+        runs.append((panda, d, c))
+    (pa, da, ca), (pb, db, cb) = runs
+    q = da.qpos[:7].copy()
+    for _ in range(IDENTITY_TICKS[0]):
+        ca.tick(da, q)
+    cp = mj_franka.Checkpoint.capture(pa, da, ca)
+    try:
+        cp.restore(pb, db, cb)
+    except ValueError as e:
+        return {"restore": "refused", "message": str(e)}
+    same = True
+    for k in range(IDENTITY_TICKS[1]):
+        target = q.copy()
+        target[1] += 0.02 * (k + 1) / IDENTITY_TICKS[1]
+        ca.tick(da, target), cb.tick(db, target)
+        same = same and da.qpos.tobytes() == db.qpos.tobytes()
+    return {"restore": "accepted", "bitwise": same}
+
+
+def first_mesh_file(xml):
+    return re.search(r'<mesh [^>]*file="([^"]+)"', xml.read_text()).group(1)
+
+
+def with_texture(spec, image):
+    """The spec with a texture from the PNG file image on its floor geom."""
+    tex = spec.add_texture(name="floor_tex", type=mujoco.mjtTexture.mjTEXTURE_2D, file=str(image))
+    spec.add_material(name="floor_mat").textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = tex.name
+    spec.geom("floor").material = "floor_mat"
+    return spec.compile()
+
+
+def identity(report, cpp, other_python):
+    """The identity stage (#220; see the docstring)."""
+    out = report.setdefault("identity", {})
+    pkg = models.path("panda").parent.parent
+    tmp = Path(tempfile.mkdtemp(prefix="mjf-identity-"))
+    try:
+        copies = {"short": tmp / "a",
+                  "long": tmp / "b" / ("at-a-much-longer-path-" * 3) / "deeper" / "models"}
+        for d in copies.values():
+            shutil.copytree(pkg, d, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+        cals = {r: cal(r) for r in models.ROBOTS}
+        # I1, I7 (Python), I8: one id per variant wherever it is loaded; restore across them.
+        out["variants"] = {}
+        for robot in models.ROBOTS:
+            for hand, visual in VARIANTS:
+                n = name(robot, hand, visual)
+                rel = models.path(robot, hand, visual).relative_to(pkg)
+                loads = {"package": models.load(robot, hand, visual)}
+                for k, d in copies.items():
+                    loads[k] = mujoco.MjModel.from_xml_path(str(d / rel))
+                cwd = os.getcwd()
+                os.chdir(tmp)
+                try:
+                    loads["relative"] = mujoco.MjModel.from_xml_path(str(Path("a") / rel))
+                finally:
+                    os.chdir(cwd)
+                if SOURCE_MODELS.is_dir():
+                    loads["source tree"] = mujoco.MjModel.from_xml_path(str(SOURCE_MODELS / rel))
+                (tmp / "export").mkdir(exist_ok=True)
+                exported = models.export(tmp / "export" / f"{n}.mjb", robot, hand, visual)
+                moved = tmp / "moved" / "elsewhere" / exported.name
+                moved.parent.mkdir(parents=True, exist_ok=True)
+                exported.rename(moved)
+                loads[".mjb moved"] = mujoco.MjModel.from_binary_path(str(moved))
+                ids = {k: hex_id(m) for k, m in loads.items()}
+                paths = {k: int(m.npaths) for k, m in loads.items()}
+                check(len(set(ids.values())) == 1 and len(set(paths.values())) > 1,
+                      f"identity {n}: one model_id {ids['package']} from {sorted(ids)} "
+                      f"(paths buffers of {sorted(set(paths.values()))} chars)")
+                v = {"model_id": ids["package"], "loads": sorted(ids)}
+                if visual is False:
+                    v["across"] = across(loads["short"], loads["long"], robot, hand)
+                    check(v["across"] == {"restore": "accepted", "bitwise": True},
+                          f"identity {n}: a checkpoint from the short copy restores on the long "
+                          f"one and continues bitwise ({v['across']})")
+                out["variants"][n] = v
+
+        # Path-only changes: equal ids, the restore accepted and bitwise.
+        # Content changes: different ids, the restore refused.
+        cases = out["cases"] = {}
+
+        def case(what, robot, a, b, want, hand=True):
+            ia, ib = hex_id(a), hex_id(b)
+            r = across(a, b, robot, hand)
+            if want == "same":
+                ok = ia == ib and r == {"restore": "accepted", "bitwise": True}
+            else:
+                ok = (ia != ib and r["restore"] == "refused"
+                      and "the checkpoint is of another model" in r["message"])
+            check(ok, f"identity {robot} {what}: want {want}; ids {ia} {ib}; {r}")
+            cases[f"{robot} {what}"] = {"want": want, "a": ia, "b": ib, **r}
+
+        for robot in models.ROBOTS:
+            c = cals[robot]
+            xml = models.path(robot).relative_to(pkg)
+            base = models.load(robot)
+            # I3: calibration.
+            calibrated = models.load(robot, calibration=c)
+            on_copy = direct(robot, True, False, c,
+                             mujoco.MjSpec.from_file(str(copies["long"] / xml))).compile()
+            case("calibration, from the package and set on the long copy", robot, calibrated,
+                 on_copy, "same")
+            case("calibration against the packaged model", robot, base, calibrated, "differ")
+            other = json.loads(json.dumps(c))
+            other["joints"]["joint2"]["frictionloss"] = FRICTION + 0.01
+            case("two calibrations", robot, calibrated, models.load(robot, calibration=other),
+                 "differ")
+            report_id = models.calibration_report(robot, calibration=c)["model_id"]
+            exported = models.export(tmp / f"{robot}-calibrated.mjb", robot, calibration=c)
+            moved = tmp / "moved" / f"{robot}-calibrated.mjb"
+            exported.rename(moved)
+            check(report_id == hex_id(mujoco.MjModel.from_binary_path(str(moved)))
+                  == hex_id(on_copy),
+                  f"identity {robot} calibration: calibration_report's model_id {report_id} is the "
+                  f"exported .mjb's, moved elsewhere, and the long copy's")
+
+            # I4: tools and payloads, on the bare arm.
+            def tooled(d, mass):
+                s = mujoco.MjSpec.from_file(str(d / models.path(robot, hand=False).relative_to(pkg)))
+                fl = s.site("flange")
+                t = s.body("link7").add_body(name="pusher", pos=fl.pos, quat=fl.quat, gravcomp=1)
+                t.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.01, 0.05, 0],
+                           pos=[0, 0, 0.05], mass=mass)
+                t.add_site(name="tip", pos=[0, 0, 0.1])
+                return s.compile()
+            case("tool of 0.1 kg, from two directories", robot, tooled(pkg, 0.1),
+                 tooled(copies["long"], 0.1), "same", hand=False)
+            case("tool of 0.1 kg against 0.2 kg", robot, tooled(pkg, 0.1), tooled(pkg, 0.2),
+                 "differ", hand=False)
+            case("tool against none", robot, models.load(robot, hand=False), tooled(pkg, 0.1),
+                 "differ", hand=False)
+
+            # I5: geometry.
+            s = models.spec(robot)
+            s.geom("floor").size = [0, 0, 0.06]
+            case("floor geom size", robot, base, s.compile(), "differ")
+            s = models.spec(robot, visual=True)
+            g = [g for g in s.geoms if g.classname.name == "visual"][3]
+            s.mesh(g.meshname).scale = s.mesh(g.meshname).scale * 1.05
+            case("visual mesh scaled 1.05", robot, models.load(robot, visual=True), s.compile(),
+                 "differ")
+            mesh = first_mesh_file(pkg / xml)
+            assets = (pkg / xml).parent / "assets"
+            second = re.findall(r'<mesh [^>]*file="([^"]+)"', (pkg / xml).read_text())[1]
+            alt = tmp / "content" / "models"
+            shutil.copytree(copies["short"], alt)
+            (alt / xml).parent.joinpath("assets", mesh).write_bytes((assets / second).read_bytes())
+            case(f"{mesh} replaced by {second}'s content under its name", robot, base,
+                 mujoco.MjModel.from_xml_path(str(alt / xml)), "differ")
+            ren = tmp / "renamed" / "models"
+            shutil.copytree(copies["short"], ren)
+            (ren / xml).parent.joinpath("assets", mesh).rename(
+                (ren / xml).parent.joinpath("assets", "renamed-" + mesh))
+            (ren / xml).write_text((ren / xml).read_text().replace(f'file="{mesh}"',
+                                                                   f'file="renamed-{mesh}"'))
+            case(f"{mesh} renamed, the same content", robot, base,
+                 mujoco.MjModel.from_xml_path(str(ren / xml)), "same")
+            shutil.rmtree(alt.parent), shutil.rmtree(ren.parent)
+            s = models.spec(robot)
+            s.geom("floor").name = "ground"
+            case("a geom renamed", robot, base, s.compile(), "differ")
+
+            # I6: solver options.
+            s = models.spec(robot)
+            s.option.iterations += 1
+            case("solver iterations + 1", robot, base, s.compile(), "differ")
+            s = models.spec(robot)
+            s.option.impratio *= 2
+            case("impratio x2", robot, base, s.compile(), "differ")
+
+            # I9: a texture on the floor.
+            for sub, rgb in (("t", (200, 10, 10)), ("t-at-a-longer-path", (200, 10, 10)),
+                             ("u", (10, 200, 10))):
+                png(tmp / "tex" / sub / "floor.png", rgb)
+            tex = {k: with_texture(models.spec(robot), tmp / "tex" / k / "floor.png")
+                   for k in ("t", "t-at-a-longer-path", "u")}
+            check(all(m.ntexdata == 12 for m in tex.values()),
+                  f"identity {robot} texture: decoded into tex_data (2x2 RGB)")
+            case("texture, the same image at two paths", robot, tex["t"],
+                 tex["t-at-a-longer-path"], "same")
+            case("texture, another image under the same name", robot, tex["t"], tex["u"],
+                 "differ")
+
+        # I7 (C++): spec_edit's .mjb, exported from the installed package, against the same
+        # calibration set on the long copy.
+        if cpp:
+            for robot in models.ROBOTS:
+                text = (Path(cpp) / f"spec-edit-{robot}-mjb.txt").read_text()
+                cpp_id = re.search(r"model_id ([0-9a-f]{16})", text).group(1)
+                s = mujoco.MjSpec.from_file(str(copies["long"] / models.path(robot).relative_to(pkg)))
+                s.joint("joint2").frictionloss = FRICTION
+                check(cpp_id == hex_id(s.compile()),
+                      f"identity {robot} cpp: spec_edit's model_id {cpp_id} of the exported .mjb "
+                      f"equals the same edit on the long copy")
+                out[f"cpp_{robot}"] = cpp_id
+
+        # I2: another installation.
+        if other_python:
+            run = subprocess.run([other_python, "-I", "-c", OTHER_INSTALL, json.dumps(cals)],
+                                 check=True, capture_output=True, text=True)
+            theirs = json.loads(run.stdout)
+            mine = {n: v["model_id"] for n, v in out["variants"].items()}
+            mine.update({f"{r}_calibrated": hex_id(models.load(r, calibration=cals[r]))
+                         for r in models.ROBOTS})
+            diff = sorted(k for k in mine if theirs.get(k) != mine[k])
+            check(theirs["package"] != str(pkg) and not diff,
+                  f"identity: another installation ({theirs['package']}) gives the same "
+                  f"{len(mine)} model_ids" + (f"; differs in {diff}" if diff else ""))
+            out["other_installation"] = not diff
+    finally:
+        shutil.rmtree(tmp)
+
+
 def package_digests():
     root = Path(models.__file__).parent
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -701,6 +998,8 @@ def main():
     ap.add_argument("report")
     ap.add_argument("--cpp", help="the directory with spec_edit's outputs")
     ap.add_argument("--baseline", help="an earlier report to compare with")
+    ap.add_argument("--other-python",
+                    help="the python of another installation of the same mj_franka (identity)")
     args = ap.parse_args()
     out = Path(args.report).resolve()
     before = package_digests()
@@ -745,6 +1044,7 @@ def main():
         edits(robot, report)
     for robot in models.ROBOTS:
         calibration(robot, report, args.cpp)
+    identity(report, args.cpp, args.other_python)
 
     cwd = os.getcwd()
     with tempfile.TemporaryDirectory() as elsewhere:
