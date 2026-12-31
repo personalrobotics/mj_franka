@@ -74,7 +74,9 @@ Pool::~Pool() {
 void Pool::restore_item(const Batch &b, int i, Worker &w) const {
 #ifdef MJF_TEST_PLANTS
   namespace tp = test_plants;
-  static double *volatile allocated;  // volatile: the compiler may not elide the new
+  // volatile: the compiler may not elide the new. thread_local: every worker runs this at once,
+  // and a pointer they shared would be freed twice (a heap corruption in the planted build).
+  static thread_local double *volatile allocated;
   if (tp::defect == tp::kPoolAllocate) allocated = new double(0.0), delete allocated;
   std::vector<double> before;  // what the previous candidate left on the worker
   if (tp::defect == tp::kPoolKeepWarmstart)
