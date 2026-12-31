@@ -285,8 +285,7 @@ int main(int argc, char **argv) {
   std::vector<int> periods(kItems, kPeriods), ticks(kItems);
   const size_t tw = size_t(kPeriods) * kImpedanceTraceWidth;
   std::vector<double> trace(size_t(kItems) * tw, NAN);
-  std::vector<ImpedanceResult> iresults(kItems);
-  std::vector<RunResult> jresults(kItems);
+  std::vector<RolloutResult> iresults(kItems), jresults(kItems);
   std::vector<double> joints(size_t(kItems) * kTicks * 7);
   if (pool_case) {
     std::vector<Checkpoint> scratch(kItems);
@@ -347,7 +346,7 @@ int main(int argc, char **argv) {
   long long early = 0;
   for (int i = 0; i < kItems; ++i)
     early += mode_case   ? mresults[i].periods < kPeriods
-             : pool_case ? jresults[i].ticks < ticks[i]
+             : pool_case ? jresults[i].periods < ticks[i]
                          : iresults[i].periods < kPeriods;
 
   mem::high.store(mem::live.load());

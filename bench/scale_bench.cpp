@@ -66,6 +66,20 @@ std::uint64_t fnv(std::uint64_t h, const void *p, size_t n) {
   return h;
 }
 
+// 0.4's RunResult values from the contract's result (Pool::rollout_result's inverse; a tick runs
+// all its physics steps unless the reflex stops it), so the output is the one this program gave
+// with 0.4's result form, which 0.6 removed.
+mjf::Stop stop_of(const mjf::RolloutResult &r) {
+  using S = mjf::RolloutStatus;
+  return r.status == S::kReflex  ? mjf::Stop::kReflex
+         : r.status == S::kJudge ? mjf::Stop::kTask
+         : r.status == S::kLimit ? mjf::Stop::kLimit
+                                 : mjf::Stop::kNone;
+}
+int stop_substep_of(const mjf::RolloutResult &r, int substeps) {
+  return stop_of(r) != mjf::Stop::kNone ? r.stop_step : r.periods > 0 ? substeps : 0;
+}
+
 template <class T>
 void read(std::FILE *f, T *p, size_t n, const char *what) {
   if (std::fread(p, sizeof(T), n, f) != n)
@@ -291,7 +305,7 @@ int pool_case(int argc, char **argv) {
   mjf::Pool pool(panda, workers);
   const double cold = since(c0);
   std::vector<mjf::Checkpoint> children(items);
-  std::vector<mjf::RunResult> results(items);
+  std::vector<mjf::RolloutResult> results(items);
   std::vector<double> wall(reps);
   for (int r = 0; r < warmup + reps; ++r) {
     const auto t0 = Clock::now();
@@ -308,11 +322,13 @@ int pool_case(int argc, char **argv) {
     const auto &cs = children[i].controller();
     h = fnv(h, w.data(), sizeof(double) * w.size());
     h = fnv(h, cs.data(), sizeof(double) * cs.size());
-    const mjf::RunResult &r = results[i];
-    const long long rec[4] = {static_cast<long long>(r.stop), r.ticks, r.steps, r.stop_substep};
+    const mjf::RolloutResult &r = results[i];
+    const mjf::Stop stop = stop_of(r);
+    const long long rec[4] = {static_cast<long long>(stop), r.periods, r.steps,
+                              stop_substep_of(r, pool.steps_per_period())};
     h = fnv(h, rec, sizeof(rec));
     steps += r.steps;
-    ++stops[static_cast<int>(r.stop)];
+    ++stops[static_cast<int>(stop)];
   }
   std::vector<double> item_s;
   if (solo) {

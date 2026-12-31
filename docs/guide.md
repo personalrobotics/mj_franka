@@ -162,15 +162,15 @@ python examples/press.py
 ```text
 contact checkpoint at t = 1.210 s, joint 2 target +0.0386 rad
 8 siblings in one Pool.rollout call:
- depth [rad]    stop  ticks  joint 2 [rad]
-       0.006    NONE    100         0.0394
-       0.012    NONE    100         0.0409
-       0.018    NONE    100         0.0423
-       0.024    NONE    100         0.0438
-       0.030    NONE    100         0.0453
-       0.036  REFLEX     38         0.0431
-       0.042  REFLEX     33         0.0426
-       0.048  REFLEX     30         0.0424
+ depth [rad]   status periods  joint 2 [rad]
+       0.006 complete     100         0.0394
+       0.012 complete     100         0.0409
+       0.018 complete     100         0.0423
+       0.024 complete     100         0.0438
+       0.030 complete     100         0.0453
+       0.036   reflex      38         0.0431
+       0.042   reflex      33         0.0426
+       0.048   reflex      30         0.0424
 selected depth 0.030 rad; replayed from the checkpoint, the batch's child equals: library-stepped True, caller-stepped True
 depth 0.036 rad stopped on the reflex in tick 38, physics step 3 of 10 (batch: tick 38, step 3)
   requested joint 2 +0.0697 rad, measured +0.0431 rad
@@ -188,10 +188,6 @@ cp.restore(panda, data, controller)                               # back to the 
 controller.run(data, targets[best])                               # replay the selected sibling
 ```
 
-- **0.4's dict keys.** `examples/press.py` is unchanged from 0.4 and reads `out["stop"]`,
-  `out["ticks"]` and `out["stop_substep"]`. These still work in 0.5 and warn
-  `DeprecationWarning`. [rollout.md](rollout.md#compatibility-with-04) maps each one to its
-  attribute.
 - **The batch is one native call.** `Pool.rollout` runs every sibling on the pool's worker
   threads, in C++, and releases Python's GIL for the whole batch. Each sibling restores the
   parent checkpoint and runs its targets independently of the others, so its result does not
@@ -212,10 +208,10 @@ controller.run(data, targets[best])                               # replay the s
 
 ## Reading a stopped rollout
 
-The deep presses ended early. In each row, `stop` says why: `NONE` (all ticks ran), `REFLEX` (the
-collision reflex), `TASK` (a judge function's verdict; the C++ API takes one), or `LIMIT` (a Panda limit exceeded). `ticks`
-counts the ticks that ran, including the stopping tick, and `stop_substep` gives the physics step
-within that tick. Three different things are involved, and only the reflex event explains a stop:
+The deep presses ended early. In each row, `status` says why: `complete` (all ticks ran), `reflex`
+(the collision reflex), `judge` (a judge function's verdict; the C++ API takes one), or `limit` (a
+Panda limit exceeded). `periods` counts the ticks that ran, including the stopping tick, and
+`stop_step` gives the physics step within that tick. Three different things are involved, and only the reflex event explains a stop:
 
 - **Requested target.** This is the joint target you sent for the tick, here +0.0697 rad. The
   controller ramps its reference to it over the tick.
@@ -262,15 +258,15 @@ It prints exactly what the Python example prints. CI checks this on both runners
 ```text
 contact checkpoint at t = 1.210 s, joint 2 target +0.0386 rad
 8 siblings in one Pool.rollout call:
- depth [rad]    stop  ticks  joint 2 [rad]
-       0.006    NONE    100         0.0394
-       0.012    NONE    100         0.0409
-       0.018    NONE    100         0.0423
-       0.024    NONE    100         0.0438
-       0.030    NONE    100         0.0453
-       0.036  REFLEX     38         0.0431
-       0.042  REFLEX     33         0.0426
-       0.048  REFLEX     30         0.0424
+ depth [rad]   status periods  joint 2 [rad]
+       0.006 complete     100         0.0394
+       0.012 complete     100         0.0409
+       0.018 complete     100         0.0423
+       0.024 complete     100         0.0438
+       0.030 complete     100         0.0453
+       0.036   reflex      38         0.0431
+       0.042   reflex      33         0.0426
+       0.048   reflex      30         0.0424
 selected depth 0.030 rad; replayed from the checkpoint, the batch's child equals: library-stepped True, caller-stepped True
 depth 0.036 rad stopped on the reflex in tick 38, physics step 3 of 10 (batch: tick 38, step 3)
   requested joint 2 +0.0697 rad, measured +0.0431 rad

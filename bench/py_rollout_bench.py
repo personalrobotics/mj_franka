@@ -7,8 +7,9 @@
 
 The same scenes, parents, paths and batches as bench/rollout_bench.cpp, run by one
 mj_franka.Pool.rollout or mj_franka.ImpedancePool.rollout call per repetition, written against
-0.4's Python API (#100's modes: one rollout of the mode's kernel through 0.5's). It prints rollout_bench's JSON line with the same output digest, so
-bench/rollout_compare.py can pair the two and the native-to-Python cost is the ratio.
+0.5's Python API, with 0.4's result values in the digest (stop_fields, motion_status). It prints
+rollout_bench's JSON line with the same output digest, so bench/rollout_compare.py can pair the
+two and the native-to-Python cost is the ratio.
 """
 
 import resource
@@ -34,6 +35,24 @@ class Fnv:
         for byte in bytes(data):
             h = ((h ^ byte) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
         self.h = h
+
+
+def stop_fields(mj_franka, out, i, substeps):
+    """Candidate i's 0.4 Pool fields (stop, ticks, steps, stop_substep) from the contract's
+    attributes, as 0.4's dict form, removed in 0.6, gave them: the digest is unchanged."""
+    S, R = mj_franka.Stop, mj_franka.RolloutStatus
+    stop = {int(R.REFLEX): S.REFLEX, int(R.JUDGE): S.TASK,
+            int(R.LIMIT): S.LIMIT}.get(int(out.status[i]), S.NONE)
+    periods = int(out.periods[i])
+    sub = int(out.stop_step[i]) if stop != S.NONE else substeps if periods > 0 else 0
+    return int(stop), periods, int(out.steps[i]), sub
+
+
+def motion_status(mj_franka, status):
+    """0.4's ImpedancePool status (a MotionStatus value) from the contract's."""
+    M, R = mj_franka.MotionStatus, mj_franka.RolloutStatus
+    return int({int(R.COMPLETE): M.RUNNING, int(R.FINISHED): M.FINISHED,
+                int(R.STOP_FORCE): M.STOPPED, int(R.REFLEX): M.REFLEX}.get(int(status), M.FAULT))
 
 
 def main(argv):
@@ -98,12 +117,12 @@ def main(argv):
     elif pool_case:
         out = mj_franka.ImpedancePool(panda, mj_franka.ImpedanceConfig(), 1, False).rollout(
             ci_parent, targets, trace=True)
-        ticks = np.maximum(1, np.asarray(out["periods"]) // TICK).astype(np.int32)
+        ticks = np.maximum(1, np.asarray(out.periods) // TICK).astype(np.int32)
         joints = np.zeros((ITEMS, TICKS, 7))
         for i in range(ITEMS):
             for t in range(ticks[i]):
-                row = 0 if out["periods"][i] < TICK else (t + 1) * TICK - 1
-                joints[i, t] = out["trace"][i, row, 1:8]
+                row = 0 if out.periods[i] < TICK else (t + 1) * TICK - 1
+                joints[i, t] = out.trace[i, row, 1:8]
         pool = mj_franka.Pool(panda, workers)
     else:
         pool = mj_franka.ImpedancePool(panda, mj_franka.ImpedanceConfig(), workers)
@@ -124,7 +143,7 @@ def main(argv):
 
     digest, steps, periods, early = Fnv(), 0, 0, 0
     for i in range(ITEMS):
-        child = out.children[i] if mode_case else out["children"][i]
+        child = out.children[i]
         digest.add(np.ascontiguousarray(child.world, dtype=np.float64).tobytes())
         if mode_case:
             x = (int(out.status[i]), int(out.periods[i]))
@@ -132,17 +151,15 @@ def main(argv):
             steps, periods = steps + int(out.steps[i]), periods + x[1]
             early += x[1] < PERIODS
         elif pool_case:
-            x = (int(out["stop"][i]), int(out["ticks"][i]), int(out["steps"][i]),
-                 int(out["stop_substep"][i]))
+            x = stop_fields(mj_franka, out, i, pool.steps_per_period)
             digest.add(struct.pack("<iiqi", *x))
             steps, periods, early = steps + x[2], periods + x[1], early + (x[1] < ticks[i])
         else:
-            x = (int(out["status"][i]), int(out["periods"][i]))
+            x = (motion_status(mj_franka, out.status[i]), int(out.periods[i]))
             digest.add(struct.pack("<ii", *x))
             steps, periods, early = steps + x[1], periods + x[1], early + (x[1] < PERIODS)
     if traced:
-        digest.add(np.ascontiguousarray(out.trace if mode_case else out["trace"],
-                                        dtype=np.float64).tobytes())
+        digest.add(np.ascontiguousarray(out.trace, dtype=np.float64).tobytes())
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     rss = rss // 1024 if sys.platform == "darwin" else rss
     secs = ", ".join(f"{x:.9f}" for x in seconds)

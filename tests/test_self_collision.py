@@ -307,31 +307,31 @@ def batch(robot, r):
     four = mj_franka.Pool(panda, workers=4).rollout(cp, plans, n)
     one = mj_franka.Pool(panda, workers=1).rollout(cp, plans, n)
     same_workers = all(digest(a.world, a.controller) == digest(b.world, b.controller)
-                       for a, b in zip(four["children"], one["children"]))
+                       for a, b in zip(four.children, one.children))
     alone = []
     for i, plan in enumerate(plans):
         d, c = mujoco.MjData(m), mj_franka.Controller(panda)
         cp.restore(panda, d, c)
         res = run(m, panda, d, c, plan)
-        child = four["children"][i]
+        child = four.children[i]
         alone.append({"ticks": res["ticks"], "stop": res["stop"],
                       "same": world(m, d).tobytes() == child.world.tobytes()
                       and c.save().tobytes() == child.controller.tobytes()})
-    stops = [int(s) for s in four["stop"]]
+    status = [int(s) for s in four.status]
     s0 = alone[0]["stop"]
-    ok = (stops[0] == int(mj_franka.Stop.REFLEX) and s0 is not None
-          and int(four["ticks"][0]) == s0["tick"] + 1
-          and int(four["stop_substep"][0]) == s0["substeps"]
-          and all(s == int(mj_franka.Stop.NONE) for s in stops[1:])
-          and all(int(t) == MOVE + HOLD for t in four["ticks"][1:])
+    ok = (status[0] == int(mj_franka.RolloutStatus.REFLEX) and s0 is not None
+          and int(four.periods[0]) == s0["tick"] + 1
+          and int(four.stop_step[0]) == s0["substeps"]
+          and all(s == int(mj_franka.RolloutStatus.COMPLETE) for s in status[1:])
+          and all(int(t) == MOVE + HOLD for t in four.periods[1:])
           and all(a["same"] for a in alone[1:]))
     check(ok and same_workers,
-          f"{robot} batch: stops {stops}, ticks {[int(t) for t in four['ticks']]}; into's "
+          f"{robot} batch: status {status}, periods {[int(t) for t in four.periods]}; into's "
           f"standalone stop {s0}; the others equal their standalone runs "
           f"{[a['same'] for a in alone[1:]]}; 1 and 4 workers the same ({same_workers})")
-    r["batch"] = {"stops": stops, "ticks": [int(t) for t in four["ticks"]],
-                  "stop_substep": [int(s) for s in four["stop_substep"]],
-                  "children": [digest(x.world, x.controller) for x in four["children"]]}
+    r["batch"] = {"status": status, "periods": [int(t) for t in four.periods],
+                  "stop_step": [int(s) for s in four.stop_step],
+                  "children": [digest(x.world, x.controller) for x in four.children]}
 
 
 def through(robot, r):
@@ -347,7 +347,7 @@ def through(robot, r):
             res = mj_franka.Pool(panda, workers=1).rollout(
                 mj_franka.Checkpoint.capture(panda, d, c), plan[None],
                 np.array([len(plan)], np.int32))
-            stops = {"stop": int(res["stop"][0]), "ticks": int(res["ticks"][0])}
+            stops = {"status": int(res.status[0]), "periods": int(res.periods[0])}
             lim = run(m, panda, d, c, plan)["stop"]
     split, cp = None, None
     for k, target in enumerate(plan):
@@ -368,15 +368,16 @@ def through(robot, r):
         resumed = digest(world(m, d2), c2.save())
         out = mj_franka.Pool(panda, workers=2).rollout(
             cp, np.ascontiguousarray(rest[None]), np.array([len(rest)], np.int32))
-        pooled = digest(out["children"][0].world, out["children"][0].controller)
+        pooled = digest(out.children[0].world, out.children[0].controller)
     check(split is not None and not end and resumed == whole and pooled == whole,
           f"{robot} through: in contact from tick {split}, none at the end ({sorted(end)}); "
           f"restored and pooled continuations equal the uninterrupted run "
           f"({resumed == whole}, {pooled == whole})")
-    kinds = {int(mj_franka.Stop.NONE): None, int(mj_franka.Stop.REFLEX): "reflex",
-             int(mj_franka.Stop.LIMIT): "limit"}
-    agree = (kinds.get(stops["stop"], "?") == (lim and lim["kind"])
-             and stops["ticks"] == (lim["tick"] + 1 if lim else len(plan)))
+    kinds = {int(mj_franka.RolloutStatus.COMPLETE): None,
+             int(mj_franka.RolloutStatus.REFLEX): "reflex",
+             int(mj_franka.RolloutStatus.LIMIT): "limit"}
+    agree = (kinds.get(stops["status"], "?") == (lim and lim["kind"])
+             and stops["periods"] == (lim["tick"] + 1 if lim else len(plan)))
     check(agree, f"{robot} through, limits on: the Pool's stop {stops} is this runner's {lim}")
     r["through"] = {"split_tick": split, "end": whole, "limits_on": {"pool": stops, "run": lim}}
 

@@ -175,9 +175,7 @@ jobs:
           cmp batch-kernels-1.json batch-kernels-2.json
           cmp selection-1.json selection-2.json
           cmp gain-refusals-1.json gain-refusals-2.json
-          python -I -W always::DeprecationWarning "$GITHUB_WORKSPACE/examples/press.py" \
-            > press.txt 2> press-warnings.txt
-          grep -q "RolloutBatch\['stop'\] is 0.4's dict form" press-warnings.txt
+          python -I -W error::DeprecationWarning "$GITHUB_WORKSPACE/examples/press.py" > press.txt
 
       - name: "Evaluate multiple futures: the examples twice, and #38's reference (#101)"
         # docs/futures.md's examples from the installed wheel; each report is written twice and

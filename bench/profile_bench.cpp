@@ -73,6 +73,20 @@ std::uint64_t fnv(std::uint64_t h, const void *p, size_t n) {
   return h;
 }
 
+// 0.4's RunResult values from the contract's result (Pool::rollout_result's inverse; a tick runs
+// all its physics steps unless the reflex stops it), so the output is the one this program gave
+// with 0.4's result form, which 0.6 removed.
+mjf::Stop stop_of(const mjf::RolloutResult &r) {
+  using S = mjf::RolloutStatus;
+  return r.status == S::kReflex  ? mjf::Stop::kReflex
+         : r.status == S::kJudge ? mjf::Stop::kTask
+         : r.status == S::kLimit ? mjf::Stop::kLimit
+                                 : mjf::Stop::kNone;
+}
+int stop_substep_of(const mjf::RolloutResult &r, int substeps) {
+  return stop_of(r) != mjf::Stop::kNone ? r.stop_step : r.periods > 0 ? substeps : 0;
+}
+
 struct Robot {
   std::string name;
   mjModel *m = nullptr;
@@ -140,18 +154,20 @@ struct Sample {
 
 Sample run(const Robot &r, mjf::Pool &pool, const std::vector<double> &targets, int n) {
   std::vector<mjf::Checkpoint> children(n);
-  std::vector<mjf::RunResult> results(n);
+  std::vector<mjf::RolloutResult> results(n);
   std::vector<int> ticks(n, kTicks);
   const auto t0 = std::chrono::steady_clock::now();
   pool.rollout(r.split, targets.data(), kTicks * 7, ticks.data(), n, children, results.data());
   const auto t1 = std::chrono::steady_clock::now();
   Sample s{std::chrono::duration<double>(t1 - t0).count(), 0, 14695981039346656037ull};
   for (int i = 0; i < n; ++i) {
-    const mjf::RunResult &x = results[i];
+    const mjf::RolloutResult &x = results[i];
+    const mjf::Stop stop = stop_of(x);
+    const int stop_substep = stop_substep_of(x, pool.steps_per_period());
     s.steps += x.steps;
-    s.digest = fnv(s.digest, &x.stop, sizeof x.stop);
-    s.digest = fnv(s.digest, &x.ticks, sizeof x.ticks);
-    s.digest = fnv(s.digest, &x.stop_substep, sizeof x.stop_substep);
+    s.digest = fnv(s.digest, &stop, sizeof stop);
+    s.digest = fnv(s.digest, &x.periods, sizeof x.periods);
+    s.digest = fnv(s.digest, &stop_substep, sizeof stop_substep);
     s.digest = fnv(s.digest, children[i].world().data(), children[i].world().size() * 8);
     s.digest = fnv(s.digest, children[i].controller().data(),
                    children[i].controller().size() * 8);
