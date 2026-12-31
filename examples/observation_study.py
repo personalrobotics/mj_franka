@@ -214,6 +214,8 @@ def run(env, prediction="observed", sensor=None, max_age=None, faults=None, body
             obs += mpc.observations()
         if ended:
             break
+    if not mpc.wait_planner(60.0):  # plan() uses env["pool"], which the next run reuses (#219)
+        raise RuntimeError("the planner did not return within 60 s of the run's end")
     if prediction == "observed":
         obs += mpc.observations()
     return dict(mpc=mpc, requests=requests, plans=plans, traces=traces, obs=obs,

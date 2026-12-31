@@ -89,6 +89,8 @@ def run(robot, workers):
         events.append(mpc.events())
         if ended:
             break
+    if not mpc.wait_planner(60.0):  # plan() writes decisions, which the report reads (#219)
+        raise RuntimeError("the planner did not return within 60 s of the run's end")
     cat = lambda parts: {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}  # noqa: E731
     ticks, events = cat(ticks), cat(events)
     return home, press, mpc, ticks, events, decisions
