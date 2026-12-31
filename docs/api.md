@@ -119,6 +119,9 @@ out-of-tree program.
   fallback=, planner=)` takes seconds and plans with a `planner=` callable or with `requests()`,
   `submit` and `decline`, on the same six controls, with `check=HandoffCheck(bodies=...)`,
   `terminate=` and the tick log's `trace=` and `bodies=`: [from Python](mpc.md#from-python).
+  `wait(timeout)` joins the executor alone; `wait_planner(timeout)` joins the `planner=` thread,
+  which can outlive the run. Call it before reusing anything `plan` uses, such as a pool
+  ([async_mpc.md](async_mpc.md#waiting-for-the-planner-before-reusing-what-it-uses-219)).
 - **Observation mode** (`MpcPrediction::kObserved`, Python `prediction="observed"`) builds every
   request from timestamped `ObservationRecord`s alone, never the executor's state: a simulated
   sensor (`ObservationModel`: delay, noise, missing records, timestamp faults, a camera on scene

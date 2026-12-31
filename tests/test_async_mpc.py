@@ -49,8 +49,9 @@ that touches nothing):
              non-control (TypeError).
 Shutdown without the planner, on both clocks:
   abandoned  a planner= blocked in plan(): stop() and wait(1.0) end the executor; nothing it then
-             submits becomes active, its thread ends, and its request is whole after the Mpc is
-             destroyed. Destruction alone ends the executor within 1 s while plan() is blocked. A
+             submits becomes active. wait_planner(0.0) and (0.05) then return False within 0.5 s,
+             and once plan() returns, wait_planner(2.0) returns True with the thread ended (#219).
+             Its request is whole after the Mpc is destroyed. Destruction alone ends the executor within 1 s while plan() is blocked. A
              requests() loop blocked likewise gets ENDED from its late submit, and its loop ends.
   exit       a subprocess whose planner= never returns, with no stop(), exits 0 within 10 s of its
              last statement, and the executor has ended (stopped) by then: the atexit hook. The
@@ -440,8 +441,19 @@ def check_abandoned(w, clock):
     ended = mpc.wait(1.0)
     took = time.perf_counter() - t0
     thread = mpc._thread
+    # wait() has returned with plan() still blocked: wait_planner's timeout returns False at once.
+    t1 = time.perf_counter()
+    early = (mpc.wait_planner(0.0), mpc.wait_planner(0.05))
+    bounded = time.perf_counter() - t1
     release.set()
-    thread.join(2.0)
+    joined = mpc.wait_planner(2.0)
+    out["wait_planner"] = check(early == (False, False) and bounded < 0.5 and joined and
+                                not thread.is_alive(),
+                                f"abandoned ({name}): wait_planner(0.0), (0.05) {early} after "
+                                f"{bounded:.4f} s with plan() blocked, then (2.0) {joined}")
+    print(f"abandoned ({name}): after wait(), with plan() blocked, wait_planner(0.0) and (0.05) "
+          f"returned {early} in {bounded * 1e3:.2f} ms; once plan() returned, wait_planner(2.0) "
+          f"returned {joined}")
     T, E = mpc.ticks(), mpc.events()
     out["stop"] = check(got and ended and mpc.status == mf.MpcStatus.STOPPED and
                         not thread.is_alive() and not (T["decision"] == 1).any() and
