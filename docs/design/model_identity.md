@@ -1,8 +1,11 @@
 # Design: a path-independent model identity (#220)
 
-**Status: design, for approval.** Nothing here changes the library, the bindings or a recorded
-result. The implementation waits for a decision on the items in
-[What needs approval](#what-needs-approval).
+**Status: approved, implemented.** The five items in
+[What needs approval](#what-needs-approval) were approved as proposed, with the recommended
+defaults for the open questions, and implemented in `src/model.cpp` (`hash_model`). The
+acceptance criteria run in `tests/test_model_editing.py`'s identity stage and in CI's ctests job
+(`branching` on a copy of the models elsewhere). The prototype scripts referred to below were
+removed with the implementation.
 
 ## Summary
 
@@ -177,10 +180,11 @@ fails the build too.
 - whether the model was loaded by a relative or an absolute path;
 - what the asset files are called.
 
-**Prototype.** [bench/i220_identity_proto.cpp](../../bench/i220_identity_proto.cpp) implements the
+**Prototype.** `bench/i220_identity_proto.cpp` (commit 43b87d6, removed since) implemented the
 definition above without the guard, against the MuJoCo 4.2.0 wheel's headers. Its "current" column
-equals `mj_franka.model_id`, which checks the harness. The prototype's ids are illustrative. The
-implementation may differ in the tag, so they are not values to record.
+equals `mj_franka.model_id`, which checks the harness. The prototype's ids are illustrative: the
+implementation hashes the tag without a length prefix, so its ids differ (the packaged panda's is
+`bafba0cd5007d91d`). They are not values to record.
 
 | Variant | Prototype id |
 |---|---|
@@ -216,29 +220,15 @@ Every case's prototype id agrees across the three installations. Not one case's 
 
 ### Reproduce
 
-```sh
-# one wheel, three installations (two venvs, one editable from the source tree)
-uv build --wheel -o wheels .
-for v in venvA venv_longer_name_BBBBBBBBBBBB; do
-  uv venv --python 3.14 $v && VIRTUAL_ENV=$PWD/$v uv pip install wheels/*.whl pyyaml
-done
-uv venv --python 3.14 venvSrc && VIRTUAL_ENV=$PWD/venvSrc uv pip install -e . pyyaml -C build-dir=$PWD/build-src
-MJ=$(venvA/bin/python -c "import mujoco, os; print(os.path.dirname(mujoco.__file__))")
-c++ -std=c++20 -O2 -I$MJ/include bench/i220_identity_proto.cpp -L$MJ -lmujoco.4.2.0 \
-    -Wl,-rpath,<a directory holding mujoco.framework/Versions/A/libmujoco.4.2.0.dylib> -o proto
-for v in venvA venv_longer_name_BBBBBBBBBBBB venvSrc; do
-  $v/bin/python bench/i220_identity_repro.py emit OUT/$v
-done
-venvA/bin/python bench/i220_identity_repro.py compare ./proto OUT   # exit 0: every oracle holds
-```
+The prototype run is reproducible from commit 43b87d6: its `bench/i220_identity_repro.py`
+docstring gives the commands (`emit` once per installation, then `compare` with the compiled
+`bench/i220_identity_proto.cpp`). It used commit d6134cd, macOS arm64, Python 3.14.7, MuJoCo
+4.2.0 and NumPy 2.6.0. The 3.14 check used mj-franka 0.5.0 from PyPI with MuJoCo 3.14.0.
 
-On Linux, link `-lmujoco` with an rpath to the wheel's directory. `emit` writes `emit.json` per
-installation, with the current ids, the differing fields, the prefix swap and the checkpoint
-restore. `compare` writes `compare.json` with each case's current and prototype ids and its
-oracle. The run for this document used commit d6134cd, macOS arm64, Python 3.14.7, MuJoCo 4.2.0
-and NumPy 2.6.0. The 3.14 check used mj-franka 0.5.0 from PyPI with MuJoCo 3.14.0. Both scripts
-are throwaway. Remove them with the implementation, or keep them out of the package as `bench/`
-already is.
+The implemented definition is checked by `tests/test_model_editing.py`'s identity stage, whose
+docstring declares each case. CI runs it with `--cpp` and with `--other-python` on a second
+installation of the same wheel. The ctests job also runs `branching` on a copy of the models at
+another path and compares its report with `cmp`.
 
 ## Compatibility
 
